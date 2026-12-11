@@ -40,7 +40,11 @@ import type { ModelStreamEvent } from '../streaming.js'
 import type { StreamOptions } from '../model.js'
 import { logger } from '../../logging/logger.js'
 import { MODEL_DEFAULTS } from '../defaults.js'
-import { formatImageDataUrl, warnManagedParams as warnManagedParamsShared } from './formatting.js'
+import {
+  formatDocumentFilename,
+  formatImageDataUrl,
+  warnManagedParams as warnManagedParamsShared,
+} from './formatting.js'
 import { applyCacheConfig, CACHE_LIFETIMES } from './cache.js'
 import type { OpenAIResponsesConfig } from './types.js'
 import { lookupSystemPromptPlacement } from '../model-info.js'
@@ -463,10 +467,11 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
         break
       }
       case 'imageBlock': {
-        const url = formatImageDataUrl(c as ImageBlock)
+        const imageBlock = c as ImageBlock
+        const url = formatImageDataUrl(imageBlock)
         if (url) {
           hasMedia = true
-          parts.push({ type: 'input_image', image_url: url })
+          parts.push({ type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) })
         }
         break
       }
@@ -479,7 +484,7 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
           parts.push({
             type: 'input_file',
             file_data: `data:${mimeType};base64,${base64}`,
-            filename: docBlock.name,
+            filename: formatDocumentFilename(docBlock),
           })
         } else {
           logger.warn(
@@ -508,7 +513,7 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
 function formatImageInput(imageBlock: ImageBlock): Record<string, unknown> | undefined {
   const url = formatImageDataUrl(imageBlock)
   if (!url) return undefined
-  return { type: 'input_image', image_url: url }
+  return { type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) }
 }
 
 function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> | undefined {
@@ -518,7 +523,7 @@ function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> |
     return {
       type: 'input_file',
       file_data: `data:${mimeType};base64,${base64}`,
-      filename: docBlock.name,
+      filename: formatDocumentFilename(docBlock),
     }
   }
   logger.warn(`source_type=<${docBlock.source.type}> | only byte source documents supported in responses api`)

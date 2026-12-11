@@ -1,6 +1,7 @@
 """Tests for AgentSessionManager."""
 
 import copy
+import warnings
 from unittest.mock import ANY, Mock
 
 import pytest
@@ -15,6 +16,7 @@ from strands.hooks import AfterInvocationEvent, MessageAddedEvent
 from strands.interrupt import _InterruptState
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.repository_session_manager import RepositorySessionManager
+from strands.session.session_repository import SessionRepository
 from strands.types.content import ContentBlock
 from strands.types.exceptions import SessionException
 from strands.types.session import Session, SessionAgent, SessionMessage, SessionType
@@ -32,6 +34,35 @@ def mock_repository():
 def session_manager(mock_repository):
     """Create a session manager with mock repository."""
     return RepositorySessionManager(session_id="test-session", session_repository=mock_repository)
+
+
+def test__init__emits_deprecation_warning(mock_repository):
+    """RepositorySessionManager is deprecated in favor of SnapshotSessionManager."""
+    with pytest.warns(DeprecationWarning, match="RepositorySessionManager is deprecated"):
+        RepositorySessionManager(session_id="test-session", session_repository=mock_repository)
+
+
+def test_subclassing_does_not_emit_deprecation_warning():
+    """Static deprecation metadata does not warn while subclasses are defined."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        class CustomRepositorySessionManager(RepositorySessionManager):
+            pass
+
+    assert issubclass(CustomRepositorySessionManager, RepositorySessionManager)
+
+
+def test_session_repository_has_static_deprecation_metadata():
+    """SessionRepository guides custom implementations toward Storage without runtime warnings."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        class CustomSessionRepository(SessionRepository):
+            pass
+
+    assert "SessionRepository is deprecated" in SessionRepository.__deprecated__
+    assert issubclass(CustomSessionRepository, SessionRepository)
 
 
 @pytest.fixture
@@ -794,7 +825,12 @@ def test_sync_agent_skips_update_when_state_not_dirty_and_internal_state_unchang
     session_manager = RepositorySessionManager(session_id="test-session", session_repository=mock_repository)
 
     # Create and initialize agent
-    agent = Agent(agent_id="test-agent", session_manager=session_manager)
+    agent = Agent(
+        agent_id="test-agent",
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "Hello!"}]}] * 3),
+        session_manager=session_manager,
+        callback_handler=None,
+    )
 
     # Track update_agent calls
     update_agent_calls = []
@@ -815,6 +851,10 @@ def test_sync_agent_skips_update_when_state_not_dirty_and_internal_state_unchang
 
     # Second sync without changes should skip update
     session_manager.sync_agent(agent)
+    assert len(update_agent_calls) == 0
+
+    for _ in range(3):
+        agent("Hello")
     assert len(update_agent_calls) == 0
 
 

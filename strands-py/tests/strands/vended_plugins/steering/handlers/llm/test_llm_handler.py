@@ -1,10 +1,12 @@
 """Unit tests for LLM steering handler."""
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
 
 from strands.agent.invocation_context import _create_invocation_context, _reached_limit
+from strands.models import BedrockModel, CacheConfig
 from strands.tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
 from strands.vended_plugins.steering.core.action import Guide, Interrupt, Proceed
 from strands.vended_plugins.steering.handlers.llm.llm_handler import LLMSteering, LLMSteeringHandler
@@ -219,6 +221,135 @@ async def test_steer_uses_agent_aux_model_when_no_custom_model(mock_agent_class)
     await handler.steer_before_tool(agent=agent, tool_use=tool_use)
 
     mock_agent_class.assert_called_once_with(system_prompt=system_prompt, model=agent.aux_model, callback_handler=None)
+
+
+def _proceed_reply(request, decision="proceed"):
+    """A Converse stream that answers through the request's structured output tool."""
+    name = request["toolConfig"]["tools"][0]["toolSpec"]["name"]
+    return {
+        "stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "s1", "name": name}}}},
+            {
+                "contentBlockDelta": {
+                    "delta": {"toolUse": {"input": json.dumps({"decision": decision, "reason": "ok"})}}
+                }
+            },
+            {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "tool_use"}},
+            {
+                "metadata": {
+                    "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+                    "metrics": {"latencyMs": 1},
+                }
+            },
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    ("model_id", "cache_config", "exp_blocks"),
+    [
+        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", CacheConfig(strategy="auto"), ["text", "cachePoint", "text"]),
+        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", None, ["text", "text"]),
+        ("mistral.ministral-3-3b-instruct", CacheConfig(strategy="auto"), ["text", "text"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_steer_before_tool_caches_only_the_instructions(model_id, cache_config, exp_blocks):
+    # guards against caching the per-call ledger with the instructions (#6356), and against a cache point
+    # reaching a model that takes none (#6342)
+    requests = []
+    model = BedrockModel(model_id=model_id, region_name="us-west-2", cache_config=cache_config)
+    model.client.converse_stream = lambda **request: requests.append(request) or _proceed_reply(request)
+    handler = LLMSteeringHandler("Test prompt", model=model)
+
+    for query in ("a", "b"):
+        await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {"q": query}})
+
+    first, second = (request["messages"][0]["content"] for request in requests)
+    tru_blocks = [next(iter(block)) for block in first]
+    assert tru_blocks == exp_blocks
+    assert second[0] == first[0]
+
+
+@pytest.mark.asyncio
+async def test_steer_before_tool_keeps_a_string_prompt_whole():
+    requests = []
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        region_name="us-west-2",
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    model.client.converse_stream = lambda **request: requests.append(request) or _proceed_reply(request)
+    mapper = Mock()
+    mapper.create_steering_prompt.return_value = "custom prompt"
+    handler = LLMSteeringHandler("Test prompt", model=model, prompt_mapper=mapper)
+
+    await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
+
+    assert requests[0]["messages"][0]["content"] == [{"text": "custom prompt"}, {"cachePoint": {"type": "default"}}]
+
+
+@pytest.mark.asyncio
+async def test_steer_before_tool_caches_the_instructions_of_a_mapper_that_extends_the_default():
+    class ExtraRules(DefaultPromptMapper):
+        def create_steering_prompt(self, steering_context, tool_use=None, **kwargs):
+            return super().create_steering_prompt(steering_context, tool_use=tool_use, **kwargs) + "\nextra rules"
+
+    requests = []
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        region_name="us-west-2",
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    model.client.converse_stream = lambda **request: requests.append(request) or _proceed_reply(request)
+    handler = LLMSteeringHandler("Test prompt", model=model, prompt_mapper=ExtraRules())
+
+    result = await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
+
+    content = requests[0]["messages"][0]["content"]
+    assert isinstance(result, Proceed)
+    assert [next(iter(block)) for block in content] == ["text", "cachePoint", "text"]
+    assert content[2]["text"].endswith("\nextra rules")
+
+
+def _text_reply(request):
+    """A Converse stream that answers in text instead of calling the structured output tool."""
+    return {
+        "stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"text": "proceed"}}},
+            {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    ("first_reply", "exp_retry_blocks"),
+    [
+        (_text_reply, ["text", "cachePoint"]),
+        (lambda request: _proceed_reply(request, decision="maybe"), ["toolResult", "cachePoint"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_steer_before_tool_retry_keeps_its_cache_point(first_reply, exp_retry_blocks):
+    replies = iter([first_reply, _proceed_reply])
+    requests = []
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        region_name="us-west-2",
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    model.client.converse_stream = lambda **request: requests.append(request) or next(replies)(request)
+    handler = LLMSteeringHandler("Test prompt", model=model)
+
+    await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
+
+    first, retry = (request["messages"] for request in requests)
+    assert [next(iter(block)) for block in first[0]["content"]] == ["text", "cachePoint", "text"]
+    assert [next(iter(block)) for block in retry[-1]["content"]] == exp_retry_blocks
 
 
 def test_llm_steering_model():

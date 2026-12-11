@@ -19,9 +19,10 @@ import type { SummarizeResult } from '../../../models/summarize.js'
 import { unwrapInvocationContext, type InvocationContext } from '../../../agent/invocation-context.js'
 import { latestCallTools } from '../../../models/model-proxy.js'
 import type { LocalAgent } from '../../../types/agent.js'
+import type { Archive } from '../../archive.js'
 import type { ContextState } from '../../types.js'
 import { formatToolResultLabel, toolResultToContentBlocks } from '../../content-rendering.js'
-import { formatOffloaded, formatSummarized, REMOVED_MESSAGES } from '../../placeholder.js'
+import { formatOffloaded, formatSummarized, isOffloaded, REMOVED_MESSAGES } from '../../placeholder.js'
 import {
   holdsRun,
   placeholderFor,
@@ -30,7 +31,7 @@ import {
   repairAlternation,
   archiveRemoved,
 } from '../../message-trimming.js'
-import { BaseOffloadStrategy } from './base.js'
+import { BaseOffloadStrategy, currentTurnOpener, openerMessagesBefore } from './base.js'
 import type { OffloadConditions } from './conditions.js'
 import { mediaKind, type OffloadTarget } from './target.js'
 
@@ -96,17 +97,26 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const end = this._serverSideEnd(context, model, removable)
     if (end !== undefined) return this._summarizeServerSide(context, model, removable, end)
 
+    const opener = currentTurnOpener(context.messages)
+    const keep = opener === undefined ? undefined : context.messages[opener]
     const summarize = (run: Message[]): Promise<{ text: string; tokens: number } | null> =>
-      this._summarizeRun(context, model, run)
-    return removeMessages(context.messages, removable, summarize, 'summarize', this._archive)
+      this._summarizeRun(context, model, run, keep)
+    return removeMessages(context.messages, removable, summarize, 'summarize', context.archive, keep)
   }
 
-  /** The summary marker for a run and the tokens it stands for; a failure is logged and keeps the run. */
+  /**
+   * The summary marker for a run and the tokens it stands for; a failure is logged and keeps the run.
+   *
+   * A run of earlier placeholders holds nothing new to summarize, and summarizing it again would count as progress,
+   * which holds back the emergency truncation an overflow needs, so it is kept too.
+   */
   private async _summarizeRun(
     context: ContextState,
     model: Model,
-    run: Message[]
+    run: Message[],
+    keep: Message | undefined
   ): Promise<{ text: string; tokens: number } | null> {
+    if (run.every((message) => message.content.every(isOffloaded))) return null
     let request = runRequest(context.messages, run)
     // A summarizer other than the agent's model cannot take reasoning signed for the model that wrote it.
     if (model !== context.agent.model) request = withoutReasoning(request)
@@ -114,7 +124,10 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const summary = await this._trySummarize(request, model, context, logFields, true)
     if (!summary) return null
 
-    const tokens = await removedTokens(run, model)
+    const tokens = await removedTokens(
+      run.filter((message) => message !== keep),
+      model
+    )
     logger.debug(`summarized=<${run.length}>, tokens=<${tokens}> | summarized message run`)
     return { text: formatSummarized(REMOVED_MESSAGES, tokens, summary), tokens }
   }
@@ -178,7 +191,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const { messages } = context
     const covered = messages.slice(0, end)
     const replaced = covered.length - 1
-    if (replaced > removable.length) {
+    // The turn's opener is never eligible, but it is covered on purpose: it stays the request the summary is made for.
+    if (replaced - openerMessagesBefore(messages, end) > removable.length) {
       logger.warn(
         `covered=<${replaced}>, eligible=<${removable.length}> | a server-side summary covers the conversation's start` +
           ' | summarizing messages that were not eligible too'
@@ -197,7 +211,7 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
 
     // Message 0 stays in the array, but a provider sending the summary as a compaction block stops sending anything
     // before it, so the summary stands for message 0 too and a retrieval has to be able to return it.
-    const reference = await this._removedReference(covered, model)
+    const reference = await this._removedReference(covered, model, context.archive)
     if (!holdsRun(messages, 0, covered)) {
       logger.warn(
         `summarized=<${replaced}> | the summarized messages are no longer the history's start` +
@@ -217,8 +231,12 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
    * The tokens it reports cover every message the summary stands for, so a provider that keeps sending message 0 as
    * text is over-reported by that message rather than under-reported by it.
    */
-  private async _removedReference(removed: Message[], model: Model): Promise<OffloadedBlock | undefined> {
-    const archiveRef = await archiveRemoved(this._archive, removed, this._method)
+  private async _removedReference(
+    removed: Message[],
+    model: Model,
+    archive: Archive | undefined
+  ): Promise<OffloadedBlock | undefined> {
+    const archiveRef = await archiveRemoved(archive, removed, this._method)
     if (archiveRef === undefined) return undefined
     const tokens = await removedTokens(removed, model)
     return this._placeholder(formatSummarized(REMOVED_MESSAGES, tokens), archiveRef, tokens)
@@ -245,7 +263,7 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
         ' so thinking blocks kept after it will be dropped'
     )
     const textFor = placeholderFor(model, (tokens) => formatSummarized(REMOVED_MESSAGES, tokens, summary))
-    return removeMessages(context.messages, covered.slice(1), textFor, 'summarize', this._archive)
+    return removeMessages(context.messages, covered.slice(1), textFor, 'summarize', context.archive)
   }
 
   protected async _replaceBlock(
@@ -358,12 +376,16 @@ function recordSummaryUsage(invocationContext: InvocationContext | undefined, re
 /**
  * The conversation a run's summary sends, which holds only message 0 and the messages the run replaces.
  *
- * When the run is every message after message 0 up to its last one, that is the history prefix as the agent sent
- * it, so the summary can share the agent's prompt cache. The run keeps the history's order, so comparing it with
- * the messages after message 0 finds that case.
+ * When the run is every message after message 0, or after the user message that opened the current turn, up to its
+ * last one, the request is instead the history prefix as the agent sent it, so the summary can share the agent's
+ * prompt cache; after the opener, that prefix also shows the summary the request the run works toward. The run keeps
+ * the history's order, so comparing it with the messages after its start finds those cases.
  */
 function runRequest(messages: Message[], run: Message[]): Message[] {
-  if (run.every((replaced, index) => messages[index + 1] === replaced)) return messages.slice(0, run.length + 1)
+  const opener = currentTurnOpener(messages)
+  for (const start of opener === undefined ? [1] : [1, opener + 1]) {
+    if (holdsRun(messages, start, run)) return messages.slice(0, start + run.length)
+  }
   // Merging turns that were apart would put signed reasoning in a shape its model never wrote.
   const request = withoutReasoning([messages[0]!, ...run])
   repairAlternation(request)

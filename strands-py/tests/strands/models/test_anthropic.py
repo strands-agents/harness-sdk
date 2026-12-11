@@ -1,5 +1,6 @@
 import copy
 import importlib
+import importlib.metadata
 import json
 import logging
 import mimetypes
@@ -50,8 +51,18 @@ def model(anthropic_client, model_id, max_tokens):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
+def thinking_messages():
+    return [
+        {"role": "user", "content": [{"text": "hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "thought", "signature": "sig"}}},
+                {"text": "yo"},
+            ],
+        },
+        {"role": "user", "content": [{"text": "test"}]},
+    ]
 
 
 @pytest.fixture
@@ -236,6 +247,42 @@ def test__init__with_client_and_client_args_raises(model_id, max_tokens):
         AnthropicModel(
             client=unittest.mock.Mock(), client_args={"api_key": "k"}, model_id=model_id, max_tokens=max_tokens
         )
+
+
+def test__init__adds_strands_to_the_sdk_user_agent(model_id, max_tokens, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    default_headers = {"anthropic-beta": "b"}
+
+    model = AnthropicModel(
+        client_args={"api_key": "k", "default_headers": default_headers}, model_id=model_id, max_tokens=max_tokens
+    )
+
+    strands_version = importlib.metadata.version("strands-agents")
+    assert model.client.default_headers["User-Agent"] == f"{model.client.user_agent} strands-agents/{strands_version}"
+    assert model.client.default_headers["anthropic-beta"] == "b"
+    assert default_headers == {"anthropic-beta": "b"}
+
+
+@pytest.mark.parametrize(
+    ("client_args", "custom_headers"),
+    [
+        ({"default_headers": {"user-agent": "mine/1.0"}}, None),
+        ({}, "X-Other: 1\nuser-agent: mine/1.0"),
+    ],
+    ids=["default_headers", "ANTHROPIC_CUSTOM_HEADERS"],
+)
+def test__init__keeps_a_user_agent_the_caller_sets(
+    anthropic_client, client_args, custom_headers, model_id, max_tokens, monkeypatch
+):
+    _ = anthropic_client
+    if custom_headers is None:
+        monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", custom_headers)
+
+    AnthropicModel(client_args=client_args, model_id=model_id, max_tokens=max_tokens)
+
+    strands.models.anthropic.anthropic.AsyncAnthropic.assert_called_once_with(**client_args)
 
 
 def test_update_config(model, model_id):
@@ -1259,6 +1306,9 @@ async def test_stream_rate_limit_error(anthropic_client, model, alist):
         "...input is too long...",
         "...input length exceeds context window...",
         "...input and output tokens exceed your context limit...",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
     ],
 )
 @pytest.mark.asyncio
@@ -1299,13 +1349,15 @@ def _message_start_stream():
 
 
 @pytest.mark.asyncio
-async def test_stream_retries_with_drop_block_on_thinking_binding_error(anthropic_client, alist, messages, caplog):
+async def test_stream_retries_with_drop_block_on_thinking_binding_error(
+    anthropic_client, alist, thinking_messages, caplog
+):
     anthropic_client.default_headers = {"anthropic-beta": "client-beta"}
     anthropic_client.messages.stream.side_effect = [_thinking_binding_error(), _message_start_stream()]
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"thinking": {"type": "adaptive"}})
 
     with caplog.at_level(logging.WARNING, logger="strands.models.anthropic"):
-        tru_events = await alist(model.stream(messages))
+        tru_events = await alist(model.stream(thinking_messages))
 
     assert tru_events == [{"messageStart": {"role": "assistant"}}]
     assert "retrying with drop_block" in caplog.text
@@ -1321,15 +1373,27 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(anthropi
     anthropic_client.messages.stream.reset_mock(side_effect=True)
     anthropic_client.messages.stream.return_value = _message_start_stream()
 
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
 
     anthropic_client.messages.stream.assert_called_once()
     assert anthropic_client.messages.stream.call_args.kwargs["thinking"] == exp_thinking
     assert anthropic_client.messages.stream.call_args.kwargs["extra_headers"] == exp_headers
 
+    # A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+    other_conversation = copy.deepcopy(thinking_messages)
+    other_conversation[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] = "other-sig"
+    anthropic_client.messages.stream.return_value = _message_start_stream()
+
+    await alist(model.stream(other_conversation))
+
+    assert anthropic_client.messages.stream.call_args.kwargs["thinking"] == {"type": "adaptive"}
+    assert "extra_headers" not in anthropic_client.messages.stream.call_args.kwargs
+
 
 @pytest.mark.asyncio
-async def test_stream_retries_with_drop_block_without_thinking_config(anthropic_client, alist, messages, tool_spec):
+async def test_stream_retries_with_drop_block_without_thinking_config(
+    anthropic_client, alist, thinking_messages, tool_spec
+):
     anthropic_client.messages.stream.side_effect = [
         _thinking_binding_error(),
         _message_start_stream(),
@@ -1338,9 +1402,9 @@ async def test_stream_retries_with_drop_block_without_thinking_config(anthropic_
     ]
     model = AnthropicModel(model_id="m1", max_tokens=1)
 
-    await alist(model.stream(messages))
-    await alist(model.stream(messages))
-    await alist(model.stream(messages, [tool_spec], tool_choice={"any": {}}))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages, [tool_spec], tool_choice={"any": {}}))
 
     calls = anthropic_client.messages.stream.call_args_list
     exp_thinking = {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
@@ -1349,35 +1413,40 @@ async def test_stream_retries_with_drop_block_without_thinking_config(anthropic_
 
 
 @pytest.mark.parametrize(
-    ("params", "tool_choice"),
+    ("params", "tool_choice", "history"),
     [
-        ({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}, None),
-        ({"temperature": 1}, {"any": {}}),
+        (
+            {"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}},
+            None,
+            "thinking_messages",
+        ),
+        ({"temperature": 1}, {"any": {}}, "thinking_messages"),
+        ({"thinking": {"type": "adaptive"}}, None, "messages"),
     ],
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    anthropic_client, messages, tool_spec, params, tool_choice
+    anthropic_client, request, tool_spec, params, tool_choice, history
 ):
     anthropic_client.messages.stream.side_effect = _thinking_binding_error()
     model = AnthropicModel(model_id="m1", max_tokens=1, params=params)
 
     with pytest.raises(anthropic.BadRequestError, match="bound to a different conversation"):
-        await anext(model.stream(messages, [tool_spec], tool_choice=tool_choice))
+        await anext(model.stream(request.getfixturevalue(history), [tool_spec], tool_choice=tool_choice))
 
     anthropic_client.messages.stream.assert_called_once()
-    assert model._drop_stale_thinking_model_id is None
+    assert not model._stale_thinking
 
 
 @pytest.mark.asyncio
-async def test_stream_retries_drop_block_once_when_params_override_model(anthropic_client, alist, messages):
+async def test_stream_retries_drop_block_once_when_params_override_model(anthropic_client, alist, thinking_messages):
     anthropic_client.messages.stream.side_effect = [_thinking_binding_error(), _thinking_binding_error()]
     model = AnthropicModel(
         model_id="m1", max_tokens=1, params={"model": "m1-override", "thinking": {"type": "adaptive"}}
     )
 
     with pytest.raises(anthropic.BadRequestError, match="bound to a different conversation"):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     assert anthropic_client.messages.stream.call_count == 2
 
@@ -1393,12 +1462,14 @@ async def test_stream_retries_drop_block_once_when_params_override_model(anthrop
     ],
 )
 @pytest.mark.asyncio
-async def test_stream_maps_retry_error_to_sdk_exception(anthropic_client, alist, messages, retry_error, exp_exception):
+async def test_stream_maps_retry_error_to_sdk_exception(
+    anthropic_client, alist, thinking_messages, retry_error, exp_exception
+):
     anthropic_client.messages.stream.side_effect = [_thinking_binding_error(), retry_error]
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"thinking": {"type": "adaptive"}})
 
     with pytest.raises(exp_exception):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     assert anthropic_client.messages.stream.call_count == 2
 
@@ -1414,6 +1485,15 @@ def _mid_stream_error(error_type, message="Too many requests"):
     [
         (_mid_stream_error("throttlingException"), ModelThrottledException),
         (_mid_stream_error("serviceUnavailableException"), ModelThrottledException),
+        (_mid_stream_error("overloaded_error", "Overloaded"), ModelThrottledException),
+        (
+            anthropic.InternalServerError(
+                "Overloaded",
+                response=httpx.Response(529, request=httpx.Request("POST", "https://api.anthropic.com")),
+                body=None,
+            ),
+            ModelThrottledException,
+        ),
         (
             _mid_stream_error("validationException", "Input is too long for requested model."),
             ContextWindowOverflowException,
@@ -1426,9 +1506,7 @@ def _mid_stream_error(error_type, message="Too many requests"):
     ],
 )
 @pytest.mark.asyncio
-async def test_stream_maps_a_mid_stream_bedrock_error_to_sdk_exception(
-    anthropic_client, alist, messages, error, exp_exception
-):
+async def test_stream_maps_a_status_error_to_sdk_exception(anthropic_client, alist, messages, error, exp_exception):
     anthropic_client.messages.stream.side_effect = error
     model = AnthropicModel(model_id="m1", max_tokens=1)
 
@@ -1489,7 +1567,7 @@ def test_format_request_pins_the_invoke_model_api_version_on_a_bedrock_client(me
 
 
 @pytest.mark.asyncio
-async def test_stream_does_not_keep_drop_block_after_rejected_retry(anthropic_client, alist, messages):
+async def test_stream_does_not_keep_drop_block_after_rejected_retry(anthropic_client, alist, thinking_messages):
     temperature_error = anthropic.BadRequestError(
         "`temperature` may only be set to 1", response=unittest.mock.Mock(), body=None
     )
@@ -1501,29 +1579,29 @@ async def test_stream_does_not_keep_drop_block_after_rejected_retry(anthropic_cl
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"temperature": 0.2})
 
     with pytest.raises(anthropic.BadRequestError, match="temperature"):
-        await alist(model.stream(messages))
-    await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
 
     assert "thinking" not in anthropic_client.messages.stream.call_args.kwargs
 
 
-def test_format_request_drops_stale_thinking_only_for_remembered_model(anthropic_client, messages):
+def test_format_request_drops_stale_thinking_only_for_remembered_model(anthropic_client, thinking_messages):
     _ = anthropic_client
     model = AnthropicModel(
         model_id="m1",
         max_tokens=1,
         params={"thinking": {"type": "adaptive"}, "extra_headers": {"anthropic-beta": "other-beta"}},
     )
-    model._drop_stale_thinking_model_id = "m1"
+    model._stale_thinking[("m1", "sig")] = None
 
-    tru_request = model.format_request(messages)
+    tru_request = model.format_request(thinking_messages)
 
     assert tru_request["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
     assert tru_request["extra_headers"] == {"anthropic-beta": "other-beta,thinking-binding-controls-2026-08-01"}
 
     model.update_config(model_id="m2")
 
-    assert model.format_request(messages)["thinking"] == {"type": "adaptive"}
+    assert model.format_request(thinking_messages)["thinking"] == {"type": "adaptive"}
 
 
 def _stream_events(*payloads):
@@ -1655,6 +1733,28 @@ async def test_stream_structured_output_native_keeps_tools_and_output_config(
 
 
 @pytest.mark.asyncio
+async def test_stream_structured_output_native_wraps_root_model(anthropic_client, model, alist, messages):
+    class Tags(pydantic.RootModel[list[str]]):
+        """Tags for the page."""
+
+    anthropic_client.messages.stream.return_value = _message_start_stream()
+    tool_spec = convert_pydantic_to_tool_spec(Tags)
+
+    await alist(model.stream(messages, [tool_spec], structured_output_model=Tags))
+
+    tru_schema = anthropic_client.messages.stream.call_args.kwargs["output_config"]["format"]["schema"]
+    exp_schema = {
+        "type": "object",
+        "description": "Tags for the page.",
+        "title": "Tags",
+        "properties": {"root": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+        "required": ["root"],
+    }
+    assert tru_schema == exp_schema
+
+
+@pytest.mark.asyncio
 async def test_stream_structured_output_without_native_output_sdk_support(
     anthropic_client, model, stream_structured_output, monkeypatch
 ):
@@ -1669,7 +1769,7 @@ async def test_stream_structured_output_without_native_output_sdk_support(
 
 @pytest.mark.asyncio
 async def test_stream_structured_output_retries_drop_block_before_next_mechanism(
-    anthropic_client, stream_structured_output
+    anthropic_client, alist, test_output_model_cls, thinking_messages
 ):
     anthropic_client.messages.stream.side_effect = [
         _thinking_binding_error(),
@@ -1677,8 +1777,16 @@ async def test_stream_structured_output_retries_drop_block_before_next_mechanism
         _message_start_stream(),
     ]
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"thinking": {"type": "adaptive"}})
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
 
-    await stream_structured_output(model, {"tool": {"name": "TestOutputModel"}})
+    await alist(
+        model.stream(
+            thinking_messages,
+            [tool_spec],
+            tool_choice={"tool": {"name": "TestOutputModel"}},
+            structured_output_model=test_output_model_cls,
+        )
+    )
 
     tru_requests = [
         (_mechanism(call.kwargs), "block_binding" in call.kwargs["thinking"])
@@ -2249,6 +2357,92 @@ class TestPromptCaching:
             ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
         ]
 
+    def test_keeps_the_1h_tools_cache_point_over_the_limit(self, model, messages, tool_specs):
+        """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+        model.update_config(cache_config=CacheConfig(tools_ttl="1h"))
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt_content=system))
+
+        assert [section for section, _, _ in breakpoints] == ["tools", "system", "system", "messages"]
+        assert breakpoints[0][2] == {"type": "ephemeral", "ttl": "1h"}
+
+    def test_does_not_count_a_null_cache_control_as_a_cache_point(self, model):
+        from strands.models.anthropic import _limit_cache_points
+
+        point = {"cachePoint": {"type": "default"}}
+        messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(4)]
+        null_mark = {"type": "text", "text": "x", "cache_control": None}
+
+        request = model.format_request(messages, system_prompt="plain")
+        request["messages"][-1]["content"].append(null_mark)
+        _limit_cache_points(request)
+
+        assert [index for _, index, mark in self._breakpoints(request) if mark is not None] == [0, 1, 2, 3]
+
+    def test_drops_message_cache_points_over_the_limit_without_tools_or_system(self, model):
+        point = {"cachePoint": {"type": "default"}}
+        messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+        request = model.format_request(messages, system_prompt="plain")
+
+        assert request["system"] == "plain"
+        assert [index for section, index, _ in self._breakpoints(request)] == [1, 2, 3, 4]
+
+    def test_drops_the_tools_cache_point_over_the_limit(self, model, messages, tool_specs):
+        """Three caller-placed system points plus the tools and message points make five; the API accepts four."""
+        model.update_config(cache_config=CacheConfig(tools_ttl=True))
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        with pytest.warns(
+            UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"
+        ):
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+        breakpoints = self._breakpoints(request)
+
+        assert len(breakpoints) == self.MAX_BREAKPOINTS
+        assert [section for section, _, _ in breakpoints] == ["system", "system", "system", "messages"]
+
+    def test_messages_ttl_raises_the_inherited_tools_and_system_ttls(self, model, messages, tool_specs):
+        """A longer messages_ttl lifts the earlier checkpoints: the API rejects a longer TTL after a shorter one."""
+        model.update_config(cache_config=CacheConfig(tools_ttl=True, messages_ttl="1h"))
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt="static"))
+
+        assert breakpoints == [
+            ("tools", "t2", {"type": "ephemeral", "ttl": "1h"}),
+            ("system", "text", {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+        ]
+
+    def test_empty_tools_ttl_inherits_the_shared_ttl(self, model, messages, tool_specs):
+        """An empty tools_ttl is no TTL of its own, matching the TypeScript SDK."""
+        model.update_config(cache_config=CacheConfig(ttl="1h", tools_ttl=""))
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt="static"))
+
+        assert [cache_control.get("ttl") for _, _, cache_control in breakpoints] == ["1h", "1h", "1h"]
+
+    def test_init_rejects_a_cache_tools_ttl_shorter_than_messages_ttl(self):
+        """CacheConfig cannot see the model-level cache_tools, so the model checks the order when it is configured."""
+        with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+            AnthropicModel(
+                model_id="claude-sonnet-4-6",
+                max_tokens=64,
+                cache_config=CacheConfig(messages_ttl="1h"),
+                cache_tools=CacheToolsConfig(ttl="5m"),
+            )
+
+    def test_update_config_rejects_a_cache_tools_ttl_shorter_than_messages_ttl(self, model):
+        model.update_config(cache_config=CacheConfig(messages_ttl="1h"))
+
+        with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+            model.update_config(cache_tools=CacheToolsConfig(ttl="5m"))
+
+        assert "cache_tools" not in model.get_config()
+
     def test_tools_ttl_string_sets_the_section_duration(self, model, messages, tool_specs):
         """A tools_ttl string sets the tools section's own duration rather than deriving from the shared ttl."""
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h", tools_ttl="5m"))
@@ -2257,7 +2451,7 @@ class TestPromptCaching:
 
         assert breakpoints == [
             ("tools", "t2", {"type": "ephemeral", "ttl": "5m"}),
-            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "5m"}),
         ]
 
     def test_tools_ttl_true_without_shared_ttl_stays_untimed(self, model, messages, tool_specs):
@@ -2299,7 +2493,7 @@ class TestPromptCaching:
 
         assert breakpoints == [
             ("tools", "t2", {"type": "ephemeral", "ttl": "5m"}),
-            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "5m"}),
         ]
 
     def test_tools_ttl_false_overrides_deprecated_cache_tools(self, model, messages, tool_specs):
@@ -3613,6 +3807,21 @@ async def test_summarize_sends_compaction_request_and_stores_block(anthropic_cli
     assert result == SummarizeResult(content=[_stored_compaction("the summary", "s1")])
 
 
+@pytest.mark.asyncio
+async def test_summarize_drops_stale_thinking_in_the_compaction_request(anthropic_client, thinking_messages):
+    model = _compaction_model(anthropic_client)
+    _mock_compaction_response(
+        anthropic_client, {"stop_reason": "compaction", "content": [{"type": "compaction", "content": "summary"}]}
+    )
+    model._stale_thinking[("claude-sonnet-5-5", "sig")] = None
+
+    await model.summarize(thinking_messages)
+
+    request = anthropic_client.beta.messages.stream.call_args.kwargs
+    assert request["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
+    assert "thinking-binding-controls-2026-08-01" in request["extra_headers"]["anthropic-beta"]
+
+
 _COMPACTION_USAGE = {
     "input_tokens": 100,
     "output_tokens": 20,
@@ -3942,6 +4151,7 @@ def _turn_scoped(*texts):
         ("claude-opus-5-5", True),
         ("claude-opus-5-5-20260401", True),
         ("claude-haiku-5-5", False),  # the API takes them, the model rarely uses their text (#6227)
+        ("claude-fable-5-1", False),  # the API takes them, the model often ignores their text (#6227)
         ("claude-sonnet-5", False),
         ("claude-sonnet-4-6", False),
     ],

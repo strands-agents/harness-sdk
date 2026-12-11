@@ -29,6 +29,12 @@ if TYPE_CHECKING:
     from ..multiagent.base import MultiAgentResult, NodeResult
 
 
+def _add_invocation_state(event: TypedEvent, invocation_state: dict) -> None:
+    """Add invocation state to an event, keeping the event's own value for a key they share."""
+    for key, value in invocation_state.items():
+        event.setdefault(key, value)
+
+
 class InitEventLoopEvent(TypedEvent):
     """Event emitted at the very beginning of agent execution.
 
@@ -45,7 +51,7 @@ class InitEventLoopEvent(TypedEvent):
 
     @override
     def prepare(self, invocation_state: dict) -> None:
-        self.update(invocation_state)
+        _add_invocation_state(self, invocation_state)
 
 
 class StartEvent(TypedEvent):
@@ -114,7 +120,7 @@ class ModelStreamEvent(TypedEvent):
     @override
     def prepare(self, invocation_state: dict) -> None:
         if "delta" in self:
-            self.update(invocation_state)
+            _add_invocation_state(self, invocation_state)
 
 
 class ToolUseStreamEvent(ModelStreamEvent):
@@ -214,7 +220,7 @@ class StructuredOutputEvent(TypedEvent):
 class EventLoopThrottleEvent(TypedEvent):
     """Event emitted when the event loop is throttled due to rate limiting."""
 
-    def __init__(self, delay: int) -> None:
+    def __init__(self, delay: float) -> None:
         """Initialize with the throttle delay duration.
 
         Args:
@@ -224,7 +230,7 @@ class EventLoopThrottleEvent(TypedEvent):
 
     @override
     def prepare(self, invocation_state: dict) -> None:
-        self.update(invocation_state)
+        _add_invocation_state(self, invocation_state)
 
 
 class ToolStreamEvent(TypedEvent):
