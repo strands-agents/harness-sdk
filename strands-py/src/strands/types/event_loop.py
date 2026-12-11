@@ -78,7 +78,7 @@ StopReason = Literal[
 - "limit_total_tokens": Agent loop stopped because the ``limits["total_tokens"]`` cap was reached
 - "limit_turns": Agent loop stopped because the ``limits["turns"]`` cap was reached
 - "max_tokens": The model provider's per-call output cap was reached
-- "model_context_window_exceeded": Input exceeded the model's context window
+- "model_context_window_exceeded": The response filled the model's context window
 - "refusal": A streaming classifier intervened to handle a potential policy violation
 - "stop_sequence": Stop sequence encountered
 - "tool_use": Model requested to use a tool
