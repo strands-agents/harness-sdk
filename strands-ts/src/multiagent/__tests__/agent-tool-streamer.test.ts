@@ -3,7 +3,7 @@ import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { textMessage } from '../../__fixtures__/agent-helpers.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
-import { Interrupt, InterruptState } from '../../interrupt.js'
+import { Interrupt, InterruptError, InterruptState } from '../../interrupt.js'
 import { logger } from '../../logging/logger.js'
 import { AgentResult } from '../../types/agent.js'
 import { InterruptResponseContent } from '../../types/interrupt.js'
@@ -17,7 +17,7 @@ import {
 } from '../agent-tool-streamer.js'
 import { MultiAgentResult, MultiAgentState, Status } from '../state.js'
 import { Swarm } from '../swarm.js'
-import type { StopReason } from '../../types/messages.js'
+import { Message, type StopReason } from '../../types/messages.js'
 import { SNAPSHOT_SCHEMA_VERSION } from '../../types/snapshot.js'
 
 const TURNS_KEY = 'subAgentInterruptedTurns'
@@ -72,6 +72,36 @@ function resumingParent(turn?: unknown): InterruptState {
   state.resume([new InterruptResponseContent({ interruptId: 'test:t:approval', response: 'approved' })])
   return state
 }
+
+describe('ChildAgentAdapter', () => {
+  const child = (): Agent => new Agent({ model: new MockMessageModel(), printer: false })
+
+  it.each(['contentFiltered', 'refusal'] as const)('reports %s with the partial output', (stopReason) => {
+    const result = new AgentResult({
+      stopReason,
+      lastMessage: textMessage('assistant', 'partial answer\n\n'),
+      invocationState: {},
+    })
+
+    expect(AGENT_ADAPTER.classify(child(), result)).toBe(
+      `Child stopped before finishing (stopReason=${stopReason}).\n\nPartial output:\npartial answer`
+    )
+  })
+
+  it.each(['contentFiltered', 'refusal'] as const)('reports %s without partial output', (stopReason) => {
+    const result = new AgentResult({
+      stopReason,
+      lastMessage: new Message({ role: 'assistant', content: [] }),
+      invocationState: {},
+    })
+
+    expect(AGENT_ADAPTER.classify(child(), result)).toBe(`Child stopped before finishing (stopReason=${stopReason}).`)
+  })
+
+  it.each(['endTurn', 'guardrailIntervened'] as const)('treats %s as success', (stopReason) => {
+    expect(AGENT_ADAPTER.classify(child(), agentResult(stopReason))).toBeUndefined()
+  })
+})
 
 describe('ChildMultiAgentAdapter', () => {
   it('classifies interrupts', () => {
@@ -138,6 +168,19 @@ describe('AgentToolStreamer', () => {
     expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['t'])
   })
 
+  // guards against a built-in toolUseId replacing the turns record's prototype instead of storing the turn (#6903)
+  it('stores the child turn under a toolUseId that is a built-in property name', async () => {
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    const parentState = new InterruptState()
+    parentState.context[TURNS_KEY] = { other: {} }
+    const tool = new AgentToolStreamer({ interruptState: parentState, toolUseId: '__proto__', namespace: 'test' })
+    const result = agentResult('interrupt', [new Interrupt({ id: 'approval', name: 'confirm' })])
+
+    await collectGenerator(tool.stream(AGENT_ADAPTER, child, events(result)))
+
+    expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['other', '__proto__'])
+  })
+
   it('sets an error when the child does not produce a result', async () => {
     const tool = streamer()
 
@@ -145,6 +188,28 @@ describe('AgentToolStreamer', () => {
 
     expect(items).toEqual(['progress'])
     expect(tool.error).toBe('Child did not produce a result.')
+  })
+
+  it('throws the unfinished state from stream and resume when raiseUnfinished is set', async () => {
+    vi.spyOn(logger, 'error').mockImplementation(() => {})
+    const parentState = new InterruptState()
+    const result = agentResult('interrupt', [new Interrupt({ id: 'approval', name: 'confirm' })])
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    const config = { interruptState: parentState, toolUseId: 't', namespace: 'test', raiseUnfinished: true }
+
+    const error = await collectGenerator(
+      new AgentToolStreamer(config).stream(AGENT_ADAPTER, child, events(result))
+    ).catch((caught: unknown) => caught)
+    expect((error as InterruptError).interrupts).toEqual([
+      new Interrupt({ id: 'test:t:approval', name: 'confirm', source: 'tool' }),
+    ])
+
+    parentState.activate()
+    parentState.resume([new InterruptResponseContent({ interruptId: 'test:t:approval', response: 'yes' })])
+    const resumed = new AgentToolStreamer<AgentResult>(config)
+    await expect(
+      resumed.resume(AGENT_ADAPTER, new Agent({ model: new MockMessageModel(), printer: false }), 'unavailable')
+    ).rejects.toThrow(/^unavailable$/)
   })
 
   it('clears the completed child turn and preserves siblings', async () => {
@@ -208,6 +273,28 @@ describe('AgentToolStreamer', () => {
 
     expect(responses).toEqual([new InterruptResponseContent({ interruptId: 'approval', response: 'approved' })])
     expect(parentState.context[TURNS_KEY]).toEqual({})
+  })
+
+  // guards against a built-in toolUseId resolving to an Object.prototype member as the stored turn (#6903)
+  it('resumes a built-in toolUseId with no stored turn as missing', async () => {
+    const state = new InterruptState()
+    state.registerInterrupt(new Interrupt({ id: 'test:constructor:approval', name: 'confirm' }))
+    state.context[TURNS_KEY] = {}
+    state.activate()
+    state.resume([new InterruptResponseContent({ interruptId: 'test:constructor:approval', response: 'approved' })])
+    const restore = vi.spyOn(AGENT_ADAPTER, 'restore')
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    vi.spyOn(logger, 'error').mockImplementation(() => {})
+    const tool = new AgentToolStreamer<AgentResult>({
+      interruptState: state,
+      toolUseId: 'constructor',
+      namespace: 'test',
+    })
+
+    await tool.resume(AGENT_ADAPTER, child, 'unavailable')
+
+    expect(restore).toHaveBeenCalledWith(child, undefined)
+    expect(tool.error).toBe('unavailable')
   })
 
   it.each([
