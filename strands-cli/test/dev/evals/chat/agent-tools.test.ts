@@ -950,13 +950,14 @@ describe('background strands-evals runs', () => {
     await saveExperimentFile(experiments, ['Helpfulness'])
     const args = ['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:cost', '--constraint', 'Helpfulness>=0.8']
 
-    await call('strands_dev_run_background', optimizeRun(args))
+    const result = await call('strands_dev_run_background', optimizeRun(args))
 
     expect(sessions.optimize.setObjective).toHaveBeenCalledWith({
       expression: 'Minimize(cost)',
       constraints: 'Helpfulness >= 0.8',
     })
     expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--derived', 'hooks.py:DERIVED'])
+    expect(result).toMatchObject({ status: 'started', derived: ['cost'] })
   })
 
   it('shouldRefuseDerivedMetricsThatNoGoalOfTheSkillNames', async () => {

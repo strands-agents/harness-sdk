@@ -17,6 +17,8 @@ export const evalsTakesDerived = (passed: readonly string[] | undefined): boolea
 interface EvalsObjectiveCheck {
   readonly problem?: string
   readonly warning?: string
+  /** The names that are no evaluator or usage metric, taken as Derived metrics of --derived. */
+  readonly derived?: readonly string[]
 }
 
 type Direction = 'Maximize' | 'Minimize'
@@ -212,11 +214,13 @@ const checkGoals = ({ combination, goals }: Goals, evaluators: readonly string[]
     )
   if (combination) {
     const unscaled = metrics.find(
-      (metric, index) => EVALS_USAGE_METRICS.includes(metric) && !goals[index]?.settings.has('scale')
+      (metric, index) => !evaluators.includes(metric) && !goals[index]?.settings.has('scale')
     )
     if (unscaled)
       throw new ObjectiveProblem(
-        `${unscaled} needs a scale= inside ${combination}, such as Minimize(${unscaled}, scale=${TOKEN_SCALE}).`
+        EVALS_USAGE_METRICS.includes(unscaled)
+          ? `${unscaled} needs a scale= inside ${combination}, such as Minimize(${unscaled}, scale=${TOKEN_SCALE}).`
+          : `strands dev takes ${unscaled} as derived, since no evaluator of this experiment has that name, so it needs a scale= inside ${combination}: the size of a change in ${unscaled} that matters, such as Minimize(${unscaled}, scale=0.01).`
       )
   }
   return metrics
@@ -226,15 +230,19 @@ const usageOnlyWarning = (
   goalMetrics: readonly string[],
   constraints: readonly Constraint[],
   evaluators: readonly string[],
-  derived: boolean
+  derivedMetrics: readonly string[]
 ): string | undefined => {
   if (goalMetrics.length === 0 || goalMetrics.some((metric) => evaluators.includes(metric))) return undefined
   const floored = constraints.some(
-    ({ metric, bound }) => bound === 'at-least' && evaluators.includes(resolve(metric, evaluators, derived))
+    ({ metric, bound }) => bound === 'at-least' && evaluators.includes(resolve(metric, evaluators, true))
   )
   if (floored) return undefined
   const example = evaluators[0] ? `${metricText(evaluators[0])} >= ${DEFAULT_FLOOR}` : 'Correctness >= 0.8'
-  return `Every goal is a usage${derived ? ' or derived' : ''} number, so a broken agent can look best. Add an evaluator to the objective, or a constraint such as ${example}.`
+  const taken =
+    derivedMetrics.length > 0
+      ? ` strands dev takes ${derivedMetrics.join(', ')} as derived, since no evaluator of this experiment has that name.`
+      : ''
+  return `Every goal is a usage${taken ? ' or derived' : ''} number, so a broken agent can look best.${taken} Add an evaluator to the objective, or a constraint such as ${example}.`
 }
 
 export const checkEvalsObjective = (
@@ -246,14 +254,17 @@ export const checkEvalsObjective = (
     const goals = expression.trim() ? checkGoals(readGoals(expression), evaluators, derived) : []
     const bounds = readConstraints(constraints)
     const named = [...goals, ...bounds.map(({ metric }) => resolve(metric, evaluators, derived))]
-    if (derived && named.every((metric) => evaluators.includes(metric) || EVALS_USAGE_METRICS.includes(metric)))
+    const derivedMetrics = [
+      ...new Set(named.filter((metric) => !evaluators.includes(metric) && !EVALS_USAGE_METRICS.includes(metric))),
+    ]
+    if (derived && derivedMetrics.length === 0)
       return { problem: '--derived is passed, but no goal or constraint names a derived metric.' }
     if (goals.length === 0 && evaluators.length === 0)
       return {
         problem: 'The experiment has no evaluator, so give the objective a usage goal, such as Minimize(tokens).',
       }
-    const warning = usageOnlyWarning(goals, bounds, evaluators, derived)
-    return warning ? { warning } : {}
+    const warning = usageOnlyWarning(goals, bounds, evaluators, derivedMetrics)
+    return { ...(warning ? { warning } : {}), ...(derivedMetrics.length > 0 ? { derived: derivedMetrics } : {}) }
   } catch (error) {
     if (error instanceof ObjectiveProblem) return { problem: error.message }
     throw error
