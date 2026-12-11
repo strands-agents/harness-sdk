@@ -16,7 +16,6 @@ from .._async import run_async
 from ..agent import AgentResult
 from ..hooks.registry import HookCallback, HookOrder
 from ..interrupt import Interrupt
-from ..telemetry.metrics import _accumulate_tokens_by_ttl
 from ..types.event_loop import Metrics, Usage
 from ..types.multiagent import MultiAgentInput
 from ..types.traces import AttributeValue
@@ -447,15 +446,3 @@ def _parse_usage(usage_data: dict[str, Any]) -> Usage:
 def _parse_metrics(metrics_data: dict[str, Any]) -> Metrics:
     """Parse Metrics from dict data."""
     return Metrics(latencyMs=metrics_data.get("latencyMs", 0))
-
-
-def _accumulate_cache_usage(target: Usage, source: Usage) -> None:
-    """Add source's optional cache token counters into target."""
-    if "cacheReadInputTokens" in source:
-        target["cacheReadInputTokens"] = target.get("cacheReadInputTokens", 0) + source["cacheReadInputTokens"]
-    if "cacheWriteInputTokens" in source:
-        target["cacheWriteInputTokens"] = target.get("cacheWriteInputTokens", 0) + source["cacheWriteInputTokens"]
-    if "cacheWriteInputTokensByTtl" in source:
-        target["cacheWriteInputTokensByTtl"] = _accumulate_tokens_by_ttl(
-            target.get("cacheWriteInputTokensByTtl"), source["cacheWriteInputTokensByTtl"]
-        )

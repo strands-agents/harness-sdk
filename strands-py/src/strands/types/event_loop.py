@@ -27,8 +27,8 @@ class Usage(TypedDict, total=False):
         cacheWriteInputTokens: Number of input tokens written to cache (optional).
         cacheWriteInputTokensByTtl: Breakdown of ``cacheWriteInputTokens`` by the cache TTL the
             tokens were written with, keyed by the same TTL values accepted on a cache point
-            (e.g. ``{"5m": 1024, "1h": 2048}``). Only set by providers that report the split
-            (optional).
+            (e.g. ``{"5m": 1024, "1h": 2048}``). For one model's usage, its values add up to
+            ``cacheWriteInputTokens``. Only set by providers that report the split (optional).
     """
 
     inputTokens: Required[int]

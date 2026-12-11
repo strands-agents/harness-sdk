@@ -48,7 +48,7 @@ if 'cacheReadInputTokens' in result.metrics.accumulated_usage:
     print(f"Cache read tokens: {result.metrics.accumulated_usage['cacheReadInputTokens']}")
 if 'cacheWriteInputTokens' in result.metrics.accumulated_usage:
     print(f"Cache write tokens: {result.metrics.accumulated_usage['cacheWriteInputTokens']}")
-# Cache write tokens per TTL, e.g. {"5m": 1024, "1h": 2048} (Bedrock only)
+# Cache write tokens per TTL, e.g. {"5m": 1024, "1h": 2048} (Bedrock and Anthropic only)
 if 'cacheWriteInputTokensByTtl' in result.metrics.accumulated_usage:
     print(f"Cache write tokens by TTL: {result.metrics.accumulated_usage['cacheWriteInputTokensByTtl']}")
 ```

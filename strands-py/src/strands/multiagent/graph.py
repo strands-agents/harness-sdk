@@ -44,6 +44,7 @@ from ..plugins.multiagent_plugin import MultiAgentPlugin
 from ..plugins.multiagent_registry import _MultiAgentPluginRegistry
 from ..session import SessionManager
 from ..telemetry import get_tracer
+from ..telemetry.metrics import _accumulate_usage
 from ..types._events import (
     MultiAgentHandoffEvent,
     MultiAgentNodeCancelEvent,
@@ -64,7 +65,6 @@ from .base import (
     MultiAgentResult,
     NodeResult,
     Status,
-    _accumulate_cache_usage,
     _parse_metrics,
     _parse_usage,
 )
@@ -1287,10 +1287,7 @@ class Graph(MultiAgentBase):
 
     def _accumulate_metrics(self, node_result: NodeResult) -> None:
         """Accumulate metrics from a node result."""
-        self.state.accumulated_usage["inputTokens"] += node_result.accumulated_usage.get("inputTokens", 0)
-        self.state.accumulated_usage["outputTokens"] += node_result.accumulated_usage.get("outputTokens", 0)
-        self.state.accumulated_usage["totalTokens"] += node_result.accumulated_usage.get("totalTokens", 0)
-        _accumulate_cache_usage(self.state.accumulated_usage, node_result.accumulated_usage)
+        _accumulate_usage(self.state.accumulated_usage, node_result.accumulated_usage)
         self.state.accumulated_metrics["latencyMs"] += node_result.accumulated_metrics.get("latencyMs", 0)
         self.state.execution_count += node_result.execution_count
 
