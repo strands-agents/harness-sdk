@@ -16,7 +16,8 @@ import {
   type ChangelogFrontmatter,
 } from './schemas/changelog'
 
-// Re-exported so existing importers don't need to update their paths.
+// Re-exported so `content.config.ts` remains the one import path for site
+// code consuming the changelog schema.
 export { changelogEntrySchema, changelogFrontmatterSchema }
 export type { ChangelogEntry, ChangelogFrontmatter }
 
@@ -436,13 +437,13 @@ export const collections = {
     schema: catalogEntrySchema,
   }),
   changelog: defineCollection({
-    // Release files are no longer committed. `npm run changelog:fetch` (chained
-    // into prebuild/predev) materializes the `data/changelog` branch into
-    // .build/changelog-data/changelog/ before the loader runs. See
-    // .github/workflows/CHANGELOG-SYNC.md.
+    // Release files live on the `data/changelog` branch and are not committed
+    // to this tree. `npm run changelog:fetch` (chained into prebuild/predev)
+    // materializes that branch into .build/changelog-data/changelog/ before
+    // the loader runs. See .github/workflows/CHANGELOG-SYNC.md.
     //
-    // `.md` only -- the generator only writes `.md`, and MDX from a bot-only
-    // branch with no human review step is a build-time code-execution surface.
+    // `.md` only: the generator writes `.md`, and MDX from a bot-only branch
+    // with no human review step is a build-time code-execution surface.
     loader: glob({
       base: '.build/changelog-data/changelog',
       pattern: '**/*.md',

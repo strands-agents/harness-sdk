@@ -41,8 +41,6 @@ describe('Rust workflow integration', () => {
   })
 
   it('runs changelog sync immediately for Rust releases', () => {
-    // The `sync` job was removed; `generate-data` + `push-data` carry the
-    // release-tag allowlist now. See .github/workflows/CHANGELOG-SYNC.md.
     const workflow = loadWorkflow('changelog-sync.yml')
     const condition = workflow.jobs?.['generate-data']?.if
 

@@ -1,8 +1,7 @@
-// Changelog release-file schemas. Lifted out of content.config.ts so
-// non-Astro code (scripts/changelog/validate.ts, called from the sync
-// workflow) can import the same validator the content loader uses -- one
-// source of truth for what a release file must look like. Astro's loader
-// re-exports these from content.config.ts without modification.
+// Changelog release-file schemas. Shared between the Astro content loader
+// (content.config.ts) and `scripts/changelog/validate.ts`, which runs from
+// the sync workflow with no Astro runtime -- one source of truth for what a
+// release file must look like.
 
 import { z } from 'astro/zod'
 import { SDK_META, hasLanguageStreams, type Sdk } from '../config/changelog'
