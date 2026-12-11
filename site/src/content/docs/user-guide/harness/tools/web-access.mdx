@@ -26,9 +26,9 @@ The tool takes a `url` and an optional `prompt`. With a prompt, the summarizer a
 the page; leave the prompt empty and it returns the page text verbatim instead. Only
 `http` and `https` URLs are allowed.
 
-In Python and TypeScript, a binary or undecodable response (an image, a PDF) never reaches a
-model: with or without a prompt, the tool returns a short marker such as
-`[binary image/png, 48,213 bytes; not shown]` (`[undecodable text/...]` for `text/*` types).
+A binary or undecodable response (an image, a PDF) never reaches a model: with or without a
+prompt, the tool returns a short marker such as `[binary image/png, 48,213 bytes; not shown]`
+(`[undecodable text/...]` for `text/*` types).
 
 ### The summarizer model
 
