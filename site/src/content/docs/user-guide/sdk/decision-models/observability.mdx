@@ -30,6 +30,7 @@ The span is named `decision`. It records everything as span attributes:
 | `gen_ai.decision.latency_ms` | Time the decision model spent on the call, in milliseconds. |
 | `gen_ai.usage.input_tokens` | Input tokens, when the decision model reports usage. |
 | `gen_ai.usage.output_tokens` | Output tokens, when the decision model reports usage. |
+| `strands.auxiliary.source` | The feature asking, such as `routing`, when the decision is an auxiliary call. |
 
 The question ids are set when the span starts, so every decision span has them. The
 answers, latency, and token counts are set only when the decision model returns.

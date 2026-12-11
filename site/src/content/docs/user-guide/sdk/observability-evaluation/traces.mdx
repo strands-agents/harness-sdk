@@ -401,6 +401,7 @@ exception's class name.
 | `gen_ai.usage.cache_creation.input_tokens` | Number of input tokens written to cache (Note: Not all model providers support cache tokens. This defaults to 0 in that case)                                            |
 | `gen_ai.usage.cache_read_input_tokens`     | Deprecated alias for `gen_ai.usage.cache_read.input_tokens`, omitted when `gen_ai_latest_experimental` is set                                                            |
 | `gen_ai.usage.cache_write_input_tokens`    | Deprecated alias for `gen_ai.usage.cache_creation.input_tokens`, omitted when `gen_ai_latest_experimental` is set                                                        |
+| `strands.auxiliary.source` | On a model call the SDK makes outside the agent loop, the feature making it (e.g. `hitl`, `extraction`); see [Hook events](../agents/hooks-events.md#auxiliary-model-calls) |
 
 ### Tool-Level Attributes
 

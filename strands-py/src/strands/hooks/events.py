@@ -502,7 +502,7 @@ class BeforeAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
     """Event triggered before the SDK calls a model outside the agent loop on the agent's behalf, such as a summary.
 
     Observation-only: ``messages`` is a copy, so changing it doesn't change the call. Fired on the hooks of the agent
-    the call is made for, for calls made for a request.
+    the call is made for, for calls made for a request; a callback that raises fails the call.
 
     Attributes:
         source: The SDK feature making the call; see :data:`AuxiliaryModelCallSource`.
@@ -526,7 +526,7 @@ class AfterAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
     Attributes:
         source: The SDK feature making the call; see :data:`AuxiliaryModelCallSource`.
         model: The model called.
-        stop_response: The model's response, when the call finished and returns one.
+        stop_response: A copy of the model's response, when the call finished and returns one.
         usage: The call's token usage, when the call finished and the model reported it.
         exception: The exception the call failed with, if any.
         cancelled: Whether the call was cancelled, or abandoned before it finished.

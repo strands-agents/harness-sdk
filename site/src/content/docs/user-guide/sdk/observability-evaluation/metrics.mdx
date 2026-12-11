@@ -101,13 +101,15 @@ providers can combine both conventions, so apply it per call in that case.
 
 ## Usage by Model and Source
 
-The request's `invocation_context.usage` on the result also counts the model calls the
+The request's <Syntax py="invocation_context.usage" ts="invocationContext.usage" /> on the result also counts the model calls the
 SDK makes for the agent outside its loop: summarization, memory extraction, routing,
 judges, and classifiers. In Python, `result.invocation_context.usage_by_model` splits that
 total by model. To attribute usage by the feature that made each call, subscribe to
 `AfterAuxiliaryModelCallEvent`: its `source` names the feature, `model` is the model
-called, and `usage` holds the call's tokens. See
-[Hook events](../agents/hooks-events.md#auxiliary-model-calls).
+called, and `usage` holds the call's tokens. The events leave out the loop's own model
+calls, decision models that call an API rather than a model, and usage of calls that
+failed. Memory extraction runs in the background, so its usage can arrive after you read
+the result. See [Hook events](../agents/hooks-events.md#auxiliary-model-calls).
 
 <Tabs>
 <Tab label="Python">
