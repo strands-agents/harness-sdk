@@ -1,6 +1,7 @@
 """Base interface for making structured "decisions" from inside the SDK."""
 
 import abc
+import inspect
 import json
 import math
 from typing import Any
@@ -10,7 +11,6 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from ..agent.invocation_context import (
     InvocationContext,
-    _invocation_context_kwargs,
     _tag_auxiliary_span,
     _unwrap_invocation_context,
 )
@@ -77,9 +77,10 @@ class DecisionModel(abc.ABC):
                 record_exception=False,
                 set_status_on_exception=False,
             ):
-                # Handed on only within a request, so an implementation outside one gets exactly the caller's kwargs.
-                handle = _invocation_context_kwargs(self._ask, invocation_context) if invocation_context else {}
-                result = await self._ask(state, questions, **handle, **kwargs)
+                # Only to an implementation that declares it: one forwarding ``**kwargs`` to a backend must not get it.
+                if invocation_context is not None and "invocation_context" in inspect.signature(self._ask).parameters:
+                    kwargs["invocation_context"] = invocation_context
+                result = await self._ask(state, questions, **kwargs)
 
             attributes: dict[str, Any] = {
                 "gen_ai.decision.latency_ms": result.metadata.latency_ms,

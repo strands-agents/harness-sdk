@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
+from ..agent.invocation_context import InvocationContext
 from ..models._model_proxy import ModelProxy, _observe_auxiliary_call
 from ..models._provider_name import _model_key
 from ..models.bedrock import BedrockModel
@@ -82,7 +83,13 @@ class LLMDecisionModel(DecisionModel):
     def _usage_model_key(self, result: DecisionResult) -> tuple[str | None, str | None]:
         return _model_key(self._model)
 
-    async def _ask(self, state: DecisionInput, questions: dict[str, Question], **kwargs: Any) -> DecisionResult:
+    async def _ask(
+        self,
+        state: DecisionInput,
+        questions: dict[str, Question],
+        invocation_context: InvocationContext | None = None,
+        **kwargs: Any,
+    ) -> DecisionResult:
         answer_model = _build_answer_model(questions)
         messages = _build_messages(state)
         system_prompt = _build_system_prompt(self._system_prompt)
@@ -92,10 +99,8 @@ class LLMDecisionModel(DecisionModel):
         usage: Usage | None = None
         latency_ms: int | None = None
 
-        try:
-            async with _observe_auxiliary_call(
-                kwargs.get("invocation_context"), self._model, messages, system_prompt
-            ) as call:
+        async with _observe_auxiliary_call(invocation_context, self._model, messages, system_prompt) as call:
+            try:
                 async for event in ModelProxy(self._model).structured_output(
                     answer_model, messages, system_prompt=system_prompt
                 ):
@@ -107,11 +112,11 @@ class LLMDecisionModel(DecisionModel):
                             latency_ms = metrics["latencyMs"]
                     if "output" in event:
                         output = cast(BaseModel, event["output"])
-                call.finish(None, usage)
-        except ValidationError as error:
-            raise StructuredOutputException(f"decision model returned an invalid answer set: {error}") from error
-        except ValueError as error:
-            raise StructuredOutputException(f"decision model returned no structured answers: {error}") from error
+            except ValidationError as error:
+                raise StructuredOutputException(f"decision model returned an invalid answer set: {error}") from error
+            except ValueError as error:
+                raise StructuredOutputException(f"decision model returned no structured answers: {error}") from error
+            call.finish(None, usage)
 
         if output is None:
             raise StructuredOutputException("decision model returned no structured answers")

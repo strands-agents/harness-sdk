@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from strands.agent.invocation_context import ModelUsage, _create_invocation_context
+from strands.agent import Agent
+from strands.agent.invocation_context import (
+    ModelUsage,
+    _create_auxiliary_invocation_context,
+    _create_invocation_context,
+)
+from strands.hooks import AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent
 from strands.decisions import (
     DecisionInput,
     DecisionMetadata,
@@ -128,6 +134,42 @@ async def test_forwards_additional_keyword_arguments_to_the_implementation():
 
     assert decision.kwargs == {"future_option": "value"}
     assert result.answers == {"q": True}
+
+
+@pytest.mark.asyncio
+async def test_hands_the_request_only_to_an_implementation_that_declares_it():
+    decision = RecordingDecisionModel()
+    questions: dict[str, Question] = {"q": {"question": "ok?", "choices": "boolean"}}
+
+    await decision.ask("x", questions, invocation_context=_create_invocation_context())
+
+    assert decision.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_reports_an_auxiliary_decision_and_lets_a_failing_hook_fail_it_as_itself():
+    host = Agent(model=RecordingModel({}), callback_handler=None)
+    events = []
+    host.add_hook(events.append, BeforeAuxiliaryModelCallEvent)
+
+    def failing(event: AfterAuxiliaryModelCallEvent) -> None:
+        events.append(event)
+        raise ValueError("hook failed")
+
+    host.add_hook(failing)
+    model = RecordingModel({"q": "true"})
+    context = _create_auxiliary_invocation_context(_create_invocation_context(), "routing", host)
+
+    with pytest.raises(ValueError, match="hook failed"):
+        await LLMDecisionModel(model=model).ask(
+            "x", {"q": {"question": "ok?", "choices": "boolean"}}, invocation_context=context
+        )
+
+    assert [(type(event), event.source, event.model) for event in events] == [
+        (BeforeAuxiliaryModelCallEvent, "routing", model),
+        (AfterAuxiliaryModelCallEvent, "routing", model),
+    ]
+    assert events[1].usage == DEFAULT_USAGE
 
 
 @pytest.mark.asyncio

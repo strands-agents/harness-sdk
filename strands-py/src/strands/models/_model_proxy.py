@@ -122,7 +122,6 @@ class ModelProxy:
         messages, injected_trailing_blocks = self._prepare(messages)
         # The cache point stays ahead of injected text, which the next call no longer sends.
         dynamic_trailing_blocks = max(dynamic_trailing_blocks, injected_trailing_blocks)
-        start_time = time.time()
 
         # Omitted when unset, so an ordinary call's arguments are unchanged.
         optional_kwargs: dict[str, Any] = {}
@@ -144,13 +143,16 @@ class ModelProxy:
             **optional_kwargs,
         )
         async with _observe_auxiliary_call(invocation_context, self._model, messages, system_prompt) as call:
+            start_time = time.time()
             async for event in process_stream(
                 chunks, start_time, cancel_signal, invocation_context, _model_key(self._model)
             ):
                 if isinstance(event, ModelStopReason):
                     call.finish(
-                        AfterModelCallEvent.ModelStopResponse(message=event.message, stop_reason=event.stop_reason),
-                        event.usage,
+                        AfterModelCallEvent.ModelStopResponse(
+                            message=copy.deepcopy(event.message), stop_reason=event.stop_reason
+                        ),
+                        copy.copy(event.usage),
                     )
                 yield event
 

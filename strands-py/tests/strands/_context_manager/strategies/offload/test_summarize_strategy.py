@@ -1195,6 +1195,29 @@ class TestClientSideSummariesUseModelSummarize:
         assert events[1].usage == {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}
 
     @pytest.mark.asyncio
+    async def test_a_summary_cancelled_by_the_agent_is_reported_as_cancelled(self, mock_agent):
+        mock_agent.hooks = HookRegistry()
+        events = []
+        mock_agent.hooks.add_callback(AfterAuxiliaryModelCallEvent, events.append)
+        mock_agent._cancel_signal = threading.Event()
+
+        async def cancelled_summary(*_args, **_kwargs):
+            mock_agent._cancel_signal.set()
+            return SummarizeResult([], None)
+
+        mock_agent.model.summarize = cancelled_summary
+        messages = TestServerSideSummary._messages()
+        mock_agent.messages = messages
+        request = _create_auxiliary_invocation_context(_create_invocation_context(), "summarization", mock_agent)
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        await strategy.apply(
+            ContextState(messages=messages, agent=mock_agent, utilization=0.9, invocation_context=request)
+        )
+
+        assert [(event.cancelled, event.exception) for event in events] == [(True, None)]
+
+    @pytest.mark.asyncio
     async def test_a_per_message_summary_adds_its_usage_to_the_request(self, mock_agent):
         messages = TestServerSideSummary._messages()
         mock_agent.messages = messages

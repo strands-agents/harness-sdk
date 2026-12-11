@@ -211,7 +211,6 @@ class SummarizeStrategy(BaseOffloadStrategy):
         except Exception as error:
             logger.warning("messages=<%d>, error=<%s> | summarization failed", replaced, error, exc_info=True)
             return False
-        _record_summary_usage(context.invocation_context, result, model)
         # Only a summary the provider wrote can be replayed by the agent's model.
         summary = _first_summary(result)
         if summary is None or not summary["summary"].get("provider"):
@@ -307,7 +306,6 @@ class SummarizeStrategy(BaseOffloadStrategy):
         """
         try:
             result = await self._summarize_observed(model, request, agent, invocation_context, replay)
-            _record_summary_usage(invocation_context, result, model)
             text = _summary_text(result)
         except Exception as error:
             logger.warning("%s, error=<%s> | summarization failed", log_fields, error)
@@ -324,11 +322,14 @@ class SummarizeStrategy(BaseOffloadStrategy):
         invocation_context: InvocationContext | None,
         replay: bool,
     ) -> SummarizeResult:
-        """``model.summarize(request)``, reported to the auxiliary model call events."""
+        """``model.summarize(request)``, its usage added to the request and reported to the auxiliary call events."""
         kwargs = self._summarize_kwargs(agent, replay=replay)
         async with _observe_auxiliary_call(invocation_context, model, request, kwargs.get("system_prompt")) as call:
             result = await model.summarize(request, **kwargs)
-            call.finish(None, result.usage)
+            _record_summary_usage(invocation_context, result, model)
+            # ``summarize`` returns an empty result when cancelled, which is no finished call.
+            if not agent._cancel_signal.is_set():
+                call.finish(None, result.usage)
         return result
 
     def _summarize_kwargs(self, agent: Agent, *, replay: bool) -> dict[str, Any]:

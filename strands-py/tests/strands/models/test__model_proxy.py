@@ -552,3 +552,17 @@ async def test_stream_reports_an_auxiliary_call_stopped_by_its_cancel_signal_as_
     )
 
     assert (events[-1].cancelled, events[-1].stop_response.stop_reason) == (True, "cancelled")
+
+
+@pytest.mark.asyncio
+async def test_stream_hands_after_hooks_a_copy_of_the_reply(alist):
+    host, _ = _host_recording_auxiliary_events()
+    host.hooks.add_callback(
+        AfterAuxiliaryModelCallEvent, lambda event: event.stop_response.message["content"].append({"text": "x"})
+    )
+    context = _create_auxiliary_invocation_context(_create_invocation_context(), "summarization", host)
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}])
+
+    events = await alist(ModelProxy(model).stream([user({"text": "go"})], None, None, invocation_context=context))
+
+    assert events[-1].message["content"] == [{"text": "done"}]
