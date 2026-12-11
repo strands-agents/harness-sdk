@@ -7,7 +7,7 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import ChangelogFilters from './ChangelogFilters.astro'
 import ChangelogVersion from './ChangelogVersion.astro'
-import { changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
+import { changelogFeedPath, changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
 import { changelogMenu, changelogSidebar } from '../../util/changelog-nav'
 import { getReleases, getAreaReleaseCounts } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
@@ -27,12 +27,12 @@ const areaCounts = getAreaReleaseCounts(releases)
 const title = `${label} changelog`
 const description = `Every ${label} release of Strands Agents, with its features and fixes.`
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href
-const feedHref = pathWithBase('/changelog/feed.xml')
+const feedHref = pathWithBase(changelogFeedPath(sdk, language))
 const head = [
   { tag: 'link' as const, attrs: { rel: 'canonical', href: pageUrl } },
   {
     tag: 'link' as const,
-    attrs: { rel: 'alternate', type: 'application/rss+xml', title: 'Strands Agents Changelog', href: feedHref },
+    attrs: { rel: 'alternate', type: 'application/rss+xml', title: `Strands Agents ${label} changelog`, href: feedHref },
   },
 ]
 Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', type: 'application/rss+xml' }]

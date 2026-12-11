@@ -5,7 +5,13 @@ import ChangelogVersion from '../../components/changelog/ChangelogVersion.astro'
 import { getReleasePaths, formatChangelogDate, releaseSlug } from '../../util/changelog'
 import { changelogSidebar } from '../../util/changelog-nav'
 import { pathWithBase } from '../../util/links'
-import { changelogStreamPath, packageRegistryLabel, PRODUCT_RELEASE_STREAM, streamLabel } from '../../config/changelog'
+import {
+  changelogFeedPath,
+  changelogStreamPath,
+  packageRegistryLabel,
+  PRODUCT_RELEASE_STREAM,
+  streamLabel,
+} from '../../config/changelog'
 import { products } from '../../config/navbar'
 import { productSchema, releaseSchema } from '../../util/structured-data'
 import '../../styles/changelog.css'
@@ -34,8 +40,8 @@ const head = [
     attrs: {
       rel: 'alternate',
       type: 'application/rss+xml',
-      title: 'Strands Agents Changelog',
-      href: pathWithBase('/changelog/feed.xml'),
+      title: `Strands Agents ${label} changelog`,
+      href: pathWithBase(changelogFeedPath(d.sdk, d.language)),
     },
   },
 ]
