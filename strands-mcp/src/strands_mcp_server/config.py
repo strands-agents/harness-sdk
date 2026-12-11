@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -20,21 +21,15 @@ def _env_llms_txt_urls() -> list[str]:
         URLs from ENV_LLMS_TXT split on commas, or the default list when the
         variable is unset, empty, or contains only separators.
     """
-    raw = os.environ.get(ENV_LLMS_TXT, "").strip()
-    if not raw:
-        return list(DEFAULT_LLMS_TXT_URLS)
-    urls = [url.strip() for url in raw.split(",") if url.strip()]
-    if not urls:
-        logger.warning("%s contained no usable URLs; using defaults", ENV_LLMS_TXT)
-        return list(DEFAULT_LLMS_TXT_URLS)
-    return urls
+    urls = [url.strip() for url in os.environ.get(ENV_LLMS_TXT, "").split(",") if url.strip()]
+    return urls or list(DEFAULT_LLMS_TXT_URLS)
 
 
 def _env_timeout() -> float:
     """Read the HTTP timeout from the environment.
 
-    An unparseable or non-positive value falls back to the default rather than
-    raising, so a typo cannot stop the server from starting.
+    An unparseable, non-positive, or non-finite value falls back to the default
+    rather than raising, so a typo cannot stop the server from starting.
 
     Returns:
         Timeout in seconds.
@@ -47,8 +42,9 @@ def _env_timeout() -> float:
     except ValueError:
         logger.warning("%s=%r is not a number; using %s", ENV_TIMEOUT, raw, DEFAULT_TIMEOUT)
         return DEFAULT_TIMEOUT
-    if timeout <= 0:
-        logger.warning("%s=%r must be positive; using %s", ENV_TIMEOUT, raw, DEFAULT_TIMEOUT)
+    # float() accepts "nan" and "inf", which urllib rejects on every request.
+    if not (math.isfinite(timeout) and timeout > 0):
+        logger.warning("%s=%r must be a positive number; using %s", ENV_TIMEOUT, raw, DEFAULT_TIMEOUT)
         return DEFAULT_TIMEOUT
     return timeout
 

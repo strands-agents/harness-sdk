@@ -88,14 +88,14 @@ assistants to find pages by title and retrieve their contents.
   pages in the background at startup, so body-term search works immediately instead of only after a page has been
   hydrated by a prior query. Defaults to off. Prefetch is best-effort and eventually consistent: results may be
   title-only until background hydration completes.
-
-- `STRANDS_MCP_LLMS_TXT`: comma-separated list of `llms.txt` URLs to index. Defaults to `https://strandsagents.com/llms.txt`. A value with no usable URLs falls back to the default.
-- `STRANDS_MCP_TIMEOUT`: HTTP request timeout in seconds. Defaults to `30`. A value that is not a positive number is ignored, with a warning, so a typo cannot stop the server from starting.
+- `STRANDS_MCP_LLMS_TXT`: comma-separated list of `llms.txt` URLs to index. Defaults to
+  `https://strandsagents.com/llms.txt`; keep it in the list to search the Strands docs alongside your own. `fetch_doc`
+  reads HTTPS pages only from the hosts of these URLs.
+- `STRANDS_MCP_TIMEOUT`: HTTP request timeout in seconds. Defaults to `30`. A value that is not a positive number is
+  ignored with a warning, so a typo cannot stop the server from starting.
 - `STRANDS_MCP_USER_AGENT`: `User-Agent` header for outbound requests. Defaults to `strands-mcp-docs/1.0`.
 
-Configuration is read from the environment at import time.
-
-> **Note:** `fetch_doc` currently accepts only `https://strandsagents.com` URLs. Documents from other configured sources are indexed and searchable through `search_docs` (including their body text, which is hydrated during search), but cannot be read directly with `fetch_doc` yet.
+The server reads these variables once, at startup.
 
 ## Prerequisites
 

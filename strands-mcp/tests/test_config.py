@@ -31,20 +31,19 @@ class TestDefaults:
 
 
 class TestLlmsTxtUrls:
-    def test_single_url(self, monkeypatch):
-        monkeypatch.setenv(config.ENV_LLMS_TXT, "https://example.com/llms.txt")
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("https://a.com/llms.txt", ["https://a.com/llms.txt"]),
+            (" https://a.com/llms.txt , https://b.com/llms.txt ", ["https://a.com/llms.txt", "https://b.com/llms.txt"]),
+            ("https://a.com/llms.txt,,  ,", ["https://a.com/llms.txt"]),
+        ],
+        ids=["single", "stripped", "empty-entries-dropped"],
+    )
+    def test_value_is_split_on_commas(self, monkeypatch, value, expected):
+        monkeypatch.setenv(config.ENV_LLMS_TXT, value)
 
-        assert Config().llm_texts_url == ["https://example.com/llms.txt"]
-
-    def test_comma_separated_list_is_split_and_stripped(self, monkeypatch):
-        monkeypatch.setenv(config.ENV_LLMS_TXT, " https://a.com/llms.txt , https://b.com/llms.txt ")
-
-        assert Config().llm_texts_url == ["https://a.com/llms.txt", "https://b.com/llms.txt"]
-
-    def test_empty_entries_are_dropped(self, monkeypatch):
-        monkeypatch.setenv(config.ENV_LLMS_TXT, "https://a.com/llms.txt,,  ,")
-
-        assert Config().llm_texts_url == ["https://a.com/llms.txt"]
+        assert Config().llm_texts_url == expected
 
     @pytest.mark.parametrize("value", ["", "   ", ",", " , "])
     def test_blank_value_falls_back_to_defaults(self, monkeypatch, value):
@@ -65,24 +64,20 @@ class TestTimeout:
 
         assert Config().timeout == config.DEFAULT_TIMEOUT
 
-    @pytest.mark.parametrize("value", ["0", "-1", "-0.5"])
-    def test_non_positive_value_falls_back_to_default(self, monkeypatch, value):
+    @pytest.mark.parametrize("value", ["0", "-1", "-0.5", "nan", "inf", "-inf", "1e999"])
+    def test_non_positive_or_non_finite_value_falls_back_to_default(self, monkeypatch, value):
         monkeypatch.setenv(config.ENV_TIMEOUT, value)
 
         assert Config().timeout == config.DEFAULT_TIMEOUT
 
-    def test_bad_value_is_logged(self, monkeypatch, caplog):
-        monkeypatch.setenv(config.ENV_TIMEOUT, "abc")
+    @pytest.mark.parametrize("value", ["abc", "-1", "nan"])
+    def test_bad_value_is_logged(self, monkeypatch, caplog, value):
+        monkeypatch.setenv(config.ENV_TIMEOUT, value)
 
         with caplog.at_level(logging.WARNING, logger="strands_mcp_server.config"):
             Config()
 
         assert config.ENV_TIMEOUT in caplog.text
-
-    def test_bad_value_does_not_raise(self, monkeypatch):
-        monkeypatch.setenv(config.ENV_TIMEOUT, "not-a-number")
-
-        assert Config().timeout > 0
 
 
 class TestUserAgent:
