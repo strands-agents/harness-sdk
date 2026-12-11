@@ -1,18 +1,26 @@
-"""Tests for the A2AAgent class."""
+"""Tests for the A2AServer class."""
 
 from collections import OrderedDict
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from a2a.client import ClientConfig
 from a2a.types import AgentCapabilities, AgentCard, AgentSkill
 from fastapi import FastAPI
 from starlette.applications import Starlette
 
+from strands import Agent, ToolContext, tool
+from strands.agent.a2a_agent import A2AAgent
 from strands.multiagent.a2a.server import A2AServer
+from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+# Tests here intentionally exercise the deprecated single-agent path.
+pytestmark = pytest.mark.filterwarnings("ignore:Passing a single 'agent'.*:DeprecationWarning")
 
 
 def test_a2a_agent_initialization(mock_strands_agent):
-    """Test that A2AAgent initializes correctly with default values."""
+    """Test that A2AServer initializes correctly with default values."""
     # Mock tool registry for default skills
     mock_tool_config = {"test_tool": {"name": "test_tool", "description": "A test tool"}}
     mock_strands_agent.tool_registry.get_all_tools_config.return_value = mock_tool_config
@@ -32,7 +40,7 @@ def test_a2a_agent_initialization(mock_strands_agent):
 
 
 def test_a2a_agent_initialization_with_custom_values(mock_strands_agent):
-    """Test that A2AAgent initializes correctly with custom values."""
+    """Test that A2AServer initializes correctly with custom values."""
     a2a_agent = A2AServer(
         mock_strands_agent,
         host="127.0.0.1",
@@ -48,14 +56,14 @@ def test_a2a_agent_initialization_with_custom_values(mock_strands_agent):
 
 
 def test_a2a_agent_initialization_with_streaming_always_enabled(mock_strands_agent):
-    """Test that A2AAgent always initializes with streaming enabled."""
+    """Test that A2AServer always initializes with streaming enabled."""
     a2a_agent = A2AServer(mock_strands_agent)
 
     assert a2a_agent.capabilities.streaming is True
 
 
 def test_a2a_agent_initialization_with_custom_skills(mock_strands_agent):
-    """Test that A2AAgent initializes correctly with custom skills."""
+    """Test that A2AServer initializes correctly with custom skills."""
 
     custom_skills = [
         AgentSkill(name="custom_skill", id="custom_skill", description="A custom skill", tags=["test"]),
@@ -489,6 +497,26 @@ def test_executor_created_correctly(mock_strands_agent):
     assert a2a_agent.request_handler.agent_executor.agent == mock_strands_agent
 
 
+def test_server_forwards_max_contexts_to_executor(mock_strands_agent):
+    """max_contexts passed to A2AServer is forwarded to the executor."""
+    a2a_agent = A2AServer(mock_strands_agent, max_contexts=42)
+
+    assert a2a_agent.request_handler.agent_executor._max_contexts == 42
+
+
+def test_server_factory_mode_derives_card_and_isolates(mock_strands_agent):
+    """A2AServer(agent_factory=...) derives card metadata and runs the executor in factory mode."""
+    from strands.multiagent.a2a.executor import StrandsA2AExecutor
+
+    a2a_agent = A2AServer(agent_factory=lambda context_id: mock_strands_agent)
+
+    assert a2a_agent.name == mock_strands_agent.name
+    assert a2a_agent.description == mock_strands_agent.description
+    executor = a2a_agent.request_handler.agent_executor
+    assert isinstance(executor, StrandsA2AExecutor)
+    assert executor.agent is None  # factory mode keeps no shared agent
+
+
 @patch("uvicorn.run", side_effect=KeyboardInterrupt)
 def test_serve_handles_keyboard_interrupt(mock_run, mock_strands_agent, caplog):
     """Test that serve handles KeyboardInterrupt gracefully."""
@@ -598,6 +626,26 @@ def test_public_agent_card_with_http_url(mock_strands_agent):
     assert card.url == "https://my-alb.amazonaws.com/agent1/"
     assert card.name == "Test Agent"
     assert card.description == "A test agent for unit testing"
+
+
+def test_agent_card_url_defaults_to_http_url(mock_strands_agent):
+    """Test that agent_card_url defaults to http_url."""
+    mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
+
+    a2a_agent = A2AServer(mock_strands_agent, http_url="https://my-alb.amazonaws.com/agent1", skills=[])
+    assert a2a_agent.agent_card_url == "https://my-alb.amazonaws.com/agent1/"  # Adds trailing slash at the end
+
+
+def test_agent_card_url_override(mock_strands_agent):
+    """Test that agent_card_url can be overridden to a custom value."""
+    mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
+
+    a2a_agent = A2AServer(mock_strands_agent, http_url="https://my-alb.amazonaws.com/agent1", skills=[])
+    a2a_agent.agent_card_url = "https://my-alb.amazonaws.com/agent1"  # Override to URL without trailing slash
+
+    assert a2a_agent.agent_card_url == "https://my-alb.amazonaws.com/agent1"
+    card = a2a_agent.public_agent_card
+    assert card.url == "https://my-alb.amazonaws.com/agent1"
 
 
 def test_to_starlette_app_with_mounting(mock_strands_agent):
@@ -1023,3 +1071,58 @@ def test_http_url_explicit_flag_set_correctly(mock_strands_agent):
     # With explicit http_url
     server2 = A2AServer(mock_strands_agent, http_url="http://example.com/agent", skills=[])
     assert server2._http_url_explicit is True
+
+
+@tool(context=True)
+def approve_deletion(tool_context: ToolContext) -> str:
+    """Pause until a human approves the deletion."""
+    return tool_context.interrupt("approval", reason="Delete report.txt?")
+
+
+def _interrupting_model() -> MockedModelProvider:
+    tool_use = {"toolUse": {"toolUseId": "t1", "name": "approve_deletion", "input": {}}}
+    return MockedModelProvider([{"role": "assistant", "content": [tool_use]}])
+
+
+def _failing_model() -> MockedModelProvider:
+    model = MockedModelProvider([])
+    model.stream = MagicMock(side_effect=RuntimeError("model unavailable"))
+    return model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("build_model", "exp_stop_reason", "exp_task_state"),
+    [
+        (_interrupting_model, "interrupt", "input-required"),
+        (_failing_model, "end_turn", "failed"),
+    ],
+)
+async def test_a2a_agent_reads_task_state_from_non_streaming_server(build_model, exp_stop_reason, exp_task_state):
+    """An A2AAgent calling a real A2AServer that does not stream still sees the task state.
+
+    With streaming off in the card, the client sends message/send and receives a bare (Task, None),
+    so the state is only on the task itself.
+    """
+    server = A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="File agent",
+            description="Deletes files once a human approves",
+            model=build_model(),
+            tools=[approve_deletion],
+            callback_handler=None,
+        ),
+        http_url="http://a2a.test",
+        skills=[],
+        enable_a2a_compliant_streaming=True,
+    )
+    # A2AServer always advertises streaming, so switch it off on the card.
+    server.capabilities = AgentCapabilities(streaming=False)
+    transport = httpx.ASGITransport(app=server.to_starlette_app())
+
+    async with httpx.AsyncClient(transport=transport) as httpx_client:
+        a2a_agent = A2AAgent(endpoint="http://a2a.test", client_config=ClientConfig(httpx_client=httpx_client))
+        result = await a2a_agent.invoke_async("Delete report.txt")
+
+    assert result.stop_reason == exp_stop_reason
+    assert result.state == {"a2a_task_state": exp_task_state}

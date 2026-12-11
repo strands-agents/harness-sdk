@@ -1,22 +1,27 @@
 """Tests for _snapshot.py — Snapshot dataclass and resolve_snapshot_fields."""
 
+import copy
 import json
 import re
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import MagicMock
 
 import pytest
 
 from strands import Agent
+from strands.agent.conversation_manager import SummarizingConversationManager
+from strands.interrupt import _InterruptState
 from strands.types._snapshot import (
     ALL_SNAPSHOT_FIELDS,
     SNAPSHOT_PRESETS,
     SNAPSHOT_SCHEMA_VERSION,
     VALID_SCOPES,
+    Scope,
     Snapshot,
     resolve_snapshot_fields,
 )
 from strands.types.exceptions import SnapshotException
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Helpers
 
@@ -128,7 +133,7 @@ def test_snapshot_structural_invariants(messages, state_dict, system_prompt):
     assert ISO_8601_UTC_RE.match(snapshot.created_at), f"created_at={snapshot.created_at!r} not ISO 8601 UTC"
     assert isinstance(snapshot.data, dict)
     assert isinstance(snapshot.app_data, dict)
-    for field in ("messages", "state", "conversation_manager_state", "interrupt_state"):
+    for field in ("messages", "state", "conversation_manager_state", "interrupt_state", "model_state"):
         assert field in snapshot.data
     assert "system_prompt" not in snapshot.data
 
@@ -172,6 +177,17 @@ def test_agent_state_round_trip(messages, state_dict):
     assert fresh_agent._interrupt_state.to_dict() == agent._interrupt_state.to_dict()
 
 
+def test_durable_tracking_id_survives_snapshot_round_trip():
+    messages = [{"role": "user", "content": [{"text": "hi"}], "tracking_id": "durable-1"}]
+    agent = _make_agent(messages=messages)
+    snapshot = agent.take_snapshot(preset="session")
+
+    fresh_agent = _make_agent()
+    fresh_agent.load_snapshot(snapshot)
+
+    assert fresh_agent.messages[0]["tracking_id"] == "durable-1"
+
+
 @pytest.mark.parametrize("omitted_field", list(ALL_SNAPSHOT_FIELDS))
 def test_missing_fields_leave_agent_unchanged(omitted_field):
     agent = _make_agent(
@@ -202,6 +218,8 @@ def test_missing_fields_leave_agent_unchanged(omitted_field):
         before = fresh_agent.conversation_manager.get_state()
     elif omitted_field == "interrupt_state":
         before = fresh_agent._interrupt_state.to_dict()
+    elif omitted_field == "model_state":
+        before = dict(fresh_agent._model_state)
     else:
         pytest.fail(f"Unhandled field in test: {omitted_field!r}. Update this test when adding new snapshot fields.")
 
@@ -217,6 +235,8 @@ def test_missing_fields_leave_agent_unchanged(omitted_field):
         assert fresh_agent.conversation_manager.get_state() == before
     elif omitted_field == "interrupt_state":
         assert fresh_agent._interrupt_state.to_dict() == before
+    elif omitted_field == "model_state":
+        assert fresh_agent._model_state == before
     else:
         pytest.fail(f"Unhandled field in test: {omitted_field!r}. Update this test when adding new snapshot fields.")
 
@@ -280,12 +300,86 @@ def test_take_snapshot_app_data_is_independent_copy():
     assert snapshot.app_data["key"] == "original"
 
 
+def test_take_snapshot_conversation_manager_state_is_independent_copy():
+    """Captured conversation manager state is independent of the live summary, see #6270."""
+    manager = SummarizingConversationManager()
+    summary = {"role": "user", "content": [{"text": "original"}]}
+    manager.restore_from_session({**manager.get_state(), "summary_message": summary})
+    agent = Agent(
+        model=MockedModelProvider([]), conversation_manager=manager, messages=[summary], callback_handler=None
+    )
+    snapshot = agent.take_snapshot(preset="session")
+
+    manager.get_state()["summary_message"]["content"][0]["text"] = "mutated"
+
+    tru_state = snapshot.data["conversation_manager_state"]
+    exp_state = {
+        "__name__": "SummarizingConversationManager",
+        "summary_message": {"role": "user", "content": [{"text": "original"}]},
+        "removed_message_count": 0,
+    }
+    assert tru_state == exp_state
+    assert snapshot.data["messages"] == [exp_state["summary_message"]]
+
+
+def test_load_snapshot_conversation_manager_state_is_independent_copy():
+    """Restored conversation manager mutations leave the snapshot unchanged, see #6270."""
+    exp_state = {
+        "__name__": "SummarizingConversationManager",
+        "summary_message": {"role": "user", "content": [{"text": "original"}]},
+        "removed_message_count": 0,
+    }
+    snapshot = _make_snapshot(data={"conversation_manager_state": copy.deepcopy(exp_state)})
+    manager = SummarizingConversationManager()
+    agent = Agent(model=MockedModelProvider([]), conversation_manager=manager, callback_handler=None)
+    agent.load_snapshot(snapshot)
+
+    assert manager.get_state() == exp_state
+    manager.get_state()["summary_message"]["content"][0]["text"] = "mutated"
+
+    tru_state = snapshot.data["conversation_manager_state"]
+    assert tru_state == exp_state
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["capture", "restore"])
+def test_snapshot_interrupt_state_is_independent_copy(restore):
+    """Live interrupt mutations leave captured and loaded snapshots unchanged, see #6270."""
+    exp_state = {
+        "interrupts": {"tool-1": {"id": "tool-1", "name": "approval", "reason": ["original"], "response": ["yes"]}},
+        "context": {"nested": ["original"]},
+        "activated": True,
+        "pending_tool_execution": {
+            "assistant_message": {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "tool-1", "name": "example", "input": {"value": "original"}}}],
+            },
+            "completed_tool_results": [{"toolUseId": "tool-1", "status": "success", "content": [{"text": "original"}]}],
+        },
+    }
+    agent = _make_agent()
+    agent._interrupt_state = _InterruptState.from_dict(copy.deepcopy(exp_state))
+    snapshot = agent.take_snapshot(include=["interrupt_state"])
+    if restore:
+        agent = _make_agent()
+        agent.load_snapshot(snapshot)
+
+    state = agent._interrupt_state
+    state.context["nested"].append("mutated")
+    state.interrupts["tool-1"].reason.append("mutated")
+    state.interrupts["tool-1"].response.append("mutated")
+    state.pending_tool_execution.assistant_message["content"][0]["toolUse"]["input"]["value"] = "mutated"
+    state.pending_tool_execution.completed_tool_results[0]["content"][0]["text"] = "mutated"
+
+    tru_state = snapshot.data["interrupt_state"]
+    assert tru_state == exp_state
+
+
 # Scope validation
 
 
 def test_valid_scopes_constant_matches_scope_type():
     """VALID_SCOPES contains exactly the values from the Scope Literal type."""
-    assert set(VALID_SCOPES) == {"agent"}
+    assert set(VALID_SCOPES) == set(get_args(Scope))
 
 
 def test_snapshot_validate_accepts_valid_scopes():
@@ -333,6 +427,14 @@ def test_load_snapshot_rejects_invalid_scope():
     snap = _make_snapshot(scope="unknown")
     with pytest.raises(SnapshotException, match="Invalid snapshot scope"):
         agent.load_snapshot(snap)
+
+
+def test_load_snapshot_rejects_multi_agent_scope():
+    agent = _make_agent()
+    snapshot = _make_snapshot(scope="multiAgent", data={"state": {"node": "n-1"}})
+
+    with pytest.raises(SnapshotException, match="Expected snapshot scope 'agent'"):
+        agent.load_snapshot(snapshot)
 
 
 def test_take_snapshot_always_produces_agent_scope():
@@ -451,3 +553,90 @@ def test_take_snapshot_system_prompt_is_independent_copy():
     agent.system_prompt = "mutated prompt"
     assert snapshot.data["system_prompt"] == original_content
     assert snapshot.data["system_prompt"] != agent._system_prompt_content
+
+
+# model_state snapshot field
+
+
+def test_model_state_is_valid_snapshot_field():
+    """model_state is recognized as a valid SnapshotField."""
+    assert "model_state" in ALL_SNAPSHOT_FIELDS
+
+
+def test_model_state_in_session_preset():
+    """model_state is included in the session preset."""
+    assert "model_state" in SNAPSHOT_PRESETS["session"]
+
+
+def test_take_snapshot_captures_model_state():
+    """take_snapshot with include=['model_state'] captures the agent's _model_state."""
+    agent = _make_agent()
+    agent._model_state = {"response_id": "resp_abc123"}
+    snapshot = agent.take_snapshot(include=["model_state"])
+
+    assert snapshot.data["model_state"] == {"response_id": "resp_abc123"}
+
+
+def test_take_snapshot_model_state_is_independent_copy():
+    """Mutating agent._model_state after take_snapshot doesn't corrupt the snapshot."""
+    agent = _make_agent()
+    agent._model_state = {"response_id": "resp_abc123"}
+    snapshot = agent.take_snapshot(include=["model_state"])
+
+    agent._model_state["response_id"] = "resp_mutated"
+    assert snapshot.data["model_state"]["response_id"] == "resp_abc123"
+
+
+def test_load_snapshot_restores_model_state():
+    """load_snapshot restores model_state onto the agent."""
+    agent = _make_agent()
+    agent._model_state = {"old": "state"}
+
+    snap = _make_snapshot(data={"model_state": {"response_id": "resp_restored"}})
+    agent.load_snapshot(snap)
+
+    assert agent._model_state == {"response_id": "resp_restored"}
+
+
+def test_load_snapshot_without_model_state_leaves_it_unchanged():
+    """A snapshot without model_state in data does not alter agent._model_state."""
+    agent = _make_agent()
+    agent._model_state = {"response_id": "resp_keep"}
+
+    snap = _make_snapshot(data={"messages": [{"role": "user", "content": [{"text": "hi"}]}]})
+    agent.load_snapshot(snap)
+
+    assert agent._model_state == {"response_id": "resp_keep"}
+
+
+def test_load_snapshot_with_empty_model_state_clears_it():
+    """A snapshot with model_state={} overwrites a non-empty _model_state."""
+    agent = _make_agent()
+    agent._model_state = {"response_id": "resp_existing"}
+
+    snap = _make_snapshot(data={"model_state": {}})
+    agent.load_snapshot(snap)
+
+    assert agent._model_state == {}
+
+
+def test_load_snapshot_model_state_is_independent_copy():
+    """Mutating agent._model_state after load_snapshot doesn't corrupt the snapshot."""
+    agent = _make_agent()
+    snap = _make_snapshot(data={"model_state": {"response_id": "resp_original"}})
+    agent.load_snapshot(snap)
+
+    agent._model_state["response_id"] = "resp_mutated"
+    assert snap.data["model_state"]["response_id"] == "resp_original"
+
+
+def test_model_state_round_trip():
+    """model_state survives take_snapshot -> load_snapshot round-trip."""
+    agent = _make_agent()
+    agent._model_state = {"response_id": "resp_xyz", "extra": 42}
+    snapshot = agent.take_snapshot(include=["model_state"])
+
+    fresh_agent = _make_agent()
+    fresh_agent.load_snapshot(snapshot)
+
+    assert fresh_agent._model_state == {"response_id": "resp_xyz", "extra": 42}

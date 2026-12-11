@@ -503,6 +503,73 @@ def test_use_ProxyMeter_if_no_global_meter_provider():
     assert isinstance(metrics_client.meter, _ProxyMeter)
 
 
+@pytest.mark.parametrize("disable_var", ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"])
+def test_metrics_client_disabled_uses_noop_meter_over_global_provider(disable_var, monkeypatch):
+    """When disabled, MetricsClient creates instruments on a no-op meter provider even if a
+    real provider is registered globally — mirroring the Tracer NoOp so the reported metrics
+    leak (#1059) is closed, not just the span half. Reads the global meter unconditionally
+    otherwise, so gating only StrandsTelemetry setup would not silence it (#1059).
+    """
+    from opentelemetry.metrics import NoOpMeter
+
+    for name in ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    strands.telemetry.metrics.MetricsClient._instance = None
+
+    # Host app owns OTel: a real meter provider is globally registered.
+    real_provider = MeterProvider()
+    with mock.patch(
+        "strands.telemetry.metrics.metrics_api.get_meter_provider", return_value=real_provider
+    ) as mock_get_meter_provider:
+        monkeypatch.setenv(disable_var, "true")
+        client = MetricsClient()
+
+    # No-op meter instead of the host's provider, and the global was never consulted.
+    assert isinstance(client.meter, NoOpMeter)
+    mock_get_meter_provider.assert_not_called()
+
+    # Reset so later tests build a fresh (enabled) singleton.
+    strands.telemetry.metrics.MetricsClient._instance = None
+
+
+def test_metrics_client_singleton_is_thread_safe():
+    """Test that MetricsClient singleton is safe under concurrent access.
+
+    Multiple threads creating MetricsClient simultaneously should all get the same
+    fully-initialized instance without AttributeError on instrument attributes.
+    """
+    import concurrent.futures
+    import threading
+
+    # Reset the singleton so threads race to create it
+    strands.telemetry.metrics.MetricsClient._instance = None
+
+    num_threads = 20
+    barrier = threading.Barrier(num_threads)
+    instances = []
+    errors = []
+
+    def create_and_use_client():
+        try:
+            # Synchronize all threads to maximize contention
+            barrier.wait()
+            client = MetricsClient()
+            # Access an instrument attribute that would fail if initialization is incomplete
+            _ = client.event_loop_cycle_count
+            instances.append(client)
+        except Exception as e:
+            errors.append(e)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+        futures = [executor.submit(create_and_use_client) for _ in range(num_threads)]
+        concurrent.futures.wait(futures)
+
+    assert not errors, f"Threads raised errors: {errors}"
+    assert len(instances) == num_threads
+    # All threads should have received the same singleton instance
+    assert all(inst is instances[0] for inst in instances)
+
+
 def test_latest_agent_invocation_property(usage, event_loop_metrics, mock_get_meter_provider):
     """Test the latest_agent_invocation property getter"""
     # Initially, no invocations exist
@@ -615,6 +682,68 @@ def test_latest_context_size_missing_input_tokens_key(event_loop_metrics):
     assert event_loop_metrics.latest_context_size is None
 
 
+def test_latest_context_size_counts_disjoint_cache_tokens(event_loop_metrics, mock_get_meter_provider):
+    """Counts cache reads on disjoint providers (Bedrock/Anthropic) where they add to inputTokens.
+
+    Regression for #3546: a large cache read must not read as a handful of tokens, or proactive
+    compaction never fires. Here inputTokens + outputTokens != totalTokens, so the cache is additional.
+    """
+    event_loop_metrics.reset_usage_metrics()
+    event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "c1"})
+    event_loop_metrics.update_usage(Usage(inputTokens=10, outputTokens=4, totalTokens=5862, cacheReadInputTokens=5848))
+
+    assert event_loop_metrics.latest_context_size == 5858
+
+
+def test_latest_context_size_does_not_double_count_subset_cache_tokens(event_loop_metrics, mock_get_meter_provider):
+    """Does not double-count cache reads on subset providers (OpenAI/Gemini) where they sit inside input.
+
+    Regression for #3546: inputTokens + outputTokens == totalTokens signals the cache is already inside
+    inputTokens, so the total prompt is inputTokens (not inputTokens + cache).
+    """
+    event_loop_metrics.reset_usage_metrics()
+    event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "c1"})
+    event_loop_metrics.update_usage(
+        Usage(inputTokens=12936, outputTokens=10, totalTokens=12946, cacheReadInputTokens=6457)
+    )
+
+    assert event_loop_metrics.latest_context_size == 12936
+
+
+def test_latest_context_size_counts_anthropic_direct_cache(event_loop_metrics, mock_get_meter_provider):
+    """Counts the cache read from an Anthropic-direct usage payload (#3546).
+
+    The Anthropic adapter reports inputTokens net of the cache and a totalTokens that includes it,
+    so the payload is disjoint and the cache read counts toward the prompt.
+    """
+    event_loop_metrics.reset_usage_metrics()
+    event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "c1"})
+    event_loop_metrics.update_usage(Usage(inputTokens=10, outputTokens=4, totalTokens=5862, cacheReadInputTokens=5848))
+
+    assert event_loop_metrics.latest_context_size == 5858
+
+
+@pytest.mark.parametrize(
+    ("usage", "exp_total_prompt"),
+    [
+        # Regression for #3546: cache tokens count toward the total prompt under both provider conventions.
+        # disjoint (Bedrock/Anthropic): cache reads add to inputTokens (inputTokens + outputTokens != totalTokens).
+        (Usage(inputTokens=10, outputTokens=4, totalTokens=5862, cacheReadInputTokens=5848), 5858),
+        # subset (OpenAI/Gemini): cache reads sit inside inputTokens (inputTokens + outputTokens == totalTokens).
+        (Usage(inputTokens=12936, outputTokens=10, totalTokens=12946, cacheReadInputTokens=6457), 12936),
+        # disjoint with both cache reads and writes added on top.
+        (
+            Usage(inputTokens=10, outputTokens=5, totalTokens=100, cacheReadInputTokens=60, cacheWriteInputTokens=25),
+            95,
+        ),
+        # No cache tokens: both branches collapse to inputTokens (no behavior change for non-caching providers).
+        (Usage(inputTokens=100, outputTokens=50, totalTokens=150), 100),
+    ],
+)
+def test_total_prompt_tokens(usage, exp_total_prompt):
+    assert strands.telemetry.metrics._total_prompt_tokens(usage) == exp_total_prompt
+
+
 def test_projected_context_size_no_invocations(event_loop_metrics):
     assert event_loop_metrics.projected_context_size is None
 
@@ -654,3 +783,23 @@ def test_projected_context_size_missing_tokens_key(event_loop_metrics):
         )
     )
     assert event_loop_metrics.projected_context_size is None
+
+
+def test_projected_context_size_counts_disjoint_cache_tokens(event_loop_metrics, mock_get_meter_provider):
+    """Projects total prompt + output on disjoint providers where cache adds to inputTokens (#3546)."""
+    event_loop_metrics.reset_usage_metrics()
+    event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "c1"})
+    event_loop_metrics.update_usage(Usage(inputTokens=10, outputTokens=4, totalTokens=5862, cacheReadInputTokens=5848))
+
+    assert event_loop_metrics.projected_context_size == 5862
+
+
+def test_projected_context_size_does_not_double_count_subset_cache_tokens(event_loop_metrics, mock_get_meter_provider):
+    """Projects total prompt + output on subset providers without double-counting cache (#3546)."""
+    event_loop_metrics.reset_usage_metrics()
+    event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "c1"})
+    event_loop_metrics.update_usage(
+        Usage(inputTokens=12936, outputTokens=10, totalTokens=12946, cacheReadInputTokens=6457)
+    )
+
+    assert event_loop_metrics.projected_context_size == 12946

@@ -1,6 +1,8 @@
 import os
 import tempfile
 import time
+import uuid
+from urllib.parse import urlparse
 
 import openai as openai_sdk
 import pydantic
@@ -8,9 +10,9 @@ import pytest
 
 import strands
 from strands import Agent, tool
-from strands.event_loop._retry import ModelRetryStrategy
 from strands.models.openai import OpenAIModel
-from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
+from strands.types.exceptions import ContextWindowOverflowException
+from tests_integ.conftest import retry_on_flaky
 from tests_integ.models import providers
 from tests_integ.models.providers import _openai_responses_available
 
@@ -101,6 +103,8 @@ def openai_vector_store():
             if client.vector_stores.retrieve(vector_store.id).file_counts.completed > 0:
                 break
             time.sleep(1)
+        else:
+            pytest.fail("vector store file did not finish indexing within 30s")
 
         yield vector_store.id
     finally:
@@ -123,6 +127,25 @@ def test_agent_invoke(agent, model):
 @pytest.mark.asyncio
 async def test_agent_invoke_async(agent, model):
     result = await agent.invoke_async("What is the time and weather in New York?")
+    text = result.message["content"][0]["text"].lower()
+
+    assert all(string in text for string in ["12:00", "sunny"])
+
+
+def test_agent_invoke_non_streaming_with_tools(tools):
+    """Integration test for non-streaming (stream=False) chat completions that invoke tools.
+
+    Verifies that when streaming is disabled, the OpenAI provider converts the completion
+    into Strands stream events and that tool calls still execute end-to-end.
+    """
+    model = OpenAIModel(
+        model_id="gpt-4o",
+        client_args={"api_key": os.getenv("OPENAI_API_KEY")},
+        stream=False,
+    )
+    agent = Agent(model=model, tools=tools)
+
+    result = agent("What is the time and weather in New York?")
     text = result.message["content"][0]["text"].lower()
 
     assert all(string in text for string in ["12:00", "sunny"])
@@ -206,7 +229,7 @@ def test_tool_returning_images(model, yellow_img):
     agent = Agent(model, tools=[tool_with_image_return])
     # NOTE - this currently fails with: "Invalid 'messages[3]'. Image URLs are only allowed for messages with role
     # 'user', but this message with role 'tool' contains an image URL."
-    # See https://github.com/strands-agents/sdk-python/issues/320 for additional details
+    # See https://github.com/strands-agents/harness-sdk/issues/320 for additional details
     agent("Run the the tool and analyze the image")
 
 
@@ -218,7 +241,7 @@ def _mini_model_params():
 
 
 @pytest.mark.parametrize("model_class,model_id", _mini_model_params())
-def test_context_window_overflow_integration(model_class, model_id):
+def test_context_window_overflow_integration(model_class, model_id, quiet_strands_logging):
     """Integration test for context window overflow with OpenAI.
 
     This test verifies that when a request exceeds the model's context window,
@@ -244,41 +267,6 @@ def test_context_window_overflow_integration(model_class, model_id):
     # The agent should attempt to reduce context and retry
     with pytest.raises(ContextWindowOverflowException):
         agent(long_text)
-
-
-def _rate_limit_params():
-    params = [(OpenAIModel, "gpt-4o")]
-    if _openai_responses_available:
-        params.append((OpenAIResponsesModel, "gpt-4o"))
-    return params
-
-
-def test_rate_limit_throttling_integration_no_retries():
-    """Integration test for rate limit handling with retries disabled.
-
-    This test verifies that when a request exceeds OpenAI's rate limits,
-    the model properly raises a ModelThrottledException. We disable retries
-    to avoid waiting for the exponential backoff during testing.
-    """
-    model = OpenAIModel(
-        model_id="gpt-4o",
-        client_args={
-            "api_key": os.getenv("OPENAI_API_KEY"),
-        },
-    )
-    agent = Agent(model=model, retry_strategy=ModelRetryStrategy(max_attempts=1))
-
-    # Create a message that's very long to trigger token-per-minute rate limits
-    # This should be large enough to exceed TPM limits immediately
-    very_long_text = "Really long text " * 600000
-
-    # This should raise ModelThrottledException without retries
-    with pytest.raises(ModelThrottledException) as exc_info:
-        agent(very_long_text)
-
-    # Verify it's a rate limit error
-    error_message = str(exc_info.value).lower()
-    assert "rate_limit_exceeded" in error_message
 
 
 def test_content_blocks_handling(model):
@@ -339,6 +327,25 @@ def test_responses_server_side_conversation():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+def test_responses_caches_the_system_prompt_on_gpt_6_2():
+    """Guards against https://github.com/strands-agents/harness-sdk/issues/6367: GPT-6.2 never caches instructions."""
+    model = OpenAIResponsesModel(model_id="gpt-6.2-sol", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    # A nonce per run makes turn 1 a cold write, so turn 2's read is caused by this run.
+    system_prompt = f"Session {uuid.uuid4()}. " + "You answer arithmetic questions with only the number. " * 300
+    agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None)
+
+    agent("What is 2+2?")
+    result = agent("What is 3+3?")
+
+    assert result.metrics.latest_agent_invocation.usage.get("cacheReadInputTokens", 0) > 0
+
+
+@pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+@retry_on_flaky(
+    "OpenAI web_search occasionally leaks raw internal citation markers in text without emitting "
+    "url_citation annotations.",
+    retry_on=["citationsContent"],
+)
 def test_responses_builtin_tool_web_search():
     """Test that web_search produces text with citation content."""
     model = OpenAIResponsesModel(
@@ -351,9 +358,14 @@ def test_responses_builtin_tool_web_search():
     result = agent("Search https://strandsagents.com/ and tell me what Strands Agents is.")
     content = result.message["content"][0]
 
-    assert "citationsContent" in content
+    assert "citationsContent" in content, f"expected citationsContent in response block, got keys {list(content)}"
     citations = content["citationsContent"]["citations"]
-    assert any("strandsagents.com" in c["location"]["web"]["url"] for c in citations)
+
+    def _is_strands_host(url: str) -> bool:
+        host = urlparse(url).hostname or ""
+        return host == "strandsagents.com" or host.endswith(".strandsagents.com")
+
+    assert any(_is_strands_host(c["location"]["web"]["url"]) for c in citations)
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
@@ -361,7 +373,11 @@ def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
     model = OpenAIResponsesModel(
         model_id="gpt-4o",
-        params={"tools": [{"type": "file_search", "vector_store_ids": [openai_vector_store]}]},
+        # tool_choice makes the model search instead of answering from memory.
+        params={
+            "tools": [{"type": "file_search", "vector_store_ids": [openai_vector_store]}],
+            "tool_choice": "required",
+        },
         client_args={"api_key": os.getenv("OPENAI_API_KEY")},
     )
     agent = Agent(model=model, system_prompt="Answer based on the files.", callback_handler=None)

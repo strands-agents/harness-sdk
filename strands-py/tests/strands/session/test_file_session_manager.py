@@ -27,6 +27,12 @@ def file_manager(temp_dir):
     return FileSessionManager(session_id="test", storage_dir=temp_dir)
 
 
+def test__init__emits_deprecation_warning(temp_dir):
+    """FileSessionManager is deprecated in favor of SnapshotSessionManager."""
+    with pytest.warns(DeprecationWarning, match="FileSessionManager is deprecated"):
+        FileSessionManager(session_id="test", storage_dir=temp_dir)
+
+
 @pytest.fixture
 def sample_session():
     """Create sample session for testing."""
@@ -215,6 +221,26 @@ def test_create_message(file_manager, sample_session, sample_agent, sample_messa
         assert data["message_id"] == sample_message.message_id
 
 
+def test_message_durable_id_persists(file_manager, sample_session, sample_agent):
+    """The durable message id is written to disk and survives a create/read round-trip."""
+    file_manager.create_session(sample_session)
+    file_manager.create_agent(sample_session.session_id, sample_agent)
+
+    message = SessionMessage.from_message(
+        message={"role": "user", "content": [ContentBlock(text="Hello")], "tracking_id": "durable-1"},
+        index=0,
+    )
+    file_manager.create_message(sample_session.session_id, sample_agent.agent_id, message)
+
+    message_path = file_manager._get_message_path(sample_session.session_id, sample_agent.agent_id, message.message_id)
+    with open(message_path) as f:
+        data = json.load(f)
+    assert data["message"]["tracking_id"] == "durable-1"
+
+    result = file_manager.read_message(sample_session.session_id, sample_agent.agent_id, message.message_id)
+    assert result.to_message()["tracking_id"] == "durable-1"
+
+
 def test_read_message(file_manager, sample_session, sample_agent, sample_message):
     """Test reading a message."""
     # Create session, agent, and message
@@ -274,6 +300,43 @@ def test_list_messages_all(file_manager, sample_session, sample_agent):
     result = file_manager.list_messages(sample_session.session_id, sample_agent.agent_id)
 
     assert len(result) == 5
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "message_backup.json",
+        "message_.json",
+        "message_-1.json",
+        "message_+1.json",
+        "message_ 1.json",
+        "message_1_0.json",
+        "message_1.json.bak",
+        "message_01.json",
+        "message_00.json",
+        "message_1xjson",
+        "what_idk.docx",
+    ],
+)
+def test_list_messages_ignores_malformed_message_filename(
+    filename, file_manager, sample_session, sample_agent, sample_message
+):
+    """Test listing messages skips files that do not match message_<id>.json."""
+    file_manager.create_session(sample_session)
+    file_manager.create_agent(sample_session.session_id, sample_agent)
+    file_manager.create_message(sample_session.session_id, sample_agent.agent_id, sample_message)
+
+    messages_dir = os.path.join(
+        file_manager._get_agent_path(sample_session.session_id, sample_agent.agent_id),
+        "messages",
+    )
+    with open(os.path.join(messages_dir, filename), "w", encoding="utf-8") as f:
+        json.dump({"message_id": "backup"}, f)
+
+    result = file_manager.list_messages(sample_session.session_id, sample_agent.agent_id)
+
+    assert len(result) == 1
+    assert result[0].message_id == sample_message.message_id
 
 
 def test_list_messages_with_limit(file_manager, sample_session, sample_agent):

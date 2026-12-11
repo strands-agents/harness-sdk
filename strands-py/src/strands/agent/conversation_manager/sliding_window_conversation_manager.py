@@ -3,6 +3,8 @@
 import logging
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import deprecated
+
 if TYPE_CHECKING:
     from ...agent.agent import Agent
 
@@ -10,15 +12,33 @@ from ...hooks import BeforeModelCallEvent, HookRegistry
 from ...types.content import ContentBlock, Messages
 from ...types.exceptions import ContextWindowOverflowException
 from ...types.tools import ToolResultContent
-from .conversation_manager import ConversationManager, ProactiveCompressionConfig
+from .compression.context_compression import find_valid_trim_point
+from .compression.pin_message import apply_pin_first, is_pinned
+from .conversation_manager import ConversationManager, ProactiveCompressionConfig, _deprecation_message
 
 logger = logging.getLogger(__name__)
 
 _PRESERVE_CHARS = 200
 
 
+@deprecated(
+    _deprecation_message(
+        "SlidingWindowConversationManager",
+        'Pass context_manager={"strategies": ["overflow_protection"]} to the Agent, or a ContextManager '
+        "built from Offload.drop strategies.",
+    ),
+    # Still the Agent's default when neither context_manager nor conversation_manager is set; see
+    # ConversationManager.
+    category=None,
+)
 class SlidingWindowConversationManager(ConversationManager):
     """Implements a sliding window strategy for managing conversation history.
+
+    Deprecated: This class will be removed in v2.0.0. Pass
+    ``context_manager={"strategies": ["overflow_protection"]}`` to the Agent, or build a
+    ``ContextManager`` from ``Offload.drop`` strategies. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     This class handles the logic of maintaining a conversation window that preserves tool usage pairs and avoids
     invalid window states.
@@ -37,6 +57,7 @@ class SlidingWindowConversationManager(ConversationManager):
         should_truncate_results: bool = True,
         *,
         per_turn: bool | int = False,
+        pin_first: int | None = None,
         proactive_compression: bool | ProactiveCompressionConfig | None = None,
     ):
         """Initialize the sliding window conversation manager.
@@ -55,6 +76,8 @@ class SlidingWindowConversationManager(ConversationManager):
                 manage message history and prevent the agent loop from slowing down. Start with
                 per_turn=True and adjust to a specific frequency (e.g., per_turn=5) if needed
                 for performance tuning.
+            pin_first: Number of messages at the start of the conversation to permanently pin.
+                Pinned messages are protected from eviction during context reduction.
             proactive_compression: Enable proactive context compression before the model call.
                 - ``True``: compress when 70% of the context window is used (default threshold).
                 - ``{"compression_threshold": float}``: compress at the specified ratio (0, 1].
@@ -73,6 +96,8 @@ class SlidingWindowConversationManager(ConversationManager):
         self.window_size = window_size
         self.should_truncate_results = should_truncate_results
         self.per_turn = per_turn
+        self.pin_first = max(0, pin_first) if pin_first is not None else None
+        self._pin_first_applied = False
         self._model_call_count = 0
 
     def register_hooks(self, registry: "HookRegistry", **kwargs: Any) -> None:
@@ -188,10 +213,16 @@ class SlidingWindowConversationManager(ConversationManager):
         """
         messages = agent.messages
 
-        # window_size=0 means "remove all messages" (matches TypeScript SDK behaviour)
+        # Pin first N messages permanently; keep pinning on later reductions until the history holds N messages.
+        if self.pin_first and not self._pin_first_applied:
+            apply_pin_first(messages, self.pin_first)
+            self._pin_first_applied = len(messages) >= self.pin_first
+
+        # window_size=0 means "remove all non-pinned messages"
         if self.window_size == 0:
-            self.removed_message_count += len(messages)
-            messages[:] = []
+            pinned = [messages[i] for i in range(len(messages)) if is_pinned(messages, i)]
+            self.removed_message_count += len(messages) - len(pinned)
+            messages[:] = pinned
             return
 
         # Try to truncate the tool result first (only for reactive overflow, not proactive compression)
@@ -209,52 +240,20 @@ class SlidingWindowConversationManager(ConversationManager):
 
         # Try to trim index id when tool result cannot be truncated anymore
         # If the number of messages is less than the window_size, then we default to 2, otherwise, trim to window size
-        trim_index = 2 if len(messages) <= self.window_size else len(messages) - self.window_size
+        start_index = 2 if len(messages) <= self.window_size else len(messages) - self.window_size
 
         # Find the next valid trim point that:
         # 1. Starts with a user message (required by most model providers)
         # 2. Does not start with an orphaned toolResult
         # 3. Does not start with a toolUse unless its toolResult immediately follows
-        # Falls back to an assistant(toolUse) + user(toolResult) boundary if no plain user message exists.
-        # This is acceptable because providers treat a complete toolUse/toolResult pair as a valid
-        # conversation continuation, and without this fallback tool-heavy conversations cannot be trimmed.
-        fallback_trim_index = None
+        trim_index = find_valid_trim_point(messages, start_index)
 
-        while trim_index < len(messages):
-            # Prefer starting with a user message
-            if messages[trim_index]["role"] != "user":
-                # Track first valid assistant(toolUse) + user(toolResult) pair as fallback
-                if (
-                    fallback_trim_index is None
-                    and any("toolUse" in content for content in messages[trim_index]["content"])
-                    and trim_index + 1 < len(messages)
-                    and messages[trim_index + 1]["role"] == "user"
-                    and any("toolResult" in content for content in messages[trim_index + 1]["content"])
-                ):
-                    fallback_trim_index = trim_index
-
-                trim_index += 1
-                continue
-
-            if (
-                # Oldest message cannot be a toolResult because it needs a toolUse preceding it
-                any("toolResult" in content for content in messages[trim_index]["content"])
-                or (
-                    # Oldest message can be a toolUse only if a toolResult immediately follows it.
-                    # Note: toolUse content normally appears only in assistant messages, but this
-                    # check is kept as a defensive safeguard for non-standard message formats.
-                    any("toolUse" in content for content in messages[trim_index]["content"])
-                    and not (
-                        trim_index + 1 < len(messages)
-                        and any("toolResult" in content for content in messages[trim_index + 1]["content"])
-                    )
-                )
-            ):
-                trim_index += 1
-            else:
-                break
-        else:
-            # No plain user message found — use assistant+toolResult fallback if available
+        if trim_index >= len(messages):
+            # No plain user message found. Fall back to an assistant(toolUse) + user(toolResult)
+            # boundary if one exists: providers treat a complete toolUse/toolResult pair as a valid
+            # conversation continuation, and without this fallback tool-heavy conversations cannot be
+            # trimmed. (This fallback is Python-specific and has no equivalent in find_valid_trim_point.)
+            fallback_trim_index = self._find_tool_pair_trim_point(messages, start_index)
             if fallback_trim_index is not None:
                 logger.debug(
                     "trim_index=<%s> | no plain user message trim point found, "
@@ -273,11 +272,49 @@ class SlidingWindowConversationManager(ConversationManager):
                 )
                 return
 
-        # trim_index represents the number of messages being removed from the agents messages array
-        self.removed_message_count += trim_index
+        # Collect non-pinned indices in [0, trim_index) to remove
+        indices_to_remove = [i for i in range(trim_index) if not is_pinned(messages, i)]
 
-        # Overwrite message history
-        messages[:] = messages[trim_index:]
+        if not indices_to_remove:
+            if e is not None:
+                raise ContextWindowOverflowException("Unable to trim conversation context!") from e
+            logger.warning(
+                "window_size=<%s>, message_count=<%s> | all messages in trim range are pinned, unable to reduce",
+                self.window_size,
+                len(messages),
+            )
+            return
+
+        self.removed_message_count += len(indices_to_remove)
+
+        # Remove in reverse order to keep indices stable
+        for i in reversed(indices_to_remove):
+            del messages[i]
+
+    def _find_tool_pair_trim_point(self, messages: Messages, start_index: int) -> int | None:
+        """Find the first assistant(toolUse) + user(toolResult) boundary at or after ``start_index``.
+
+        Used as a fallback when :func:`find_valid_trim_point` finds no plain user message. Providers
+        treat a complete toolUse/toolResult pair as a valid conversation continuation, so trimming to
+        such a boundary keeps tool-heavy conversations trimmable. This has no equivalent in
+        ``find_valid_trim_point`` (whose behavior mirrors the TypeScript SDK).
+
+        Args:
+            messages: The full conversation message history.
+            start_index: The index to begin searching from.
+
+        Returns:
+            The index of the first qualifying assistant(toolUse) message, or ``None`` if none exists.
+        """
+        for index in range(start_index, len(messages)):
+            if (
+                any("toolUse" in content for content in messages[index]["content"])
+                and index + 1 < len(messages)
+                and messages[index + 1]["role"] == "user"
+                and any("toolResult" in content for content in messages[index + 1]["content"])
+            ):
+                return index
+        return None
 
     def _truncate_tool_results(self, messages: Messages, msg_idx: int) -> bool:
         """Truncate tool results and replace image blocks in a message to reduce context size.
@@ -362,7 +399,7 @@ class SlidingWindowConversationManager(ConversationManager):
         """Find the index of the oldest message containing tool results.
 
         Iterates from oldest to newest so that truncation targets the least-recent
-        (and therefore least relevant) tool results first.
+        (and therefore least relevant) tool results first. Skips pinned messages.
 
         Args:
             messages: The conversation message history.
@@ -370,8 +407,9 @@ class SlidingWindowConversationManager(ConversationManager):
         Returns:
             Index of the oldest message with tool results, or None if no such message exists.
         """
-        # Iterate from oldest to newest
         for idx in range(len(messages)):
+            if is_pinned(messages, idx):
+                continue
             current_message = messages[idx]
             for content in current_message.get("content", []):
                 if isinstance(content, dict) and "toolResult" in content:

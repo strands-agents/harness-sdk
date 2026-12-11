@@ -16,17 +16,20 @@ Key Features:
 
 import asyncio
 import copy
+import inspect
 import logging
 import time
+import warnings
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Protocol, TypeGuard, cast
 
 from opentelemetry import trace as trace_api
 
 from .._async import run_async
-from ..agent import Agent
+from ..agent import Agent, AgentResult
 from ..agent.base import AgentBase
+from ..agent.invocation_context import InvocationContext, _create_invocation_context, _resolve_invocation_context
 from ..agent.state import AgentState
 from ..hooks.events import (
     AfterMultiAgentInvocationEvent,
@@ -35,7 +38,7 @@ from ..hooks.events import (
     BeforeNodeCallEvent,
     MultiAgentInitializedEvent,
 )
-from ..hooks.registry import HookCallback, HookProvider, HookRegistry
+from ..hooks.registry import HookCallback, HookOrder, HookProvider, HookRegistry
 from ..interrupt import Interrupt, _InterruptState
 from ..plugins.multiagent_plugin import MultiAgentPlugin
 from ..plugins.multiagent_registry import _MultiAgentPluginRegistry
@@ -50,16 +53,66 @@ from ..types._events import (
     MultiAgentNodeStreamEvent,
     MultiAgentResultEvent,
 )
+from ..types.agent import Limits
 from ..types.content import ContentBlock, Messages
-from ..types.event_loop import Metrics, Usage
+from ..types.event_loop import _LIMIT_STOP_REASONS, Metrics, Usage, _limit_stop_message
 from ..types.multiagent import MultiAgentInput
 from ..types.session import decode_bytes_values, encode_bytes_values
 from ..types.traces import AttributeValue
-from .base import MultiAgentBase, MultiAgentResult, NodeResult, Status
+from .base import (
+    MultiAgentBase,
+    MultiAgentResult,
+    NodeResult,
+    Status,
+    _accumulate_cache_usage,
+    _parse_metrics,
+    _parse_usage,
+)
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_GRAPH_ID = "default_graph"
+
+
+class EdgeConditionWithContext(Protocol):
+    """Protocol for edge conditions that receive invocation_state.
+
+    This allows conditions to make routing decisions based on runtime context
+    passed during graph invocation, such as feature flags, user roles, or
+    environment-specific configuration.
+
+    Designed with **kwargs for future extensibility without breaking changes.
+
+    Not @runtime_checkable because the expected use case is a function or lambda,
+    and isinstance() checks cannot structurally distinguish callable signatures.
+    Dispatch uses _is_context_condition() with inspect.signature() instead.
+    """
+
+    def __call__(self, state: "GraphState", *, invocation_state: dict[str, Any], **kwargs: Any) -> bool:
+        """Evaluate whether the edge should be traversed."""
+        ...
+
+
+LegacyEdgeCondition = Callable[["GraphState"], bool]
+EdgeCondition = LegacyEdgeCondition | EdgeConditionWithContext
+
+
+def _is_context_condition(condition: EdgeCondition) -> TypeGuard[EdgeConditionWithContext]:
+    """Check if a condition function accepts invocation_state parameter.
+
+    Uses inspect.signature() for reliable detection, returning a TypeGuard
+    so mypy can narrow the type at call sites.
+
+    Detection keys on the parameter *name* only — any parameter named
+    ``invocation_state`` (positional or keyword) triggers the new calling
+    convention. The parameter must be passable as a keyword argument since
+    ``should_traverse`` always passes it by name.
+    """
+    try:
+        sig = inspect.signature(condition)
+        return "invocation_state" in sig.parameters
+    except (ValueError, TypeError):
+        return False
 
 
 @dataclass
@@ -79,6 +132,8 @@ class GraphState:
             Resets on each invocation, even when resuming from interrupt.
         execution_time: Execution time of current invocation in milliseconds.
             Excludes time spent waiting for interrupt responses.
+        invocation_context: The request the current run belongs to (``None`` before a run starts), so
+            edge conditions can read its usage. Read-only: the SDK rebinds it on every run. Not persisted.
     """
 
     # Task (with default empty string)
@@ -105,6 +160,8 @@ class GraphState:
     total_nodes: int = 0
     edges: list[tuple["GraphNode", "GraphNode"]] = field(default_factory=list)
     entry_points: list["GraphNode"] = field(default_factory=list)
+
+    invocation_context: InvocationContext | None = field(default=None, repr=False, compare=False)
 
     def should_continue(
         self,
@@ -147,17 +204,35 @@ class GraphEdge:
 
     from_node: "GraphNode"
     to_node: "GraphNode"
-    condition: Callable[[GraphState], bool] | None = None
+    condition: EdgeCondition | None = None
+    _is_context_condition_cached: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __hash__(self) -> int:
         """Return hash for GraphEdge based on from_node and to_node."""
         return hash((self.from_node.node_id, self.to_node.node_id))
 
-    def should_traverse(self, state: GraphState) -> bool:
-        """Check if this edge should be traversed based on condition."""
-        if self.condition is None:
+    def should_traverse(self, state: GraphState, *, invocation_state: dict[str, Any]) -> bool:
+        """Check if this edge should be traversed based on condition.
+
+        Args:
+            state: The current graph execution state.
+            invocation_state: Runtime context passed during graph invocation.
+                New-style conditions (EdgeConditionWithContext) receive this parameter.
+                Legacy conditions (Callable[[GraphState], bool]) are called with state only.
+        """
+        condition = self.condition
+        if condition is None:
             return True
-        return self.condition(state)
+        if self._check_is_context_condition(condition):
+            return condition(state, invocation_state=invocation_state)
+        legacy_condition = cast(LegacyEdgeCondition, condition)
+        return legacy_condition(state)
+
+    def _check_is_context_condition(self, condition: EdgeCondition) -> TypeGuard[EdgeConditionWithContext]:
+        """Check and cache whether this edge's condition accepts invocation_state."""
+        if self._is_context_condition_cached is None:
+            self._is_context_condition_cached = _is_context_condition(condition)
+        return self._is_context_condition_cached
 
 
 @dataclass
@@ -180,7 +255,7 @@ class GraphNode:
         if hasattr(self.executor, "messages"):
             self._initial_messages = copy.deepcopy(self.executor.messages)
 
-        if hasattr(self.executor, "state") and hasattr(self.executor.state, "get"):
+        if hasattr(self.executor, "state") and isinstance(self.executor.state, AgentState):
             self._initial_state = AgentState(self.executor.state.get())
 
         if hasattr(self.executor, "_model_state"):
@@ -195,7 +270,7 @@ class GraphNode:
         if hasattr(self.executor, "messages"):
             self.executor.messages = copy.deepcopy(self._initial_messages)
 
-        if hasattr(self.executor, "state"):
+        if hasattr(self.executor, "state") and isinstance(self.executor.state, AgentState):
             self.executor.state = AgentState(self._initial_state.get())
 
         if hasattr(self.executor, "_model_state"):
@@ -276,9 +351,14 @@ class GraphBuilder:
         self,
         from_node: str | GraphNode,
         to_node: str | GraphNode,
-        condition: Callable[[GraphState], bool] | None = None,
+        condition: EdgeCondition | None = None,
     ) -> GraphEdge:
-        """Add an edge between two nodes with optional condition function that receives full GraphState."""
+        """Add an edge between two nodes with optional condition function.
+
+        The condition can be either:
+        - A legacy callable: Callable[[GraphState], bool] - receives only graph state
+        - A new-style callable: EdgeConditionWithContext - receives graph state and invocation_state
+        """
 
         def resolve_node(node: str | GraphNode, node_type: str) -> GraphNode:
             if isinstance(node, str):
@@ -421,9 +501,11 @@ class GraphBuilder:
         if invalid_entries:
             raise ValueError(f"Entry points not found in nodes: {invalid_entries}")
 
-        # Warn about potential infinite loops if no execution limits are set
         if self._max_node_executions is None and self._execution_timeout is None:
-            logger.warning("Graph without execution limits may run indefinitely if cycles exist")
+            warnings.warn(
+                "graph has no max_node_executions or execution_timeout set; execution is unbounded",
+                stacklevel=3,
+            )
 
 
 class Graph(MultiAgentBase):
@@ -468,6 +550,11 @@ class Graph(MultiAgentBase):
         self.nodes = nodes
         self.edges = edges
         self.entry_points = entry_points
+        # nodes and edges are fixed after init, so their order is computed once here
+        self._node_positions = {node_id: i for i, node_id in enumerate(nodes)}
+        self._sorted_edges = sorted(
+            edges, key=lambda edge: (self._node_position(edge.from_node), self._node_position(edge.to_node))
+        )
         self.max_node_executions = max_node_executions
         self.execution_timeout = execution_timeout
         self.node_timeout = node_timeout
@@ -491,11 +578,15 @@ class Graph(MultiAgentBase):
 
         self._resume_next_nodes: list[GraphNode] = []
         self._resume_from_session = False
+        self._current_invocation_state: dict[str, Any] = {}
+        self._current_invocation_context = _create_invocation_context()
         self.id = id
 
         run_async(lambda: self.hooks.invoke_callbacks_async(MultiAgentInitializedEvent(self)))
 
-    def add_hook(self, callback: HookCallback, event_type: type | list[type] | None = None) -> None:
+    def add_hook(
+        self, callback: HookCallback, event_type: type | list[type] | None = None, *, order: float = HookOrder.DEFAULT
+    ) -> None:
         """Register a hook callback with the graph.
 
         Args:
@@ -503,11 +594,18 @@ class Graph(MultiAgentBase):
             event_type: The class type(s) of events this callback should handle.
                 Can be a single type, a list of types, or None to infer from
                 the callback's first parameter type hint.
+            order: Execution priority. Lower values execute first.
         """
-        self.hooks.add_callback(event_type, callback)
+        self.hooks.add_callback(event_type, callback, order=order)
 
     def __call__(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: InvocationContext | None = None,
+        limits: Limits | None = None,
+        **kwargs: Any,
     ) -> GraphResult:
         """Invoke the graph synchronously.
 
@@ -515,15 +613,31 @@ class Graph(MultiAgentBase):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs the graph as a nested call in the request this handle belongs to,
+                so every node shares its limits and usage.
+            limits: Limits for the request this graph starts, shared by every node; a node whose agent
+                reaches one fails and the result is ``FAILED``. See ``stream_async``.
             **kwargs: Keyword arguments allowing backward compatible future changes.
+
+        Raises:
+            TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
+                integer, or ``invocation_context`` was not created by the SDK.
         """
         if invocation_state is None:
             invocation_state = {}
 
-        return run_async(lambda: self.invoke_async(task, invocation_state))
+        return run_async(
+            lambda: self.invoke_async(task, invocation_state, invocation_context=invocation_context, limits=limits)
+        )
 
     async def invoke_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: InvocationContext | None = None,
+        limits: Limits | None = None,
+        **kwargs: Any,
     ) -> GraphResult:
         """Invoke the graph asynchronously.
 
@@ -534,9 +648,19 @@ class Graph(MultiAgentBase):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs the graph as a nested call in the request this handle belongs to,
+                so every node shares its limits and usage.
+            limits: Limits for the request this graph starts, shared by every node; a node whose agent
+                reaches one fails and the result is ``FAILED``. See ``stream_async``.
             **kwargs: Keyword arguments allowing backward compatible future changes.
+
+        Raises:
+            TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
+                integer, or ``invocation_context`` was not created by the SDK.
         """
-        events = self.stream_async(task, invocation_state, **kwargs)
+        events = self.stream_async(
+            task, invocation_state, invocation_context=invocation_context, limits=limits, **kwargs
+        )
         final_event = None
         async for event in events:
             final_event = event
@@ -547,7 +671,13 @@ class Graph(MultiAgentBase):
         return cast(GraphResult, final_event["result"])
 
     async def stream_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: InvocationContext | None = None,
+        limits: Limits | None = None,
+        **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events during graph execution.
 
@@ -555,6 +685,16 @@ class Graph(MultiAgentBase):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs the graph as a nested call in the request this handle belongs to,
+                so every node shares its limits and usage. A fresh request starts when omitted.
+            limits: Limits for the request this graph starts, shared by every node. Each agent node
+                checks them before each turn, so ``turns`` counts turns across all nodes (node
+                executions are bounded by ``max_node_executions``). A node whose agent reaches a limit
+                fails, so the result is ``FAILED``, and no node that depends on it runs. Set alongside
+                ``invocation_context``, they only add stricter limits to the request's. Resuming an
+                interrupted run starts a new request even though the graph keeps its state; pass the
+                interrupted result's ``invocation_context`` to continue its limits and usage. See
+                :class:`~strands.types.agent.Limits` for what they cover.
             **kwargs: Keyword arguments allowing backward compatible future changes.
 
         Yields:
@@ -563,13 +703,22 @@ class Graph(MultiAgentBase):
             - multi_agent_node_stream: Forwarded agent/multi-agent events with node context
             - multi_agent_node_stop: When a node stops execution
             - result: Final graph result
-        """
-        self._interrupt_state.resume(task)
 
+        Raises:
+            TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
+                integer, or ``invocation_context`` was not created by the SDK.
+        """
         if invocation_state is None:
             invocation_state = {}
 
-        await self.hooks.invoke_callbacks_async(BeforeMultiAgentInvocationEvent(self, invocation_state))
+        self._current_invocation_state = invocation_state
+        self._current_invocation_context = _resolve_invocation_context(limits, invocation_context)
+        self.state.invocation_context = self._current_invocation_context
+
+        await self.hooks.invoke_callbacks_async(
+            BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
+        )
+        self._interrupt_state.resume(task)
 
         logger.debug("task=<%s> | starting graph execution", task)
 
@@ -581,17 +730,21 @@ class Graph(MultiAgentBase):
                 status=Status.EXECUTING,
                 task=task,
                 total_nodes=len(self.nodes),
-                edges=[(edge.from_node, edge.to_node) for edge in self.edges],
-                entry_points=list(self.entry_points),
+                edges=[(edge.from_node, edge.to_node) for edge in self._sorted_edges],
+                entry_points=sorted(self.entry_points, key=self._node_position),
                 start_time=start_time,
             )
         else:
             self.state.status = Status.EXECUTING
             self.state.start_time = start_time
+        # A fresh run replaces the state above, so bind the context again.
+        self.state.invocation_context = self._current_invocation_context
 
         span = self.tracer.start_multiagent_span(task, "graph", custom_trace_attributes=self.trace_attributes)
         with trace_api.use_span(span, end_on_exit=True):
             interrupts = []
+
+            self._invocation_start_time = start_time
 
             try:
                 logger.debug(
@@ -608,28 +761,43 @@ class Graph(MultiAgentBase):
                     yield event.as_dict()
 
                 # Set final status based on execution results
-                if self.state.failed_nodes:
+                if self.state.status == Status.INTERRUPTED:
+                    pass
+                elif self.state.failed_nodes:
                     self.state.status = Status.FAILED
                 elif self.state.status == Status.EXECUTING:
                     self.state.status = Status.COMPLETED
 
                 logger.debug("status=<%s> | graph execution completed", self.state.status)
 
-                # Yield final result (consistent with Agent's AgentResultEvent format)
-                result = self._build_result(interrupts)
-
-                # Use the same event format as Agent for consistency
-                yield MultiAgentResultEvent(result=result).as_dict()
-
             except Exception:
                 logger.exception("graph execution failed")
                 self.state.status = Status.FAILED
                 raise
             finally:
-                self.state.execution_time += round((time.time() - start_time) * 1000)
-                await self.hooks.invoke_callbacks_async(AfterMultiAgentInvocationEvent(self))
+                # Before AfterMultiAgentInvocationEvent, so session managers persist the cleared state.
+                if self.state.status == Status.FAILED:
+                    self._clear_interrupts()
+                self.state.execution_time = self._commit_active_interval(self.state.execution_time)
+                await self.hooks.invoke_callbacks_async(
+                    AfterMultiAgentInvocationEvent(
+                        self, invocation_state, invocation_context=self._current_invocation_context
+                    )
+                )
                 self._resume_from_session = False
                 self._resume_next_nodes.clear()
+
+            result = self._build_result(interrupts)
+            yield MultiAgentResultEvent(result=result).as_dict()
+
+    def _clear_interrupts(self) -> None:
+        """Drop pending interrupts of this graph and of its node executors."""
+        for node in self.nodes.values():
+            if isinstance(node.executor, MultiAgentBase):
+                node.executor._clear_interrupts()
+            elif hasattr(node.executor, "_interrupt_state"):
+                node.executor._interrupt_state.deactivate()
+        super()._clear_interrupts()
 
     def _validate_graph(self, nodes: dict[str, GraphNode]) -> None:
         """Validate graph nodes for duplicate instances."""
@@ -661,6 +829,8 @@ class Graph(MultiAgentBase):
         node.execution_status = Status.INTERRUPTED
 
         self.state.status = Status.INTERRUPTED
+        # An interrupted node is not completed, including one interrupted on a revisit.
+        self.state.completed_nodes.discard(node)
         self.state.interrupted_nodes.add(node)
 
         self._interrupt_state.interrupts.update({interrupt.id: interrupt for interrupt in interrupts})
@@ -687,7 +857,7 @@ class Graph(MultiAgentBase):
         """Execute graph and yield TypedEvent objects."""
         if self._interrupt_state.activated:
             ready_nodes = [self.nodes[node_id] for node_id in self._interrupt_state.context["completed_nodes"]]
-            ready_nodes.extend(self.state.interrupted_nodes)
+            ready_nodes.extend(sorted(self.state.interrupted_nodes, key=self._node_position))
 
             self.state.interrupted_nodes.clear()
 
@@ -695,7 +865,7 @@ class Graph(MultiAgentBase):
             ready_nodes = self._resume_next_nodes
 
         else:
-            ready_nodes = list(self.entry_points)
+            ready_nodes = sorted(self.entry_points, key=self._node_position)
 
         while ready_nodes:
             # Check execution limits before continuing
@@ -724,8 +894,6 @@ class Graph(MultiAgentBase):
             self._interrupt_state.deactivate()
 
             # Find newly ready nodes after batch execution
-            # We add all nodes in current batch as completed batch,
-            # because a failure would throw exception and code would not make it here
             newly_ready = self._find_newly_ready_nodes(current_batch)
 
             # Emit handoff event for batch transition if there are nodes to transition to
@@ -755,6 +923,10 @@ class Graph(MultiAgentBase):
             nodes = [node for node in nodes if node.execution_status == Status.INTERRUPTED]
 
         event_queue: asyncio.Queue[Any | None | Exception] = asyncio.Queue()
+
+        # Mark nodes DISPATCHED before scheduling so a serialize in the pre-EXECUTING window sees them as in-flight.
+        for node in nodes:
+            node.execution_status = Status.DISPATCHED
 
         # Start all node streams as independent tasks
         tasks = [asyncio.create_task(self._stream_node_to_queue(node, event_queue, invocation_state)) for node in nodes]
@@ -866,17 +1038,32 @@ class Graph(MultiAgentBase):
 
         return timeout_exception
 
+    def _node_position(self, node: GraphNode) -> int:
+        """Return the node's position in nodes, so set iteration order can't leak into execution."""
+        return self._node_positions.get(node.node_id, len(self._node_positions))
+
+    def _sorted_node_ids(self, nodes: set[GraphNode]) -> list[str]:
+        """Return the ids of the given nodes in node position order."""
+        return [node.node_id for node in sorted(nodes, key=self._node_position)]
+
     def _find_newly_ready_nodes(self, completed_batch: list["GraphNode"]) -> list["GraphNode"]:
         """Find nodes that became ready after the last execution.
 
         Only evaluates destination nodes of outbound edges from the completed batch,
-        instead of iterating over all nodes in the graph.
+        instead of iterating over all nodes in the graph.  Failed nodes (e.g. a
+        cancelled agent) are excluded so they cannot nominate successors — their
+        downstream branch is pruned while sibling branches continue.
         """
+        # Strip failed/cancelled nodes so their outgoing edges are never walked.
+        completed_batch = [node for node in completed_batch if node.execution_status != Status.FAILED]
+        if not completed_batch:
+            return []
+
         # Collect unique candidate nodes reachable from the completed batch
         candidates = {edge.to_node for edge in self.edges if edge.from_node in completed_batch}
 
         newly_ready = []
-        for node in candidates:
+        for node in sorted(candidates, key=self._node_position):
             if self._is_node_ready_with_conditions(node, completed_batch):
                 newly_ready.append(node)
         return newly_ready
@@ -889,7 +1076,7 @@ class Graph(MultiAgentBase):
         # Check if at least one incoming edge condition is satisfied
         for edge in incoming_edges:
             if edge.from_node in completed_batch:
-                if edge.should_traverse(self.state):
+                if edge.should_traverse(self.state, invocation_state=self._current_invocation_state):
                     logger.debug(
                         "from=<%s>, to=<%s> | edge ready via satisfied condition", edge.from_node.node_id, node.node_id
                     )
@@ -917,7 +1104,9 @@ class Graph(MultiAgentBase):
         yield start_event
 
         before_event, interrupts = await self.hooks.invoke_callbacks_async(
-            BeforeNodeCallEvent(self, node.node_id, invocation_state)
+            BeforeNodeCallEvent(
+                self, node.node_id, invocation_state, invocation_context=self._current_invocation_context
+            )
         )
 
         start_time = time.time()
@@ -941,7 +1130,9 @@ class Graph(MultiAgentBase):
             if isinstance(node.executor, MultiAgentBase):
                 # For nested multi-agent systems, stream their events and collect result
                 multi_agent_result = None
-                async for event in node.executor.stream_async(node_input, invocation_state):
+                async for event in node.executor.stream_async(
+                    node_input, invocation_state, invocation_context=self._current_invocation_context
+                ):
                     # Forward nested multi-agent events with node context
                     wrapped_event = MultiAgentNodeStreamEvent(node.node_id, event)
                     yield wrapped_event
@@ -966,13 +1157,19 @@ class Graph(MultiAgentBase):
             elif isinstance(node.executor, AgentBase):
                 # For AgentBase implementations (Agent, A2AAgent, etc.), stream events and collect result
                 agent_response = None
-                async for event in node.executor.stream_async(node_input, invocation_state=invocation_state):
+                # Captured before stream_async's finally clears it.
+                node_cancel_signal_set = False
+                async for event in node.executor.stream_async(
+                    node_input, invocation_state=invocation_state, invocation_context=self._current_invocation_context
+                ):
                     # Forward agent events with node context
                     wrapped_event = MultiAgentNodeStreamEvent(node.node_id, event)
                     yield wrapped_event
                     # Capture the final result event
                     if "result" in event:
                         agent_response = event["result"]
+                        signal = getattr(node.executor, "cancel_signal", None)
+                        node_cancel_signal_set = signal is not None and signal.is_set()
 
                 # Use the captured result from streaming (no double execution)
                 if agent_response is None:
@@ -988,11 +1185,26 @@ class Graph(MultiAgentBase):
                 # Handle stop_reason and interrupts (use getattr for AgentBase compatibility)
                 stop_reason = getattr(agent_response, "stop_reason", "end_turn")
                 interrupts = getattr(agent_response, "interrupts", None) or []
+                # Immediate cancel (signal set) is an abort → FAILED; the stop tool's deferred
+                # cancel never sets the signal and resolves as a normal completion.
+                if stop_reason == "cancelled":
+                    agent_status = Status.FAILED if node_cancel_signal_set else Status.COMPLETED
+                elif stop_reason == "interrupt":
+                    agent_status = Status.INTERRUPTED
+                else:
+                    agent_status = Status.COMPLETED
+
+                # A limit stop fails the node (keeping its usage) so an orchestrator never treats a
+                # truncated answer as complete.
+                node_outcome: AgentResult | Exception = agent_response
+                if stop_reason in _LIMIT_STOP_REASONS:
+                    agent_status = Status.FAILED
+                    node_outcome = Exception(_limit_stop_message(node.node_id, stop_reason))
 
                 node_result = NodeResult(
-                    result=agent_response,
+                    result=node_outcome,
                     execution_time=round((time.time() - start_time) * 1000),
-                    status=Status.INTERRUPTED if stop_reason == "interrupt" else Status.COMPLETED,
+                    status=agent_status,
                     accumulated_usage=usage,
                     accumulated_metrics=metrics,
                     execution_count=1,
@@ -1008,9 +1220,12 @@ class Graph(MultiAgentBase):
                 yield self._activate_interrupt(node, node_result.interrupts)
                 return
 
-            # Mark as completed
-            node.execution_status = Status.COMPLETED
-            self.state.completed_nodes.add(node)
+            if node_result.status == Status.FAILED:
+                node.execution_status = Status.FAILED
+                self.state.failed_nodes.add(node)
+            else:
+                node.execution_status = Status.COMPLETED
+                self.state.completed_nodes.add(node)
             self.state.results[node.node_id] = node_result
             self.state.execution_order.append(node)
 
@@ -1064,13 +1279,18 @@ class Graph(MultiAgentBase):
 
         finally:
             if node.execution_status != Status.INTERRUPTED:
-                await self.hooks.invoke_callbacks_async(AfterNodeCallEvent(self, node.node_id, invocation_state))
+                await self.hooks.invoke_callbacks_async(
+                    AfterNodeCallEvent(
+                        self, node.node_id, invocation_state, invocation_context=self._current_invocation_context
+                    )
+                )
 
     def _accumulate_metrics(self, node_result: NodeResult) -> None:
         """Accumulate metrics from a node result."""
         self.state.accumulated_usage["inputTokens"] += node_result.accumulated_usage.get("inputTokens", 0)
         self.state.accumulated_usage["outputTokens"] += node_result.accumulated_usage.get("outputTokens", 0)
         self.state.accumulated_usage["totalTokens"] += node_result.accumulated_usage.get("totalTokens", 0)
+        _accumulate_cache_usage(self.state.accumulated_usage, node_result.accumulated_usage)
         self.state.accumulated_metrics["latencyMs"] += node_result.accumulated_metrics.get("latencyMs", 0)
         self.state.execution_count += node_result.execution_count
 
@@ -1119,13 +1339,13 @@ class Graph(MultiAgentBase):
 
         # Get satisfied dependencies
         dependency_results = {}
-        for edge in self.edges:
+        for edge in self._sorted_edges:
             if (
                 edge.to_node == node
                 and edge.from_node in self.state.completed_nodes
                 and edge.from_node.node_id in self.state.results
             ):
-                if edge.should_traverse(self.state):
+                if edge.should_traverse(self.state, invocation_state=self._current_invocation_state):
                     dependency_results[edge.from_node.node_id] = self.state.results[edge.from_node.node_id]
 
         if not dependency_results:
@@ -1175,7 +1395,7 @@ class Graph(MultiAgentBase):
             accumulated_usage=self.state.accumulated_usage,
             accumulated_metrics=self.state.accumulated_metrics,
             execution_count=self.state.execution_count,
-            execution_time=self.state.execution_time,
+            execution_time=self._execution_time_with_active_interval(self.state.execution_time),
             total_nodes=self.state.total_nodes,
             completed_nodes=len(self.state.completed_nodes),
             failed_nodes=len(self.state.failed_nodes),
@@ -1184,6 +1404,7 @@ class Graph(MultiAgentBase):
             edges=self.state.edges,
             entry_points=self.state.entry_points,
             interrupts=interrupts,
+            invocation_context=self._current_invocation_context,
         )
 
     def serialize_state(self) -> dict[str, Any]:
@@ -1194,13 +1415,17 @@ class Graph(MultiAgentBase):
             "type": "graph",
             "id": self.id,
             "status": self.state.status.value,
-            "completed_nodes": [n.node_id for n in self.state.completed_nodes],
-            "failed_nodes": [n.node_id for n in self.state.failed_nodes],
-            "interrupted_nodes": [n.node_id for n in self.state.interrupted_nodes],
+            "completed_nodes": self._sorted_node_ids(self.state.completed_nodes),
+            "failed_nodes": self._sorted_node_ids(self.state.failed_nodes),
+            "interrupted_nodes": self._sorted_node_ids(self.state.interrupted_nodes),
             "node_results": {k: v.to_dict() for k, v in (self.state.results or {}).items()},
             "next_nodes_to_execute": next_nodes,
             "current_task": encode_bytes_values(self.state.task),
             "execution_order": [n.node_id for n in self.state.execution_order],
+            "accumulated_usage": self.state.accumulated_usage,
+            "accumulated_metrics": self.state.accumulated_metrics,
+            "execution_count": self.state.execution_count,
+            "execution_time": self._execution_time_with_active_interval(self.state.execution_time),
             "_internal_state": {
                 "interrupt_state": self._interrupt_state.to_dict(),
             },
@@ -1210,9 +1435,10 @@ class Graph(MultiAgentBase):
         """Restore graph state from a session dict and prepare for execution.
 
         This method handles two scenarios:
-        1. If the graph execution ended (no next_nodes_to_execute, eg: Completed, or Failed with dead end nodes),
+        1. If the graph execution ended (no next_nodes_to_execute and no interrupted nodes, eg: Completed, or Failed
+           with dead end nodes),
         resets all nodes and graph state to allow re-execution from the beginning.
-        2. If the graph execution was interrupted mid-execution (has next_nodes_to_execute),
+        2. If the graph execution was interrupted mid-execution (has next_nodes_to_execute or interrupted nodes),
            restores the persisted state and prepares to resume execution from the next ready nodes.
 
         Args:
@@ -1223,7 +1449,7 @@ class Graph(MultiAgentBase):
             internal_state = payload["_internal_state"]
             self._interrupt_state = _InterruptState.from_dict(internal_state["interrupt_state"])
 
-        if not payload.get("next_nodes_to_execute"):
+        if not payload.get("next_nodes_to_execute") and not payload.get("interrupted_nodes"):
             # Reset all nodes
             for node in self.nodes.values():
                 node.reset_executor_state()
@@ -1240,16 +1466,137 @@ class Graph(MultiAgentBase):
             return []
         ready_nodes: list[GraphNode] = []
         completed_nodes = set(self.state.completed_nodes)
+        pending_sources = self._compute_pending_sources(completed_nodes)
         for node in self.nodes.values():
             if node in completed_nodes:
                 continue
-            incoming = [e for e in self.edges if e.to_node is node]
+            incoming = [edge for edge in self.edges if edge.to_node is node]
             if not incoming:
                 ready_nodes.append(node)
-            elif all(e.from_node in completed_nodes and e.should_traverse(self.state) for e in incoming):
+            elif self._is_node_ready_for_resume(node, incoming, completed_nodes, pending_sources):
                 ready_nodes.append(node)
 
         return ready_nodes
+
+    def _is_edge_traversable(self, edge: GraphEdge) -> bool:
+        """Return whether an edge should be followed under the in-memory invocation state.
+
+        Short-circuits unconditional edges to skip the signature inspection and cache lookup
+        that ``should_traverse`` performs for context-aware conditions.
+        """
+        return edge.condition is None or edge.should_traverse(
+            self.state, invocation_state=self._current_invocation_state
+        )
+
+    def _compute_pending_sources(self, completed_nodes: set[GraphNode]) -> set[GraphNode]:
+        """Compute the set of not-yet-completed nodes that will run when execution resumes.
+
+        This is the discriminator between a *live pending parent* and a genuinely *bypassed dead
+        branch*, so a fan-in node stays not-ready while any parent that will still produce a result
+        is outstanding. It has two seeds:
+
+        - In-flight nodes (``execution_status in (EXECUTING, DISPATCHED)``): serialize runs from the per-node
+          ``AfterNodeCallEvent`` while sibling nodes in the same parallel batch are still executing
+          or dispatched but not yet started. Their partial progress is not persisted, so they re-run
+          on resume. This is the authoritative in-flight signal, and it catches siblings with no
+          completed ancestor (e.g. two concurrent entry points feeding one join) that forward
+          reachability alone would miss.
+        - Completed nodes: their traversable outgoing edges lead to nodes that will be scheduled
+          next on resume.
+
+        From those seeds the walk follows *traversable* outgoing edges (unconditional, or whose
+        condition is True under the in-memory ``_current_invocation_state``) and collects every
+        reached not-yet-completed node. A bypassed dead branch is never reached because the only
+        edge into it has a condition that evaluates to False, so the traversal never crosses it.
+
+        The traversal is transitive so a deep pending chain (e.g. ``root -> mid -> right -> join``
+        with ``mid`` still executing) marks every node below the frontier as pending, not just the
+        immediate children. A ``visited`` set makes it terminate on cyclic graphs.
+
+        Args:
+            completed_nodes: Nodes that have already completed execution.
+
+        Returns:
+            The set of not-yet-completed nodes that will execute on resume — in-flight nodes plus
+            everything reachable from the completed or in-flight frontier via traversable edges.
+        """
+        in_flight_nodes = {
+            node for node in self.nodes.values() if node.execution_status in (Status.EXECUTING, Status.DISPATCHED)
+        }
+        pending: set[GraphNode] = set(in_flight_nodes)
+        visited = completed_nodes | in_flight_nodes
+        frontier = list(visited)
+        while frontier:
+            source = frontier.pop()
+            for edge in self.edges:
+                if edge.from_node is not source:
+                    continue
+                target = edge.to_node
+                # A visited target is already decided; skip before evaluating the (user-supplied)
+                # condition so it is not re-invoked for edges into the completed/in-flight region.
+                if target in visited or not self._is_edge_traversable(edge):
+                    continue
+                visited.add(target)
+                pending.add(target)
+                frontier.append(target)
+        return pending
+
+    def _is_node_ready_for_resume(
+        self,
+        node: GraphNode,
+        incoming: list[GraphEdge],
+        completed_nodes: set[GraphNode],
+        pending_sources: set[GraphNode],
+    ) -> bool:
+        """Check if a node is ready for resume, accounting for conditional edges.
+
+        A node is ready if all TRAVERSABLE incoming edges from *live* sources have their
+        source completed. Edges whose condition evaluates to False are excluded (paths
+        intentionally not taken). Edges whose source is a *bypassed dead branch* — never
+        scheduled and outside the resume frontier — are also excluded, as they will never fire.
+
+        A source is *live* if it is touched (completed, interrupted, or failed) or *pending*
+        (in ``pending_sources``: a not-yet-completed node that will still run on resume — see
+        ``_compute_pending_sources``). Keeping edges from pending sources in the AND-join is what
+        distinguishes an in-flight parallel sibling from a bypassed dead branch: a fan-in node
+        whose sibling parent is still executing at serialize time stays not-ready, so resume runs
+        the fan-in exactly once with all inputs present rather than off its already-completed
+        parent alone.
+
+        Note: this method is called at serialize time (before persisting) using the
+        invocation_state that is in memory at that moment. The resulting node IDs are
+        stored as ``next_nodes_to_execute`` and loaded directly on resume — so the
+        initial resume batch reflects serialize-time state. Subsequent routing decisions
+        (after those initial nodes complete) re-evaluate conditions with whatever
+        invocation_state the caller passes on the resume invocation.
+
+        Uses AND-join semantics for edges from live sources (all must have completed
+        sources), preserving the original behavior for parallel fan-in patterns.
+
+        Args:
+            node: The candidate node to evaluate.
+            incoming: The node's incoming edges.
+            completed_nodes: Nodes that have already completed execution.
+            pending_sources: Not-yet-completed nodes that will still run on resume (see
+                ``_compute_pending_sources``).
+        """
+        traversable_edges = [edge for edge in incoming if self._is_edge_traversable(edge)]
+
+        if not traversable_edges:
+            return False
+
+        # Keep edges from live sources — touched nodes (completed, interrupted, failed) plus
+        # pending nodes that will run on resume. Edges from bypassed dead branches (untouched
+        # and unreachable from any completed node) are dropped, since they will never fire.
+        live_sources = completed_nodes | self.state.interrupted_nodes | self.state.failed_nodes | pending_sources
+        relevant_edges = [edge for edge in traversable_edges if edge.from_node in live_sources]
+
+        # If no relevant edges remain (all sources are bypassed), the node
+        # is not ready — it has no valid path from executed nodes.
+        if not relevant_edges:
+            return False
+
+        return all(edge.from_node in completed_nodes for edge in relevant_edges)
 
     def _from_dict(self, payload: dict[str, Any]) -> None:
         self.state.status = Status(payload["status"])
@@ -1278,8 +1625,10 @@ class Graph(MultiAgentBase):
         for node in self.state.interrupted_nodes:
             node.execution_status = Status.INTERRUPTED
 
-        self.state.completed_nodes = set(
-            self.nodes[node_id] for node_id in (payload.get("completed_nodes") or []) if node_id in self.nodes
+        # An interrupted node is not completed, even if the payload lists it in both sets.
+        self.state.completed_nodes = (
+            set(self.nodes[node_id] for node_id in (payload.get("completed_nodes") or []) if node_id in self.nodes)
+            - self.state.interrupted_nodes
         )
         for node in self.state.completed_nodes:
             node.execution_status = Status.COMPLETED
@@ -1290,6 +1639,13 @@ class Graph(MultiAgentBase):
 
         # Task
         self.state.task = decode_bytes_values(payload.get("current_task", self.state.task))
+
+        # Cumulative accounting: restore so the timeout budget (should_continue) and the reported
+        # totals stay correct across a resume, rather than resetting to zero.
+        self.state.accumulated_usage = _parse_usage(payload.get("accumulated_usage") or {})
+        self.state.accumulated_metrics = _parse_metrics(payload.get("accumulated_metrics") or {})
+        self.state.execution_count = int(payload.get("execution_count") or 0)
+        self.state.execution_time = int(payload.get("execution_time") or 0)
 
         # next nodes to execute
         next_nodes = [self.nodes[nid] for nid in (payload.get("next_nodes_to_execute") or []) if nid in self.nodes]

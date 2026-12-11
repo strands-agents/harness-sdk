@@ -4,20 +4,25 @@ Provides minimal foundation for multi-agent patterns (Swarm, Graph).
 """
 
 import logging
+import time
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Union
+from typing import TYPE_CHECKING, Any, Union
 
 from .._async import run_async
 from ..agent import AgentResult
-from ..hooks.registry import HookCallback
+from ..hooks.registry import HookCallback, HookOrder
 from ..interrupt import Interrupt
 from ..types.event_loop import Metrics, Usage
 from ..types.multiagent import MultiAgentInput
 from ..types.traces import AttributeValue
+
+if TYPE_CHECKING:
+    from ..agent.invocation_context import InvocationContext
+    from ..types.agent import Limits
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +32,7 @@ class Status(Enum):
 
     Attributes:
         PENDING: Task has not started execution yet.
+        DISPATCHED: Node has been dispatched but execution has not started yet.
         EXECUTING: Task is currently running.
         COMPLETED: Task finished successfully.
         FAILED: Task encountered an error and could not complete.
@@ -34,6 +40,7 @@ class Status(Enum):
     """
 
     PENDING = "pending"
+    DISPATCHED = "dispatched"
     EXECUTING = "executing"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -56,6 +63,19 @@ class NodeResult:
     accumulated_metrics: Metrics = field(default_factory=lambda: Metrics(latencyMs=0))
     execution_count: int = 0
     interrupts: list[Interrupt] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        """Return a human-readable string representation of the node result.
+
+        Delegates to the inner result's string representation:
+        - AgentResult: Uses AgentResult.__str__ (extracts text content)
+        - MultiAgentResult: Uses MultiAgentResult.__str__ (recursive)
+        - Exception: Uses the exception's string representation
+
+        Returns:
+            String representation of the node's result.
+        """
+        return str(self.result)
 
     def get_agent_results(self) -> list[AgentResult]:
         """Get all AgentResult objects from this node, flattened if nested."""
@@ -127,7 +147,12 @@ class NodeResult:
 
 @dataclass
 class MultiAgentResult:
-    """Result from multi-agent execution with accumulated metrics."""
+    """Result from multi-agent execution with accumulated metrics.
+
+    Attributes:
+        invocation_context: The request this run belonged to; its ``usage`` covers the whole request,
+            including nodes and any enclosing call.
+    """
 
     status: Status = Status.PENDING
     results: dict[str, NodeResult] = field(default_factory=lambda: {})
@@ -136,6 +161,31 @@ class MultiAgentResult:
     execution_count: int = 0
     execution_time: int = 0
     interrupts: list[Interrupt] = field(default_factory=list)
+    invocation_context: "InvocationContext | None" = field(default=None, repr=False, compare=False)
+
+    def __str__(self) -> str:
+        """Return a human-readable string representation of the multi-agent result.
+
+        Priority order:
+        1. Interrupts (if present) → stringified list of interrupt dicts
+        2. Node results → each node's string output, prefixed with node name
+
+        Returns:
+            String representation based on the priority order above.
+        """
+        if self.interrupts:
+            return str([interrupt.to_dict() for interrupt in self.interrupts])
+
+        parts = []
+        for node_name, node_result in self.results.items():
+            # Remove only the single trailing newline that AgentResult.__str__ appends
+            # as a framework separator, preserving all user-owned whitespace (leading
+            # indentation, internal markdown hard-break spaces, payload trailing newlines).
+            node_str = str(node_result).removesuffix("\n")
+            if node_str:
+                parts.append(f"{node_name}: {node_str}")
+
+        return "\n".join(parts)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MultiAgentResult":
@@ -176,6 +226,16 @@ class MultiAgentResult:
         }
 
 
+def _request_kwargs(invocation_context: "InvocationContext | None", limits: "Limits | None") -> dict[str, Any]:
+    """Keyword arguments for the request options that were set, so subclasses that predate them still work."""
+    request_kwargs: dict[str, Any] = {}
+    if invocation_context is not None:
+        request_kwargs["invocation_context"] = invocation_context
+    if limits is not None:
+        request_kwargs["limits"] = limits
+    return request_kwargs
+
+
 class MultiAgentBase(ABC):
     """Base class for multi-agent helpers.
 
@@ -187,23 +247,87 @@ class MultiAgentBase(ABC):
     """
 
     id: str
+    # Wall-clock start of the active invocation, or None when no invocation is running. Set at
+    # invocation start; folded into the orchestrator's committed execution-time total exactly once
+    # at finalization.
+    _invocation_start_time: float | None
+
+    def __init__(self) -> None:
+        """Initialize base multi-agent state."""
+        self._invocation_start_time = None
+
+    def _clear_interrupts(self) -> None:
+        """Drop pending interrupts so the next invocation starts fresh instead of expecting responses."""
+        interrupt_state = getattr(self, "_interrupt_state", None)
+        if interrupt_state is not None:
+            interrupt_state.deactivate()
+
+    def _execution_time_with_active_interval(self, committed_time: int) -> int:
+        """Committed execution time (ms) plus the active invocation's in-flight interval.
+
+        The active interval is folded into the committed total only once, at finalization, so any
+        read that must reflect elapsed time — checkpoints, result building — adds it on here.
+
+        Args:
+            committed_time: Execution time in milliseconds already committed by prior invocations.
+
+        Returns:
+            committed_time plus the current invocation's elapsed milliseconds, or committed_time
+            unchanged when no invocation is running.
+        """
+        if self._invocation_start_time is None:
+            return committed_time
+        return committed_time + round((time.time() - self._invocation_start_time) * 1000)
+
+    def _commit_active_interval(self, committed_time: int) -> int:
+        """Fold the active invocation's interval into committed_time and end the interval.
+
+        Idempotent: with no active interval this returns committed_time unchanged, so calling it at
+        finalization never double-counts.
+
+        Args:
+            committed_time: Execution time in milliseconds already committed by prior invocations.
+
+        Returns:
+            The new committed total including the interval that just ended.
+        """
+        total = self._execution_time_with_active_interval(committed_time)
+        self._invocation_start_time = None
+        return total
 
     @abstractmethod
     async def invoke_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: "InvocationContext | None" = None,
+        limits: "Limits | None" = None,
+        **kwargs: Any,
     ) -> MultiAgentResult:
         """Invoke asynchronously.
+
+        Implementations must apply ``invocation_context`` and ``limits`` or forward them to their nodes;
+        see ``Graph.stream_async`` for the semantics.
 
         Args:
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs this orchestration as a nested call in the request this handle belongs to.
+            limits: Limits for the request this orchestration starts, shared by every node.
             **kwargs: Additional keyword arguments passed to underlying agents.
         """
         raise NotImplementedError("invoke_async not implemented")
 
     async def stream_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: "InvocationContext | None" = None,
+        limits: "Limits | None" = None,
+        **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events during multi-agent execution.
 
@@ -214,6 +338,8 @@ class MultiAgentBase(ABC):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs this orchestration as a nested call in the request this handle belongs to.
+            limits: Limits for the request this orchestration starts, shared by every node.
             **kwargs: Additional keyword arguments passed to underlying agents.
 
         Yields:
@@ -224,11 +350,19 @@ class MultiAgentBase(ABC):
         """
         # Default implementation for backward compatibility
         # Execute invoke_async and yield the result as a single event
-        result = await self.invoke_async(task, invocation_state, **kwargs)
+        result = await self.invoke_async(
+            task, invocation_state, **_request_kwargs(invocation_context, limits), **kwargs
+        )
         yield {"result": result}
 
     def __call__(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: "InvocationContext | None" = None,
+        limits: "Limits | None" = None,
+        **kwargs: Any,
     ) -> MultiAgentResult:
         """Invoke synchronously.
 
@@ -236,6 +370,8 @@ class MultiAgentBase(ABC):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs this orchestration as a nested call in the request this handle belongs to.
+            limits: Limits for the request this orchestration starts, shared by every node.
             **kwargs: Additional keyword arguments passed to underlying agents.
         """
         if invocation_state is None:
@@ -245,7 +381,9 @@ class MultiAgentBase(ABC):
             invocation_state.update(kwargs)
             warnings.warn("`**kwargs` parameter is deprecating, use `invocation_state` instead.", stacklevel=2)
 
-        return run_async(lambda: self.invoke_async(task, invocation_state))
+        return run_async(
+            lambda: self.invoke_async(task, invocation_state, **_request_kwargs(invocation_context, limits))
+        )
 
     def serialize_state(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of the orchestrator state."""
@@ -255,7 +393,9 @@ class MultiAgentBase(ABC):
         """Restore orchestrator state from a session dict."""
         raise NotImplementedError
 
-    def add_hook(self, callback: HookCallback, event_type: type | list[type] | None = None) -> None:
+    def add_hook(
+        self, callback: HookCallback, event_type: type | list[type] | None = None, *, order: float = HookOrder.DEFAULT
+    ) -> None:
         """Register a hook callback with the orchestrator.
 
         Subclasses that support hooks should override this method to register
@@ -266,6 +406,7 @@ class MultiAgentBase(ABC):
             event_type: The class type(s) of events this callback should handle.
                 Can be a single type, a list of types, or None to infer from
                 the callback's first parameter type hint.
+            order: Execution priority. Lower values execute first.
         """
         raise NotImplementedError(f"{type(self).__name__} must implement add_hook() to support plugins")
 
@@ -303,3 +444,11 @@ def _parse_usage(usage_data: dict[str, Any]) -> Usage:
 def _parse_metrics(metrics_data: dict[str, Any]) -> Metrics:
     """Parse Metrics from dict data."""
     return Metrics(latencyMs=metrics_data.get("latencyMs", 0))
+
+
+def _accumulate_cache_usage(target: Usage, source: Usage) -> None:
+    """Add source's optional cache token counters into target."""
+    if "cacheReadInputTokens" in source:
+        target["cacheReadInputTokens"] = target.get("cacheReadInputTokens", 0) + source["cacheReadInputTokens"]
+    if "cacheWriteInputTokens" in source:
+        target["cacheWriteInputTokens"] = target.get("cacheWriteInputTokens", 0) + source["cacheWriteInputTokens"]

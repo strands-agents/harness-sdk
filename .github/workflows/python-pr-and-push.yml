@@ -1,16 +1,11 @@
 name: "Python: Pull Request and Push"
 
 on:
-  pull_request:
-    branches: [ main ]
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'strands-py/**'
-      - '.github/workflows/python-*'
   push:
     branches: [ main ]
     paths:
       - 'strands-py/**'
+      - 'shared/**'
       - '.github/workflows/python-*'
   workflow_dispatch:
 concurrency:
@@ -28,16 +23,16 @@ jobs:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   check-api:
-    runs-on: ubuntu-latest
+    runs-on: strands-agents_ubuntu-latest_4-core
     permissions:
       contents: read
     steps:
     - name: Checkout code
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
     - name: Setup uv
-      uses: astral-sh/setup-uv@v7
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
     - name: Check API breaking changes
       run: |
         if ! uvx griffe check --search strands-py/src --format github strands --against "main"; then

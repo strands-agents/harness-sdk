@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import importlib
 import json
@@ -11,6 +12,10 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
 import strands
@@ -21,15 +26,23 @@ from strands.agent.conversation_manager.null_conversation_manager import NullCon
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
-from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent
-from strands.interrupt import Interrupt
+from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
+from strands.interrupt import Interrupt, PendingToolExecution
+from strands.memory import MemoryManager, MemoryManagerConfig
 from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
+from strands.models.routing import ModelRouter
 from strands.session.repository_session_manager import RepositorySessionManager
-from strands.telemetry.tracer import serialize
+from strands.telemetry.tracer import Tracer, serialize
+from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.types._events import EventLoopStopEvent, ModelStreamEvent
 from strands.types.agent import ConcurrentInvocationMode
-from strands.types.content import Messages
-from strands.types.exceptions import ConcurrencyException, ContextWindowOverflowException, EventLoopException
+from strands.types.content import ContentBlock, Messages
+from strands.types.exceptions import (
+    CheckpointException,
+    ConcurrencyException,
+    ContextWindowOverflowException,
+    EventLoopException,
+)
 from strands.types.session import Session, SessionAgent, SessionMessage, SessionType
 from tests.fixtures.mock_session_repository import MockedSessionRepository
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -41,9 +54,11 @@ FORMATTED_DEFAULT_MODEL_ID = DEFAULT_BEDROCK_MODEL_ID
 @pytest.fixture
 def mock_model(request):
     async def stream(*args, **kwargs):
-        # Skip deep copy of invocation_state which contains non-serializable objects (agent, spans, etc.)
+        # Skip deep copy of invocation_state (contains non-serializable objects: agent, spans, etc.)
+        # and cancel_signal (a threading.Event, shared by reference by design).
+        shared_by_reference = ("invocation_state", "cancel_signal")
         copied_kwargs = {
-            key: value if key == "invocation_state" else copy.deepcopy(value) for key, value in kwargs.items()
+            key: value if key in shared_by_reference else copy.deepcopy(value) for key, value in kwargs.items()
         }
         result = mock.mock_stream(*copy.deepcopy(args), **copied_kwargs)
         # If result is already an async generator, yield from it
@@ -218,6 +233,47 @@ class SyncEventMockedModel(MockedModelProvider):
             yield event
 
 
+class SyncEventFailingModel:
+    """A mock model that signals when streaming starts, then raises an error.
+
+    Used for testing idempotency behavior when the original invocation fails.
+    """
+
+    stateful = False
+
+    def __init__(self):
+        self.started_event = threading.Event()
+        self.proceed_event = threading.Event()
+
+    async def stream(self, *args, **kwargs):
+        self.started_event.set()
+        self.proceed_event.wait()
+        raise RuntimeError("Simulated model failure")
+        yield  # noqa: RET503 - makes this an async generator
+
+
+class IdempotencyTestAgent(Agent):
+    """Agent subclass that signals when a duplicate idempotency token is detected.
+
+    Pairs with SyncEventMockedModel to provide deterministic two-thread synchronization:
+    the model pauses Thread 1 inside stream(), and this class signals when Thread 2
+    has reached the concurrency controller and been identified as a duplicate.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.duplicate_detected = threading.Event()
+        original_begin = self._concurrency.begin
+
+        def begin_with_signal(token):
+            result = original_begin(token)
+            if result.waiting_on is not None:
+                self.duplicate_detected.set()
+            return result
+
+        self._concurrency.begin = begin_with_signal
+
+
 def test_agent__init__tool_loader_format(tool_decorated, tool_module, tool_imported, tool_registry):
     _ = tool_registry
 
@@ -258,6 +314,49 @@ def test_agent__init__with_string_model_id():
 
     assert isinstance(agent.model, BedrockModel)
     assert agent.model.config["model_id"] == "nonsense"
+
+
+def test_agent__init__aux_model_defaults_to_model(mock_model):
+    agent = Agent(model=mock_model)
+
+    assert agent.aux_model is mock_model
+
+
+def test_agent__init__aux_model_explicit(mock_model):
+    aux_model = MockedModelProvider([])
+    agent = Agent(model=mock_model, aux_model=aux_model)
+
+    assert agent.aux_model is aux_model
+    assert agent.model is mock_model
+
+
+def test_agent__init__aux_model_with_string_model_id(mock_model):
+    agent = Agent(model=mock_model, aux_model="us.anthropic.claude-haiku-4-5-20251001-v1:0")
+
+    assert isinstance(agent.aux_model, BedrockModel)
+    assert agent.aux_model.config["model_id"] == "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+
+
+def test_agent__init__aux_model_rejects_model_router():
+    with pytest.raises(TypeError, match="aux_model must be a Model, a Bedrock model id, or None, got ModelRouter"):
+        Agent(aux_model=ModelRouter([MockedModelProvider([])]))
+
+
+def test_agent_aux_model_setter(mock_model):
+    agent = Agent(model=mock_model)
+    aux_model = MockedModelProvider([])
+
+    agent.aux_model = aux_model
+    assert agent.aux_model is aux_model
+
+    agent.aux_model = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert isinstance(agent.aux_model, BedrockModel)
+
+    agent.aux_model = None
+    assert agent.aux_model is mock_model
+
+    with pytest.raises(TypeError, match="aux_model must be a Model"):
+        agent.aux_model = ModelRouter([MockedModelProvider([])])
 
 
 def test_agent__init__nested_tools_flattening(tool_decorated, tool_module, tool_imported, tool_registry):
@@ -336,7 +435,12 @@ def test_agent__call__(
         "stop_reason": result.stop_reason,
     }
     exp_result = {
-        "message": {"content": [{"text": "test text"}], "role": "assistant", "metadata": unittest.mock.ANY},
+        "message": {
+            "content": [{"text": "test text"}],
+            "role": "assistant",
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
         "state": {},
         "stop_reason": "end_turn",
     }
@@ -360,6 +464,8 @@ def test_agent__call__(
                 system_prompt_content=[{"text": system_prompt}],
                 invocation_state=unittest.mock.ANY,
                 model_state=unittest.mock.ANY,
+                cancel_signal=unittest.mock.ANY,
+                agent_metadata=unittest.mock.ANY,
             ),
             unittest.mock.call(
                 [
@@ -400,12 +506,14 @@ def test_agent__call__(
                 system_prompt_content=[{"text": system_prompt}],
                 invocation_state=unittest.mock.ANY,
                 model_state=unittest.mock.ANY,
+                cancel_signal=unittest.mock.ANY,
+                agent_metadata=unittest.mock.ANY,
             ),
         ],
     )
 
     callback_handler.assert_called()
-    conversation_manager_spy.apply_management.assert_called_with(agent)
+    conversation_manager_spy.apply_management.assert_called_with(agent, invocation_context=unittest.mock.ANY)
 
 
 def test_agent__call__passes_invocation_state(mock_model, agent, tool, mock_event_loop_cycle, agenerator):
@@ -523,13 +631,17 @@ def test_agent__call__retry_with_reduced_context(mock_model, agent, tool, agener
         system_prompt_content=unittest.mock.ANY,
         invocation_state=unittest.mock.ANY,
         model_state=unittest.mock.ANY,
+        cancel_signal=unittest.mock.ANY,
+        agent_metadata=unittest.mock.ANY,
     )
 
     conversation_manager_spy.reduce_context.assert_called_once()
     assert conversation_manager_spy.apply_management.call_count == 1
 
 
-def test_agent__call__always_sliding_window_conversation_manager_doesnt_infinite_loop(mock_model, agent, tool):
+def test_agent__call__always_sliding_window_conversation_manager_doesnt_infinite_loop(
+    mock_model, agent, tool, quiet_strands_logging
+):
     conversation_manager = SlidingWindowConversationManager(window_size=500, should_truncate_results=False)
     conversation_manager_spy = unittest.mock.Mock(wraps=conversation_manager)
     agent.conversation_manager = conversation_manager_spy
@@ -555,7 +667,9 @@ def test_agent__call__always_sliding_window_conversation_manager_doesnt_infinite
     assert conversation_manager_spy.apply_management.call_count == 1
 
 
-def test_agent__call__null_conversation_window_manager__doesnt_infinite_loop(mock_model, agent, tool):
+def test_agent__call__null_conversation_window_manager__doesnt_infinite_loop(
+    mock_model, agent, tool, quiet_strands_logging
+):
     agent.conversation_manager = NullConversationManager()
 
     messages: Messages = [
@@ -672,10 +786,198 @@ def test_agent__call__retry_with_overwritten_tool(mock_model, agent, tool, agene
         system_prompt_content=unittest.mock.ANY,
         invocation_state=unittest.mock.ANY,
         model_state=unittest.mock.ANY,
+        cancel_signal=unittest.mock.ANY,
+        agent_metadata=unittest.mock.ANY,
     )
 
     assert conversation_manager_spy.reduce_context.call_count == 2
     assert conversation_manager_spy.apply_management.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "glitch_deltas",
+    [
+        pytest.param([{"text": "<thinking>let me look that up</parameter>"}], id="text_only"),
+        pytest.param([{"toolUse": {"input": '{"key": "val"}'}}], id="incomplete_tool_use"),
+        pytest.param([{"reasoningContent": {"text": "let me look that up"}}], id="reasoning_only"),
+        pytest.param(
+            [{"text": "<thinking>let me look that up</parameter>"}, {"reasoningContent": {"text": "still looking"}}],
+            id="two_glitches",
+        ),
+    ],
+)
+def test_agent__call__retries_tool_use_that_names_no_tool(glitch_deltas, mock_model, agent, agenerator):
+    usage = {
+        "metadata": {"usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, "metrics": {"latencyMs": 100}}
+    }
+    mock_model.mock_stream.side_effect = [
+        *(
+            agenerator(
+                [
+                    {"contentBlockDelta": {"delta": delta}},
+                    {"contentBlockStop": {}},
+                    {"messageStop": {"stopReason": "tool_use"}},
+                    usage,
+                ]
+            )
+            for delta in glitch_deltas
+        ),
+        agenerator(
+            [
+                {"contentBlockDelta": {"delta": {"text": "the vault code is 4417"}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "end_turn"}},
+                usage,
+            ]
+        ),
+    ]
+
+    result = agent("test message")
+
+    calls = len(glitch_deltas) + 1
+    assert mock_model.mock_stream.call_count == calls
+    # Discarded attempts still count toward usage and latency.
+    assert agent.event_loop_metrics.accumulated_usage == {
+        "inputTokens": 10 * calls,
+        "outputTokens": 5 * calls,
+        "totalTokens": 15 * calls,
+    }
+    assert agent.event_loop_metrics.accumulated_metrics["latencyMs"] == 100 * calls
+    assert result.message["content"] == [{"text": "the vault code is 4417"}]
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
+        {
+            "role": "assistant",
+            "content": [{"text": "the vault code is 4417"}],
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
+    ]
+
+
+@pytest.fixture
+def glitch():
+    return [
+        {"contentBlockDelta": {"delta": {"text": "<thinking>let me look that up</parameter>"}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            (
+                [
+                    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "tool_decorated"}}}},
+                    {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"random_string": "abc"}'}}}},
+                    {"contentBlockStop": {}},
+                    {"messageStop": {"stopReason": "tool_use"}},
+                ],
+                [
+                    {"toolUse": {"toolUseId": "t1", "name": "tool_decorated", "input": {"random_string": "abc"}}},
+                    {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "abc"}]}},
+                ],
+            ),
+            id="after_tool_round",
+        ),
+        pytest.param(
+            (
+                [
+                    {"contentBlockDelta": {"delta": {"text": "plain text instead of structured output"}}},
+                    {"contentBlockStop": {}},
+                    {"messageStop": {"stopReason": "end_turn"}},
+                ],
+                [
+                    {"text": "plain text instead of structured output"},
+                    {"text": "You must format the previous response as structured output."},
+                ],
+            ),
+            id="on_forced_structured_output_pass",
+        ),
+    ]
+)
+def prior_turn(request):
+    """A first reply that moves the glitch into a later cycle, and the assistant and user blocks it leaves."""
+    return request.param
+
+
+def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_raises_event_loop_exception(
+    prior_turn, glitch, mock_model, agent, agenerator, user
+):
+    first_reply, (assistant_block, user_block) = prior_turn
+    mock_model.mock_stream.side_effect = [agenerator(first_reply), *(agenerator(glitch) for _ in range(3))]
+
+    with pytest.raises(EventLoopException) as caught:
+        agent("test message", structured_output_model=type(user), limits={"structured_output_attempts": 3})
+
+    assert isinstance(caught.value.original_exception, ValueError)
+    assert "no toolUse block" in str(caught.value.original_exception)
+    assert mock_model.mock_stream.call_count == 4
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
+        {
+            "role": "assistant",
+            "content": [assistant_block],
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
+        {"role": "user", "content": [user_block], "tracking_id": unittest.mock.ANY},
+    ]
+
+
+def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_recovers(
+    prior_turn, glitch, mock_model, agent, agenerator, user
+):
+    first_reply, (assistant_block, user_block) = prior_turn
+    mock_model.mock_stream.side_effect = [
+        agenerator(first_reply),
+        agenerator(glitch),
+        agenerator(
+            [
+                {"contentBlockStart": {"start": {"toolUse": {"name": type(user).__name__, "toolUseId": "output"}}}},
+                {"contentBlockDelta": {"delta": {"toolUse": {"input": user.model_dump_json()}}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "tool_use"}},
+            ]
+        ),
+    ]
+
+    # A single attempt: the retry must not consume it.
+    result = agent("test message", structured_output_model=type(user), limits={"structured_output_attempts": 1})
+
+    assert result.structured_output == user
+    assert mock_model.mock_stream.call_count == 3
+    # The glitch reply and the empty tool-result message it would have produced stay out of history.
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
+        {
+            "role": "assistant",
+            "content": [assistant_block],
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
+        {"role": "user", "content": [user_block], "tracking_id": unittest.mock.ANY},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "output", "name": type(user).__name__, "input": user.model_dump()}}],
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "output",
+                        "status": "success",
+                        "content": [{"text": f"Successfully validated {type(user).__name__} structured output"}],
+                    }
+                }
+            ],
+            "tracking_id": unittest.mock.ANY,
+        },
+    ]
 
 
 def test_agent__call__invalid_tool_use_event_loop_exception(mock_model, agent, tool, agenerator):
@@ -782,6 +1084,7 @@ def test_agent__call__callback(mock_model, agent, callback_handler, agenerator):
                     {"text": "value"},
                 ],
                 "metadata": unittest.mock.ANY,
+                "tracking_id": unittest.mock.ANY,
             },
         ),
         unittest.mock.call(
@@ -795,6 +1098,7 @@ def test_agent__call__callback(mock_model, agent, callback_handler, agenerator):
                         {"text": "value"},
                     ],
                     "metadata": unittest.mock.ANY,
+                    "tracking_id": unittest.mock.ANY,
                 },
                 metrics=unittest.mock.ANY,
                 state={},
@@ -819,7 +1123,12 @@ async def test_agent__call__in_async_context(mock_model, agent, agenerator):
     result = agent("test")
 
     tru_message = result.message
-    exp_message = {"content": [{"text": "abc"}], "role": "assistant", "metadata": unittest.mock.ANY}
+    exp_message = {
+        "content": [{"text": "abc"}],
+        "role": "assistant",
+        "metadata": unittest.mock.ANY,
+        "tracking_id": unittest.mock.ANY,
+    }
     assert tru_message == exp_message
 
 
@@ -839,8 +1148,47 @@ async def test_agent_invoke_async(mock_model, agent, agenerator):
     result = await agent.invoke_async("test")
 
     tru_message = result.message
-    exp_message = {"content": [{"text": "abc"}], "role": "assistant", "metadata": unittest.mock.ANY}
+    exp_message = {
+        "content": [{"text": "abc"}],
+        "role": "assistant",
+        "metadata": unittest.mock.ANY,
+        "tracking_id": unittest.mock.ANY,
+    }
     assert tru_message == exp_message
+
+
+@pytest.mark.asyncio
+async def test_append_messages_assigns_durable_tracking_id(agent):
+    message = {"role": "user", "content": [{"text": "hello"}]}
+
+    await agent._append_messages(message)
+
+    assert "tracking_id" in agent.messages[-1]
+    assert isinstance(agent.messages[-1]["tracking_id"], str)
+
+
+@pytest.mark.asyncio
+async def test_append_messages_preserves_existing_id(agent):
+    message = {"role": "user", "content": [{"text": "hello"}], "tracking_id": "caller-supplied"}
+
+    await agent._append_messages(message)
+
+    assert agent.messages[-1]["tracking_id"] == "caller-supplied"
+
+
+@pytest.mark.asyncio
+async def test_append_messages_id_visible_to_message_added_hook(agent):
+    from strands.hooks import MessageAddedEvent
+
+    observed_ids = []
+    agent.hooks.add_callback(MessageAddedEvent, lambda event: observed_ids.append(event.message.get("tracking_id")))
+
+    message = {"role": "user", "content": [{"text": "hello"}]}
+    await agent._append_messages(message)
+
+    # The id the hook observed is the same id that ends up on the stored message.
+    assert observed_ids == [agent.messages[-1]["tracking_id"]]
+    assert observed_ids[0] is not None
 
 
 @pytest.mark.parametrize("tools", [None, [tool_decorated]], indirect=True)
@@ -1064,6 +1412,48 @@ async def test_agent_structured_output_async(agent, system_prompt, user, agenera
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "system_prompt",
+    [[{"text": "You are a helpful assistant."}, {"cachePoint": {"type": "default"}}]],
+    indirect=True,
+)
+async def test_agent_structured_output_async_warns_on_dropped_system_prompt_blocks(agent, user, agenerator):
+    """Non-text system prompt blocks are dropped on this path, so the caller is told instead of failing silently."""
+    agent.model.structured_output = unittest.mock.Mock(return_value=agenerator([{"output": user}]))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        await agent.structured_output_async(type(user), "Jane Doe is 30 years old")
+
+    dropped_warnings = [
+        warning
+        for warning in caught
+        if issubclass(warning.category, UserWarning) and "cachePoint" in str(warning.message)
+    ]
+    assert len(dropped_warnings) == 1
+
+    # The provider still only receives the flattened string; this path is deprecated and is not being widened.
+    agent.model.structured_output.assert_called_once_with(
+        type(user),
+        [{"role": "user", "content": [{"text": "Jane Doe is 30 years old"}]}],
+        system_prompt="You are a helpful assistant.",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system_prompt", ["You are a helpful assistant."], indirect=True)
+async def test_agent_structured_output_async_does_not_warn_for_plain_system_prompt(agent, user, agenerator):
+    """A plain string system prompt loses nothing, so it must stay quiet."""
+    agent.model.structured_output = unittest.mock.Mock(return_value=agenerator([{"output": user}]))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        await agent.structured_output_async(type(user), "Jane Doe is 30 years old")
+
+    assert [warning for warning in caught if issubclass(warning.category, UserWarning)] == []
+
+
+@pytest.mark.asyncio
 async def test_stream_async_returns_all_events(mock_event_loop_cycle, alist):
     agent = Agent()
 
@@ -1129,14 +1519,19 @@ async def test_stream_async_multi_modal_input(mock_model, agent, agenerator, ali
 
     tru_message = agent.messages
     exp_message = [
-        {"content": prompt, "role": "user"},
-        {"content": [{"text": "I see text and an image"}], "role": "assistant", "metadata": unittest.mock.ANY},
+        {"content": prompt, "role": "user", "tracking_id": unittest.mock.ANY},
+        {
+            "content": [{"text": "I see text and an image"}],
+            "role": "assistant",
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
     ]
     assert tru_message == exp_message
 
 
 def test_system_prompt_setter_string():
-    """Test that setting system_prompt with string updates both internal fields."""
+    """Test that setting system_prompt with a string updates its content blocks."""
     agent = Agent(system_prompt="initial prompt")
 
     agent.system_prompt = "updated prompt"
@@ -1146,7 +1541,7 @@ def test_system_prompt_setter_string():
 
 
 def test_system_prompt_setter_list():
-    """Test that setting system_prompt with list updates both internal fields."""
+    """Test that setting system_prompt with a list updates its content blocks."""
     agent = Agent()
 
     content_blocks = [{"text": "You are helpful"}, {"cache_control": {"type": "ephemeral"}}]
@@ -1157,7 +1552,7 @@ def test_system_prompt_setter_list():
 
 
 def test_system_prompt_setter_none():
-    """Test that setting system_prompt to None clears both internal fields."""
+    """Test that setting system_prompt to None clears its content blocks."""
     agent = Agent(system_prompt="initial prompt")
 
     agent.system_prompt = None
@@ -1191,6 +1586,24 @@ def test_system_prompt_content_returns_copy():
     content = agent.system_prompt_content
     content.append({"text": "injected"})
     assert agent.system_prompt_content == [{"text": "hello"}]
+
+
+@pytest.mark.parametrize("use_setter", [False, True])
+def test_system_prompt_tracks_content_changes(use_setter):
+    """The string prompt reflects edits to shared content blocks."""
+    content_blocks = [{"text": "initial prompt"}, {"cachePoint": {"type": "default"}}]
+    agent = Agent(system_prompt=None if use_setter else content_blocks)
+    if use_setter:
+        agent.system_prompt = content_blocks
+
+    content_blocks[0]["text"] = "updated prompt"
+    assert agent.system_prompt == "updated prompt"
+
+    agent.system_prompt_content[0]["text"] = "another update"
+    assert agent.system_prompt == "another update"
+
+    content_blocks.pop(0)
+    assert agent.system_prompt is None
 
 
 @pytest.mark.asyncio
@@ -1238,6 +1651,23 @@ async def test_stream_async_passes_invocation_state(agent, mock_model, mock_even
     assert tru_events == exp_events
 
     assert mock_event_loop_cycle.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_async_keeps_text_when_invocation_state_uses_event_keys(alist):
+    """Text events carry the model's text when invocation_state has a key the event also uses.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/6951.
+    """
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "hello"}]}])
+    agent = Agent(model=model, callback_handler=None)
+
+    stream = agent.stream_async("test message", invocation_state={"data": "state data", "tenant": "acme"})
+    text_events = [event for event in await alist(stream) if "delta" in event]
+
+    tru_events = [{key: event[key] for key in ("data", "delta", "tenant")} for event in text_events]
+    exp_events = [{"data": "hello", "delta": {"text": "hello"}, "tenant": "acme"}]
+    assert tru_events == exp_events
 
 
 @pytest.mark.asyncio
@@ -1302,6 +1732,28 @@ def test_agent_init_initializes_tracer(mock_get_tracer):
 
 
 @unittest.mock.patch("strands.agent.agent.get_tracer")
+def test_agent_trace_passes_structured_system_prompt(mock_get_tracer, mock_model):
+    """Test that structured system prompt content is passed to the agent span."""
+    mock_tracer = unittest.mock.MagicMock()
+    mock_get_tracer.return_value = mock_tracer
+    system_prompt_content = [{"text": "Be helpful"}, {"cachePoint": {"type": "default"}}]
+
+    agent = Agent(model=mock_model, system_prompt=system_prompt_content)
+    agent._start_agent_trace_span([])
+
+    mock_tracer.start_agent_span.assert_called_once_with(
+        messages=[],
+        agent_name="Strands Agents",
+        model_id=unittest.mock.ANY,
+        tools=agent.tool_names,
+        system_prompt="Be helpful",
+        system_prompt_content=system_prompt_content,
+        custom_trace_attributes=agent.trace_attributes,
+        tools_config=unittest.mock.ANY,
+    )
+
+
+@unittest.mock.patch("strands.agent.agent.get_tracer")
 def test_agent_call_creates_and_ends_span_on_success(mock_get_tracer, mock_model, agenerator):
     """Test that __call__ creates and ends a span when the call succeeds."""
     # Setup mock tracer and span
@@ -1326,11 +1778,12 @@ def test_agent_call_creates_and_ends_span_on_success(mock_get_tracer, mock_model
 
     # Verify span was created
     mock_tracer.start_agent_span.assert_called_once_with(
-        messages=[{"content": [{"text": "test prompt"}], "role": "user"}],
+        messages=[{"content": [{"text": "test prompt"}], "role": "user", "tracking_id": unittest.mock.ANY}],
         agent_name="Strands Agents",
         model_id=unittest.mock.ANY,
         tools=agent.tool_names,
         system_prompt=agent.system_prompt,
+        system_prompt_content=agent.system_prompt_content,
         custom_trace_attributes=agent.trace_attributes,
         tools_config=unittest.mock.ANY,
     )
@@ -1363,11 +1816,12 @@ async def test_agent_stream_async_creates_and_ends_span_on_success(
 
     # Verify span was created
     mock_tracer.start_agent_span.assert_called_once_with(
-        messages=[{"content": [{"text": "test prompt"}], "role": "user"}],
+        messages=[{"content": [{"text": "test prompt"}], "role": "user", "tracking_id": unittest.mock.ANY}],
         agent_name="Strands Agents",
         model_id=unittest.mock.ANY,
         tools=agent.tool_names,
         system_prompt=agent.system_prompt,
+        system_prompt_content=agent.system_prompt_content,
         custom_trace_attributes=agent.trace_attributes,
         tools_config=unittest.mock.ANY,
     )
@@ -1402,11 +1856,12 @@ def test_agent_call_creates_and_ends_span_on_exception(mock_get_tracer, mock_mod
 
     # Verify span was created
     mock_tracer.start_agent_span.assert_called_once_with(
-        messages=[{"content": [{"text": "test prompt"}], "role": "user"}],
+        messages=[{"content": [{"text": "test prompt"}], "role": "user", "tracking_id": unittest.mock.ANY}],
         agent_name="Strands Agents",
         model_id=unittest.mock.ANY,
         tools=agent.tool_names,
         system_prompt=agent.system_prompt,
+        system_prompt_content=agent.system_prompt_content,
         custom_trace_attributes=agent.trace_attributes,
         tools_config=unittest.mock.ANY,
     )
@@ -1439,11 +1894,12 @@ async def test_agent_stream_async_creates_and_ends_span_on_exception(mock_get_tr
 
     # Verify span was created
     mock_tracer.start_agent_span.assert_called_once_with(
-        messages=[{"content": [{"text": "test prompt"}], "role": "user"}],
+        messages=[{"content": [{"text": "test prompt"}], "role": "user", "tracking_id": unittest.mock.ANY}],
         agent_name="Strands Agents",
         model_id=unittest.mock.ANY,
         tools=agent.tool_names,
         system_prompt=agent.system_prompt,
+        system_prompt_content=agent.system_prompt_content,
         custom_trace_attributes=agent.trace_attributes,
         tools_config=unittest.mock.ANY,
     )
@@ -1512,12 +1968,177 @@ def test_agent_state_get_breaks_deep_dict_reference():
     json.dumps(agent.state.get())
 
 
+def test_session_id_without_session_manager():
+    agent = Agent(model=MockedModelProvider([]))
+
+    first = agent.session_id
+    second = agent.session_id
+
+    assert first == second
+    assert len(first) == 8
+
+
+def test_session_id_different_per_instance():
+    agent1 = Agent(model=MockedModelProvider([]))
+    agent2 = Agent(model=MockedModelProvider([]))
+
+    assert agent1.session_id != agent2.session_id
+
+
+def test_session_id_delegates_to_session_manager():
+    mock_session_repository = MockedSessionRepository()
+    session_manager = RepositorySessionManager(session_id="my-session", session_repository=mock_session_repository)
+    agent = Agent(model=MockedModelProvider([]), session_manager=session_manager)
+
+    assert agent.session_id == "my-session"
+
+
+def test_metadata_carries_session_id_with_manager():
+    session_manager = RepositorySessionManager(session_id="my-session", session_repository=MockedSessionRepository())
+    agent = Agent(model=MockedModelProvider([]), session_manager=session_manager)
+
+    assert agent._metadata.session_id == "my-session"
+
+
+def test_metadata_omits_session_id_without_manager():
+    agent = Agent(model=MockedModelProvider([]))
+
+    assert agent._metadata.session_id is None
+
+
+def test_metadata_shared_across_agents_on_same_session():
+    agent1 = Agent(
+        model=MockedModelProvider([]),
+        session_manager=RepositorySessionManager(session_id="shared", session_repository=MockedSessionRepository()),
+    )
+    agent2 = Agent(
+        model=MockedModelProvider([]),
+        session_manager=RepositorySessionManager(session_id="shared", session_repository=MockedSessionRepository()),
+    )
+
+    assert agent1._metadata.session_id == agent2._metadata.session_id == "shared"
+
+
+def _text_response(agenerator):
+    return agenerator(
+        [
+            {"contentBlockStart": {"start": {}}},
+            {"contentBlockDelta": {"delta": {"text": "ok"}}},
+            {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
+        ]
+    )
+
+
+def test_agent_metadata_reaches_model_stream_with_session_manager(mock_model, agenerator):
+    mock_model.mock_stream.return_value = _text_response(agenerator)
+    session_manager = RepositorySessionManager(session_id="my-session", session_repository=MockedSessionRepository())
+    agent = Agent(model=mock_model, session_manager=session_manager)
+
+    agent("hi")
+
+    assert mock_model.mock_stream.call_args.kwargs["agent_metadata"].session_id == "my-session"
+
+
+def test_agent_metadata_has_no_session_id_without_manager(mock_model, agenerator):
+    mock_model.mock_stream.return_value = _text_response(agenerator)
+    agent = Agent(model=mock_model)
+
+    agent("hi")
+
+    assert mock_model.mock_stream.call_args.kwargs["agent_metadata"].session_id is None
+
+
+def test_shared_model_carries_each_agents_own_session(mock_model, agenerator):
+    """One model instance shared by two agents on different sessions routes each on its own session.
+
+    Guards against the cross-session cache bleed a construction-time key fill would introduce.
+    """
+    mock_model.mock_stream.side_effect = [_text_response(agenerator), _text_response(agenerator)]
+    agent_s1 = Agent(
+        model=mock_model,
+        session_manager=RepositorySessionManager(session_id="s1", session_repository=MockedSessionRepository()),
+    )
+    agent_s2 = Agent(
+        model=mock_model,
+        session_manager=RepositorySessionManager(session_id="s2", session_repository=MockedSessionRepository()),
+    )
+
+    agent_s1("hi")
+    agent_s2("hi")
+
+    session_ids = [call.kwargs["agent_metadata"].session_id for call in mock_model.mock_stream.call_args_list]
+    assert session_ids == ["s1", "s2"]
+
+
 def test_agent_session_management():
     mock_session_repository = MockedSessionRepository()
     session_manager = RepositorySessionManager(session_id="123", session_repository=mock_session_repository)
     model = MockedModelProvider([{"role": "assistant", "content": [{"text": "hello!"}]}])
     agent = Agent(session_manager=session_manager, model=model)
     agent("Hello!")
+
+
+class _AbortRun(BaseException):
+    pass
+
+
+@pytest.mark.parametrize(
+    "tool_executor", [ConcurrentToolExecutor(), SequentialToolExecutor()], ids=["concurrent", "sequential"]
+)
+def test_agent_base_exception_from_tool_stops_the_run(tool_executor):
+    # guards against a BaseException raised by a tool being dropped by the concurrent executor (#4713):
+    # the run stops, and neither partial tool results nor a further model turn reach the session
+    @strands.tool
+    def abort_tool() -> str:
+        """Raise a BaseException."""
+        raise _AbortRun("stop")
+
+    @strands.tool
+    def ok_tool() -> str:
+        """Succeed."""
+        return "fine"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"toolUse": {"toolUseId": "abort", "name": "abort_tool", "input": {}}},
+                    {"toolUse": {"toolUseId": "ok", "name": "ok_tool", "input": {}}},
+                ],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    session_repository = MockedSessionRepository()
+    agent = Agent(
+        model=model,
+        tools=[abort_tool, ok_tool],
+        tool_executor=tool_executor,
+        session_manager=RepositorySessionManager(session_id="s", session_repository=session_repository),
+        callback_handler=None,
+    )
+
+    with pytest.raises(_AbortRun):
+        agent("go")
+
+    tru_messages = [
+        {"role": m.message["role"], "content": m.message["content"]}
+        for m in session_repository.list_messages("s", agent.agent_id)
+    ]
+    exp_messages = [
+        {"role": "user", "content": [{"text": "go"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"toolUse": {"toolUseId": "abort", "name": "abort_tool", "input": {}}},
+                {"toolUse": {"toolUseId": "ok", "name": "ok_tool", "input": {}}},
+            ],
+        },
+    ]
+    assert tru_messages == exp_messages
+    assert model.index == 1
 
 
 def test_agent_restored_from_session_management():
@@ -1615,6 +2236,57 @@ def test_agent_restored_from_session_management_with_redacted_input():
 
     # Assert that the restored agent redacted message is equal to the original agent
     assert agent.messages[0] == agent_2.messages[0]
+
+
+def test_agent_redacts_user_message_not_ltm_context():
+    """Guardrail redaction preserves trailing session context (#1639)."""
+    mocked_model = MockedModelProvider(
+        [{"redactedUserContent": "BLOCKED!", "redactedAssistantContent": "INPUT BLOCKED!"}]
+    )
+    agent = Agent(model=mocked_model, callback_handler=None)
+    ltm_message = {"role": "assistant", "content": [{"text": "<user_context>likes cats</user_context>"}]}
+
+    def append_ltm_context(event):
+        if event.message["role"] == "user":
+            event.agent.messages.append(copy.deepcopy(ltm_message))
+
+    agent.hooks.add_callback(MessageAddedEvent, append_ltm_context)
+    agent("Tell me something bad")
+
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "BLOCKED!"}], "tracking_id": unittest.mock.ANY},
+        ltm_message,
+        {
+            "role": "assistant",
+            "content": [{"text": "INPUT BLOCKED!"}],
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
+    ]
+
+
+def test_agent_skips_redaction_without_user_message(caplog):
+    mocked_model = MockedModelProvider(
+        [{"redactedUserContent": "BLOCKED!", "redactedAssistantContent": "INPUT BLOCKED!"}]
+    )
+    agent = Agent(
+        model=mocked_model,
+        messages=[{"role": "assistant", "content": [{"text": "hello"}]}],
+        callback_handler=None,
+    )
+
+    agent()
+
+    assert agent.messages == [
+        {"role": "assistant", "content": [{"text": "hello"}], "tracking_id": unittest.mock.ANY},
+        {
+            "role": "assistant",
+            "content": [{"text": "INPUT BLOCKED!"}],
+            "metadata": unittest.mock.ANY,
+            "tracking_id": unittest.mock.ANY,
+        },
+    ]
+    assert "no user message found to redact" in caplog.text
 
 
 def test_agent_restored_from_session_management_with_correct_index():
@@ -1729,6 +2401,22 @@ def test_agent_with_multiple_messages_on_invoke():
     assert len(agent.messages) == 3
 
 
+def test_agent_with_audio_content_block():
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
+    agent = Agent(model=model)
+    audio_content: ContentBlock = {
+        "audio": {
+            "format": "wav",
+            "source": {"bytes": b"audio data"},
+        }
+    }
+
+    result = agent([audio_content])
+
+    assert str(result) == "world!\n"
+    assert agent.messages[0]["content"] == [audio_content]
+
+
 def test_agent_with_invalid_input():
     model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
     agent = Agent(model=model)
@@ -1748,6 +2436,43 @@ def test_agent_with_list_of_message_and_content_block():
     agent = Agent(model=model)
     with pytest.raises(ValueError, match="Input prompt must be of type: `str | list[Contentblock] | Messages | None`."):
         agent([{"role": "user", "content": [{"text": "hello"}]}, {"text", "hello"}])
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "",
+        "  \n",
+        [{"text": ""}],
+        [{"text": " "}, {"text": "\n"}],
+        [{"role": "user", "content": [{"text": ""}]}],
+        [{"role": "user", "content": []}],
+    ],
+)
+def test_agent_rejects_blank_prompt_without_breaking_later_calls(prompt):
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
+    agent = Agent(model=model)
+
+    with pytest.raises(ValueError, match="Input prompt is blank"):
+        agent(prompt)
+
+    assert agent.messages == []
+    assert str(agent("hello")) == "world!\n"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        [{"text": "hello"}, {"text": ""}],
+        [{"text": ""}, {"image": {"format": "png", "source": {"bytes": b"img"}}}],
+        [{"role": "user", "content": [{"text": "hello"}]}, {"role": "assistant", "content": [{"text": ""}]}],
+    ],
+)
+def test_agent_accepts_prompt_with_some_non_blank_content(prompt):
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
+    agent = Agent(model=model)
+
+    assert str(agent(prompt)) == "world!\n"
 
 
 def test_agent__call__handles_none_invocation_state(mock_model, agent):
@@ -1830,7 +2555,10 @@ def test_agent__call__resume_interrupt(mock_model, tool_decorated, agenerator):
         reason="test reason",
     )
 
-    agent._interrupt_state.context = {"tool_use_message": tool_use_message, "tool_results": []}
+    agent._interrupt_state.pending_tool_execution = PendingToolExecution(
+        assistant_message=tool_use_message,
+        completed_tool_results=[],
+    )
     agent._interrupt_state.interrupts[interrupt.id] = interrupt
     agent._interrupt_state.activate()
 
@@ -1871,6 +2599,7 @@ def test_agent__call__resume_interrupt(mock_model, tool_decorated, agenerator):
                 },
             },
         ],
+        "tracking_id": unittest.mock.ANY,
     }
     assert tru_result_message == exp_result_message
 
@@ -1912,6 +2641,15 @@ def test_agent__call__resume_interrupt_invalid_id():
     exp_message = r"interrupt_id=<invalid> \| no interrupt found"
     with pytest.raises(KeyError, match=exp_message):
         agent([{"interruptResponse": {"interruptId": "invalid", "response": None}}])
+
+
+def test_agent__call__resume_interrupt_not_activated():
+    """Passing interrupt responses to an agent not in interrupt state should raise a clear error."""
+    agent = Agent()
+
+    exp_message = r"Received interrupt responses but agent is not in interrupt state"
+    with pytest.raises(ValueError, match=exp_message):
+        agent([{"interruptResponse": {"interruptId": "test-id", "response": "yes"}}])
 
 
 def test_agent_structured_output_interrupt(user):
@@ -1992,6 +2730,7 @@ def test_agent__call__invalid_tool_name():
             }
         ],
         "role": "user",
+        "tracking_id": unittest.mock.ANY,
     }
 
     # And that it continued to the LLM call
@@ -1999,6 +2738,7 @@ def test_agent__call__invalid_tool_name():
         "content": [{"text": "I invoked a tool!"}],
         "role": "assistant",
         "metadata": unittest.mock.ANY,
+        "tracking_id": unittest.mock.ANY,
     }
 
 
@@ -2173,6 +2913,7 @@ def test_agent_fixes_orphaned_tool_use_on_new_prompt(mock_model, agenerator):
                 }
             }
         ],
+        "tracking_id": unittest.mock.ANY,
     }
 
 
@@ -2232,6 +2973,7 @@ def test_agent_fixes_multiple_orphaned_tool_uses(mock_model, agenerator):
                 }
             },
         ],
+        "tracking_id": unittest.mock.ANY,
     }
 
 
@@ -2420,7 +3162,7 @@ def test_agent_concurrent_invocation_mode_default_is_throw():
     agent = Agent(model=model)
 
     # Verify the default mode
-    assert agent._concurrent_invocation_mode == "throw"
+    assert agent.concurrent_invocation_mode == "throw"
 
 
 def test_agent_concurrent_invocation_mode_stores_value():
@@ -2428,10 +3170,10 @@ def test_agent_concurrent_invocation_mode_stores_value():
     model = MockedModelProvider([{"role": "assistant", "content": [{"text": "hello"}]}])
 
     agent_throw = Agent(model=model, concurrent_invocation_mode="throw")
-    assert agent_throw._concurrent_invocation_mode == "throw"
+    assert agent_throw.concurrent_invocation_mode == "throw"
 
     agent_reentrant = Agent(model=model, concurrent_invocation_mode="unsafe_reentrant")
-    assert agent_reentrant._concurrent_invocation_mode == "unsafe_reentrant"
+    assert agent_reentrant.concurrent_invocation_mode == "unsafe_reentrant"
 
 
 def test_agent_concurrent_invocation_mode_accepts_enum():
@@ -2441,12 +3183,12 @@ def test_agent_concurrent_invocation_mode_accepts_enum():
 
     # Using enum values
     agent_throw = Agent(model=model, concurrent_invocation_mode=ConcurrentInvocationMode.THROW)
-    assert agent_throw._concurrent_invocation_mode == "throw"
-    assert agent_throw._concurrent_invocation_mode == ConcurrentInvocationMode.THROW
+    assert agent_throw.concurrent_invocation_mode == "throw"
+    assert agent_throw.concurrent_invocation_mode == ConcurrentInvocationMode.THROW
 
     agent_reentrant = Agent(model=model, concurrent_invocation_mode=ConcurrentInvocationMode.UNSAFE_REENTRANT)
-    assert agent_reentrant._concurrent_invocation_mode == "unsafe_reentrant"
-    assert agent_reentrant._concurrent_invocation_mode == ConcurrentInvocationMode.UNSAFE_REENTRANT
+    assert agent_reentrant.concurrent_invocation_mode == "unsafe_reentrant"
+    assert agent_reentrant.concurrent_invocation_mode == ConcurrentInvocationMode.UNSAFE_REENTRANT
 
 
 @pytest.mark.asyncio
@@ -2552,6 +3294,7 @@ def test_agent_direct_tool_call_during_invocation_raises_exception(tool_decorate
             }
         ],
         "role": "user",
+        "tracking_id": unittest.mock.ANY,
     }
 
 
@@ -2603,6 +3346,7 @@ def test_agent_direct_tool_call_during_invocation_succeeds_with_record_false(too
             }
         ],
         "role": "user",
+        "tracking_id": unittest.mock.ANY,
     }
 
 
@@ -2629,7 +3373,7 @@ def test_agent_add_hook_delegates_to_hooks_add_callback():
     # Spy on the hooks.add_callback method
     with unittest.mock.patch.object(agent.hooks, "add_callback") as mock_add_callback:
         agent.add_hook(callback, BeforeInvocationEvent)
-        mock_add_callback.assert_called_once_with(BeforeInvocationEvent, callback)
+        mock_add_callback.assert_called_once_with(BeforeInvocationEvent, callback, order=0)
 
 
 @pytest.mark.asyncio
@@ -2750,7 +3494,194 @@ def test_agent_plugins_can_register_hooks():
     )
 
     agent("test")
+
     assert len(hook_called) == 1
+
+
+class _SearchOnlyStore:
+    """Minimal read-only memory store for exercising Agent's memory_manager wiring."""
+
+    name = "notes"
+    description = None
+    max_search_results = None
+    writable = False
+    extraction = None
+
+    async def search(self, query, options=None):
+        return []
+
+
+def test_agent_memory_manager_instance_registers_tools_and_is_exposed():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    assert agent.memory_manager is memory_manager
+    assert "search_memory" in agent.tool_names
+
+
+def test_agent_memory_manager_config_is_wrapped():
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=MemoryManagerConfig(stores=[_SearchOnlyStore()]),
+    )
+
+    assert isinstance(agent.memory_manager, MemoryManager)
+    assert "search_memory" in agent.tool_names
+
+
+def test_agent_memory_manager_defaults_to_none():
+    agent = Agent(model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]))
+
+    assert agent.memory_manager is None
+
+
+def test_agent_memory_manager_passed_via_both_paths_raises():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    with pytest.raises(ValueError, match="pass it through the memory_manager parameter instead"):
+        Agent(
+            model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+            plugins=[memory_manager],
+            memory_manager=memory_manager,
+        )
+
+
+def test_agent_sync_call_flushes_memory_manager():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    agent("test")
+
+    memory_manager.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_async_invoke_does_not_flush_memory_manager():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    await agent.invoke_async("test")
+
+    memory_manager.flush.assert_not_awaited()
+
+
+def test_agent_shutdown_flushes_memory_manager():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    agent.shutdown()
+
+    memory_manager.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_shutdown_async_flushes_memory_manager():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    await agent.shutdown_async()
+
+    memory_manager.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_async_context_manager_flushes_memory_manager_on_exit():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    async with agent as entered:
+        assert entered is agent
+        await agent.invoke_async("test")
+        memory_manager.flush.assert_not_awaited()
+
+    memory_manager.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_async_context_manager_flushes_and_propagates_on_error():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        async with agent:
+            raise RuntimeError("boom")
+
+    memory_manager.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_async_context_manager_without_memory_manager_is_noop():
+    agent = Agent(model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]))
+
+    async with agent:
+        pass
+
+    assert agent.memory_manager is None
+
+
+def test_agent_context_manager_flushes_memory_manager_on_exit():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    with agent as entered:
+        assert entered is agent
+        memory_manager.flush.assert_not_awaited()
+
+    memory_manager.flush.assert_awaited_once()
+
+
+def test_agent_context_manager_flushes_and_propagates_on_error():
+    memory_manager = MemoryManager(stores=[_SearchOnlyStore()])
+    memory_manager.flush = unittest.mock.AsyncMock()
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]),
+        memory_manager=memory_manager,
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with agent:
+            raise RuntimeError("boom")
+
+    memory_manager.flush.assert_awaited_once()
+
+
+def test_agent_context_manager_without_memory_manager_is_noop():
+    agent = Agent(model=MockedModelProvider([{"role": "assistant", "content": [{"text": "response"}]}]))
+
+    with agent:
+        pass
+
+    assert agent.memory_manager is None
 
 
 def test_as_tool_returns_agent_tool():
@@ -2800,3 +3731,914 @@ def test_as_tool_defaults_description_when_agent_has_none():
     tool = agent.as_tool()
 
     assert tool.tool_spec["description"] == "Use the researcher agent as a tool by providing a natural language input"
+
+
+def test_idempotency_duplicate_waits_and_returns_same_result():
+    """Test that a duplicate call with the same idempotency_token waits and returns the same result."""
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+        ]
+    )
+    # Record result callbacks to verify the duplicate path mirrors the primary's
+    # callback_handler(result=...) call, not just the returned/yielded result.
+    result_callbacks = []
+    cb_lock = threading.Lock()
+
+    def callback_handler(**kwargs):
+        if "result" in kwargs:
+            with cb_lock:
+                result_callbacks.append(kwargs["result"])
+
+    agent = IdempotencyTestAgent(model=model, concurrent_invocation_mode="throw", callback_handler=callback_handler)
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke():
+        try:
+            result = agent("test", idempotency_token="abc-123")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(target=invoke)
+    t1.start()
+    model.started_event.wait()
+
+    t2 = threading.Thread(target=invoke)
+    t2.start()
+    agent.duplicate_detected.wait()
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+
+    assert len(errors) == 0, f"Expected 0 errors, got {len(errors)}: {errors}"
+    assert len(results) == 2, f"Expected 2 results, got {len(results)}"
+    assert str(results[0]) == str(results[1])
+    # Both the primary and the deduplicated duplicate must each fire a result callback.
+    assert len(result_callbacks) == 2, f"Expected 2 result callbacks, got {len(result_callbacks)}"
+    assert str(result_callbacks[0]) == str(result_callbacks[1])
+
+
+def test_idempotency_original_fails_duplicate_gets_same_error():
+    """Test that when the original invocation fails, the duplicate receives the same exception."""
+    model = SyncEventFailingModel()
+    agent = IdempotencyTestAgent(model=model, concurrent_invocation_mode="throw")
+
+    errors = []
+    lock = threading.Lock()
+
+    def invoke():
+        try:
+            agent("test", idempotency_token="abc-123")
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(target=invoke)
+    t1.start()
+    model.started_event.wait()
+
+    t2 = threading.Thread(target=invoke)
+    t2.start()
+    agent.duplicate_detected.wait()
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+
+    assert len(errors) == 2, f"Expected 2 errors, got {len(errors)}"
+    assert all(isinstance(e, RuntimeError) for e in errors)
+    assert all("Simulated model failure" in str(e) for e in errors)
+
+
+def test_idempotency_different_token_raises_concurrency_exception():
+    """Test that a different idempotency_token while another is inflight raises ConcurrencyException."""
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+            {"role": "assistant", "content": [{"text": "world"}]},
+        ]
+    )
+    agent = Agent(model=model, concurrent_invocation_mode="throw")
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke_abc():
+        try:
+            result = agent("test", idempotency_token="abc")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    def invoke_def():
+        try:
+            result = agent("test", idempotency_token="def")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(target=invoke_abc)
+    t1.start()
+    model.started_event.wait()
+
+    t2 = threading.Thread(target=invoke_def)
+    t2.start()
+    t2.join(timeout=1.0)
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+
+    assert len(results) == 1, f"Expected 1 result, got {len(results)}"
+    assert len(errors) == 1, f"Expected 1 error, got {len(errors)}"
+    assert isinstance(errors[0], ConcurrencyException)
+
+
+def test_idempotency_no_token_falls_back_to_throw():
+    """Test that a call without idempotency_token still gets ConcurrencyException in THROW mode."""
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+            {"role": "assistant", "content": [{"text": "world"}]},
+        ]
+    )
+    agent = Agent(model=model, concurrent_invocation_mode="throw")
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke_with_token():
+        try:
+            result = agent("test", idempotency_token="abc")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    def invoke_without_token():
+        try:
+            result = agent("test")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(target=invoke_with_token)
+    t1.start()
+    model.started_event.wait()
+
+    t2 = threading.Thread(target=invoke_without_token)
+    t2.start()
+    t2.join(timeout=1.0)
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+
+    assert len(results) == 1, f"Expected 1 result, got {len(results)}"
+    assert len(errors) == 1, f"Expected 1 error, got {len(errors)}"
+    assert isinstance(errors[0], ConcurrencyException)
+
+
+def test_idempotency_ignored_in_unsafe_reentrant():
+    """Test that idempotency_token has no effect in UNSAFE_REENTRANT mode."""
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+            {"role": "assistant", "content": [{"text": "world"}]},
+        ]
+    )
+    agent = Agent(model=model, concurrent_invocation_mode="unsafe_reentrant")
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke():
+        try:
+            result = agent("test", idempotency_token="abc")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(target=invoke)
+    t1.start()
+    model.started_event.wait()
+
+    t2 = threading.Thread(target=invoke)
+    t2.start()
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+
+    assert len(errors) == 0, f"Expected 0 errors, got {len(errors)}: {errors}"
+    assert len(results) == 2, f"Expected 2 results, got {len(results)}"
+
+
+def test_idempotency_cleanup_after_completion():
+    """Test that after completion, the same token is treated as a fresh request."""
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"text": "response1"}]},
+            {"role": "assistant", "content": [{"text": "response2"}]},
+        ]
+    )
+    agent = Agent(model=model, concurrent_invocation_mode="throw")
+
+    result1 = agent("test", idempotency_token="abc")
+    assert str(result1).strip() == "response1"
+
+    result2 = agent("test", idempotency_token="abc")
+    assert str(result2).strip() == "response2"
+
+    assert str(result1) != str(result2)
+
+
+def test_idempotency_with_prompt_as_token():
+    """Test that the prompt itself can be used as the idempotency_token."""
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+        ]
+    )
+    agent = IdempotencyTestAgent(model=model, concurrent_invocation_mode="throw")
+
+    prompt = "What's the weather?"
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke():
+        try:
+            result = agent(prompt, idempotency_token=prompt)
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(target=invoke)
+    t1.start()
+    model.started_event.wait()
+
+    t2 = threading.Thread(target=invoke)
+    t2.start()
+    agent.duplicate_detected.wait()
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+
+    assert len(errors) == 0, f"Expected 0 errors, got {len(errors)}: {errors}"
+    assert len(results) == 2, f"Expected 2 results, got {len(results)}"
+    assert str(results[0]) == str(results[1])
+
+
+def test_idempotency_no_deadlock_on_competing_token():
+    """A 3rd thread with a different token must not prevent a waiting duplicate from waking up.
+
+    T1 runs with token "abc" → T2 (same token) waits as duplicate → T3 arrives with token "def"
+    and gets ConcurrencyException. T1 then completes and T2 must receive the result, not hang.
+    """
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+            {"role": "assistant", "content": [{"text": "world"}]},
+        ]
+    )
+    agent = IdempotencyTestAgent(model=model, concurrent_invocation_mode="throw")
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke_abc():
+        try:
+            result = agent("test", idempotency_token="abc")
+            with lock:
+                results.append(("abc", result))
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    def invoke_def():
+        try:
+            result = agent("test", idempotency_token="def")
+            with lock:
+                results.append(("def", result))
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    # T1 starts and pauses inside the model
+    t1 = threading.Thread(target=invoke_abc)
+    t1.start()
+    model.started_event.wait()
+
+    # T2 detects duplicate and waits
+    t2 = threading.Thread(target=invoke_abc)
+    t2.start()
+    agent.duplicate_detected.wait()
+
+    # T3 arrives with a different token - must get ConcurrencyException, not corrupt T1's state
+    t3 = threading.Thread(target=invoke_def)
+    t3.start()
+    t3.join(timeout=2.0)
+    assert not t3.is_alive(), "T3 should have returned quickly with ConcurrencyException"
+
+    # Unblock T1; T2 must wake up (not hang)
+    model.proceed_event.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert not t1.is_alive(), "T1 hung - possible deadlock"
+    assert not t2.is_alive(), "T2 hung - deadlock: waiting duplicate never woke up"
+
+    abc_results = [r for name, r in results if name == "abc"]
+    assert len(abc_results) == 2, f"Expected T1 and T2 both to succeed, got results={results} errors={errors}"
+    assert str(abc_results[0]) == str(abc_results[1])
+
+    concurrency_errors = [e for e in errors if isinstance(e, ConcurrencyException)]
+    assert len(concurrency_errors) == 1, f"Expected exactly 1 ConcurrencyException for T3, got {errors}"
+
+
+def test_idempotency_multiple_duplicates_all_wake_up():
+    """Test that multiple duplicates waiting on the same token all receive the result."""
+    model = SyncEventMockedModel(
+        [
+            {"role": "assistant", "content": [{"text": "hello"}]},
+        ]
+    )
+    agent = IdempotencyTestAgent(model=model, concurrent_invocation_mode="throw")
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def invoke():
+        try:
+            result = agent("test", idempotency_token="abc")
+            with lock:
+                results.append(result)
+        except Exception as e:
+            with lock:
+                errors.append(e)
+
+    # T1 is the primary
+    t1 = threading.Thread(target=invoke)
+    t1.start()
+    model.started_event.wait()
+
+    # T2 and T3 are both duplicates waiting on the same token
+    t2 = threading.Thread(target=invoke)
+    t2.start()
+    agent.duplicate_detected.wait()
+    agent.duplicate_detected.clear()
+
+    t3 = threading.Thread(target=invoke)
+    t3.start()
+    agent.duplicate_detected.wait()
+
+    model.proceed_event.set()
+    t1.join()
+    t2.join()
+    t3.join()
+
+    assert len(errors) == 0, f"Expected 0 errors, got {len(errors)}: {errors}"
+    assert len(results) == 3, f"Expected 3 results (T1, T2, T3), got {len(results)}"
+    assert str(results[0]) == str(results[1]) == str(results[2])
+
+
+def test_idempotency_cleanup_after_failure():
+    """Test that after a failure, the same token is treated as a fresh request."""
+    fail_model = SyncEventFailingModel()
+    agent = Agent(model=fail_model, concurrent_invocation_mode="throw")
+
+    # First call fails
+    with pytest.raises(RuntimeError, match="Simulated model failure"):
+        fail_model.proceed_event.set()
+        agent("test", idempotency_token="abc")
+
+    # Second call with the same token should run fresh, not be treated as a duplicate
+    success_model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"text": "recovered"}]},
+        ]
+    )
+    agent.model = success_model
+    result = agent("test", idempotency_token="abc")
+    assert str(result).strip() == "recovered"
+
+
+# ============================================================================
+# Checkpointing Tests
+# ============================================================================
+
+
+def test_agent_checkpointing_defaults_to_false() -> None:
+    agent = Agent()
+    assert agent._checkpointing is False
+    assert agent._checkpoint is None
+
+
+def test_agent_checkpointing_flag_stored() -> None:
+    agent = Agent(checkpointing=True)
+    assert agent._checkpointing is True
+    assert agent._checkpoint is None
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_cycle_index_resets_between_invocations() -> None:
+    """A stale cycle index from a prior invocation does not leak into the next."""
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}])
+    agent = Agent(model=model, checkpointing=True)
+
+    # Simulate state left over from a prior checkpointing run.
+    agent._checkpoint_cycle_index = 5
+    agent._checkpoint_resume_position = "after_tools"
+
+    await agent.invoke_async("hello")
+
+    assert agent._checkpoint_cycle_index == 0
+    assert agent._checkpoint_resume_position is None
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_resume_without_checkpointing_flag_raises_value_error() -> None:
+    agent = Agent(checkpointing=False)
+    prompt = {"checkpointResume": {"checkpoint": {}}}
+    with pytest.raises(ValueError, match="checkpointing=True"):
+        await agent.invoke_async(prompt)
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_resume_missing_checkpoint_key_raises_key_error() -> None:
+    agent = Agent(checkpointing=True)
+    prompt = {"checkpointResume": {}}
+    with pytest.raises(KeyError, match="checkpoint"):
+        await agent.invoke_async(prompt)
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_resume_schema_mismatch_raises_checkpoint_exception() -> None:
+    agent = Agent(checkpointing=True)
+    prompt = {"checkpointResume": {"checkpoint": {"schema_version": "0.1", "position": "after_model"}}}
+    with pytest.raises(CheckpointException, match="schema version"):
+        await agent.invoke_async(prompt)
+
+
+@pytest.mark.parametrize(
+    ("opt_in", "expected_input", "expected_output"),
+    [
+        # Default: the agent span repeats its calls' usage, so summing every span counts each call twice.
+        ("", 600, 60),
+        ("gen_ai_usage_on_model_spans_only", 300, 30),
+    ],
+)
+def test_trace_usage_sum_with_usage_on_model_spans_only(monkeypatch, opt_in, expected_input, expected_output):
+    """Summing gen_ai.usage.* over every span, as Opik or Datadog do, matches the real usage once opted in."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", opt_in)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = Tracer()
+    tracer.tracer_provider = provider
+    tracer.tracer = provider.get_tracer(tracer.service_name)
+    monkeypatch.setattr(strands.telemetry.tracer, "_tracer_instance", tracer)
+
+    @strands.tool
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": "add", "input": {"a": 1, "b": 2}}}],
+            },
+            {"role": "assistant", "content": [{"text": "3"}]},
+        ],
+        usages=[
+            {"inputTokens": 100, "outputTokens": 10, "totalTokens": 110},
+            {"inputTokens": 200, "outputTokens": 20, "totalTokens": 220},
+        ],
+    )
+    Agent(model=model, tools=[add], callback_handler=None)("add 1 and 2")
+
+    provider.force_flush()
+    spans = exporter.get_finished_spans()
+    assert len([span for span in spans if span.name == "chat"]) == 2
+    assert sum(span.attributes.get("gen_ai.usage.input_tokens", 0) for span in spans) == expected_input
+    assert sum(span.attributes.get("gen_ai.usage.output_tokens", 0) for span in spans) == expected_output
+
+
+@pytest.mark.asyncio
+async def test_agent_span_ends_on_cancellation():
+    """Root agent span is exported when the invocation is cancelled via asyncio timeout."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    tracer = Tracer()
+    tracer.tracer_provider = provider
+    tracer.tracer = provider.get_tracer(tracer.service_name)
+
+    class SlowModel(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "hi"}}}
+            await asyncio.sleep(10)
+
+    model = SlowModel([{"role": "assistant", "content": [{"text": "hi"}]}])
+
+    with unittest.mock.patch("strands.agent.agent.get_tracer", return_value=tracer):
+        agent = Agent(model=model, callback_handler=None)
+        with pytest.raises((asyncio.TimeoutError, asyncio.CancelledError)):
+            await asyncio.wait_for(agent.invoke_async("test"), timeout=0.1)
+
+    provider.force_flush()
+    spans = exporter.get_finished_spans()
+    agent_spans = [span for span in spans if span.name.startswith("invoke_agent")]
+    assert len(agent_spans) == 1
+    assert agent_spans[0].status.status_code == StatusCode.UNSET
+    assert agent_spans[0].attributes["strands.cancellation.type"] == "CancelledError"
+
+
+@pytest.mark.asyncio
+async def test_agent_span_ends_on_generator_exit():
+    """Root agent span is exported when consumer stops iterating (aclose/break)."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    tracer = Tracer()
+    tracer.tracer_provider = provider
+    tracer.tracer = provider.get_tracer(tracer.service_name)
+
+    class SlowModel(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "hi"}}}
+            await asyncio.sleep(10)
+
+    model = SlowModel([{"role": "assistant", "content": [{"text": "hi"}]}])
+
+    with unittest.mock.patch("strands.agent.agent.get_tracer", return_value=tracer):
+        agent = Agent(model=model, callback_handler=None)
+        stream = agent.stream_async("test")
+        async for _event in stream:
+            break
+        await stream.aclose()
+
+    provider.force_flush()
+    spans = exporter.get_finished_spans()
+    agent_spans = [span for span in spans if span.name.startswith("invoke_agent")]
+    assert len(agent_spans) == 1
+    assert agent_spans[0].status.status_code == StatusCode.UNSET
+    assert agent_spans[0].attributes["strands.cancellation.type"] == "GeneratorExit"
+
+
+def test_baggage_attributes_default_empty():
+    """When baggage_attributes is not provided, no extra baggage is stamped."""
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "hi"}]}]), callback_handler=None
+    )
+    assert agent.baggage_attributes == {}
+
+
+@pytest.mark.asyncio
+async def test_baggage_attributes_isolation_across_concurrent_agents():
+    """Interleaved agents must each see only their own baggage_attributes inside tools."""
+    from opentelemetry import baggage as baggage_api
+
+    seen_a: dict = {}
+    seen_b: dict = {}
+
+    gate_a, gate_b = asyncio.Event(), asyncio.Event()
+
+    @strands.tool
+    async def tool_a() -> str:
+        """Tool for agent A: capture baggage, then interleave with agent B."""
+        seen_a["tenant.id"] = baggage_api.get_baggage("tenant.id")
+        gate_a.set()
+        await gate_b.wait()
+        return "done"
+
+    @strands.tool
+    async def tool_b() -> str:
+        """Tool for agent B: capture baggage, then interleave with agent A."""
+        seen_b["tenant.id"] = baggage_api.get_baggage("tenant.id")
+        gate_b.set()
+        await gate_a.wait()
+        return "done"
+
+    def _tool_then_text(tool_name):
+        return MockedModelProvider(
+            [
+                {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t", "name": tool_name, "input": {}}}]},
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ]
+        )
+
+    agent_a = Agent(
+        model=_tool_then_text("tool_a"),
+        tools=[tool_a],
+        callback_handler=None,
+        baggage_attributes={"tenant.id": "acme"},
+    )
+    agent_b = Agent(
+        model=_tool_then_text("tool_b"),
+        tools=[tool_b],
+        callback_handler=None,
+        baggage_attributes={"tenant.id": "globex"},
+    )
+
+    async def drain(agent):
+        async for _ in agent.stream_async("hi"):
+            pass
+
+    await asyncio.gather(drain(agent_a), drain(agent_b))
+
+    assert seen_a["tenant.id"] == "acme", f"agent A saw tenant.id={seen_a['tenant.id']}, expected 'acme'"
+    assert seen_b["tenant.id"] == "globex", f"agent B saw tenant.id={seen_b['tenant.id']}, expected 'globex'"
+
+
+def test_baggage_attributes_stamped_on_agent_span():
+    """BaggageSpanProcessor sees baggage_attributes when the invoke_agent span starts."""
+    from opentelemetry.processor.baggage import ALLOW_ALL_BAGGAGE_KEYS, BaggageSpanProcessor
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(BaggageSpanProcessor(ALLOW_ALL_BAGGAGE_KEYS))
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    tracer = Tracer()
+    tracer.tracer_provider = provider
+    tracer.tracer = provider.get_tracer(tracer.service_name)
+
+    with unittest.mock.patch("strands.agent.agent.get_tracer", return_value=tracer):
+        agent = Agent(
+            model=MockedModelProvider([{"role": "assistant", "content": [{"text": "hi"}]}]),
+            callback_handler=None,
+            baggage_attributes={"tenant.id": "acme"},
+        )
+        agent("test")
+
+    provider.force_flush()
+    agent_spans = [span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent")]
+    assert len(agent_spans) == 1
+    assert agent_spans[0].attributes["tenant.id"] == "acme"
+
+
+def test_baggage_attributes_nested_agent_override_and_restore():
+    """Inner agent's baggage overrides outer's for its scope, then outer's is restored."""
+    from opentelemetry import baggage as baggage_api
+
+    seen_before_inner = {}
+    seen_inner = {}
+    seen_after_inner = {}
+
+    @strands.tool
+    def outer_probe_before() -> str:
+        """Capture outer baggage before the inner agent runs."""
+        seen_before_inner["tenant.id"] = baggage_api.get_baggage("tenant.id")
+        return "ok"
+
+    @strands.tool
+    def inner_probe() -> str:
+        """Capture baggage inside the inner agent."""
+        seen_inner["tenant.id"] = baggage_api.get_baggage("tenant.id")
+        return "ok"
+
+    @strands.tool
+    def outer_probe_after() -> str:
+        """Capture outer baggage after the inner agent finishes."""
+        seen_after_inner["tenant.id"] = baggage_api.get_baggage("tenant.id")
+        return "ok"
+
+    inner_agent = Agent(
+        model=MockedModelProvider(
+            [
+                {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t", "name": "inner_probe", "input": {}}}]},
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ]
+        ),
+        tools=[inner_probe],
+        callback_handler=None,
+        baggage_attributes={"tenant.id": "inner-corp"},
+        name="inner_agent",
+    )
+
+    outer_agent = Agent(
+        model=MockedModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "t1", "name": "outer_probe_before", "input": {}}}],
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "t2", "name": "inner_agent", "input": {"input": "hi"}}}],
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "t3", "name": "outer_probe_after", "input": {}}}],
+                },
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ]
+        ),
+        tools=[outer_probe_before, inner_agent.as_tool(), outer_probe_after],
+        callback_handler=None,
+        baggage_attributes={"tenant.id": "outer-corp"},
+    )
+    outer_agent("hi")
+
+    assert seen_before_inner["tenant.id"] == "outer-corp", (
+        f"before inner: expected 'outer-corp', got {seen_before_inner['tenant.id']}"
+    )
+    assert seen_inner["tenant.id"] == "inner-corp", (
+        f"inside inner: expected 'inner-corp', got {seen_inner['tenant.id']}"
+    )
+    assert seen_after_inner["tenant.id"] == "outer-corp", (
+        f"after inner: expected 'outer-corp', got {seen_after_inner['tenant.id']}"
+    )
+
+
+def test_agent_sends_an_injected_block_to_the_model_as_text_and_keeps_it_in_agent_messages():
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+    stream = unittest.mock.Mock(wraps=model.stream)
+    model.stream = stream
+    agent = Agent(model=model, callback_handler=None)
+
+    agent([{"text": "Refactor the tokenizer."}, {"injected": {"text": "reminder", "source": "test"}}])
+
+    tru_sent = stream.call_args.args[0][0]["content"]
+    assert tru_sent == [{"text": "Refactor the tokenizer."}, {"text": "\n\nreminder"}]
+    assert agent.messages[0]["content"] == [
+        {"text": "Refactor the tokenizer."},
+        {"injected": {"text": "reminder", "source": "test"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}],
+        [{"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}],
+    ],
+)
+def test_agent_rejects_tool_use_in_user_prompt_without_breaking_later_calls(prompt):
+    calls: list[str] = []
+
+    @strands.tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    # A trailing assistant toolUse checks the rejection runs before the toolResult repair
+    history = [
+        {"role": "user", "content": [{"text": "earlier"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]},
+    ]
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
+    agent = Agent(model=model, tools=[probe], messages=copy.deepcopy(history), callback_handler=None)
+
+    with pytest.raises(ValueError, match="User messages cannot contain 'toolUse' content blocks"):
+        agent(prompt)
+
+    assert calls == []
+    assert model.index == 0
+    assert agent.messages == history
+    assert str(agent("hello")) == "world!\n"
+
+
+@pytest.mark.parametrize("prompt", [None, "hello"])
+def test_agent_preseeded_user_tool_use_is_not_run_or_repaired(prompt):
+    calls: list[str] = []
+
+    @strands.tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "from-model"}]}])
+    agent = Agent(
+        model=model,
+        tools=[probe],
+        messages=[{"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}],
+        callback_handler=None,
+    )
+
+    result = agent(prompt)
+
+    assert str(result) == "from-model\n"
+    assert model.index == 1
+    assert calls == []
+    assert not any("toolResult" in block for message in agent.messages for block in message["content"])
+
+
+def test_agent_user_tool_use_check_preserves_valid_history_and_assistant_resume():
+    calls: list[str] = []
+
+    @strands.tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    # Paired historical assistant toolUse + user toolResult + user follow-up still works.
+    hist_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "continued"}]}])
+    hist_agent = Agent(model=hist_model, tools=[probe], callback_handler=None)
+    hist_res = hist_agent(
+        [
+            {"role": "user", "content": [{"text": "earlier"}]},
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "h1", "name": "probe", "input": {}}}]},
+            {
+                "role": "user",
+                "content": [{"toolResult": {"toolUseId": "h1", "status": "success", "content": [{"text": "1"}]}}],
+            },
+            {"role": "user", "content": [{"text": "now summarize"}]},
+        ]
+    )
+    assert str(hist_res) == "continued\n"
+    assert hist_model.index == 1
+    assert calls == []
+
+    # Explicit assistant-role toolUse resume path stays untouched by user-role validation.
+    resume_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "after-tool"}]}])
+    resume_agent = Agent(model=resume_model, tools=[probe], callback_handler=None)
+    resume_res = resume_agent(
+        [{"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]}]
+    )
+    assert str(resume_res) == "after-tool\n"
+    assert calls == ["called"]
+    assert resume_model.index == 1
+
+
+class _FilteredThenOkModel(MockedModelProvider):
+    def __init__(self, agent_responses, stop_reason="content_filtered"):
+        super().__init__(agent_responses)
+        self.first_stop_reason = stop_reason
+
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event and self.index == 0:
+                yield {"messageStop": {"stopReason": self.first_stop_reason}}
+            else:
+                yield event
+
+
+@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
+def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_request(stop_reason):
+    partial = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "partial thought", "signature": "sig"}}},
+            {"text": "half an ans"},
+        ],
+    }
+    model = _FilteredThenOkModel([partial, {"role": "assistant", "content": [{"text": "ok"}]}], stop_reason)
+    stream_spy = unittest.mock.Mock(wraps=model.stream)
+    model.stream = stream_spy
+    agent = Agent(model=model, callback_handler=None)
+
+    first = agent("first")
+    agent("second")
+
+    sent_messages = stream_spy.call_args_list[1].args[0]
+    assert {
+        "stop_reason": first.stop_reason,
+        "last_message": first.message["content"][-1],
+        "stored": agent.messages[1]["content"],
+        "same_tracking_id": agent.messages[1]["tracking_id"] == first.message["tracking_id"],
+        "sent_partial": "half an ans" in json.dumps(sent_messages) or "partial thought" in json.dumps(sent_messages),
+    } == {
+        "stop_reason": stop_reason,
+        "last_message": {"text": "half an ans"},
+        "stored": [
+            {
+                "text": f"[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
+        "same_tracking_id": True,
+        "sent_partial": False,
+    }
