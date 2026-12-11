@@ -16,7 +16,8 @@ use common::{MockTool, collect, tool_use_turn, tool_uses_turn};
 use futures::StreamExt;
 use serde_json::json;
 use strands::hooks::{
-    AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent, InterruptEvent,
+    AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent,
+    InterruptEvent,
 };
 use strands::testing::MockModel;
 use strands::tools::{FunctionTool, ToolExecutorStrategy, ToolStream};
@@ -477,19 +478,31 @@ async fn rejects_a_resume_for_an_interrupt_that_was_already_answered() {
     assert_eq!(result.stop_reason(), StopReason::EndTurn);
 
     let call_count_after_resume = model.call_count();
-    let roles_after_resume: Vec<_> = agent.messages().iter().map(|m| m.role).collect();
+    let messages_after_resume = agent.messages().to_vec();
 
     let error = agent.invoke(response).await.unwrap_err();
     assert!(error.to_string().starts_with("Agent is not in an interrupted state."));
 
     assert_eq!(model.call_count(), call_count_after_resume);
-    assert_eq!(
-        agent.messages().iter().map(|m| m.role).collect::<Vec<_>>(),
-        roles_after_resume
-    );
+    assert_eq!(agent.messages(), messages_after_resume.as_slice());
 
     let next = agent.invoke("Continue").await.unwrap();
     assert_eq!(next.stop_reason(), StopReason::EndTurn);
+    assert_eq!(next.last_message().text(), "Next");
+}
+
+#[tokio::test]
+async fn rejects_a_hook_resume_with_responses_when_not_interrupted() {
+    let model = MockModel::new().with_turn("Done").with_turn("Phantom");
+    let mut agent = agent(&model, Vec::new());
+    agent.add_hook(|event: &mut AfterInvocationEvent<'_>| {
+        event.set_resume(vec![InterruptResponse::new("stale", "approved")]);
+    });
+
+    let error = agent.invoke("Test").await.unwrap_err();
+
+    assert!(error.to_string().starts_with("Agent is not in an interrupted state."));
+    assert_eq!(model.call_count(), 1);
 }
 
 mod multiple_hook_interrupts {
