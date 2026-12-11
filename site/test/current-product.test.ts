@@ -95,8 +95,10 @@ describe('product identity wiring', () => {
 })
 
 describe('docs footer links', () => {
-  it('filters the changelog for a product and leaves site-wide links generic', () => {
-    expect(changelogHrefForProduct('/changelog/', 'box')).toBe('/changelog/?sdk=box')
+  it('links to the product changelog page and leaves site-wide links generic', () => {
+    expect(changelogHrefForProduct('/changelog/', 'box')).toBe('/changelog/box/')
+    expect(changelogHrefForProduct('/changelog/', 'sdk')).toBe('/changelog/sdk/')
+    expect(changelogHrefForProduct('/preview/changelog/', 'shell')).toBe('/preview/changelog/shell/')
     expect(changelogHrefForProduct('/changelog/', undefined)).toBe('/changelog/')
   })
 

@@ -24,6 +24,8 @@ const isIntegrations =
   !product &&
   (/\/integrations\/?$/.test(Astro.url.pathname) ||
     Astro.url.pathname.includes('/docs/integrations/get-featured'))
+// The changelog: its Overview, stream pages and release pages.
+const isChangelog = !product && /\/changelog\//.test(Astro.url.pathname)
 const isLabs = !product && Astro.url.pathname.includes('/docs/labs')
 const isContribute = !product && Astro.url.pathname.includes('/docs/contribute')
 const sampleGuideLanguage = isExamples ? sampleGuideLanguageFromPath(Astro.url.pathname) : undefined
@@ -36,7 +38,9 @@ const staticSlug = isLearning
     ? '/examples'
     : isIntegrations
       ? '/integrations'
-      : isLabs
+      : isChangelog
+        ? '/changelog'
+        : isLabs
         ? '/labs'
         : isContribute
           ? '/contribute'
@@ -211,10 +215,11 @@ const staticSlug = isLearning
 </style>
 
 <script>
-  // Catalog pages (integrations, examples) own the input via their own scripts
-  // to live-filter cards; here we only handle the docs-page case.
+  // Catalog pages (integrations, examples) and changelog pages own the input
+  // via their own scripts to filter their content; here we only handle the
+  // docs-page case.
   const sidebarSearch = document.querySelector<HTMLInputElement>('[data-sidebar-search]')
-  const isCatalogPage = !!document.querySelector('.cat-grid')
+  const isCatalogPage = !!document.querySelector('.cat-grid, [data-cl-product]')
   const sidebarNav = document.querySelector<HTMLElement>('.sidebar-content')
   if (sidebarSearch && !isCatalogPage && sidebarNav) {
     // Docs pages: filter the sidebar's own links by typed text (no global

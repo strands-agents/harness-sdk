@@ -1034,7 +1034,8 @@ const learnCategories = [
     :global(mobile-starlight-toc nav),
     :global(.sidebar-pane),
     :global(.toc-lang),
-    :global(.cat-mobile-filters) {
+    :global(.cat-mobile-filters),
+    :global(.cl-mobile-filters) {
       transition: top 0.2s ease;
     }
     .strands-nav {
@@ -1044,7 +1045,7 @@ const learnCategories = [
         color 0.15s ease;
     }
     /* The header follows the announcement banner as it scrolls away. */
-    :global(html[data-announcement] :is(.page > .header, mobile-starlight-toc nav, .sidebar-pane, .toc-lang, .cat-mobile-filters)) {
+    :global(html[data-announcement] :is(.page > .header, mobile-starlight-toc nav, .sidebar-pane, .toc-lang, .cat-mobile-filters, .cl-mobile-filters)) {
       transition: none;
     }
     :global(html[data-header-hidden] .page > .header) {
@@ -1055,7 +1056,8 @@ const learnCategories = [
       top: -1px;
     }
     :global(html[data-header-hidden] .sidebar-pane),
-    :global(html[data-header-hidden] .cat-mobile-filters) {
+    :global(html[data-header-hidden] .cat-mobile-filters),
+    :global(html[data-header-hidden] .cl-mobile-filters) {
       top: 0;
     }
     :global(html[data-header-hidden] body) > .strands-nav {
@@ -1069,6 +1071,7 @@ const learnCategories = [
     :global(.sidebar-pane),
     :global(.toc-lang),
     :global(.cat-mobile-filters),
+    :global(.cl-mobile-filters),
     .strands-nav {
       transition: none;
     }
