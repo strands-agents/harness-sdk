@@ -20,9 +20,18 @@ use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::types::AttributeValue;
-use crate::Error;
+use crate::agent::CancelledError;
 use crate::clock::iso_timestamp;
 use crate::memory::AggregateError;
+use crate::vended_tools::bash::{BashSessionError, BashTimeoutError};
+use crate::vended_tools::python_repl::PythonReplError;
+use crate::vended_tools::shell::{ShellExecutionError, ShellTimeoutError};
+use crate::{
+    ContextWindowOverflowError, DefaultNotConfiguredError, Error, JsonValidationError, MaxTokensError, ModelError,
+    ModelNetworkError, ModelThrottledError, SandboxAbortError, SandboxIsADirectoryError, SandboxPathNotFoundError,
+    SandboxPermissionError, SandboxTimeoutError, SessionError, StorageError, StructuredOutputError, ToolNotFoundError,
+    ToolValidationError,
+};
 
 /// Span attributes in insertion order; a later insert of the same key replaces the value in
 /// place.
@@ -132,15 +141,32 @@ impl From<&AggregateError> for SpanError {
     }
 }
 
-/// [`Error::name`], looking inside [`Error::Other`]: an [`AggregateError`] is `"AggregateError"`
-/// as in TS, anything else `"Error"`.
+/// Returns the `NAME` of the first listed type that `$error` is.
+macro_rules! return_name_if {
+    ($error:ident: $($named:ty),+ $(,)?) => {
+        $(if $error.is::<$named>() { return <$named>::NAME; })+
+    };
+}
+
+/// [`Error::name`], looking inside [`Error::Other`] for the SDK's named error types as TS reports
+/// their class name; anything else is `"Error"`.
 fn error_name(error: &DynError) -> &'static str {
     match error.downcast_ref::<Error>() {
-        Some(Error::Other(other)) => error_name(other.as_ref()),
-        Some(error) => error.name(),
-        None if error.is::<AggregateError>() => "AggregateError",
-        None => "Error",
+        Some(Error::Other(other)) => return error_name(other.as_ref()),
+        Some(error) => return error.name(),
+        None => {}
     }
+    return_name_if!(error:
+        AggregateError, CancelledError, ModelError, ContextWindowOverflowError, MaxTokensError,
+        ModelThrottledError, ModelNetworkError, JsonValidationError, ToolValidationError,
+        ToolNotFoundError, StructuredOutputError, DefaultNotConfiguredError, StorageError,
+        SessionError, SandboxTimeoutError, SandboxAbortError, SandboxPathNotFoundError,
+        SandboxIsADirectoryError, SandboxPermissionError, BashTimeoutError, BashSessionError,
+        PythonReplError, ShellTimeoutError, ShellExecutionError,
+    );
+    #[cfg(feature = "mcp")]
+    return_name_if!(error: crate::vended_tools::mcp_router::McpRouterToolError);
+    "Error"
 }
 
 /// Records the end attributes, the status, `error.type` and an exception for `error`.
@@ -216,8 +242,6 @@ impl<S: Stream + Unpin> Stream for InSpan<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vended_tools::bash::BashTimeoutError;
-    use crate::{ModelThrottledError, SandboxTimeoutError};
 
     fn name_of(error: &DynError) -> &'static str {
         SpanError::from(error).name

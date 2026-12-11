@@ -76,7 +76,11 @@ type Flow<T> = std::result::Result<T, Halt>;
 /// The internal error a cancelled model call reports to `AfterModelCallEvent` (`CancelledError`).
 #[derive(Debug, thiserror::Error)]
 #[error("Agent invocation cancelled")]
-struct CancelledError;
+pub(crate) struct CancelledError;
+
+impl CancelledError {
+    pub(crate) const NAME: &'static str = "CancelledError";
+}
 
 /// Whether `error` is the cancellation a cancelled model call reports.
 pub(crate) fn is_cancelled_error(error: &Error) -> bool {
@@ -1479,7 +1483,7 @@ fn end_model_span_with_error(span: Option<ModelSpan>, error: SpanError) {
 fn halt_error(halt: &Halt) -> SpanError {
     match halt {
         Halt::Cancelled => SpanError {
-            name: "CancelledError",
+            name: CancelledError::NAME,
             message: CancelledError.to_string(),
         },
         Halt::Interrupt(interrupts) => SpanError::from(&Error::Interrupt(InterruptError::new(interrupts.clone()))),
