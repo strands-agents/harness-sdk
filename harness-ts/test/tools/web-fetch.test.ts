@@ -1,10 +1,14 @@
 import { Buffer } from 'node:buffer'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ReadableStream } from 'node:stream/web'
 import type { AddressInfo } from 'node:net'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionResult, Model, Tool, ToolContext } from '@strands-agents/sdk'
+import { AfterToolCallEvent, BeforeToolCallEvent } from '@strands-agents/sdk'
 
 const invokeCalls: string[] = []
 const constructed: Array<{ model: unknown }> = []
@@ -36,7 +40,7 @@ class FakeSandbox {
     private readonly response: {
       body?: Uint8Array | string
       contentType?: string
-      url?: string
+      redirect?: string
       exitCode?: number
       stderr?: string
     } = {}
@@ -47,7 +51,7 @@ class FakeSandbox {
     const exitCode = this.response.exitCode ?? 0
     const body = this.response.body ?? ''
     const encoded = Buffer.from(typeof body === 'string' ? Buffer.from(body) : body).toString('base64')
-    const trailer = [this.response.contentType ?? 'text/html', this.response.url ?? 'https://example.com/final']
+    const trailer = [this.response.contentType ?? 'text/html', this.response.redirect ?? '']
     return Promise.resolve({
       type: 'executionResult',
       exitCode,
@@ -83,8 +87,14 @@ class FakePowerShellSandbox extends FakeSandbox {
   }
 }
 
+/** A tool context whose agent has `sandbox` and a hook registry that runs no hooks. */
 function invoke(tool: Tool, input: unknown, sandbox: unknown = new FakeSandbox()): Promise<string> {
-  const context = { agent: { sandbox } } as unknown as ToolContext
+  const context = {
+    agent: { sandbox, _hooksRegistry: { invokeCallbacks: <T>(event: T): Promise<T> => Promise.resolve(event) } },
+    toolUse: { toolUseId: 'tooluse_1', name: 'web_fetch', input },
+    invocationState: {},
+    cancelSignal: new globalThis.AbortController().signal,
+  } as unknown as ToolContext
   return (tool as unknown as { invoke: (i: unknown, c: ToolContext) => Promise<string> }).invoke(input, context)
 }
 
@@ -92,6 +102,17 @@ beforeEach(() => {
   invokeCalls.length = 0
   constructed.length = 0
 })
+
+/** Call `tool` the way the agent's executor would, with `agent`'s real hook registry. */
+function callWebFetch(tool: Tool, agent: unknown, url: string, signal = new globalThis.AbortController().signal) {
+  const context = {
+    agent,
+    toolUse: { toolUseId: 'tooluse_1', name: 'web_fetch', input: { url } },
+    invocationState: {},
+    cancelSignal: signal,
+  } as unknown as ToolContext
+  return (tool as unknown as { invoke: (i: unknown, c: ToolContext) => Promise<string> }).invoke({ url }, context)
+}
 
 describe('web_fetch', () => {
   it('reduces HTML to text and answers via the summarizer model', async () => {
@@ -105,7 +126,7 @@ describe('web_fetch', () => {
     expect(constructed[0]!.model).toBe(model)
     const prompt = invokeCalls[0]!
     expect(prompt).toContain('What does it say?')
-    expect(prompt).toContain('Fetched URL: https://example.com/final')
+    expect(prompt).toContain('Fetched URL: https://example.com')
     expect(prompt).toContain('Hello world')
     expect(prompt).not.toContain('<script>')
   })
@@ -122,11 +143,11 @@ describe('web_fetch', () => {
       '-g',
       '--fail',
       "--proto '=http,https'",
-      "--proto-redir '=http,https'",
+      '--no-location',
       '--max-time',
       '-o "$f"',
       '%{content_type}',
-      '%{url_effective}',
+      '%{redirect_url}',
       " -- '",
     ]) {
       expect(command).toContain(flag)
@@ -139,7 +160,7 @@ describe('web_fetch', () => {
   })
 
   it('handles a missing content type without shifting the trailer', async () => {
-    const sandbox = new FakeSandbox({ body: 'a < b <i>', contentType: '', url: 'https://example.com/report.html' })
+    const sandbox = new FakeSandbox({ body: 'a < b <i>', contentType: '' })
     const tool = makeWebFetch({ model })
     expect(await invoke(tool, { url: 'https://example.com' }, sandbox)).toBe('a < b <i>')
   })
@@ -199,9 +220,7 @@ describe('web_fetch', () => {
     const tool = makeWebFetch({ model })
     expect(await invoke(tool, { url: "https://example.com/it's" }, sandbox)).toBe('Hello wörld')
     const command = sandbox.curl
-    expect(command).toContain(
-      "\n  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time "
-    )
+    expect(command).toContain("\n  curl.exe -sS -g --fail --no-location --proto '=http,https' --max-time ")
     // The URL is a single-quoted PowerShell literal (no expansion), with its own quotes doubled.
     expect(command.split("'https://example.com/it''s'")).toHaveLength(2)
     expect(command).toContain('$([guid]::NewGuid())')
@@ -373,5 +392,150 @@ describe('web_fetch', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+
+  describe.each(['curl', 'direct'] as const)('redirects over %s', (transport) => {
+    // Every hop is a fresh sandbox process on the curl transport.
+    it('checks every hop with the agent hooks before following it', { timeout: 60_000 }, async () => {
+      const requests: string[] = []
+      const server = createServer((req, res) => {
+        requests.push(req.url!)
+        const hop = /^\/chain\/(\d+)$/.exec(req.url!)
+        const location =
+          hop && hop[1] !== '0'
+            ? `/chain/${Number(hop[1]) - 1}`
+            : { '/allowed': '/page', '/denied': '/secret', '/uncovered': '/ask' }[req.url!]
+        if (location) {
+          res.writeHead(302, { Location: location })
+          res.end()
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(`content of ${req.url}`)
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      // A rule-like hook: deny /secret, ask about /ask (an approval that cannot be given mid-call), allow the rest.
+      const agent = new RealAgent({ model })
+      const seen: string[] = []
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        const url = (event.toolUse.input as { url: string }).url
+        seen.push(`before ${event.toolUse.toolUseId} ${url}`)
+        if (url.endsWith('/secret')) event.cancel = 'denied by rule'
+        if (url.endsWith('/ask')) event.interrupt({ name: 'approve', reason: 'no rule covers it' })
+      })
+      agent.addHook(AfterToolCallEvent, (event) => {
+        seen.push(`after ${event.toolUse.toolUseId} ${event.result.status}`)
+      })
+      const tool = makeWebFetch({ model, transport })
+      const call = (url: string): Promise<string> => callWebFetch(tool, agent, url)
+      // A curl config file that turns redirect following on must not make curl follow by itself.
+      const curlHome = mkdtempSync(join(tmpdir(), 'strands-curlrc-'))
+      writeFileSync(join(curlHome, '.curlrc'), '--location\n')
+      vi.stubEnv('CURL_HOME', curlHome)
+      try {
+        expect(await call(`${base}/allowed`)).toBe('content of /page')
+        expect(seen).toEqual([`before tooluse_1-redirect-1 ${base}/page`, 'after tooluse_1-redirect-1 success'])
+
+        expect(await call(`${base}/denied`)).toBe(
+          `Failed to fetch ${base}/denied: it redirects to ${base}/secret, which was refused: denied by rule`
+        )
+        expect(await call(`${base}/uncovered`)).toBe(
+          `Failed to fetch ${base}/uncovered: it redirects to ${base}/ask, which needs approval that web_fetch ` +
+            'cannot ask for during a call. Call web_fetch with that URL to read it.'
+        )
+        expect(seen.slice(2)).toEqual([
+          `before tooluse_1-redirect-1 ${base}/secret`,
+          'after tooluse_1-redirect-1 error',
+          `before tooluse_1-redirect-1 ${base}/ask`,
+          'after tooluse_1-redirect-1 error',
+        ])
+
+        expect(await call(`${base}/chain/5`)).toBe('content of /chain/0')
+        expect(await call(`${base}/chain/6`)).toBe(
+          `Failed to fetch ${base}/chain/6: it redirects more than 5 times; the last redirect was to ${base}/chain/0.`
+        )
+        expect(seen.filter((line) => line.includes('redirect-6'))).toEqual([])
+        // The refused and over-the-cap targets are never requested; /chain/1 to /chain/5 come from the cache.
+        expect(requests).toEqual([
+          '/allowed',
+          '/page',
+          '/denied',
+          '/uncovered',
+          '/chain/5',
+          '/chain/4',
+          '/chain/3',
+          '/chain/2',
+          '/chain/1',
+          '/chain/0',
+          '/chain/6',
+        ])
+      } finally {
+        vi.unstubAllEnvs()
+        rmSync(curlHome, { recursive: true, force: true })
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+    })
+
+    it('handles a hop that a hook rewrites, fails on, or cancels the run during', { timeout: 60_000 }, async () => {
+      const requests: string[] = []
+      const routes: Record<string, string> = {
+        '/rewritten': '/moved',
+        '/broken': '/explode',
+        '/plain': '/no-reason',
+        '/halt': '/stop',
+        '/ftp': 'ftp://127.0.0.1/file',
+      }
+      const server = createServer((req, res) => {
+        requests.push(req.url!)
+        if (routes[req.url!]) {
+          res.writeHead(302, { Location: routes[req.url!] })
+          res.end()
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(`content of ${req.url}`)
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const run = new globalThis.AbortController()
+      const agent = new RealAgent({ model })
+      const after: string[] = []
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        const input = event.toolUse.input as { url: string }
+        if (input.url.endsWith('/moved')) input.url = `${base}/page`
+        if (input.url.endsWith('/explode')) throw new Error('hook exploded')
+        if (input.url.endsWith('/no-reason')) event.cancel = true
+        if (input.url.endsWith('/stop')) run.abort()
+      })
+      agent.addHook(AfterToolCallEvent, (event) => {
+        const input = event.toolUse.input as { url: string }
+        after.push(`${event.toolUse.toolUseId} ${input.url} ${event.result.status}`)
+      })
+      const tool = makeWebFetch({ model, transport })
+      try {
+        expect(await callWebFetch(tool, agent, `${base}/rewritten`)).toBe('content of /page')
+        expect(await callWebFetch(tool, agent, `${base}/broken`)).toBe(`Failed to fetch ${base}/broken: hook exploded`)
+        expect(await callWebFetch(tool, agent, `${base}/plain`)).toBe(
+          `Failed to fetch ${base}/plain: it redirects to ${base}/no-reason, which was refused: a hook cancelled the call`
+        )
+        expect(await callWebFetch(tool, agent, `${base}/halt`, run.signal)).toBe(
+          `Failed to fetch ${base}/halt: the call was cancelled before following the redirect to ${base}/stop.`
+        )
+        expect(await callWebFetch(tool, agent, `${base}/ftp`)).toBe(
+          `Failed to fetch ${base}/ftp: it redirects to a location web_fetch cannot fetch.`
+        )
+        // Every checked hop gets its after event, carrying the target the hooks were shown.
+        expect(after).toEqual([
+          `tooluse_1-redirect-1 ${base}/moved success`,
+          `tooluse_1-redirect-1 ${base}/explode error`,
+          `tooluse_1-redirect-1 ${base}/no-reason error`,
+          `tooluse_1-redirect-1 ${base}/stop error`,
+        ])
+        expect(requests).toEqual(['/rewritten', '/page', '/broken', '/plain', '/halt', '/ftp'])
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+    })
   })
 })

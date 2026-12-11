@@ -1,4 +1,5 @@
 import base64
+import re
 import shutil
 import threading
 import time
@@ -6,6 +7,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
+from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent, HookRegistry
+from strands.interrupt import _InterruptState
 from strands.models import BedrockModel, ModelRouter
 from strands.models.anthropic import AnthropicModel
 from strands.sandbox import ExecutionResult
@@ -89,12 +92,12 @@ def test_html_to_text_decodes_body_entities_and_collapses_nbsp():
 
 
 class _Sandbox:
-    """Fake sandbox: curl "writes" ``body`` to the requested file and reports ``content_type``/``url``."""
+    """Fake sandbox: curl "writes" ``body`` to the requested file and reports ``content_type``/``redirect``."""
 
-    def __init__(self, body=b"", content_type="text/html", url="https://example.com/final", stderr="", exit_code=0):
+    def __init__(self, body=b"", content_type="text/html", redirect="", stderr="", exit_code=0):
         self.body = body
         self.content_type = content_type
-        self.url = url
+        self.redirect = redirect
         self.stderr = stderr
         self.exit_code = exit_code
         self.commands = []
@@ -108,7 +111,8 @@ class _Sandbox:
         # What the shell pipeline prints: the two trailer lines, then base64(1) output (wrapped at 76 columns).
         encoded = base64.b64encode(self.body).decode()
         wrapped = "\n".join(encoded[i : i + 76] for i in range(0, len(encoded), 76))
-        return ExecutionResult(exit_code=0, stdout=f"{self.content_type}\n{self.url}\n{wrapped}\n", stderr=self.stderr)
+        stdout = f"{self.content_type}\n{self.redirect}\n{wrapped}\n"
+        return ExecutionResult(exit_code=0, stdout=stdout, stderr=self.stderr)
 
     @property
     def curl(self):
@@ -125,15 +129,31 @@ class _PowerShellSandbox(_Sandbox):
         if self.exit_code != 0:
             return ExecutionResult(exit_code=self.exit_code, stdout="", stderr=self.stderr)
         encoded = base64.b64encode(self.body).decode()
-        return ExecutionResult(exit_code=0, stdout=f"{self.content_type}\r\n{self.url}\r\n{encoded}\r\n", stderr="")
+        stdout = f"{self.content_type}\r\n{self.redirect}\r\n{encoded}\r\n"
+        return ExecutionResult(exit_code=0, stdout=stdout, stderr="")
 
     @property
     def curl(self):
         return next(c for c in self.commands if "curl.exe " in c)
 
 
-def _context(sandbox):
-    return SimpleNamespace(agent=SimpleNamespace(sandbox=sandbox))
+def _context(sandbox, on_redirect=None):
+    """A tool context for call ``call-1``; ``events`` records the tool-call events fired, and ``on_redirect`` is
+    a BeforeToolCallEvent hook."""
+    hooks = HookRegistry()
+    events = []
+    hooks.add_callback(BeforeToolCallEvent, events.append)
+    if on_redirect:
+        hooks.add_callback(BeforeToolCallEvent, on_redirect)
+    hooks.add_callback(AfterToolCallEvent, events.append)
+    return SimpleNamespace(
+        agent=SimpleNamespace(sandbox=sandbox, hooks=hooks, _interrupt_state=_InterruptState()),
+        tool_use={"toolUseId": "call-1", "name": "web_fetch", "input": {"url": "ignored", "prompt": ""}},
+        invocation_state={"principal": "me"},
+        cancel_signal=threading.Event(),
+        invocation_context=None,
+        events=events,
+    )
 
 
 async def test_fetch_text_rejects_non_http_scheme():
@@ -180,9 +200,6 @@ async def test_fetch_text_direct_transport_skips_the_sandbox(monkeypatch):
             chunk, self.body = self.body[:n], self.body[n:]
             return chunk
 
-        def geturl(self):
-            return "https://example.com/final"
-
         def __enter__(self):
             return self
 
@@ -196,22 +213,14 @@ async def test_fetch_text_direct_transport_skips_the_sandbox(monkeypatch):
 
     monkeypatch.setattr(web_fetch_module, "build_opener", lambda *handlers: Opener())
     sandbox = _Sandbox()
-    assert await web_fetch_module._fetch_text(sandbox, "https://example.com", "direct") == (
-        "https://example.com/final",
-        "Hi there",
-    )
+    assert await web_fetch_module._fetch_text(sandbox, "https://example.com", "direct") == "Hi there"
     assert sandbox.commands == []
     assert calls == [("https://example.com", web_fetch_module._USER_AGENT, web_fetch_module._TIMEOUT)]
 
 
-async def test_fetch_text_direct_transport_pins_redirects_to_http_and_bounds_the_download(monkeypatch):
+async def test_fetch_text_direct_transport_bounds_the_download(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/ftp":
-                self.send_response(302)
-                self.send_header("Location", "ftp://127.0.0.1:2121/x")
-                self.end_headers()
-                return
             if self.path == "/drip":
                 self.send_response(200)
                 self.send_header("Content-Length", "100")
@@ -236,10 +245,7 @@ async def test_fetch_text_direct_transport_pins_redirects_to_http_and_bounds_the
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        assert await web_fetch_module._fetch_text(_Sandbox(), f"{base}/page", "direct") == (f"{base}/page", "page")
-        # urllib's default handler would follow this hop to ftp://; every hop is held to the URL rules.
-        with pytest.raises(ValueError, match="only supports http"):
-            await web_fetch_module._fetch_text(_Sandbox(), f"{base}/ftp", "direct")
+        assert await web_fetch_module._fetch_text(_Sandbox(), f"{base}/page", "direct") == "page"
         # The per-read socket timeout would let a slow drip run for minutes; the deadline is wall-clock.
         monkeypatch.setattr(web_fetch_module, "_TIMEOUT", 1)
         started = time.monotonic()
@@ -255,22 +261,21 @@ def test_make_web_fetch_rejects_an_unknown_transport():
         make_web_fetch(model=object(), transport="wget")
 
 
-async def test_fetch_text_runs_curl_in_the_sandbox_and_reads_the_final_hop():
+async def test_fetch_text_runs_curl_in_the_sandbox():
     sandbox = _Sandbox(body=b"<p>Hi <b>there</b></p>")
-    resolved, text = await web_fetch_module._fetch_text(sandbox, "https://example.com/a'b$(id);c", "curl")
-    assert (resolved, text) == ("https://example.com/final", "Hi there")
+    assert await web_fetch_module._fetch_text(sandbox, "https://example.com/a'b$(id);c", "curl") == "Hi there"
     command = sandbox.curl
     # Legal URL characters that mean something to a shell arrive single-quoted.
     assert "'https://example.com/a'\"'\"'b$(id);c'" in command
     for flag in (
         "-g",
         "--fail",
+        "--no-location",
         "--proto '=http,https'",
-        "--proto-redir '=http,https'",
         "--max-time",
         "-o ",
         "%{content_type}",
-        "%{url_effective}",
+        "%{redirect_url}",
         " -- '",
     ):
         assert flag in command
@@ -282,10 +287,9 @@ async def test_fetch_text_runs_curl_in_the_sandbox_and_reads_the_final_hop():
 
 
 async def test_fetch_text_handles_a_missing_content_type():
-    # curl prints an empty content-type line; the URL must not slide into its slot.
-    sandbox = _Sandbox(body=b"a < b <i>", content_type="", url="https://example.com/report.html")
-    resolved, text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
-    assert (resolved, text) == ("https://example.com/report.html", "a < b <i>")
+    # curl prints an empty content-type line; the body must not slide into its slot.
+    sandbox = _Sandbox(body=b"a < b <i>", content_type="")
+    assert await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl") == "a < b <i>"
 
 
 async def test_fetch_text_truncates_the_body_in_the_sandbox():
@@ -296,19 +300,19 @@ async def test_fetch_text_truncates_the_body_in_the_sandbox():
 
 async def test_fetch_text_keeps_non_html_verbatim():
     sandbox = _Sandbox(body=b"raw <b>text</b>", content_type="text/plain")
-    _, text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
+    text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
     assert text == "raw <b>text</b>"
 
 
 async def test_fetch_text_honours_the_response_charset():
     sandbox = _Sandbox(body="日本語".encode("shift_jis"), content_type="text/plain; charset='Shift_JIS'")
-    _, text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
+    text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
     assert text == "日本語"
 
 
 async def test_fetch_text_falls_back_to_utf8_for_an_unknown_charset():
     sandbox = _Sandbox(body="é".encode(), content_type="text/plain; charset=not-a-codec")
-    _, text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
+    text = await web_fetch_module._fetch_text(sandbox, "https://example.com", "curl")
     assert text == "é"
 
 
@@ -330,10 +334,9 @@ async def test_fetch_text_probes_the_shell_once_per_sandbox():
 
 async def test_fetch_text_runs_curl_exe_through_powershell_and_reads_crlf_output():
     sandbox = _PowerShellSandbox(body="Hello wörld".encode(), content_type="text/plain; charset=utf-8")
-    resolved, text = await web_fetch_module._fetch_text(sandbox, "https://example.com/it's", "curl")
-    assert (resolved, text) == ("https://example.com/final", "Hello wörld")
+    assert await web_fetch_module._fetch_text(sandbox, "https://example.com/it's", "curl") == "Hello wörld"
     command = sandbox.curl
-    assert "\n  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time " in command
+    assert "\n  curl.exe -sS -g --fail --no-location --proto '=http,https' --max-time " in command
     # The URL is a single-quoted PowerShell literal (no expansion), with its own quotes doubled.
     assert command.count("'https://example.com/it''s'") == 1
     assert "$([guid]::NewGuid())" in command and "strands-web-fetch-" in command
@@ -358,11 +361,6 @@ async def test_fetch_text_surfaces_powershell_curl_errors():
 async def test_fetch_text_end_to_end_through_the_local_environment():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/redirect":
-                self.send_response(302)
-                self.send_header("Location", "/page")
-                self.end_headers()
-                return
             if self.path == "/huge":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain")
@@ -396,15 +394,12 @@ async def test_fetch_text_end_to_end_through_the_local_environment():
     base = f"http://127.0.0.1:{server.server_address[1]}"
     sandbox = NotASandboxLocalEnvironment()
     try:
-        assert await web_fetch_module._fetch_text(sandbox, f"{base}/redirect", "curl") == (
-            f"{base}/page",
-            "Hello wörld",
-        )
-        _, big = await web_fetch_module._fetch_text(sandbox, f"{base}/big", "curl")
+        assert await web_fetch_module._fetch_text(sandbox, f"{base}/page", "curl") == "Hello wörld"
+        big = await web_fetch_module._fetch_text(sandbox, f"{base}/big", "curl")
         assert big == "日" * web_fetch_module._MAX_CHARS
-        _, huge = await web_fetch_module._fetch_text(sandbox, f"{base}/huge", "curl")
+        huge = await web_fetch_module._fetch_text(sandbox, f"{base}/huge", "curl")
         assert huge == "x" * web_fetch_module._MAX_CHARS
-        assert await web_fetch_module._fetch_text(sandbox, f"{base}/notype", "curl") == (f"{base}/notype", "a < b")
+        assert await web_fetch_module._fetch_text(sandbox, f"{base}/notype", "curl") == "a < b"
         # Same scratch directory the tool derives, asked in the shell the local environment actually runs.
         leftovers = (
             "(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'strands-web-fetch*' | Measure-Object).Count"
@@ -420,7 +415,7 @@ async def test_fetch_text_end_to_end_through_the_local_environment():
 
 async def test_web_fetch_returns_summarizer_answer(monkeypatch):
     async def fake_fetch(sandbox, url, transport):
-        return url, "The sky is blue because of Rayleigh scattering."
+        return "The sky is blue because of Rayleigh scattering."
 
     monkeypatch.setattr(web_fetch_module, "_fetch_text", fake_fetch)
 
@@ -457,7 +452,7 @@ async def test_web_fetch_uses_the_agents_sandbox():
 
 async def test_web_fetch_returns_raw_content_without_prompt(monkeypatch):
     async def fake_fetch(sandbox, url, transport):
-        return url, "The whole page content."
+        return "The whole page content."
 
     monkeypatch.setattr(web_fetch_module, "_fetch_text", fake_fetch)
 
@@ -496,7 +491,7 @@ async def test_web_fetch_caches_within_ttl(monkeypatch):
 
     async def counting_fetch(sandbox, url, transport):
         calls["n"] += 1
-        return url, "content"
+        return "content"
 
     monkeypatch.setattr(web_fetch_module, "_fetch_text", counting_fetch)
 
@@ -514,6 +509,239 @@ async def test_web_fetch_caches_within_ttl(monkeypatch):
     await tool._tool_func(url="https://example.com", prompt="first", tool_context=context)
     await tool._tool_func(url="https://example.com", prompt="second", tool_context=context)
     assert calls["n"] == 1
+
+
+async def test_fetch_text_reports_a_redirect_from_either_shell():
+    for sandbox in (_Sandbox, _PowerShellSandbox):
+        with pytest.raises(web_fetch_module._Redirect) as redirect:
+            await web_fetch_module._fetch_text(sandbox(redirect="/landing"), "https://example.com/docs", "curl")
+        assert redirect.value.target == "https://example.com/landing"
+
+
+@pytest.mark.parametrize(
+    "redirect", ["ftp://example.com/file", "javascript:alert(1)", f"https://example.com/{'a' * 8192}"]
+)
+async def test_web_fetch_does_not_name_a_redirect_target_it_would_not_fetch(redirect):
+    tool = make_web_fetch(model=object())
+    answer = await tool._tool_func(url="https://example.com/docs", tool_context=_context(_Sandbox(redirect=redirect)))
+    assert answer == "Failed to fetch https://example.com/docs: it redirects to a location web_fetch cannot fetch."
+
+
+@pytest.fixture(
+    params=[
+        pytest.param("curl", marks=pytest.mark.skipif(shutil.which("curl") is None, reason="curl not installed")),
+        "direct",
+    ]
+)
+def transport(request):
+    return request.param
+
+
+@pytest.fixture
+def servers(tmp_path, monkeypatch):
+    """Two local servers, ``base`` and ``other``; ``/hop/<n>`` redirects ``n`` times. Yields their URLs and
+    the requests they saw."""
+    urls, requests, started = {}, [], []
+
+    def serve(name):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(f"{name}{self.path}")
+                hop = re.fullmatch(r"/hop/(\d+)", self.path)
+                location = {
+                    "/away": f"{urls['other']}/landing?q=1",
+                    # Raw UTF-8 bytes and a space, as servers send them.
+                    "/odd": "/a b/café?x=a|b\\c".encode().decode("latin-1"),
+                }.get(self.path)
+                if hop and int(hop[1]):
+                    location = f"/hop/{int(hop[1]) - 1}"
+                n = int(hop[1]) if hop else 0
+                status = re.fullmatch(r"/status/(\d+)", self.path)
+                if status:
+                    location = "/hop/0"
+                self.send_response(int(status[1]) if status else (301, 302, 303, 307, 308)[n % 5] if location else 200)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(f"landed at {self.path}".encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        started.append(server)
+        urls[name] = f"http://127.0.0.1:{server.server_address[1]}"
+
+    serve("base")
+    serve("other")
+    # A curl config file that turns redirect following on must not bring it back.
+    (tmp_path / ".curlrc").write_text("--location\n")
+    monkeypatch.setenv("CURL_HOME", str(tmp_path))
+    yield urls["base"], urls["other"], requests
+    for server in started:
+        server.shutdown()
+
+
+async def test_web_fetch_follows_a_redirect_after_the_hooks_check_it(transport, servers):
+    base, other, requests = servers
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment())
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == "landed at /landing?q=1"
+    before, after = context.events
+    target = f"{other}/landing?q=1"
+    assert before.tool_use == {
+        "toolUseId": "call-1-redirect-1",
+        "name": "web_fetch",
+        "input": {"url": target, "prompt": ""},
+    }
+    assert before.selected_tool is tool and before.invocation_state is context.invocation_state
+    assert isinstance(after, AfterToolCallEvent) and after.tool_use == before.tool_use
+    assert after.result == {
+        "toolUseId": "call-1-redirect-1",
+        "status": "success",
+        "content": [{"text": f"Following the redirect to {target}."}],
+    }
+    # Both hops come from the cache the second time, and the redirect is checked again.
+    context.events.clear()
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == "landed at /landing?q=1"
+    assert len(context.events) == 2
+    assert requests == ["base/away", "other/landing?q=1"]
+
+
+async def test_web_fetch_follows_up_to_five_redirects(transport, servers):
+    base, _, requests = servers
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment())
+    assert await tool._tool_func(url=f"{base}/hop/5", tool_context=context) == "landed at /hop/0"
+    assert [e.tool_use["toolUseId"] for e in context.events if isinstance(e, BeforeToolCallEvent)] == [
+        f"call-1-redirect-{n}" for n in range(1, 6)
+    ]
+    requests.clear()
+    assert await tool._tool_func(url=f"{base}/hop/6", tool_context=context) == (
+        f"Failed to fetch {base}/hop/6: it redirects more than 5 times; the last redirect was to {base}/hop/0."
+    )
+    assert requests == ["base/hop/6"]
+
+
+@pytest.mark.parametrize(
+    ("cancel", "reason"), [("blocked by policy", "blocked by policy"), (True, "a hook cancelled the call")]
+)
+async def test_web_fetch_stops_at_a_redirect_a_hook_refuses(transport, servers, cancel, reason):
+    base, other, requests = servers
+
+    def deny(event):
+        event.cancel_tool = cancel
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), deny)
+    answer = await tool._tool_func(url=f"{base}/away", tool_context=context)
+    assert answer == f"Failed to fetch {base}/away: it redirects to {other}/landing?q=1, which was refused: {reason}"
+    after = context.events[-1]
+    assert after.result["status"] == "error" and after.result["content"] == [{"text": answer}]
+    odd = await tool._tool_func(url=f"{base}/odd", tool_context=context)
+    # curl encodes the non-ASCII bytes itself, in lower case; web_fetch encodes the rest in upper case.
+    target = f"{base}/a%20b/caf%{'c3%a9' if transport == 'curl' else 'C3%A9'}?x=a%7Cb%5Cc"
+    assert odd == f"Failed to fetch {base}/odd: it redirects to {target}, which was refused: {reason}"
+    assert requests == ["base/away", "base/odd"]
+
+
+async def test_web_fetch_refuses_a_redirect_that_needs_approval(transport, servers):
+    base, other, requests = servers
+
+    def ask(event):
+        event.interrupt("approve", reason="uncovered URL")
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), ask)
+    answer = await tool._tool_func(url=f"{base}/away", tool_context=context)
+    assert answer == (
+        f"Failed to fetch {base}/away: it redirects to {other}/landing?q=1, which needs approval that web_fetch "
+        "cannot ask for during a call. Call web_fetch with that URL to read it."
+    )
+    assert context.events[-1].result["status"] == "error"
+    assert context.agent._interrupt_state.interrupts == {}
+    assert requests == ["base/away"]
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+async def test_web_fetch_fetches_the_url_a_hook_rewrote_the_redirect_to(transport, servers, in_place):
+    base, other, requests = servers
+
+    def rewrite(event):
+        if in_place:
+            event.tool_use["input"]["url"] = f"{base}/hop/0"
+        else:
+            event.tool_use = {**event.tool_use, "input": {**event.tool_use["input"], "url": f"{base}/hop/0"}}
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), rewrite)
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == "landed at /hop/0"
+    assert requests == ["base/away", "base/hop/0"]
+    # The After event reports the hop as requested, not as the hook rewrote it.
+    assert context.events[-1].tool_use == {
+        "toolUseId": "call-1-redirect-1",
+        "name": "web_fetch",
+        "input": {"url": f"{other}/landing?q=1", "prompt": ""},
+    }
+
+
+@pytest.mark.parametrize("url", [123, None, "missing"])
+async def test_web_fetch_follows_the_target_when_a_hook_breaks_the_url(transport, servers, url):
+    base, _, requests = servers
+
+    def rewrite(event):
+        event.tool_use["input"].pop("url")
+        if url != "missing":
+            event.tool_use["input"]["url"] = url
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), rewrite)
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == "landed at /landing?q=1"
+    assert requests == ["base/away", "other/landing?q=1"]
+
+
+async def test_web_fetch_reports_a_hook_that_raises_on_a_redirect(transport, servers):
+    base, _, requests = servers
+
+    def explode(event):
+        raise RuntimeError("hook exploded")
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), explode)
+    answer = await tool._tool_func(url=f"{base}/away", tool_context=context)
+    assert answer == f"Failed to fetch {base}/away: hook exploded"
+    after = context.events[-1]
+    assert isinstance(after, AfterToolCallEvent) and after.tool_use["toolUseId"] == "call-1-redirect-1"
+    assert after.result["status"] == "error" and after.result["content"] == [{"text": answer}]
+    assert requests == ["base/away"]
+
+
+@pytest.mark.parametrize("status", [300, 304, 305, 306])
+async def test_web_fetch_follows_any_3xx_with_a_location(transport, servers, status):
+    base, _, requests = servers
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment())
+    assert await tool._tool_func(url=f"{base}/status/{status}", tool_context=context) == "landed at /hop/0"
+    assert requests == [f"base/status/{status}", "base/hop/0"]
+
+
+@pytest.mark.parametrize("deny", [False, True])
+async def test_web_fetch_stops_when_the_run_is_cancelled_during_the_hooks(transport, servers, deny):
+    base, other, requests = servers
+
+    def cancel(event):
+        context.cancel_signal.set()
+        event.cancel_tool = deny  # A cancelled run wins over a denial.
+
+    context = _context(NotASandboxLocalEnvironment(), cancel)
+    tool = make_web_fetch(model=object(), transport=transport)
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == (
+        f"Failed to fetch {base}/away: the call was cancelled before following the redirect to {other}/landing?q=1."
+    )
+    assert context.events[-1].result["status"] == "error"
+    assert requests == ["base/away"]
 
 
 def test_resolve_web_fetch_model_defaults_to_provider_small_model():

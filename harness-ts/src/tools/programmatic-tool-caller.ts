@@ -25,19 +25,11 @@
  * tool middleware/guards, tool spans, and stream-update events.
  */
 
-import {
-  AfterToolCallEvent,
-  BeforeToolCallEvent,
-  type LocalAgent,
-  TextBlock,
-  Tool,
-  type ToolContext,
-  ToolResultBlock,
-  tool,
-} from '@strands-agents/sdk'
+import { type LocalAgent, TextBlock, Tool, type ToolContext, ToolResultBlock, tool } from '@strands-agents/sdk'
 import type { JSONValue, ToolUseData } from '@strands-agents/sdk'
 import { z } from 'zod'
 import { logger } from '../logging.js'
+import { afterToolCall, beforeToolCall, type HookInvoker, hookInvoker } from './tool-call-hooks.js'
 
 type MontyModule = typeof import('@pydantic/monty')
 
@@ -173,38 +165,6 @@ function unwrapResult(result: ToolResultBlock): unknown {
   return text
 }
 
-interface HookInvoker {
-  invokeCallbacks<T>(event: T): Promise<T>
-}
-
-/**
- * The agent's hook registry. The SDK exposes it only for registration (`agent.addHook`), so firing
- * events for inner calls has to reach the private field; when that fails the call is refused rather
- * than run ungated, because the hooks are where `interventions` enforce policy.
- */
-function hookInvoker(agent: LocalAgent, toolName: string): HookInvoker {
-  const registry = (agent as unknown as { _hooksRegistry?: Partial<HookInvoker> })._hooksRegistry
-  if (typeof registry?.invokeCallbacks !== 'function') {
-    throw new Error(`Cannot reach the agent's hooks to gate the call to '${toolName}'; refusing to run it ungated.`)
-  }
-  return registry as HookInvoker
-}
-
-/** Fire `AfterToolCallEvent` for an inner call and return the (possibly hook-replaced) result. */
-async function afterInnerCall(
-  agent: LocalAgent,
-  hooks: HookInvoker,
-  toolUse: ToolUseData,
-  tool: Tool,
-  result: ToolResultBlock,
-  invocationState: ToolContext['invocationState']
-): Promise<ToolResultBlock> {
-  const event = new AfterToolCallEvent({ agent, toolUse, tool, result, invocationState })
-  return (await hooks.invokeCallbacks(event)).result
-}
-
-class ApprovalRequired extends Error {}
-
 /** A fixed pool of slots; `run` waits for one, holds it for the callback, then hands it on. */
 class Semaphore {
   private readonly waiters: (() => void)[] = []
@@ -237,8 +197,7 @@ class Semaphore {
  * Fire `BeforeToolCallEvent` for an inner call and apply what the hooks decided: a cancel (an
  * intervention's deny) or an unanswered approval request is refused -- as an error result that still
  * goes through `afterToolCall`, as the executor does -- and a hook-substituted tool or transformed
- * input is honored. Approval is refused out of band rather than only by throwing from `interrupt`,
- * since a handler with `onError: 'proceed'` would swallow that throw.
+ * input is honored.
  */
 async function gateInnerCall(
   agent: LocalAgent,
@@ -248,44 +207,24 @@ async function gateInnerCall(
   invocationState: ToolContext['invocationState'],
   signal: AbortSignal
 ): Promise<{ tool: Tool; toolUse: ToolUseData }> {
-  const event = new BeforeToolCallEvent({ agent, toolUse, tool: registryTool, invocationState })
-  let approval: string | undefined
-  event.interrupt = <T>(params: { name: string; reason?: string; response?: JSONValue }): T => {
-    if (params.response !== undefined) {
-      return params.response as T
-    }
-    approval = params.reason ?? params.name ?? 'no reason given'
-    throw new ApprovalRequired()
-  }
-  try {
-    await hooks.invokeCallbacks(event)
-  } catch (error) {
-    // A handler with `onError: 'throw'` (the HumanInTheLoop default) re-raises the sentinel; any other
-    // error is a real hook failure.
-    if (!(error instanceof ApprovalRequired)) {
-      throw error
-    }
-  }
-  let refusal: string | undefined
-  if (approval !== undefined) {
-    refusal =
-      `Tool '${toolUse.name}' needs approval (${approval}), which programmatic_tool_caller cannot prompt for; ` +
-      'call it as a normal tool call instead.'
-  } else if (signal.aborted) {
-    // The hooks may have taken long enough (an approval classifier, say) for the run to end.
-    refusal = 'programmatic_tool_caller was cancelled; no further tool calls are made.'
-  } else if (event.cancel) {
-    refusal = typeof event.cancel === 'string' ? event.cancel : `Tool '${toolUse.name}' was cancelled by a hook.`
-  }
-  if (refusal !== undefined) {
+  const outcome = await beforeToolCall(agent, hooks, toolUse, registryTool, invocationState, signal)
+  if (outcome.type !== 'proceed') {
+    const refusal =
+      outcome.type === 'approval'
+        ? `Tool '${toolUse.name}' needs approval (${outcome.reason}), which programmatic_tool_caller cannot ` +
+          'prompt for; call it as a normal tool call instead.'
+        : outcome.type === 'cancelled'
+          ? 'programmatic_tool_caller was cancelled; no further tool calls are made.'
+          : (outcome.reason ?? `Tool '${toolUse.name}' was cancelled by a hook.`)
     const refused = new ToolResultBlock({
       toolUseId: toolUse.toolUseId,
       status: 'error',
       content: [new TextBlock(refusal)],
     })
-    const result = await afterInnerCall(agent, hooks, toolUse, registryTool, refused, invocationState)
+    const result = await afterToolCall(agent, hooks, toolUse, registryTool, refused, invocationState)
     throw new Error(extractText(result.content) || refusal)
   }
+  const { event } = outcome
   // Hooks may rename in place (then `event.toolUse` is this same object), so compare against the tool
   // the name was resolved from.
   const tool =
@@ -353,7 +292,7 @@ async function callTool(
     while (!next.done) {
       next = await generator.next()
     }
-    result = await afterInnerCall(agent, hooks, toolUse, tool, next.value, invocationState)
+    result = await afterToolCall(agent, hooks, toolUse, tool, next.value, invocationState)
   } catch (error) {
     throw guestError('RuntimeError', `Failed to execute tool '${toolName}': ${errorMessage(error)}`, error)
   }

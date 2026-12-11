@@ -9,6 +9,9 @@ By default the HTTP request runs as ``curl`` inside the agent's ``sandbox`` (the
 and the file tools use), so a sandbox with network isolation or egress rules covers ``web_fetch``
 too. ``transport="direct"`` opts back into a plain standard-library request from the harness process.
 Candidate to port into the core SDK later; keep it minimal and SDK-idiomatic.
+
+Redirects are followed by the tool itself, one request per hop, and each hop fires the agent's tool-call
+hooks with the target URL first, so a hook or permission rule sees every URL that is read.
 """
 
 from __future__ import annotations
@@ -20,14 +23,15 @@ import shlex
 import time
 from html import unescape
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from strands import Agent
+from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent
 from strands.models import Model
 from strands.sandbox import Sandbox
 from strands.tools.decorator import tool
-from strands.types.tools import ToolContext
+from strands.types.tools import ToolContext, ToolResult, ToolUse
 
 from strands_harness.sandbox import _shell_of
 from strands_harness.types.agent import WebFetchTransport
@@ -37,6 +41,8 @@ _TIMEOUT = 30
 _MAX_BYTES = 5 * 1024 * 1024
 _MAX_CHARS = 50_000
 _CACHE_TTL_SECONDS = 15 * 60
+_MAX_REDIRECTS = 5
+_MAX_REDIRECT_CHARS = 8192
 # The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 # characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 _URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
@@ -94,16 +100,17 @@ def _validate_url(url: str) -> str:
 
 
 def _curl_command(url: str) -> str:
-    # -g keeps ``{}``/``[]`` in the URL literal; --proto/--proto-redir keep the request and any redirect on
-    # http(s) (curl would otherwise follow a redirect to ftp://); --fail turns HTTP errors into a non-zero
-    # exit; -sS keeps curl's own error text on stderr. The body is spooled to a file the shell picks with
-    # mktemp (so the path only ever has to make sense inside the sandbox), truncated there, and returned over
-    # stdout as base64: ASCII survives the chunked stdout decoding that raw bytes would not, and the charset is
-    # applied once here. stdout is the final hop's content type and URL, then the base64 body.
+    # -g keeps ``{}``/``[]`` in the URL literal; --proto keeps the request on http(s); --no-location stops at a
+    # redirect even when a curl config file turns following on; --fail turns HTTP errors into a non-zero exit;
+    # -sS keeps curl's own error text on stderr. The body is spooled to a file the shell picks with mktemp (so
+    # the path only ever has to make sense inside the sandbox), truncated there, and returned over stdout as
+    # base64: ASCII survives the chunked stdout decoding that raw bytes would not, and the charset is applied
+    # once here. stdout is the content type and the redirect target (empty unless the response is a redirect),
+    # then the base64 body.
     return (
         "f=$(mktemp -t strands-web-fetch.XXXXXX) && "
-        f"curl -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time {_TIMEOUT} "
-        f"-A {shlex.quote(_USER_AGENT)} -o \"$f\" -w '%{{content_type}}\\n%{{url_effective}}\\n' -- {shlex.quote(url)} "
+        f"curl -sS -g --fail --no-location --proto '=http,https' --max-time {_TIMEOUT} "
+        f"-A {shlex.quote(_USER_AGENT)} -o \"$f\" -w '%{{content_type}}\\n%{{redirect_url}}\\n' -- {shlex.quote(url)} "
         f'&& head -c {_MAX_BYTES} "$f" | base64; s=$?; rm -f "$f"; exit $s'
     )
 
@@ -120,8 +127,8 @@ def _powershell_curl_command(url: str) -> str:
             '$f = Join-Path ([IO.Path]::GetTempPath()) "strands-web-fetch-$([guid]::NewGuid())"',
             "$s = 127",
             "try {",
-            f"  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time {_TIMEOUT} "
-            f"-A '{_USER_AGENT}' -o $f --stderr \"$f.err\" -w '%{{content_type}}\\n%{{url_effective}}\\n' {quoted}",
+            f"  curl.exe -sS -g --fail --no-location --proto '=http,https' --max-time {_TIMEOUT} "
+            f"-A '{_USER_AGENT}' -o $f --stderr \"$f.err\" -w '%{{content_type}}\\n%{{redirect_url}}\\n' {quoted}",
             "  $s = $LASTEXITCODE",
             "  if ($s -eq 0) {",
             "    $in = [IO.File]::OpenRead($f)",
@@ -144,13 +151,31 @@ def _decode(data: bytes, content_type: str) -> str:
         return data.decode("utf-8", errors="replace")
 
 
-def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tuple[str, str]:
+def _to_text(data: bytes, content_type: str) -> str:
     raw = _decode(data, content_type)
     text = _html_to_text(raw) if "html" in content_type.lower() else raw
-    return resolved_url.strip() or url, text[:_MAX_CHARS]
+    return text[:_MAX_CHARS]
 
 
-async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str]:
+def _redirect_target(location: str, url: str, encoding: str = "utf-8") -> str:
+    """Resolve a ``Location`` against ``url``; raises ``RuntimeError`` unless it is a URL ``web_fetch`` accepts."""
+    try:
+        target = _validate_url(quote(urljoin(url, location), encoding=encoding, safe="-._~:/?#[]@!$&'()*+,;=%"))
+    except ValueError:
+        target = ""
+    if not target or len(target) > _MAX_REDIRECT_CHARS:
+        raise RuntimeError("it redirects to a location web_fetch cannot fetch.")
+    return target
+
+
+class _Redirect(Exception):
+    """Raised by a fetch whose response is a redirect to ``target``."""
+
+    def __init__(self, target: str) -> None:
+        self.target = target
+
+
+async def _fetch_curl(sandbox: Sandbox, url: str) -> str:
     """Fetch a validated ``url`` with ``curl`` inside ``sandbox``; raises ``RuntimeError`` when curl fails."""
     command = _powershell_curl_command(url) if await _shell_of(sandbox) == "powershell" else _curl_command(url)
     result = await sandbox.execute(command, timeout=_TIMEOUT + 5)
@@ -158,23 +183,32 @@ async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str]:
         raise RuntimeError(result.stderr.strip() or f"curl exited with code {result.exit_code}")
     # Two header lines (the content-type line is empty when the header is absent), then the base64 body,
     # which base64(1) may wrap; whitespace is not part of the encoding.
-    content_type, resolved_url, *body = result.stdout.split("\n") + ["", ""]
+    content_type, redirect_url, *body = result.stdout.split("\n") + ["", ""]
+    if redirect_url.strip():
+        raise _Redirect(_redirect_target(redirect_url.strip(), url))
     data = base64.b64decode(re.sub(r"\s+", "", "".join(body)))
-    return _to_text(data, content_type.strip(), resolved_url.strip(), url)
+    return _to_text(data, content_type.strip())
 
 
-class _HttpOnlyRedirects(HTTPRedirectHandler):
-    """Redirect handler that holds every hop to the same URL rules as the original request (urllib's
-    default would also follow a redirect to ``ftp://``)."""
+class _NoRedirects(HTTPRedirectHandler):
+    """Redirect handler that hands the target back to the hop loop instead of following it."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        _validate_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    def http_error_302(self, req, fp, code, msg, headers):  # type: ignore[no-untyped-def]
+        location = headers.get("Location")
+        if not location:
+            return None
+        fp.close()
+        # Header bytes arrive decoded as latin-1; quoting them the same way keeps them as the server sent them.
+        raise _Redirect(_redirect_target(location, req.full_url, "iso-8859-1"))
+
+    # Any 3xx with a Location is a hop, like curl; Python 3.10's handler has no http_error_308.
+    http_error_300 = http_error_301 = http_error_303 = http_error_304 = http_error_302
+    http_error_305 = http_error_306 = http_error_307 = http_error_308 = http_error_302
 
 
-def _fetch_direct_sync(url: str) -> tuple[str, str]:
+def _fetch_direct_sync(url: str) -> str:
     deadline = time.monotonic() + _TIMEOUT
-    opener = build_opener(_HttpOnlyRedirects)
+    opener = build_opener(_NoRedirects)
     with opener.open(Request(url, headers={"User-Agent": _USER_AGENT}), timeout=_TIMEOUT) as response:
         # ``timeout`` bounds each socket read; the deadline bounds the whole download.
         chunks: list[bytes] = []
@@ -188,21 +222,84 @@ def _fetch_direct_sync(url: str) -> tuple[str, str]:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"web_fetch gave up after {_TIMEOUT}s.")
         content_type = response.headers.get("Content-Type", "")
-        resolved_url = response.geturl()
-    return _to_text(b"".join(chunks), content_type, resolved_url, url)
+    return _to_text(b"".join(chunks), content_type)
 
 
-async def _fetch_direct(url: str) -> tuple[str, str]:
+async def _fetch_direct(url: str) -> str:
     """Fetch a validated ``url`` from the harness process with the standard library (bypasses the sandbox)."""
     return await asyncio.to_thread(_fetch_direct_sync, url)
 
 
-async def _fetch_text(sandbox: Sandbox, url: str, transport: WebFetchTransport) -> tuple[str, str]:
-    """Fetch ``url`` over ``transport`` and reduce it to text. Returns ``(resolved_url, text)``; raises on failure."""
+async def _fetch_text(sandbox: Sandbox, url: str, transport: WebFetchTransport) -> str:
+    """Fetch one hop of ``url`` over ``transport`` and reduce it to text; raises ``_Redirect`` on a redirect
+    and other errors on failure."""
     url = _validate_url(url)
     if transport == "curl":
         return await _fetch_curl(sandbox, url)
     return await _fetch_direct(url)
+
+
+async def _check_redirect(
+    tool_context: ToolContext, tool: Any, url: str, target: str, hop: int
+) -> tuple[str | None, Any]:
+    """Fire the tool-call hooks for redirect ``hop`` to ``target`` as if it were a new ``web_fetch`` call.
+
+    Returns ``(error, next_url)``: the tool result when the hop is refused, else ``None`` and the URL to
+    fetch next (a hook may have rewritten it).
+    """
+    agent = tool_context.agent
+    parent = tool_context.tool_use
+    tool_use: ToolUse = {
+        "toolUseId": f"{parent['toolUseId']}-redirect-{hop}",
+        "name": parent["name"],
+        "input": {**parent["input"], "url": target},
+    }
+    event = BeforeToolCallEvent(
+        agent=agent,
+        selected_tool=tool,
+        tool_use={**tool_use, "input": {**tool_use["input"]}},
+        invocation_state=tool_context.invocation_state,
+        invocation_context=tool_context.invocation_context,
+    )
+    error = cancel_message = None
+    try:
+        _, interrupts = await agent.hooks.invoke_callbacks_async(event)
+    except Exception as exc:
+        error = f"Failed to fetch {url}: {exc}"
+    else:
+        if interrupts:
+            # The approval can't be asked mid-call; unregister it so the agent isn't left holding an interrupt.
+            for interrupt in interrupts:
+                agent._interrupt_state.interrupts.pop(interrupt.id, None)
+            error = (
+                f"Failed to fetch {url}: it redirects to {target}, which needs approval that web_fetch cannot ask for "
+                "during a call. Call web_fetch with that URL to read it."
+            )
+        elif tool_context.cancel_signal.is_set():
+            error = cancel_message = (
+                f"Failed to fetch {url}: the call was cancelled before following the redirect to {target}."
+            )
+        elif event.cancel_tool:
+            reason = event.cancel_tool if isinstance(event.cancel_tool, str) else "a hook cancelled the call"
+            error = cancel_message = f"Failed to fetch {url}: it redirects to {target}, which was refused: {reason}"
+    result: ToolResult = {
+        "toolUseId": tool_use["toolUseId"],
+        "status": "error" if error else "success",
+        "content": [{"text": error or f"Following the redirect to {target}."}],
+    }
+    await agent.hooks.invoke_callbacks_async(
+        AfterToolCallEvent(
+            agent=agent,
+            selected_tool=None if error else event.selected_tool,
+            tool_use=tool_use,
+            invocation_state=event.invocation_state,
+            invocation_context=tool_context.invocation_context,
+            result=result,
+            cancel_message=cancel_message,
+        )
+    )
+    next_url = event.tool_use.get("input", {}).get("url")
+    return error, next_url if isinstance(next_url, str) else target
 
 
 def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> Any:
@@ -213,7 +310,8 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
     """
     if transport not in ("curl", "direct"):
         raise ValueError(f"web_fetch transport must be 'curl' or 'direct', got {transport!r}.")
-    cache: dict[str, tuple[float, str, str]] = {}
+    # Per URL, one hop's result: the redirect target, or ``None`` and the page text.
+    cache: dict[str, tuple[float, str | None, str]] = {}
 
     @tool(name="web_fetch", context="tool_context")
     async def web_fetch(url: str, tool_context: ToolContext, prompt: str = "") -> str:
@@ -222,7 +320,8 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
         Performs an HTTP GET, reduces the response to text, and asks a small fast model to answer
         the prompt using only that content, returning the answer rather than the raw page so large
         pages do not flood the conversation. Fetched content is cached for 15 minutes, so repeated
-        fetches of the same URL are fast while each prompt is answered fresh.
+        fetches of the same URL are fast while each prompt is answered fresh. Redirects are followed,
+        up to 5, and each one is checked like a new web_fetch call.
 
         Args:
             url: The http(s) URL to fetch.
@@ -230,22 +329,36 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
             prompt: What to extract from or answer about the fetched content. Leave empty to get
                 the whole page content back verbatim instead of a model-generated answer.
         """
-        cached = cache.get(url)
-        if cached and cached[0] > time.monotonic():
-            resolved_url, text = cached[1], cached[2]
-        else:
-            try:
-                resolved_url, text = await _fetch_text(tool_context.agent.sandbox, url, transport)
-            except Exception as exc:
-                return f"Failed to fetch {url}: {exc}"
-            cache[url] = (time.monotonic() + _CACHE_TTL_SECONDS, resolved_url, text)
+        current = url
+        for hop in range(_MAX_REDIRECTS + 1):
+            cached = cache.get(current)
+            if cached and cached[0] > time.monotonic():
+                target, text = cached[1], cached[2]
+            else:
+                try:
+                    target, text = None, await _fetch_text(tool_context.agent.sandbox, current, transport)
+                except _Redirect as redirect:
+                    target, text = redirect.target, ""
+                except Exception as exc:
+                    return f"Failed to fetch {url}: {exc}"
+                cache[current] = (time.monotonic() + _CACHE_TTL_SECONDS, target, text)
+            if target is None:
+                break
+            if hop == _MAX_REDIRECTS:
+                return (
+                    f"Failed to fetch {url}: it redirects more than {_MAX_REDIRECTS} times; "
+                    f"the last redirect was to {target}."
+                )
+            error, current = await _check_redirect(tool_context, web_fetch, url, target, hop + 1)
+            if error:
+                return error
 
         if not prompt.strip():
             return text
 
         summarizer = Agent(model=model, system_prompt=_SUMMARIZER_PROMPT, callback_handler=None)
         result = await summarizer.invoke_async(
-            f"Fetched URL: {resolved_url}\n\nRequest: {prompt}\n\n--- Content ---\n{text}"
+            f"Fetched URL: {current}\n\nRequest: {prompt}\n\n--- Content ---\n{text}"
         )
         return str(result)
 
