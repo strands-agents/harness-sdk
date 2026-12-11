@@ -252,6 +252,24 @@ function headerValues(headers: ClientOptions['defaultHeaders'], name: string): s
     .filter((value): value is string => typeof value === 'string')
 }
 
+/**
+ * Adds Strands to the SDK's `User-Agent`. A `User-Agent` set in `defaultHeaders` or in the `ANTHROPIC_CUSTOM_HEADERS`
+ * environment variable is kept, since the header set here would replace one from the environment variable. Headers
+ * given as a `Headers` instance or an array are passed through unchanged.
+ */
+function withStrandsUserAgent(headers: ClientOptions['defaultHeaders']): ClientOptions['defaultHeaders'] {
+  if (headers instanceof Headers || Array.isArray(headers)) return headers
+  const customHeaders = globalThis.process?.env?.ANTHROPIC_CUSTOM_HEADERS ?? ''
+  if (
+    Object.keys(headers ?? {}).some((name) => name.toLowerCase() === 'user-agent') ||
+    /^\s*user-agent\s*:/im.test(customHeaders)
+  ) {
+    return headers
+  }
+  // A default User-Agent header replaces the SDK's own, so it starts with the SDK's Anthropic value.
+  return { ...headers, 'User-Agent': `Anthropic/JS ${ANTHROPIC_SDK_VERSION} strands-agents-ts-sdk` }
+}
+
 /** Beta that enables on-demand compaction, and compaction blocks in later requests. */
 const COMPACTION_BETA = 'compact-2026-09-04'
 
@@ -397,6 +415,10 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
    * Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: AnthropicMessagesClient
+  /**
+   * Options for the `Anthropic` client this model builds. The client's `User-Agent` gets a `strands-agents-ts-sdk`
+   * suffix unless `defaultHeaders` or `ANTHROPIC_CUSTOM_HEADERS` sets one.
+   */
   clientConfig?: ClientOptions
 }
 
@@ -443,6 +465,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       this._client = new Anthropic({
         ...(apiKey ? { apiKey } : {}),
         ...clientConfig,
+        defaultHeaders: withStrandsUserAgent(clientConfig?.defaultHeaders),
       })
       this._resolveApiVersion(clientConfig)
     }

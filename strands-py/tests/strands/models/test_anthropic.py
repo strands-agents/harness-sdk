@@ -1,5 +1,6 @@
 import copy
 import importlib
+import importlib.metadata
 import json
 import logging
 import mimetypes
@@ -246,6 +247,42 @@ def test__init__with_client_and_client_args_raises(model_id, max_tokens):
         AnthropicModel(
             client=unittest.mock.Mock(), client_args={"api_key": "k"}, model_id=model_id, max_tokens=max_tokens
         )
+
+
+def test__init__adds_strands_to_the_sdk_user_agent(model_id, max_tokens, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    default_headers = {"anthropic-beta": "b"}
+
+    model = AnthropicModel(
+        client_args={"api_key": "k", "default_headers": default_headers}, model_id=model_id, max_tokens=max_tokens
+    )
+
+    strands_version = importlib.metadata.version("strands-agents")
+    assert model.client.default_headers["User-Agent"] == f"{model.client.user_agent} strands-agents/{strands_version}"
+    assert model.client.default_headers["anthropic-beta"] == "b"
+    assert default_headers == {"anthropic-beta": "b"}
+
+
+@pytest.mark.parametrize(
+    ("client_args", "custom_headers"),
+    [
+        ({"default_headers": {"user-agent": "mine/1.0"}}, None),
+        ({}, "X-Other: 1\nuser-agent: mine/1.0"),
+    ],
+    ids=["default_headers", "ANTHROPIC_CUSTOM_HEADERS"],
+)
+def test__init__keeps_a_user_agent_the_caller_sets(
+    anthropic_client, client_args, custom_headers, model_id, max_tokens, monkeypatch
+):
+    _ = anthropic_client
+    if custom_headers is None:
+        monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", custom_headers)
+
+    AnthropicModel(client_args=client_args, model_id=model_id, max_tokens=max_tokens)
+
+    strands.models.anthropic.anthropic.AsyncAnthropic.assert_called_once_with(**client_args)
 
 
 def test_update_config(model, model_id):
