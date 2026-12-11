@@ -212,3 +212,52 @@ impl<S: Stream + Unpin> Stream for InSpan<S> {
         Pin::new(&mut this.stream).poll_next(cx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vended_tools::bash::BashTimeoutError;
+    use crate::{ModelThrottledError, SandboxTimeoutError};
+
+    fn name_of(error: &DynError) -> &'static str {
+        SpanError::from(error).name
+    }
+
+    #[test]
+    fn names_an_error_variant_by_its_type() {
+        let error = SpanError::from(&Error::from(ModelThrottledError::new("slow down")));
+        assert_eq!(
+            (error.name, error.message.as_str()),
+            ("ModelThrottledError", "slow down")
+        );
+    }
+
+    #[test]
+    fn names_an_error_inside_error_other_by_its_type() {
+        let error = Error::other(Error::from(SandboxTimeoutError::new(1.0)));
+        assert_eq!(SpanError::from(&error).name, "SandboxTimeoutError");
+    }
+
+    #[test]
+    fn names_an_aggregate_error() {
+        let error = AggregateError::new(vec![], "2 writes failed");
+        assert_eq!(SpanError::from(&error).name, "AggregateError");
+        assert_eq!(SpanError::from(&Error::other(error)).name, "AggregateError");
+    }
+
+    #[test]
+    fn names_a_bare_named_error_struct() {
+        assert_eq!(name_of(&SandboxTimeoutError::new(1.0)), "SandboxTimeoutError");
+        assert_eq!(name_of(&BashTimeoutError::new("timed out")), "BashTimeoutError");
+        assert_eq!(SpanError::from(&crate::agent::cancelled_error()).name, "CancelledError");
+    }
+
+    #[test]
+    fn names_a_foreign_error_error() {
+        assert_eq!(name_of(&std::fmt::Error), "Error");
+        assert_eq!(
+            SpanError::from(&Error::from(std::io::Error::other("disk"))).name,
+            "Error"
+        );
+    }
+}
