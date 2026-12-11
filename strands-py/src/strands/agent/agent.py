@@ -1604,6 +1604,7 @@ class Agent(AgentBase, LocalAgent):
 
                 - data: Text content being generated
                 - current_tool_use: Information about tools being executed
+                - result: The final AgentResult, in the last event
                 - And other event data provided by the callback handler
 
         Raises:
