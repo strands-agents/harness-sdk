@@ -138,11 +138,6 @@ describe('product documentation language scope', () => {
       typescript: 'available',
       rust: 'unsupported',
     })
-    expect(languageStates(byId.get('docs/user-guide/sdk/agents/interventions/dogwood-authorization')!.data)).toEqual({
-      python: 'unsupported',
-      typescript: 'available',
-      rust: 'available',
-    })
     expect(languageStates(byId.get('docs/user-guide/sdk/streaming/streaming-to-the-browser-guide')!.data)).toEqual({
       python: 'undocumented',
       typescript: 'available',
@@ -173,6 +168,12 @@ describe('product documentation language scope', () => {
     }
 
     expect(languageStates(byId.get('docs/user-guide/sdk/safety-security/guardrails')!.data)).toEqual({
+      python: 'available',
+      typescript: 'available',
+      rust: 'available',
+    })
+
+    expect(languageStates(byId.get('docs/user-guide/sdk/agents/interventions/dogwood-authorization')!.data)).toEqual({
       python: 'available',
       typescript: 'available',
       rust: 'available',

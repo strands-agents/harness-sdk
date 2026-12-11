@@ -23,8 +23,8 @@ use crate::injection::xml::{escape_xml_attr, escape_xml_text};
 use crate::injection::{InjectionTrigger, injection_middleware, is_user_turn};
 use crate::plugins::Plugin;
 use crate::telemetry::{
-    EndMemoryAddSpanOptions, EndMemoryInjectSpanOptions, EndMemorySearchSpanOptions, StartMemoryAddSpanOptions,
-    StartMemoryInjectSpanOptions, StartMemorySearchSpanOptions, Tracer,
+    EndMemoryAddSpanOptions, EndMemoryInjectSpanOptions, EndMemorySearchSpanOptions, SpanError,
+    StartMemoryAddSpanOptions, StartMemoryInjectSpanOptions, StartMemorySearchSpanOptions, Tracer,
 };
 use crate::tools::{FunctionTool, SchemaValidator, ToolError, ToolSource};
 use crate::types::Toggle;
@@ -487,11 +487,10 @@ impl Inner {
         let targets = match self.search_targets(options.stores.as_deref()) {
             Ok(targets) => targets,
             Err(error) => {
-                let message = error.to_string();
                 self.tracer.end_memory_search_span(
                     span,
                     EndMemorySearchSpanOptions {
-                        error: Some(&message),
+                        error: Some(SpanError::from(&error)),
                         ..EndMemorySearchSpanOptions::default()
                     },
                 );
@@ -567,16 +566,16 @@ impl Inner {
             force_root: detached,
         });
         let outcome = self.write(content, options).await;
-        let (store_failure_count, message) = match &outcome {
+        let (store_failure_count, error) = match &outcome {
             Ok(()) => (0, None),
-            Err(AddError::Target(error)) => (0, Some(error.to_string())),
-            Err(AddError::Writes(error)) => (error.errors().len(), Some(error.to_string())),
+            Err(AddError::Target(error)) => (0, Some(SpanError::from(error))),
+            Err(AddError::Writes(error)) => (error.errors().len(), Some(SpanError::from(error))),
         };
         self.tracer.end_memory_add_span(
             span,
             EndMemoryAddSpanOptions {
                 store_failure_count,
-                error: message.as_deref(),
+                error,
             },
         );
         outcome

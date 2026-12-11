@@ -48,6 +48,9 @@ agent("What is AWS Lambda?")
 <Tab label="TypeScript">
 
 ```typescript
+--8<-- "user-guide/sdk/tools/mcp-tools_imports.ts:mcp_client_imports"
+--8<-- "user-guide/sdk/tools/mcp-tools_imports.ts:stdio_imports"
+
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:quick_start"
 ```
 
@@ -199,6 +202,7 @@ clients = MCPClient.load_servers(
                 "auth": {
                     "client_id": "${OAUTH_CLIENT_ID}",
                     "client_secret": "${OAUTH_CLIENT_SECRET}",
+                    "issuer": "https://auth.example.com",
                     "scopes": ["mcp:tools"],
                 },
             },

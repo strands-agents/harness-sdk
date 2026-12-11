@@ -6,11 +6,12 @@ import logging
 import tempfile
 import uuid
 from functools import partial
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
 
 from strands import tool
+from strands._context_manager.archive import Archive
 from strands._context_manager.context_manager import ContextManager
 from strands.agent import AgentResult
 from strands.agent.agent import Agent
@@ -1176,7 +1177,7 @@ def test_redaction_flushes_even_under_trigger_strategy(temp_dir):
     AfterModelCall hook that it does not register under ``saveLatestOn: 'trigger'``, so TS does not
     flush redactions under that strategy. Python has no redaction signal on AfterModelCallEvent;
     redaction arrives through the Agent's direct ``redact_latest_message`` call, which always
-    persists so pre-redaction content never sits at rest. We assert the safer always-flush here.
+    persists the redacted message. We assert the safer always-flush here.
     """
     storage = LocalFileStorage(temp_dir)
     manager = SnapshotSessionManager("s1", storage=storage, save_latest_on="trigger")
@@ -1192,6 +1193,39 @@ def test_redaction_flushes_even_under_trigger_strategy(temp_dir):
     tru_texts = [content["text"] for message in agent_2.messages for content in message["content"] if "text" in content]
     assert "sensitive prompt" not in tru_texts
     assert "REDACTED" in tru_texts
+
+
+def test_redaction_leaves_immutable_snapshots_as_written(storage):
+    """A redaction rewrites ``snapshot_latest`` only; an earlier checkpoint keeps what it held (#6246).
+
+    The first invocation stops on a tool result no model call has seen, so its trigger checkpoint holds it.
+    """
+
+    @tool
+    def lookup() -> str:
+        """Return the record."""
+        return "sensitive record"
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "lookup", "input": {}}}]},
+            {"redactedUserContent": "REDACTED", "redactedAssistantContent": "I can't help with that."},
+        ]
+    )
+    manager = SnapshotSessionManager("s1", storage=storage, snapshot_trigger=lambda *, agent_data, **_: True)
+    agent = Agent(model=model, tools=[lookup], session_manager=manager, agent_id="a1")
+    agent("look up my record", limits={"turns": 1})
+    [checkpoint_id] = asyncio.run(manager.list_snapshot_ids(agent))
+    checkpoint_key = f"session/{_snapshot_key('s1', 'a1', snapshot_id=checkpoint_id)}"
+    exp_checkpoint = asyncio.run(storage.read(checkpoint_key))
+    assert b"sensitive record" in exp_checkpoint
+
+    agent()
+
+    assert asyncio.run(storage.read(checkpoint_key)) == exp_checkpoint
+    tru_latest = asyncio.run(storage.read(_on_disk_key("s1", "a1")))
+    assert b"sensitive record" not in tru_latest
+    assert b"REDACTED" in tru_latest
 
 
 def test_snapshot_trigger_returning_false_appends_nothing(storage):
@@ -1571,15 +1605,14 @@ class TestSnapshotArchiveIntegration:
         asyncio.run(context_manager.archive.load_snapshot({"ref-1": {"text": "data"}}))
         manager.sync_agent(agent)
 
-        restored_context_manager = ContextManager(archive={"storage": InMemoryStorage()})
-        restored_context_manager._archive = Mock()
-        restored_context_manager._archive.load_snapshot = AsyncMock(side_effect=RuntimeError("corrupted"))
-        restored_context_manager._archive.storage_type_name = "InMemoryStorage"
-
         manager2 = SnapshotSessionManager("s1", storage=storage)
-        agent2 = Agent(
-            model=_model("x"), session_manager=manager2, context_manager=restored_context_manager, agent_id="a1"
-        )
+        with patch.object(Archive, "load_snapshot", AsyncMock(side_effect=RuntimeError("corrupted"))):
+            agent2 = Agent(
+                model=_model("x"),
+                session_manager=manager2,
+                context_manager=ContextManager(archive={"storage": InMemoryStorage()}),
+                agent_id="a1",
+            )
         assert _texts(agent2) == _texts(agent)
 
     @pytest.mark.asyncio

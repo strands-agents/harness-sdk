@@ -26,6 +26,7 @@ import {
   applyChatCompletionsTools,
   formatChatRequest,
   mapChatChunkToEvents,
+  closeChatContentBlocks,
   warnManagedParams as warnChatManagedParams,
   withResponsesHint,
 } from './chat-adapter.js'
@@ -124,6 +125,10 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
 
     if (bedrockMantleConfig && client) {
       throw new Error("'bedrockMantleConfig' cannot be combined with a pre-built 'client'.")
+    }
+
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
     }
 
     if (client) {
@@ -258,8 +263,11 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       const streamState: ChatStreamState = {
         messageStarted: false,
         textContentBlockStarted: false,
+        toolCalls: new Map(),
+        inlineToolIndex: undefined,
+        inlineToolBlocked: false,
+        deferredText: [],
       }
-      const activeToolCalls = new Map<number, boolean>()
 
       let bufferedUsage: {
         type: 'modelMetadataEvent'
@@ -296,7 +304,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
           continue
         }
 
-        const events = mapChatChunkToEvents(chunk, streamState, activeToolCalls)
+        const events = mapChatChunkToEvents(chunk, streamState)
         for (const event of events) {
           if (event.type === 'modelMessageStopEvent' && bufferedUsage) {
             yield bufferedUsage
@@ -309,6 +317,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       if (options?.cancelSignal?.aborted) {
         throw new APIUserAbortError()
       }
+
+      yield* closeChatContentBlocks(streamState)
 
       if (bufferedUsage) {
         yield bufferedUsage
@@ -375,7 +385,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
     }
 
     if (kind === 'contextOverflow') {
-      return new ContextWindowOverflowError(err.message)
+      return new ContextWindowOverflowError(err.message, { cause: err })
     }
 
     return error

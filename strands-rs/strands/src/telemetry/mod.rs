@@ -88,7 +88,7 @@ pub use config::{
 };
 pub use meter::{AgentLoopMetricsData, AgentMetrics, InvocationMetricsData, ToolMetricsData, ToolUsage};
 pub(crate) use meter::{Cycle, Meter};
-pub(crate) use span::InSpan;
+pub(crate) use span::{InSpan, SpanError};
 pub use tracer::AgentTrace;
 pub(crate) use tracer::{
     AgentSpan, AgentSpanContext, EndAgentSpanOptions, EndMemoryAddSpanOptions, EndMemoryExtractSpanOptions,

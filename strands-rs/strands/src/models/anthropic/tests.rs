@@ -272,12 +272,59 @@ mod constructor {
 
     #[test]
     fn throws_error_when_no_api_key_is_available() {
-        let env = |name: &str| (name == "ANTHROPIC_API_KEY").then(String::new);
+        let env = |name: &str| (name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_AUTH_TOKEN").then(String::new);
         let error = constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).unwrap_err();
         assert!(
             error.to_string().starts_with("Anthropic API key is required"),
             "{error}"
         );
+        assert!(error.to_string().contains("ANTHROPIC_AUTH_TOKEN"), "{error}");
+    }
+
+    #[test]
+    fn accepts_a_bearer_token_without_an_api_key() {
+        let options = AnthropicModelOptions::builder().auth_token("token").build_options();
+        assert!(constructing(|| AnthropicModel::with_env(options, &|_| None)).is_ok());
+        let env = |name: &str| (name == "ANTHROPIC_AUTH_TOKEN").then(|| "token-from-env".to_owned());
+        assert!(constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).is_ok());
+    }
+
+    #[test]
+    fn rejects_an_api_key_combined_with_a_bearer_token() {
+        let options = AnthropicModelOptions::builder()
+            .api_key("sk-test")
+            .auth_token("token")
+            .build_options();
+        let error = constructing(|| AnthropicModel::with_env(options, &|_| None)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "'api_key' and 'auth_token' cannot be combined: pass one of them."
+        );
+    }
+
+    #[test]
+    fn warns_once_when_both_credential_variables_are_set() {
+        let env = |name: &str| match name {
+            "ANTHROPIC_API_KEY" => Some("sk-env".to_owned()),
+            "ANTHROPIC_AUTH_TOKEN" => Some("env-token".to_owned()),
+            _ => None,
+        };
+        let options = || {
+            AnthropicModelOptions::builder()
+                .model_id("claude-haiku-4-5")
+                .max_tokens(64)
+                .build_options()
+        };
+        let logs = constructing(|| {
+            forget_warning(BOTH_CREDENTIALS_IN_ENV_WARNING);
+            capture_logs(|| {
+                AnthropicModel::with_env(options(), &env).unwrap();
+                AnthropicModel::with_env(options(), &env).unwrap();
+            })
+            .1
+        });
+        assert_eq!(logs.matches(BOTH_CREDENTIALS_IN_ENV_WARNING).count(), 1, "{logs}");
+        assert!(logs.contains("WARN"), "{logs}");
     }
 
     fn construction_logs(options: AnthropicModelOptions) -> String {
@@ -677,6 +724,7 @@ mod stream_event_handling {
             ("refusal", "refusal"),
             ("max_tokens", "maxTokens"),
             ("stop_sequence", "stopSequence"),
+            ("model_context_window_exceeded", "modelContextWindowExceeded"),
         ] {
             let [delta, stop] = message_end(anthropic_reason, 1);
             let client = MockClient::replying(vec![message_start(1), delta, stop]);
@@ -845,6 +893,8 @@ mod stream_event_handling {
             "input and output tokens exceed your context limit",
             "max_tokens exceeded",
             "input too long",
+            "Too much media: 0 document pages + 101 images > 100",
+            "too many images and documents: 601 + 0 > 600",
         ] {
             let client = MockClient::new(move |_| vec![Err(api_error(400, phrase))]);
             let error = collect(&model(&client, AnthropicModelConfig::default()), hi())

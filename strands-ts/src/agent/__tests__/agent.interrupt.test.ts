@@ -1,18 +1,21 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agent } from '../agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
 import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
 import {
+  AfterModelCallEvent,
   AfterToolCallEvent,
   BeforeInvocationEvent,
+  BeforeModelCallEvent,
   BeforeToolCallEvent,
   BeforeToolsEvent,
   InterruptEvent,
+  ModelStreamUpdateEvent,
 } from '../../hooks/events.js'
 import { FunctionTool } from '../../tools/function-tool.js'
 import { InterruptResponseContent } from '../../types/interrupt.js'
-import type { InterruptState, InterruptStateData, PendingToolExecution } from '../../interrupt.js'
+import { Interrupt, type InterruptState, type InterruptStateData, type PendingToolExecution } from '../../interrupt.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import { MockSnapshotStorage } from '../../__fixtures__/mock-storage-provider.js'
 import { SessionManager } from '../../session/session-manager.js'
@@ -20,6 +23,11 @@ import { SNAPSHOT_SCHEMA_VERSION } from '../../types/snapshot.js'
 import type { Snapshot } from '../../types/snapshot.js'
 import type { JSONValue } from '../../types/json.js'
 import type { Tool } from '../../tools/tool.js'
+
+// A regressed #6903 test would otherwise leak Object.prototype.response into every later test.
+afterEach(() => {
+  delete (Object.prototype as { response?: unknown }).response
+})
 
 /** Access the agent's internal interrupt state for test assertions. */
 function getPendingToolExecution(agent: Agent): PendingToolExecution | undefined {
@@ -51,6 +59,29 @@ describe('Agent interrupt system', () => {
         stopReason: 'interrupt',
         interrupts: [{ name: 'confirm', reason: 'Please confirm' }],
       })
+    })
+
+    // guards against a built-in property name being accepted as an interrupt id on resume (#6903)
+    it('rejects a resume response for a built-in property name and still pauses on later interrupts', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-2', input: {} })
+      const tool = new FunctionTool({
+        name: 'confirmTool',
+        description: 'Needs confirmation',
+        inputSchema: { type: 'object', properties: {} },
+        callback: (_input, context) => context.interrupt({ name: 'confirm' }),
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      expect((await agent.invoke('Go')).stopReason).toBe('interrupt')
+
+      await expect(
+        agent.invoke([new InterruptResponseContent({ interruptId: '__proto__', response: 'approved' })])
+      ).rejects.toThrow('interrupt_id=<__proto__> | no interrupt found')
+      expect(Object.prototype).not.toHaveProperty('response')
+
+      const other = new Agent({ model, tools: [tool], printer: false })
+      expect((await other.invoke('Go')).stopReason).toBe('interrupt')
     })
   })
 
@@ -204,6 +235,38 @@ describe('Agent interrupt system', () => {
       expect(executionLog).toEqual(['A', 'B', 'C'])
       expect(model.callCount).toBe(2)
     })
+
+    // guards against a completed result under a built-in toolUseId being lost from the pending execution (#6903)
+    it('keeps a completed tool result whose toolUseId is a built-in property name', async () => {
+      const model = new MockMessageModel()
+        .addTurn([
+          { type: 'toolUseBlock', name: 'toolA', toolUseId: '__proto__', input: {} },
+          { type: 'toolUseBlock', name: 'toolB', toolUseId: 'tool-b', input: {} },
+        ])
+        .addTurn({ type: 'textBlock', text: 'All done' })
+      const executionLog: string[] = []
+      const toolA = createMockTool('toolA', () => {
+        executionLog.push('A')
+        return 'A result'
+      })
+      const toolB = createMockTool('toolB', () => {
+        executionLog.push('B')
+        return 'B result'
+      })
+      const agent = new Agent({ model, tools: [toolA, toolB], toolExecutor: 'sequential', printer: false })
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        if (event.toolUse.name === 'toolB') event.interrupt({ name: 'approve_b' })
+      })
+
+      const interruptResult = await agent.invoke('Run all')
+      expect(Object.keys(getPendingToolExecution(agent)!.completedToolResults)).toEqual(['__proto__'])
+
+      const finalResult = await agent.invoke([
+        new InterruptResponseContent({ interruptId: interruptResult.interrupts![0]!.id, response: 'approved' }),
+      ])
+      expect(finalResult.stopReason).toBe('endTurn')
+      expect(executionLog).toEqual(['A', 'B'])
+    })
   })
 
   describe('interrupt from BeforeToolsEvent hook', () => {
@@ -232,6 +295,173 @@ describe('Agent interrupt system', () => {
         stopReason: 'interrupt',
         interrupts: [{ name: 'batch_approval', reason: 'Approve all tools?' }],
       })
+    })
+  })
+
+  describe('interrupt from BeforeModelCallEvent hook', () => {
+    it('keeps waiting for the approval when invalid resume limits reject the invocation', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Approved' })
+      const agent = new Agent({ model, printer: false })
+      agent.addHook(BeforeModelCallEvent, (event) => {
+        event.interrupt({ name: 'approve' })
+      })
+      const interrupted = await agent.invoke('First request')
+      expect(interrupted.stopReason).toBe('interrupt')
+      const approval = new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'yes' })
+
+      await expect(agent.invoke([approval], { limits: { turns: 0 } })).rejects.toThrow(
+        new TypeError('limits.turns must be a positive finite number, got 0')
+      )
+
+      await expect(agent.invoke('Fresh request')).rejects.toThrow(
+        new TypeError('Agent is in an interrupted state. Resume by invoking with interruptResponse content blocks.')
+      )
+      expect(await agent.invoke([approval])).toMatchObject({ stopReason: 'endTurn' })
+    })
+
+    it.each(['success', 'model error', 'consumer break', 'hook error'])(
+      'clears obsolete interrupts after resume: %s',
+      async (outcome) => {
+        const model = new MockMessageModel()
+          .addTurn(outcome === 'model error' ? new Error('model failed') : { type: 'textBlock', text: 'Approved' })
+          .addTurn({ type: 'textBlock', text: 'Must require a new approval' })
+        const agent = new Agent({ model, printer: false })
+        let requireBudgetApproval = true
+        agent.addHook(BeforeModelCallEvent, (event) => {
+          event.interrupt({ name: 'approve' })
+        })
+        agent.addHook(BeforeModelCallEvent, (event) => {
+          if (requireBudgetApproval) event.interrupt({ name: 'budget' })
+        })
+
+        const interrupted = await agent.invoke('do something')
+        expect(interrupted.interrupts).toStrictEqual([
+          new Interrupt({ id: 'hook:beforeModelCall:approve', name: 'approve' }),
+          new Interrupt({ id: 'hook:beforeModelCall:budget', name: 'budget' }),
+        ])
+
+        requireBudgetApproval = false
+        if (outcome === 'hook error') {
+          agent.addHook(ModelStreamUpdateEvent, () => {
+            throw new Error('streaming hook failed')
+          })
+        }
+        const responses = [
+          new InterruptResponseContent({ interruptId: 'hook:beforeModelCall:approve', response: 'yes' }),
+        ]
+        if (outcome === 'consumer break') {
+          for await (const event of agent.stream(responses)) {
+            if (event instanceof ModelStreamUpdateEvent) break
+          }
+        } else if (outcome === 'model error' || outcome === 'hook error') {
+          await expect(agent.invoke(responses)).rejects.toThrow(
+            outcome === 'model error' ? 'model failed' : 'streaming hook failed'
+          )
+        } else {
+          expect((await agent.invoke(responses)).stopReason).toBe('endTurn')
+        }
+
+        const nextResult = await agent.invoke('request requiring approval')
+        expect(nextResult).toMatchObject({
+          stopReason: 'interrupt',
+          interrupts: [{ id: 'hook:beforeModelCall:approve', name: 'approve' }],
+        })
+        expect(model.callCount).toBe(1)
+      }
+    )
+
+    it('preserves a streamed interrupt through resume and model retries', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'Retry this response' })
+        .addTurn({ type: 'textBlock', text: 'Approved' })
+      const responsesSeen: unknown[] = []
+      const agent = new Agent({ model, printer: false })
+      agent.addHook(BeforeModelCallEvent, (event) => {
+        responsesSeen.push(event.interrupt({ name: 'approve', reason: 'Approve the model call?' }))
+      })
+      agent.addHook(AfterModelCallEvent, (event) => {
+        event.retry = model.callCount === 1
+      })
+      let interruptEvent: InterruptEvent | undefined
+
+      for await (const event of agent.stream('do something')) {
+        if (event instanceof InterruptEvent) {
+          interruptEvent = event
+          break
+        }
+      }
+
+      expect(interruptEvent?.interrupt).toMatchObject({
+        id: 'hook:beforeModelCall:approve',
+        name: 'approve',
+        reason: 'Approve the model call?',
+      })
+      expect(model.callCount).toBe(0)
+      expect(agent.messages).toHaveLength(1)
+      expect(responsesSeen).toEqual([])
+
+      const result = await agent.invoke([
+        new InterruptResponseContent({ interruptId: 'hook:beforeModelCall:approve', response: 'yes' }),
+      ])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(result.lastMessage.content).toEqual([new TextBlock('Approved')])
+      expect(model.callCount).toBe(2)
+      expect(responsesSeen).toEqual(['yes', 'yes'])
+      expect((await agent.invoke('request requiring approval')).stopReason).toBe('interrupt')
+    })
+
+    it.each([false, true])('clears preemptive approvals after a request (model fails: %s)', async (failModel) => {
+      const model = new MockMessageModel()
+        .addTurn(failModel ? new Error('model failed') : { type: 'textBlock', text: 'Approved' })
+        .addTurn({ type: 'textBlock', text: 'Must require a new approval' })
+      let preapprove = true
+      const gateModelCall = (event: BeforeModelCallEvent): void => {
+        event.interrupt({ name: 'approve', ...(preapprove ? { response: 'yes' } : {}) })
+      }
+      const agent = new Agent({ model, printer: false })
+      agent.addHook(BeforeModelCallEvent, gateModelCall)
+
+      if (failModel) {
+        await expect(agent.invoke('preapproved request')).rejects.toThrow('model failed')
+      } else {
+        expect((await agent.invoke('preapproved request')).stopReason).toBe('endTurn')
+      }
+      preapprove = false
+
+      const restored = new Agent({ model, printer: false })
+      restored.addHook(BeforeModelCallEvent, gateModelCall)
+      restored.loadSnapshot(JSON.parse(JSON.stringify(agent.takeSnapshot({ preset: 'session' }))))
+
+      for (const nextAgent of [agent, restored]) {
+        const result = await nextAgent.invoke('request requiring approval')
+        expect(result).toMatchObject({
+          stopReason: 'interrupt',
+          interrupts: [{ id: 'hook:beforeModelCall:approve', name: 'approve' }],
+        })
+      }
+      expect(model.callCount).toBe(1)
+    })
+
+    it('requires a new approval after a preapproved model call executes tools', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'work', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Must require a new approval' })
+      const workCallback = vi.fn(() => 'done')
+      const work = createMockTool('work', workCallback)
+      const agent = new Agent({ model, tools: [work], printer: false })
+      agent.addHook(BeforeModelCallEvent, (event) => {
+        event.interrupt({ name: 'approve', ...(model.callCount === 0 ? { response: 'yes' } : {}) })
+      })
+
+      const result = await agent.invoke('do work')
+
+      expect(result).toMatchObject({
+        stopReason: 'interrupt',
+        interrupts: [{ id: 'hook:beforeModelCall:approve', name: 'approve' }],
+      })
+      expect(model.callCount).toBe(1)
+      expect(workCallback).toHaveBeenCalledOnce()
     })
   })
 

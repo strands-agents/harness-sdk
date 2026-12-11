@@ -256,8 +256,8 @@ describe('summarize keeps the current request', () => {
     expect(messages[1]!.content.map(isOffloaded)).toEqual([true])
     expect((messages[1]!.content[0] as TextBlock).text).toBe(SUMMARY_FOLLOWS_NEXT_USER_MESSAGE)
     expect(messages[2]).toBe(opener)
-    expect(messages[3]!.content[0]).toBeInstanceOf(ToolUseBlock)
-    expect((messages[3]!.content.at(-1) as TextBlock).text).toMatch(/^\[Summarized/)
+    expect((messages[3]!.content[0] as TextBlock).text).toMatch(/^\[Summarized/)
+    expect(messages[3]!.content.at(-1)).toBeInstanceOf(ToolUseBlock)
     expect(summarize).toHaveBeenCalledTimes(1)
   })
 

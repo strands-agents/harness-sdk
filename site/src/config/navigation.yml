@@ -85,6 +85,7 @@ navbar:
       - /integrations/
       - /docs/integrations/
       - /docs/labs/
+    excludeNestedSections: true
   - label: Contribute
     href: /docs/contribute/
     basePath:
@@ -503,6 +504,7 @@ sidebar:
                   - docs/user-guide/sdk/tools/vended-tools/web-fetch
                   - docs/user-guide/sdk/tools/vended-tools/a2a-client
                   - docs/user-guide/sdk/tools/vended-tools/python-repl
+                  - docs/user-guide/sdk/tools/vended-tools/programmatic-tool-caller
                   - docs/user-guide/sdk/tools/vended-tools/subagent
                   - docs/user-guide/sdk/tools/vended-tools/swarm
                   - docs/user-guide/sdk/tools/vended-tools/graph
@@ -631,6 +633,8 @@ sidebar:
 
   # Expanded from .build/external-docs/strands-stash/navigation.json.
   - externalDocs: strands-stash
+
+  - externalDocs: strands-decider
 
   - label: Evals SDK
     items:
@@ -782,7 +786,6 @@ sidebar:
           - label: PyWebRTC Audio
             href: https://github.com/strands-labs/pywebrtc-audio
             external: true
-          - externalDocs: strands-decider
       # Feeds llms.txt lesson listing (src/pages/llms.txt.ts extractLinks); visual sidebar built by route-middleware.
       - label: Learning
         items:

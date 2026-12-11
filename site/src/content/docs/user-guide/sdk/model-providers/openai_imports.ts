@@ -16,3 +16,8 @@ import { Agent } from '@strands-agents/sdk'
 import { OpenAIModel } from '@strands-agents/sdk/models/openai'
 import { z } from 'zod'
 // --8<-- [end:structured_output_imports]
+
+// --8<-- [start:image_detail_imports]
+import { Agent, ImageBlock, TextBlock } from '@strands-agents/sdk'
+import { OpenAIModel } from '@strands-agents/sdk/models/openai'
+// --8<-- [end:image_detail_imports]

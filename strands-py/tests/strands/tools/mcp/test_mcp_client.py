@@ -1218,6 +1218,19 @@ def test_call_tool_sync_image_content(mock_transport, mock_session):
         }
 
 
+@pytest.mark.parametrize("image_mime_type", ["image/png; charset=binary", "IMAGE/PNG"])
+def test_call_tool_sync_image_content_mime_with_parameters(mock_transport, mock_session, image_mime_type):
+    """A top-level ImageContent block should map by its media type, ignoring MIME parameters and case."""
+    png_data = b"\x89PNG\r\n\x1a\n"
+    image_content = MCPImageContent(type="image", data=base64.b64encode(png_data).decode(), mimeType=image_mime_type)
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[image_content])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="img-params", name="get_image", arguments={})
+
+        assert result["content"] == [{"image": {"format": "png", "source": {"bytes": png_data}}}]
+
+
 def test_call_tool_sync_embedded_nested_text(mock_transport, mock_session):
     """EmbeddedResource.resource (uri + text) should map to plain text content."""
     embedded_resource = {
@@ -1290,6 +1303,47 @@ def test_call_tool_sync_embedded_image_blob(mock_transport, mock_session):
         assert "image" in result["content"][0]
         assert result["content"][0]["image"]["format"] == "png"
         assert "bytes" in result["content"][0]["image"]["source"]
+
+
+@pytest.mark.parametrize(
+    "blob_mime_type, raw_bytes, exp_block",
+    [
+        ("application/json; charset=utf-8", b'{"k":"v"}', {"text": '{"k":"v"}'}),
+        ("text/plain; charset=utf-8", b"inner text", {"text": "inner text"}),
+        (
+            "image/png; charset=binary",
+            b"\x89PNG\r\n\x1a\n",
+            {"image": {"format": "png", "source": {"bytes": b"\x89PNG\r\n\x1a\n"}}},
+        ),
+        ("Application/JSON", b'{"k":"v"}', {"text": '{"k":"v"}'}),
+        (
+            "IMAGE/PNG",
+            b"\x89PNG\r\n\x1a\n",
+            {"image": {"format": "png", "source": {"bytes": b"\x89PNG\r\n\x1a\n"}}},
+        ),
+    ],
+)
+def test_call_tool_sync_embedded_blob_mime_with_parameters(
+    mock_transport, mock_session, blob_mime_type, raw_bytes, exp_block
+):
+    """EmbeddedResource.resource (blob) should be classified by its media type, ignoring MIME parameters."""
+    embedded_resource = {
+        "type": "resource",
+        "resource": {
+            "uri": "mcp://resource/embedded-parameterized-mime",
+            "blob": base64.b64encode(raw_bytes).decode(),
+            "mimeType": blob_mime_type,
+        },
+    }
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[embedded_resource])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="er-mime-params", name="get_file_contents", arguments={})
+
+        assert_session_call_tool_once_with(mock_session, "get_file_contents", {})
+        tru_content = result["content"]
+        exp_content = [exp_block]
+        assert tru_content == exp_content
 
 
 def test_call_tool_sync_embedded_non_textual_blob_dropped(mock_transport, mock_session):

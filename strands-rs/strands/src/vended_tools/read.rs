@@ -198,7 +198,10 @@ fn numbered_window(
     limit: Option<u64>,
     max_bytes: usize,
 ) -> Result<String, ToolError> {
-    let lines: Vec<&str> = content.split('\n').collect();
+    let lines: Vec<&str> = content.split_terminator('\n').collect();
+    if lines.is_empty() {
+        return Ok(format!("[File {path} is empty.]"));
+    }
     let start = offset.map_or(0, |offset| usize::try_from(offset - 1).unwrap_or(usize::MAX));
     let count = usize::try_from(limit.unwrap_or(READ_DEFAULT_LIMIT)).unwrap_or(usize::MAX);
     let end = start.saturating_add(count).min(lines.len());

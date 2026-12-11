@@ -366,7 +366,7 @@ class LlamaCppModel(Model):
             # Filter out location sources and unsupported block types
             filtered_contents = []
             for content in contents:
-                if any(block_type in content for block_type in ["toolResult", "toolUse"]):
+                if any(block_type in content for block_type in ["toolResult", "toolUse", "reasoningContent"]):
                     continue
                 if _has_location_source(content):
                     skipped["Location sources are not supported by llama.cpp | skipping content block"] += 1
@@ -663,67 +663,90 @@ class LlamaCppModel(Model):
             logger.debug("request=<%s>", request)
 
             logger.debug("invoking model")
-            response = await self.client.post("/v1/chat/completions", json=request)
-            response.raise_for_status()
+            async with self.client.stream("POST", "/v1/chat/completions", json=request) as response:
+                if not response.is_success:
+                    await response.aread()
+                response.raise_for_status()
 
-            logger.debug("got response from model")
-            yield self._format_chunk({"chunk_type": "message_start"})
-            yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
+                logger.debug("got response from model")
+                yield self._format_chunk({"chunk_type": "message_start"})
+                yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
+                data_type = "text"
 
-            tool_calls: dict[int, list] = {}
-            usage_data = None
-            finish_reason = None
+                tool_calls: dict[int, list] = {}
+                usage_data = None
+                finish_reason = None
 
-            async for line in response.aiter_lines():
-                if not line.strip() or not line.startswith("data: "):
-                    continue
+                async for line in response.aiter_lines():
+                    if not line.strip() or not line.startswith("data: "):
+                        continue
 
-                data_content = line[6:]  # Remove "data: " prefix
-                if data_content.strip() == "[DONE]":
-                    break
+                    data_content = line[6:]  # Remove "data: " prefix
+                    if data_content.strip() == "[DONE]":
+                        break
 
-                try:
-                    event = json.loads(data_content)
-                except json.JSONDecodeError:
-                    continue
+                    try:
+                        event = json.loads(data_content)
+                    except json.JSONDecodeError:
+                        continue
 
-                # Handle usage information
-                if "usage" in event:
-                    usage_data = event["usage"]
-                    continue
+                    # Handle usage information
+                    if "usage" in event:
+                        usage_data = event["usage"]
+                        continue
 
-                if not event.get("choices"):
-                    continue
+                    if not event.get("choices"):
+                        continue
 
-                choice = event["choices"][0]
-                delta = choice.get("delta", {})
+                    choice = event["choices"][0]
+                    delta = choice.get("delta", {})
 
-                # Handle content deltas
-                if "content" in delta and delta["content"]:
-                    yield self._format_chunk(
-                        {
-                            "chunk_type": "content_delta",
-                            "data_type": "text",
-                            "data": delta["content"],
-                        }
-                    )
+                    # Handle reasoning deltas: llama.cpp sends `reasoning_content`, some
+                    # OpenAI-compatible servers (e.g. Ollama) send `reasoning`.
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                    if isinstance(reasoning, str) and reasoning:
+                        if data_type != "reasoning_content":
+                            yield self._format_chunk({"chunk_type": "content_stop"})
+                            yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
+                            data_type = "reasoning_content"
+                        yield self._format_chunk(
+                            {
+                                "chunk_type": "content_delta",
+                                "data_type": "reasoning_content",
+                                "data": reasoning,
+                            }
+                        )
 
-                # Handle tool calls
-                if "tool_calls" in delta:
-                    for tool_call in delta["tool_calls"]:
-                        index = tool_call["index"]
-                        if index not in tool_calls:
-                            tool_calls[index] = []
-                        tool_calls[index].append(tool_call)
+                    # Handle content deltas
+                    if "content" in delta and delta["content"]:
+                        if data_type != "text":
+                            yield self._format_chunk({"chunk_type": "content_stop"})
+                            yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
+                            data_type = "text"
+                        yield self._format_chunk(
+                            {
+                                "chunk_type": "content_delta",
+                                "data_type": "text",
+                                "data": delta["content"],
+                            }
+                        )
 
-                # Capture the finish reason but do NOT break here: current
-                # llama.cpp server ordering is
-                #   finish -> usage -> [DONE]
-                # so a `break` would drop the trailing usage payload and the
-                # resulting `metadata` chunk would never reach the caller.
-                # Mirrors the OpenAI provider's drain-after-finish behavior.
-                if choice.get("finish_reason"):
-                    finish_reason = choice.get("finish_reason")
+                    # Handle tool calls
+                    if "tool_calls" in delta:
+                        for tool_call in delta["tool_calls"]:
+                            index = tool_call["index"]
+                            if index not in tool_calls:
+                                tool_calls[index] = []
+                            tool_calls[index].append(tool_call)
+
+                    # Capture the finish reason but do NOT break here: current
+                    # llama.cpp server ordering is
+                    #   finish -> usage -> [DONE]
+                    # so a `break` would drop the trailing usage payload and the
+                    # resulting `metadata` chunk would never reach the caller.
+                    # Mirrors the OpenAI provider's drain-after-finish behavior.
+                    if choice.get("finish_reason"):
+                        finish_reason = choice.get("finish_reason")
 
             yield self._format_chunk({"chunk_type": "content_stop"})
 
@@ -823,6 +846,8 @@ class LlamaCppModel(Model):
                     raise ContextWindowOverflowException(f"Context window exceeded: {error_msg}") from e
             elif e.response.status_code == 503:
                 raise ModelThrottledException("llama.cpp server is busy or overloaded") from e
+            elif e.response.status_code == 429:
+                raise ModelThrottledException("llama.cpp server is rate limiting requests") from e
             raise
         except Exception as e:
             # Handle other potential errors like rate limiting
@@ -860,18 +885,13 @@ class LlamaCppModel(Model):
         # Get the JSON schema from the Pydantic model
         schema = output_model.model_json_schema()
 
-        # Store current params to restore later
-        params = self.config.get("params", {})
-        original_params = dict(params) if isinstance(params, dict) else {}
+        # Swap in a new dict so the caller's params object is never mutated, then restore that same object.
+        missing = object()
+        saved_params = self.config.get("params", missing)
+        base_params = saved_params if isinstance(saved_params, dict) else {}
 
         try:
-            # Configure for JSON output with schema constraint
-            params = self.config.get("params", {})
-            if not isinstance(params, dict):
-                params = {}
-            params["json_schema"] = schema
-            params["cache_prompt"] = True
-            self.config["params"] = params
+            self.config["params"] = {**base_params, "json_schema": schema, "cache_prompt": True}
 
             # Collect the response
             response_text = ""
@@ -887,9 +907,11 @@ class LlamaCppModel(Model):
 
             # Parse and validate the JSON response
             data = json.loads(response_text.strip())
-            output_instance = output_model(**data)
+            output_instance = output_model.model_validate(data)
             yield {"output": output_instance}
 
         finally:
-            # Restore original configuration
-            self.config["params"] = original_params
+            if saved_params is missing:
+                self.config.pop("params", None)
+            else:
+                self.config["params"] = saved_params

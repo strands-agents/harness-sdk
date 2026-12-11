@@ -181,6 +181,10 @@ async fn timeout_carries_partial_output_with_the_success_field_names() {
     let error = result.error.as_ref().unwrap();
     let timeout = error.downcast_ref::<PythonReplTimeoutError>().unwrap();
     assert_eq!(timeout.timeout().seconds, 1.0);
+    assert_eq!(
+        crate::telemetry::SpanError::from(error.as_ref()).name,
+        "SandboxTimeoutError"
+    );
     let payload: JsonValue = serde_json::from_str(timeout.message().split('\n').nth(1).unwrap()).unwrap();
     assert_eq!(payload, json!({"output": "partial\n", "error": "", "exit_code": 124}));
 }

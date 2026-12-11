@@ -4,6 +4,7 @@ import copy
 import threading
 import unittest.mock
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -52,7 +53,7 @@ def mock_sleep():
     async def wait_for_retry_delay(delay, _cancel_signal):
         await mock(delay)
 
-    with patch.object(strands.event_loop._retry, "_wait_for_retry_delay", wait_for_retry_delay):
+    with patch.object(strands.retry.model_retry_strategy, "_wait_for_retry_delay", wait_for_retry_delay):
         yield mock
 
 
@@ -187,6 +188,10 @@ def agent(model, system_prompt, messages, tool_registry, thread_pool, hook_regis
     # and fire MessageAddedEvent exactly as production does.
     mock._append_messages = Agent._append_messages.__get__(mock, Agent)
     mock.cancel = Agent.cancel.__get__(mock, Agent)
+    # The cycle runs inside an invocation, so agent.cancel() must see one as active.
+    mock._cancel_lock = threading.Lock()
+    mock._invoking_depth = 1
+    mock._direct_tool_calls = 0
 
     return mock
 
@@ -1233,19 +1238,25 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
 
     # 1st call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=1
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
     # 2nd call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=2
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
     # 3rd call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=3
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
@@ -1254,6 +1265,7 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
     assert next(events) == AfterModelCallEvent(
         agent=agent,
         invocation_state=ANY,
+        attempt_count=4,
         stop_response=AfterModelCallEvent.ModelStopResponse(
             message={"content": [{"text": "test text"}], "role": "assistant", "metadata": ANY, "tracking_id": ANY},
             stop_reason="end_turn",
@@ -1306,6 +1318,7 @@ async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt
     _, events = hook_provider.get_events()
     after_events = [event for event in events if isinstance(event, AfterModelCallEvent)]
     assert [event.stop_response.stop_reason for event in after_events] == ["tool_use"] * attempts
+    assert [event.attempt_count for event in after_events] == [1, 2, 3]
 
 
 @pytest.mark.asyncio
@@ -1545,6 +1558,205 @@ async def test_event_loop_cycle_after_tools_fires_when_tool_hook_raises(agent, m
 
     # AfterToolsEvent still fires on the error path.
     assert len(after_tools_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_after_tools_error_persists_completed_results():
+    """Completed tool results are persisted when an AfterToolsEvent hook raises.
+
+    https://github.com/strands-agents/harness-sdk/issues/4338
+    """
+    tool_calls = 0
+
+    @strands.tool
+    def side_effect_tool() -> str:
+        """Perform a side effect."""
+        nonlocal tool_calls
+        tool_calls += 1
+        return "completed"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": side_effect_tool.tool_name, "input": {}}}],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[side_effect_tool], callback_handler=None)
+
+    def raise_in_after_tools(event):
+        raise RuntimeError("after tools hook failed")
+
+    def mutate_in_after_tools(event):
+        event.message["content"][0]["toolResult"]["content"] = [{"text": "mutated"}]
+
+    # AfterToolsEvent runs callbacks in reverse order, so the mutation runs before the raise.
+    agent.hooks.add_callback(AfterToolsEvent, raise_in_after_tools)
+    agent.hooks.add_callback(AfterToolsEvent, mutate_in_after_tools)
+
+    with pytest.raises(EventLoopException, match="after tools hook failed"):
+        await agent.invoke_async("run the tool")
+
+    exp_messages = [
+        {"role": "user", "content": [{"text": "run the tool"}], "tracking_id": ANY},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "side_effect_tool", "input": {}}}],
+            "metadata": ANY,
+            "tracking_id": ANY,
+        },
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "mutated"}]}}],
+            "tracking_id": ANY,
+        },
+    ]
+    assert agent.messages == exp_messages
+    assert tool_calls == 1
+
+    tru_result = await agent.invoke_async(None)
+    assert str(tru_result).strip() == "done"
+    assert tool_calls == 1
+    assert agent.messages == [
+        *exp_messages,
+        {"role": "assistant", "content": [{"text": "done"}], "metadata": ANY, "tracking_id": ANY},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_after_tools_error_raises_immediately_on_incomplete_batch():
+    """An AfterToolsEvent error is not deferred when the tool batch itself failed."""
+
+    @strands.tool
+    def side_effect_tool() -> str:
+        """Perform a side effect."""
+        return "completed"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": side_effect_tool.tool_name, "input": {}}}],
+            },
+        ]
+    )
+    agent = Agent(model=model, tools=[side_effect_tool], callback_handler=None)
+
+    def raise_in_after_tool(event):
+        raise RuntimeError("after tool hook failed")
+
+    def raise_in_after_tools(event):
+        raise RuntimeError("after tools hook failed")
+
+    agent.hooks.add_callback(AfterToolCallEvent, raise_in_after_tool)
+    agent.hooks.add_callback(AfterToolsEvent, raise_in_after_tools)
+
+    with pytest.raises(EventLoopException, match="after tools hook failed"):
+        await agent.invoke_async("run the tool")
+
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "run the tool"}], "tracking_id": ANY},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "side_effect_tool", "input": {}}}],
+            "metadata": ANY,
+            "tracking_id": ANY,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_after_tools_error_chained_when_append_fails():
+    """If appending the deferred ToolResult also fails, both errors stay visible."""
+    tool_calls = 0
+
+    @strands.tool
+    def side_effect_tool() -> str:
+        """Perform a side effect."""
+        nonlocal tool_calls
+        tool_calls += 1
+        return "completed"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": side_effect_tool.tool_name, "input": {}}}],
+            },
+        ]
+    )
+    agent = Agent(model=model, tools=[side_effect_tool], callback_handler=None)
+
+    def raise_in_after_tools(event):
+        raise RuntimeError("after tools hook failed")
+
+    def raise_on_tool_result(event):
+        if any("toolResult" in content for content in event.message["content"]):
+            raise RuntimeError("message added hook failed") from PermissionError("denied")
+
+    agent.hooks.add_callback(AfterToolsEvent, raise_in_after_tools)
+    agent.hooks.add_callback(MessageAddedEvent, raise_on_tool_result)
+
+    with pytest.raises(EventLoopException, match="message added hook failed") as exc_info:
+        await agent.invoke_async("run the tool")
+
+    # The append error keeps its own cause, and the hook error is attached as a note.
+    tru_append_error = exc_info.value.__cause__
+    assert isinstance(tru_append_error, RuntimeError)
+    assert isinstance(tru_append_error.__cause__, PermissionError)
+    tru_notes = "".join(getattr(tru_append_error, "__notes__", [])) + str(tru_append_error)
+    assert "AfterToolsEvent hook also failed: RuntimeError('after tools hook failed')" in tru_notes
+
+    assert tool_calls == 1
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "run the tool"}], "tracking_id": ANY},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "side_effect_tool", "input": {}}}],
+            "metadata": ANY,
+            "tracking_id": ANY,
+        },
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "completed"}]}}],
+            "tracking_id": ANY,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_append_error_without_after_tools_error_has_no_note():
+    """An append failure with no deferred AfterToolsEvent error is raised unchanged."""
+
+    @strands.tool
+    def side_effect_tool() -> str:
+        """Perform a side effect."""
+        return "completed"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": side_effect_tool.tool_name, "input": {}}}],
+            },
+        ]
+    )
+    agent = Agent(model=model, tools=[side_effect_tool], callback_handler=None)
+
+    def raise_on_tool_result(event):
+        if any("toolResult" in content for content in event.message["content"]):
+            raise RuntimeError("message added hook failed")
+
+    agent.hooks.add_callback(MessageAddedEvent, raise_on_tool_result)
+
+    with pytest.raises(EventLoopException, match="message added hook failed") as exc_info:
+        await agent.invoke_async("run the tool")
+
+    tru_append_error = exc_info.value.__cause__
+    assert str(tru_append_error) == "message added hook failed"
+    assert not getattr(tru_append_error, "__notes__", None)
 
 
 @pytest.mark.asyncio
@@ -2725,3 +2937,145 @@ async def test_event_loop_cycle_cancel_after_tools_stops_without_checkpointing(
 def test_has_tool_use_in_latest_message_requires_assistant_role(messages, expected):
     """Only an assistant trailing message with toolUse should resume into tool execution."""
     assert strands.event_loop.event_loop._has_tool_use_in_latest_message(messages) is expected
+
+
+CANCEL_BATCH_STREAM = [
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "fast-1", "name": "fast_tool"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+    {"contentBlockStop": {}},
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "slow-2", "name": "slow_tool"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+    {"contentBlockStop": {}},
+    {"messageStop": {"stopReason": "tool_use"}},
+]
+CANCEL_BATCH_RESULT_MESSAGE = {
+    "role": "user",
+    "content": [
+        {"toolResult": {"toolUseId": "fast-1", "status": "success", "content": [{"text": "created record E1"}]}},
+        {"toolResult": {"toolUseId": "slow-2", "status": "error", "content": [{"text": "Tool was interrupted."}]}},
+    ],
+    "tracking_id": ANY,
+}
+
+
+@pytest.fixture
+def cancel_batch(tool_registry, hook_registry):
+    """fast_tool finishes at once and slow_tool blocks, so the caller can cancel in between."""
+    fast_done = asyncio.Event()
+    slow_started = asyncio.Event()
+
+    @strands.tool(name="fast_tool")
+    async def fast_tool() -> str:
+        return "created record E1"
+
+    @strands.tool(name="slow_tool")
+    async def slow_tool() -> str:
+        slow_started.set()
+        await asyncio.sleep(60)
+        return "slow done"
+
+    def after_tool(event):
+        if event.tool_use["toolUseId"] == "fast-1":
+            fast_done.set()
+
+    for tool in (fast_tool, slow_tool):
+        tool_registry.register_tool(tool)
+    hook_registry.add_callback(AfterToolCallEvent, after_tool)
+    return SimpleNamespace(fast_done=fast_done, slow_started=slow_started)
+
+
+async def _cancel_when(awaitable, event):
+    task = asyncio.ensure_future(awaitable)
+    await asyncio.wait_for(event.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def _tool_result_messages(messages):
+    return [message for message in messages if any("toolResult" in block for block in message["content"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("executor_class", [ConcurrentToolExecutor, SequentialToolExecutor])
+@pytest.mark.parametrize("cancel_point", ["tool_finished", "result_streamed"])
+async def test_event_loop_cycle_caller_cancel_keeps_finished_tool_results(
+    agent, model, agenerator, cancel_batch, executor_class, cancel_point
+):
+    agent.tool_executor = executor_class()
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+    result_streamed = asyncio.Event()
+
+    async def run_cycle():
+        async for event in strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}):
+            if "tool_result" in event and event["tool_result"]["toolUseId"] == "fast-1":
+                result_streamed.set()
+
+    await _cancel_when(run_cycle(), cancel_batch.fast_done if cancel_point == "tool_finished" else result_streamed)
+
+    tru_message = agent.messages[-1]
+    exp_message = CANCEL_BATCH_RESULT_MESSAGE
+    assert tru_message == exp_message
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_caller_cancel_survives_message_hook_error(
+    agent, model, agenerator, alist, cancel_batch
+):
+    hook_contexts = []
+
+    def fail_on_tool_results(event):
+        if _tool_result_messages([event.message]):
+            hook_contexts.append(event.invocation_context)
+            raise RuntimeError("message hook failed")
+
+    agent.hooks.add_callback(MessageAddedEvent, fail_on_tool_results)
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+
+    invocation_context = _create_invocation_context()
+
+    # The hook error is logged; the caller still gets its own CancelledError.
+    await _cancel_when(
+        alist(
+            strands.event_loop.event_loop.event_loop_cycle(
+                agent=agent, invocation_state={}, invocation_context=invocation_context
+            )
+        ),
+        cancel_batch.fast_done,
+    )
+
+    tru_message = agent.messages[-1]
+    exp_message = CANCEL_BATCH_RESULT_MESSAGE
+    assert tru_message == exp_message
+    assert hook_contexts == [invocation_context]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_finished_tool_results(
+    agent, model, agenerator, alist, cancel_batch
+):
+    def approve(event):
+        event.interrupt("approval", reason="Approve?")
+
+    # The concurrent executor interrupts both tools in one batch.
+    agent.tool_executor = ConcurrentToolExecutor()
+    agent.hooks.add_callback(BeforeToolCallEvent, approve)
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+    events = await alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}))
+    assert events[-1]["stop"][0] == "interrupt"
+    for interrupt in agent._interrupt_state.interrupts.values():
+        interrupt.response = "yes"
+
+    await _cancel_when(
+        alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})),
+        cancel_batch.fast_done,
+    )
+
+    # The next resume replays and closes the toolUse message, so nothing is appended here.
+    tru_tool_result_messages = _tool_result_messages(agent.messages)
+    exp_tool_result_messages = []
+    assert tru_tool_result_messages == exp_tool_result_messages
+
+    tru_completed = agent._interrupt_state.pending_tool_execution.completed_tool_results
+    exp_completed = [CANCEL_BATCH_RESULT_MESSAGE["content"][0]["toolResult"]]
+    assert tru_completed == exp_completed

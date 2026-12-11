@@ -472,7 +472,8 @@ class BidiAgent(LocalAgent):
         """End the conversation connection and clean up background tasks.
 
         Terminates the streaming connection, cancels background tasks, and
-        closes the connection to the model provider.
+        closes the connection to the model provider. If cancelled, the remaining
+        cleanup still runs before the cancellation is raised.
         """
         self._started = False
         try:

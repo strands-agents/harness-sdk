@@ -7,11 +7,13 @@
 import base64
 import json
 import logging
+import os
 import re
 import threading
 import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, Mapping
+from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse
 
@@ -21,7 +23,7 @@ from typing_extensions import Required, Unpack, override
 
 from ..event_loop.streaming import process_stream
 from ..tools.structured_output._structured_output_context import json_object_from_message
-from ..tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
+from ..tools.structured_output.structured_output_utils import _output_json_schema, convert_pydantic_to_tool_spec
 from ..types.citations import (
     DocumentCharLocationDict,
     DocumentChunkLocationDict,
@@ -35,7 +37,7 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import cache_control, section_ttl
+from ._cache_points import SectionTTLs, cache_control, check_section_ttls, limit_cache_points, section_ttls
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -44,15 +46,23 @@ from ._native_output import (
     structured_output_mechanisms,
     unsupported_mechanisms,
 )
-from ._summarize import SummarizeResult
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._summarize import SummarizeResult, _sum_usage
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    _stale_thinking_lock,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
     _warn_on_deprecated_cache_tools,
     validate_config_keys,
 )
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
+from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 if TYPE_CHECKING:
     # AsyncAnthropicBedrockMantle needs anthropic>=0.91, so these are imported for typing only.
@@ -101,15 +111,6 @@ def _format_compaction_usage(usage: Mapping[str, Any]) -> Usage:
     if not iterations:
         return _format_usage(usage)
     return _format_usage({key: sum(iteration.get(key) or 0 for iteration in iterations) for key in _USAGE_COUNTERS})
-
-
-def _sum_usage(first: Usage | None, second: Usage | None) -> Usage | None:
-    """Return the combined usage of two calls, or whichever one reported usage."""
-    if first is None or second is None:
-        return first or second
-    totals = cast(Mapping[str, int], first)
-    added = cast(Mapping[str, int], second)
-    return cast(Usage, {key: totals.get(key, 0) + added.get(key, 0) for key in totals.keys() | added.keys()})
 
 
 def _is_compaction(block: ContentBlock) -> bool:
@@ -196,6 +197,8 @@ _SAMPLING_PARAMS = frozenset({"temperature", "top_k", "top_p"})
 # An anthropic_version set in params["extra_body"] wins.
 _BEDROCK_INVOKE_MODEL_API_VERSION = "bedrock-2023-05-31"
 _BEDROCK_THROTTLING_EVENTS = ("throttlingException", "serviceUnavailableException")
+_OVERLOADED_STATUS = 529
+_THROTTLING_ERROR_TYPES = (*_BEDROCK_THROTTLING_EVENTS, "overloaded_error")
 _LEGACY_API_VERSION = "2023-06-01"
 _SAMPLING_PARAMS_REMOVED_VERSION = "2026-10-21"
 _API_VERSION_HEADER = "anthropic-version"
@@ -204,6 +207,24 @@ _API_VERSION_HEADER = "anthropic-version"
 def _is_current_api_version(api_version: str | None) -> bool:
     """Whether the API version drops sampling parameters and assistant documents; None means unknown."""
     return api_version is not None and api_version >= _SAMPLING_PARAMS_REMOVED_VERSION
+
+
+def _with_strands_user_agent(client_args: dict[str, Any]) -> dict[str, Any]:
+    """Return the client args with Strands added to the SDK's ``User-Agent``.
+
+    A ``User-Agent`` set in ``default_headers`` or in the ``ANTHROPIC_CUSTOM_HEADERS`` environment variable is kept,
+    since the header set here would replace one from the environment variable.
+    """
+    headers = dict(client_args.get("default_headers") or {})
+    custom_headers = os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "")
+    if any(name.lower() == "user-agent" for name in headers) or re.search(
+        r"^\s*user-agent\s*:", custom_headers, re.IGNORECASE | re.MULTILINE
+    ):
+        return client_args
+    # A default User-Agent header replaces the SDK's own, so this repeats AsyncAnthropic.user_agent on purpose.
+    # A unit test compares the two, so an SDK release that changes the format fails it.
+    headers["User-Agent"] = f"AsyncAnthropic/Python {anthropic.__version__} strands-agents/{version('strands-agents')}"
+    return {**client_args, "default_headers": headers}
 
 
 def _mechanism_tool_choice(
@@ -226,9 +247,37 @@ def _with_native_output(
     """
     if mechanism != "native" or structured_output_model is None:
         return request
-    schema = anthropic.transform_schema(structured_output_model)
+    schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
+
+
+def _limit_cache_points(request: dict[str, Any]) -> None:
+    """Drop ``cache_control`` marks over the request's limit, the earliest first.
+
+    A dropped mark leaves a copy of its block, so a block the caller passed in through ``params`` is never changed.
+    """
+    system = request.get("system")
+    system_blocks = system if isinstance(system, list) else []
+    messages = request["messages"]
+    contents = [message["content"] if isinstance(message["content"], list) else [] for message in messages]
+    limited = limit_cache_points(
+        [list(request.get("tools") or []), list(system_blocks), *contents],
+        2,
+        lambda block: isinstance(block, dict) and block.get("cache_control") is not None,
+        lambda block: block["cache_control"].get("ttl"),
+        lambda block: {key: value for key, value in block.items() if key != "cache_control"},
+    )
+    if limited is None:
+        return
+    if request.get("tools"):
+        request["tools"] = limited[0]
+    if system_blocks:
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} if isinstance(message["content"], list) else message
+        for message, content in zip(messages, limited[2:], strict=True)
+    ]
 
 
 class AnthropicModel(Model):
@@ -249,6 +298,8 @@ class AnthropicModel(Model):
         "input is too long",
         "input length exceeds context window",
         "input and output tokens exceed your context limit",
+        "too much media",
+        "too many images and documents",
     }
 
     class AnthropicConfig(BaseModelConfig, total=False):
@@ -304,6 +355,8 @@ class AnthropicModel(Model):
                 The model does not close it.
             client_args: Arguments for the underlying Anthropic client (e.g., api_key).
                 For a complete list of supported arguments, see https://docs.anthropic.com/en/api/client-sdks.
+                The client's ``User-Agent`` gets a ``strands-agents/<version>`` suffix unless ``default_headers``
+                or ``ANTHROPIC_CUSTOM_HEADERS`` sets one.
             **model_config: Configuration options for the Anthropic model.
 
         Raises:
@@ -315,6 +368,7 @@ class AnthropicModel(Model):
 
         validate_config_keys(model_config, self.AnthropicConfig)
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
+        check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
         self._resolve_max_tokens(self.config)
 
@@ -323,8 +377,10 @@ class AnthropicModel(Model):
 
         logger.debug("config=<%s> | initializing", self.config)
 
-        self.client: _AsyncClient = client if client is not None else anthropic.AsyncAnthropic(**(client_args or {}))
-        self._drop_stale_thinking_model_id: str | None = None
+        self.client: _AsyncClient = (
+            client if client is not None else anthropic.AsyncAnthropic(**_with_strands_user_agent(client_args or {}))
+        )
+        self._stale_thinking: StaleThinking = {}
 
     @override
     def update_config(self, **model_config: Unpack[AnthropicConfig]) -> None:  # type: ignore[override]
@@ -343,6 +399,7 @@ class AnthropicModel(Model):
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
         self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
+        check_section_ttls({**self.config, **model_config})
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
 
@@ -538,7 +595,7 @@ class AnthropicModel(Model):
         Returns:
             An Anthropic messages array.
         """
-        configured_ttl = _messages_cache_ttl(self.config.get("cache_config"))
+        configured_ttl = self._section_ttls().messages
         formatted_messages: list[tuple[dict[str, Any], Message]] = []
         dropped_unsigned_reasoning = False
         skipped: Counter[str] = Counter()
@@ -652,6 +709,13 @@ class AnthropicModel(Model):
         )
         return True
 
+    def _section_ttls(self) -> SectionTTLs:
+        """The TTL of each cache section, the deprecated ``cache_tools`` standing in for an unset ``tools_ttl``."""
+        cache_config = self.config.get("cache_config")
+        if cache_config is None:
+            return SectionTTLs(None, None, None)
+        return section_ttls(cache_config, self.config.get("cache_tools"))
+
     def _resolve_tools_cache(self) -> dict[str, Any] | None:
         """Return the Anthropic ``cache_control`` payload for tool definitions, if enabled.
 
@@ -668,7 +732,7 @@ class AnthropicModel(Model):
         if self._auto_caching_unsupported():
             return None
 
-        return cache_control(section_ttl(cache_config.tools_ttl, cache_config.ttl))
+        return cache_control(self._section_ttls().tools)
 
     def _resolve_deprecated_cache_tools(self) -> dict[str, Any] | None:
         """Resolve tool caching from the deprecated model-level ``cache_tools`` option.
@@ -682,8 +746,8 @@ class AnthropicModel(Model):
         ttl = cache_tools.ttl if isinstance(cache_tools, CacheToolsConfig) else None
         if not ttl:
             cache_config = self.config.get("cache_config")
-            if cache_config and cache_config.ttl and cache_config.strategy in ("auto", "anthropic"):
-                ttl = cache_config.ttl
+            if cache_config and cache_config.strategy in ("auto", "anthropic"):
+                ttl = self._section_ttls().tools
         return cache_control(ttl)
 
     def _manage_cache_points(self, messages: Messages) -> tuple[Messages, int | None]:
@@ -823,13 +887,17 @@ class AnthropicModel(Model):
             "tools": tools,
         }
 
+        _limit_cache_points(request)
+
         if self.model_info.capabilities.server_side_summary is True and any(
             _is_compaction(block) for message in messages for block in message["content"]
         ):
             request = self._with_beta(request, COMPACTION_BETA)
         if any("clear_at" in message for message in request["messages"]):
             request = self._with_beta(request, TURN_SCOPED_SYSTEM_BETA)
-        if self._drop_stale_thinking_model_id == self.config["model_id"]:
+        if self._stale_thinking and not self._stale_thinking.keys().isdisjoint(
+            replayed_thinking_keys(self.config["model_id"], request["messages"])
+        ):
             request = self._request_with_drop_block(request) or request
         if isinstance(self.client, anthropic.AsyncAnthropicBedrock):
             request["extra_body"] = {
@@ -931,7 +999,7 @@ class AnthropicModel(Model):
             auto_inject = False
         else:
             system_prompt_ttl = cache_config.system_prompt_ttl
-            managed_ttl = section_ttl(system_prompt_ttl, cache_config.ttl)
+            managed_ttl = self._section_ttls().system_prompt
             auto_inject = system_prompt_ttl is not False
 
         if system_prompt_content is None:
@@ -1313,6 +1381,7 @@ class AnthropicModel(Model):
         block_index_offset = 0
         continuations = 0
         retry_with_drop_block = False
+        new_stale_thinking: set[tuple[str, str | bytes]] = set()
         retry_with_next_mechanism = False
         try:
             while True:
@@ -1398,11 +1467,15 @@ class AnthropicModel(Model):
             if any(overflow_message in str(error).lower() for overflow_message in AnthropicModel.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(error)) from error
 
-            retry_with_drop_block = (
+            if (
                 continuations == 0
                 and is_thinking_binding_error(error)
                 and self._request_with_drop_block(request) is not None
-            )
+            ):
+                new_stale_thinking = (
+                    replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking.keys()
+                )
+            retry_with_drop_block = bool(new_stale_thinking)
             # A mechanism is rejected on a turn's first request, before any chunk is yielded; continuations reuse an
             # accepted one. So the request can be resent with the next mechanism, the same order BedrockModel tries
             # in a loop.
@@ -1413,13 +1486,13 @@ class AnthropicModel(Model):
                 raise error
 
         except (anthropic.APIStatusError, ValueError) as error:
-            # Bedrock InvokeModel reports an error that arrives mid-stream as an event on the 200 response, not as
-            # an HTTP status: anthropic raises it as APIStatusError, or as a bare ValueError before 1.0.
+            # An error that arrives mid-stream is an event on the 200 response, not an HTTP status: anthropic raises
+            # it as APIStatusError, or as a bare ValueError before 1.0.
             message = str(error)
             body = getattr(error, "body", None)
             error_type = ((body.get("error") or {}) if isinstance(body, dict) else {}).get("type")
             throttled = (
-                error_type in _BEDROCK_THROTTLING_EVENTS
+                error.status_code == _OVERLOADED_STATUS or error_type in _THROTTLING_ERROR_TYPES
                 if isinstance(error, anthropic.APIStatusError)
                 else any(name in message for name in _BEDROCK_THROTTLING_EVENTS)
             )
@@ -1429,14 +1502,13 @@ class AnthropicModel(Model):
                 raise ContextWindowOverflowException(message) from error
             raise
 
-        previous_drop_stale_thinking_model_id = self._drop_stale_thinking_model_id
         if retry_with_drop_block:
-            # Stale blocks stay in history, so drop_block stays on for every later request to this model.
+            # Stale blocks stay in history, so drop_block stays on for every later request that replays them.
             logger.warning(
                 "model_id=<%s> | history edit invalidated replayed thinking blocks, retrying with drop_block",
                 self.config["model_id"],
             )
-            self._drop_stale_thinking_model_id = self.config["model_id"]
+            record_stale_thinking(self._stale_thinking, new_stale_thinking)
         if retry_with_drop_block or retry_with_next_mechanism:
             yielded = False
             try:
@@ -1454,7 +1526,9 @@ class AnthropicModel(Model):
             except Exception:
                 # A rejected retry must not leave drop_block on for later requests.
                 if not yielded:
-                    self._drop_stale_thinking_model_id = previous_drop_stale_thinking_model_id
+                    with _stale_thinking_lock:
+                        for stale_key in new_stale_thinking:
+                            self._stale_thinking.pop(stale_key, None)
                 raise
             return
 

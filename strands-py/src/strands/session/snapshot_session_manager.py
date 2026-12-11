@@ -64,9 +64,9 @@ SaveLatestStrategy = Literal["message", "invocation", "trigger"]
   highest I/O).
 - ``"trigger"``: only when ``snapshot_trigger`` fires (or manually via ``save_snapshot``).
 
-Guardrail redactions are flushed immediately under every strategy, including ``"trigger"``,
-so pre-redaction content never sits at rest. This diverges from the TypeScript SDK, which
-does not flush redactions under ``"trigger"``; see :meth:`SnapshotSessionManager.redact_latest_message`.
+Guardrail redactions are flushed to ``snapshot_latest`` immediately under every strategy, including
+``"trigger"``. Immutable snapshots are not rewritten. This diverges from the TypeScript SDK, which does not
+flush redactions under ``"trigger"``; see :meth:`SnapshotSessionManager.redact_latest_message`.
 """
 
 # Derived from the Literal above so the accepted runtime values cannot drift from the type.
@@ -428,7 +428,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             self._raw_storage = raw
             self._storage = _resolve_storage(raw)
         if agent.context_manager is not None:
-            self._agent_archive = agent.context_manager.archive
+            self._agent_archive = agent.context_manager._archive_for(agent)
         run_async(lambda: self._initialize_async(agent))
 
     def sync_agent(self, agent: LocalAgent, **kwargs: Any) -> None:
@@ -444,11 +444,17 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """Persist immediately after a guardrail redaction, under every strategy.
 
         The Agent has already applied the redaction to the last user message before
-        calling this, so re-capturing the agent flushes pre-redaction content out of
-        the persisted latest snapshot. This flush happens regardless of ``save_latest_on``
-        (including ``"trigger"``) because the Agent invokes this method directly, not through
-        a hook the manager could decline to register — so pre-redaction content never sits at
-        rest. This diverges from the TypeScript SDK, which gates redaction persistence behind
+        calling this, so re-capturing the agent replaces the original message in
+        ``snapshot_latest``. Only ``snapshot_latest`` is rewritten: an immutable snapshot keeps
+        what it held when it was written. A checkpoint taken before a model call saw the message
+        holds the original. That happens when a hook calls ``save_snapshot`` on ``BeforeModelCallEvent``,
+        or when ``snapshot_trigger`` checkpoints an invocation that stopped early (model error, turn
+        limit after a tool result) and ``agent()`` then continues from it.
+        Other copies of the message, such as context-manager archive entries, are not rewritten.
+
+        This flush happens regardless of ``save_latest_on`` (including ``"trigger"``) because the
+        Agent invokes this method directly, not through a hook the manager could decline to
+        register. This diverges from the TypeScript SDK, which gates redaction persistence behind
         an ``AfterModelCall`` hook it skips under ``"trigger"`` and therefore does not flush there.
 
         Args:
@@ -703,17 +709,18 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         while the agent messages still carry ``[ref: ...]`` placeholders.
         """
         context_manager = agent.context_manager
-        if context_manager is None or context_manager.archive is None:
+        archive = context_manager._archive_for(agent) if context_manager is not None else None
+        if archive is None:
             return
 
-        if context_manager.archive_is_durable:
+        if archive.is_durable:
             snapshot.data["archive"] = {
                 "location": "external",
-                "storage_type": context_manager.archive.storage_type_name,
+                "storage_type": archive.storage_type_name,
             }
             return
 
-        entries = await context_manager.archive.take_snapshot()
+        entries = await archive.take_snapshot()
         if entries:
             snapshot.data["archive"] = {
                 "location": "inline",
@@ -734,26 +741,27 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             return
 
         context_manager = agent.context_manager
-        if context_manager is None or context_manager.archive is None:
+        archive = context_manager._archive_for(agent) if context_manager is not None else None
+        if archive is None:
             return
 
         try:
             location = archive_data.get("location")
             if location == "external":
                 snapshot_type = archive_data.get("storage_type", "")
-                if snapshot_type and snapshot_type != context_manager.archive.storage_type_name:
+                if snapshot_type and snapshot_type != archive.storage_type_name:
                     logger.warning(
                         "session_id=<%s>, snapshot_storage=<%s>, current_storage=<%s> | "
                         "archive storage type changed since snapshot was created, archive data may be inaccessible",
                         self.session_id,
                         snapshot_type,
-                        context_manager.archive.storage_type_name,
+                        archive.storage_type_name,
                     )
                 return
 
             if location == "inline":
                 entries = archive_data.get("entries", {})
-                await context_manager.archive.load_snapshot(entries)
+                await archive.load_snapshot(entries)
         except Exception:
             logger.warning(
                 "session_id=<%s> | failed to restore archive data from snapshot, continuing without archive",
