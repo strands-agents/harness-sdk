@@ -99,9 +99,23 @@ def test_non_finite_floats_are_rejected(value):
     with pytest.raises(ValueError, match="not JSON serializable"):
         state.set("value", value)
 
-    # A rejected value leaves the store untouched.
-    assert state.get("value") is None
+    # Assert the whole store instead of probing the one key that was written: a partial
+    # write under a different key would still satisfy a per-key check.
+    assert state.get() == {}
     assert state._get_version() == 0
+
+
+def test_rejected_non_finite_float_leaves_existing_state_untouched():
+    """A rejected set() must not disturb the values that were already accepted."""
+    state = JSONSerializableDict()
+    state.set("value", 1)
+    assert state.get() == {"value": 1}
+
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        state.set("metrics", {"accuracy": float("nan")})
+
+    assert state.get() == {"value": 1}
+    assert state._get_version() == 1
 
 
 def test_initial_state_rejects_non_finite_floats():
