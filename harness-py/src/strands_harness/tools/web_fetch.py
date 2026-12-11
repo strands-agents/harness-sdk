@@ -14,11 +14,11 @@ Candidate to port into the core SDK later; keep it minimal and SDK-idiomatic.
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import base64
 import re
 import shlex
 import time
-import uuid
+from html import unescape
 from typing import Any
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -29,6 +29,7 @@ from strands.sandbox import Sandbox
 from strands.tools.decorator import tool
 from strands.types.tools import ToolContext
 
+from strands_harness.sandbox import _shell_of
 from strands_harness.types.agent import WebFetchTransport
 
 _USER_AGENT = "strands-harness/1.0"
@@ -36,6 +37,10 @@ _TIMEOUT = 30
 _MAX_BYTES = 5 * 1024 * 1024
 _MAX_CHARS = 50_000
 _CACHE_TTL_SECONDS = 15 * 60
+# Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
+_UNDECODABLE_RATIO = 0.3
+# RFC 6838 type/subtype; anything else from the server stays out of the marker.
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}")
 # The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 # characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 _URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
@@ -47,10 +52,31 @@ _SUMMARIZER_PROMPT = (
 )
 
 
+# Quotes delimit only right after "=" (as in browsers); quoted values may hold "<" but not "<img",
+# so a stray or unclosed quote can't swallow the page.
+_QUOTED = r"""\s*(?:"[^"<]*(?:<(?!img\b)[^"<]*)*"|'[^'<]*(?:<(?!img\b)[^'<]*)*')"""
+_IMG_TAG = re.compile(rf"""(?is)<img(?=[\s/>])(?:[^<>=]|={_QUOTED}|=(?!\s*["']))*>""")
+# One attribute per match, quoted values consumed whole, so ``alt=`` inside another value never matches.
+_ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
+
+
+def _image_alt(match: re.Match[str]) -> str:
+    """The ``<img>``'s alt text padded with spaces, or a single space (#6584)."""
+    for attr in _ATTR.finditer(match.group(0), len("<img")):
+        if attr.group(1).lower() == "alt":
+            value = next((group for group in attr.groups()[1:] if group is not None), "")
+            # Escaped so a literal "<" can't open a tag in the strip below; unescaped with the rest.
+            return f" {value.replace('<', '&lt;')} " if value else " "
+    return " "
+
+
 def _html_to_text(html: str) -> str:
     html = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html)
-    text = re.sub(r"(?s)<[^>]+>", " ", html)
-    text = re.sub(r"[ \t]+", " ", text)
+    html = _IMG_TAG.sub(_image_alt, html)
+    # An unclosed "<" ends at the next "<", keeping the strip linear.
+    text = re.sub(r"<[^<>]*(?:>|(?=<)|$)", " ", html)
+    text = unescape(text)
+    text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
     return text.strip()
 
@@ -71,17 +97,46 @@ def _validate_url(url: str) -> str:
     return url
 
 
-def _curl_command(url: str, output: str) -> str:
+def _curl_command(url: str) -> str:
     # -g keeps ``{}``/``[]`` in the URL literal; --proto/--proto-redir keep the request and any redirect on
     # http(s) (curl would otherwise follow a redirect to ftp://); --fail turns HTTP errors into a non-zero
-    # exit; -sS keeps curl's own error text on stderr. The body goes to a file (stdout is decoded text,
-    # which would lose the charset and split multi-byte characters) and is truncated in the sandbox before
-    # it is read back; stdout carries only the final hop's content type and URL.
-    out, part = shlex.quote(output), shlex.quote(output + ".part")
+    # exit; -sS keeps curl's own error text on stderr. The body is spooled to a file the shell picks with
+    # mktemp (so the path only ever has to make sense inside the sandbox), truncated there, and returned over
+    # stdout as base64: ASCII survives the chunked stdout decoding that raw bytes would not, and the charset is
+    # applied once here. stdout is the final hop's content type and URL, then the base64 body.
     return (
+        "f=$(mktemp -t strands-web-fetch.XXXXXX) && "
         f"curl -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time {_TIMEOUT} "
-        f"-A {shlex.quote(_USER_AGENT)} -o {out} -w '%{{content_type}}\\n%{{url_effective}}' -- {shlex.quote(url)} "
-        f"&& head -c {_MAX_BYTES} {out} > {part} && mv -f {part} {out}"
+        f"-A {shlex.quote(_USER_AGENT)} -o \"$f\" -w '%{{content_type}}\\n%{{url_effective}}\\n' -- {shlex.quote(url)} "
+        f'&& head -c {_MAX_BYTES} "$f" | base64; s=$?; rm -f "$f"; exit $s'
+    )
+
+
+def _powershell_curl_command(url: str) -> str:
+    # The same contract for a sandbox whose shell is PowerShell (the local environment on Windows). ``curl.exe``
+    # because plain ``curl`` is an Invoke-WebRequest alias there; the body is truncated and base64-encoded in
+    # .NET. Errors are written through the console handle, not PowerShell's own error stream, which is
+    # CLIXML-wrapped when stderr is a pipe; the ``try`` also turns a missing curl.exe into a plain exit 127.
+    # ``-LiteralPath`` because ``%TEMP%`` may contain wildcard characters.
+    quoted = "'" + url.replace("'", "''") + "'"
+    return "\n".join(
+        [
+            '$f = Join-Path ([IO.Path]::GetTempPath()) "strands-web-fetch-$([guid]::NewGuid())"',
+            "$s = 127",
+            "try {",
+            f"  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time {_TIMEOUT} "
+            f"-A '{_USER_AGENT}' -o $f --stderr \"$f.err\" -w '%{{content_type}}\\n%{{url_effective}}\\n' {quoted}",
+            "  $s = $LASTEXITCODE",
+            "  if ($s -eq 0) {",
+            "    $in = [IO.File]::OpenRead($f)",
+            f"    try {{ $b = (New-Object IO.BinaryReader $in).ReadBytes([Math]::Min($in.Length, {_MAX_BYTES})) }}"
+            " finally { $in.Dispose() }",
+            "    [Convert]::ToBase64String($b)",
+            '  } elseif (Test-Path -LiteralPath "$f.err") { [Console]::Error.Write([IO.File]::ReadAllText("$f.err")) }',
+            "} catch { if ($s -eq 0) { $s = 1 }; [Console]::Error.Write($_.Exception.Message) }",
+            'Remove-Item -Force -LiteralPath $f, "$f.err" -ErrorAction SilentlyContinue',
+            "exit $s",
+        ]
     )
 
 
@@ -93,28 +148,39 @@ def _decode(data: bytes, content_type: str) -> str:
         return data.decode("utf-8", errors="replace")
 
 
-def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tuple[str, str]:
+def _binary_marker(content_type: str, text: str, size: int) -> str | None:
+    """Return a placeholder when the body contains NUL or largely fails to decode, else ``None``."""
+    if "\x00" not in text and text.count("\ufffd") <= size * _UNDECODABLE_RATIO:
+        return None
+    media_type = content_type.split(";")[0].strip().lower()
+    if not _MEDIA_TYPE.fullmatch(media_type):
+        media_type = ""
+    kind = "undecodable" if media_type.startswith("text/") else "binary"
+    # Every transport caps the body at _MAX_BYTES, so a capped size is only a lower bound.
+    count = f"at least {size:,}" if size >= _MAX_BYTES else f"{size:,}"
+    return f"[{kind} {media_type or 'content'}, {count} bytes; not shown]"
+
+
+def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tuple[str, str, bool]:
     raw = _decode(data, content_type)
+    resolved_url = resolved_url.strip() or url
+    if marker := _binary_marker(content_type, raw, len(data)):
+        return resolved_url, marker, True
     text = _html_to_text(raw) if "html" in content_type.lower() else raw
-    return resolved_url.strip() or url, text[:_MAX_CHARS]
+    return resolved_url, text[:_MAX_CHARS], False
 
 
-async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str]:
+async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str, bool]:
     """Fetch a validated ``url`` with ``curl`` inside ``sandbox``; raises ``RuntimeError`` when curl fails."""
-    output = f"/tmp/strands-web-fetch-{uuid.uuid4().hex}"
-    try:
-        result = await sandbox.execute(_curl_command(url, output), timeout=_TIMEOUT + 5)
-        if result.exit_code != 0:
-            raise RuntimeError(result.stderr.strip() or f"curl exited with code {result.exit_code}")
-        # The trailer is the last two lines; the content-type line is empty when the header is absent.
-        lines = result.stdout.splitlines()
-        content_type = lines[-2].strip() if len(lines) >= 2 else ""
-        resolved_url = lines[-1].strip() if lines else ""
-        data = await sandbox.read_file(output)
-    finally:
-        with contextlib.suppress(Exception):
-            await sandbox.execute(f"rm -f {shlex.quote(output)} {shlex.quote(output + '.part')}", timeout=10)
-    return _to_text(data, content_type, resolved_url, url)
+    command = _powershell_curl_command(url) if await _shell_of(sandbox) == "powershell" else _curl_command(url)
+    result = await sandbox.execute(command, timeout=_TIMEOUT + 5)
+    if result.exit_code != 0:
+        raise RuntimeError(result.stderr.strip() or f"curl exited with code {result.exit_code}")
+    # Two header lines (the content-type line is empty when the header is absent), then the base64 body,
+    # which base64(1) may wrap; whitespace is not part of the encoding.
+    content_type, resolved_url, *body = result.stdout.split("\n") + ["", ""]
+    data = base64.b64decode(re.sub(r"\s+", "", "".join(body)))
+    return _to_text(data, content_type.strip(), resolved_url.strip(), url)
 
 
 class _HttpOnlyRedirects(HTTPRedirectHandler):
@@ -126,7 +192,7 @@ class _HttpOnlyRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _fetch_direct_sync(url: str) -> tuple[str, str]:
+def _fetch_direct_sync(url: str) -> tuple[str, str, bool]:
     deadline = time.monotonic() + _TIMEOUT
     opener = build_opener(_HttpOnlyRedirects)
     with opener.open(Request(url, headers={"User-Agent": _USER_AGENT}), timeout=_TIMEOUT) as response:
@@ -146,13 +212,16 @@ def _fetch_direct_sync(url: str) -> tuple[str, str]:
     return _to_text(b"".join(chunks), content_type, resolved_url, url)
 
 
-async def _fetch_direct(url: str) -> tuple[str, str]:
+async def _fetch_direct(url: str) -> tuple[str, str, bool]:
     """Fetch a validated ``url`` from the harness process with the standard library (bypasses the sandbox)."""
     return await asyncio.to_thread(_fetch_direct_sync, url)
 
 
-async def _fetch_text(sandbox: Sandbox, url: str, transport: WebFetchTransport) -> tuple[str, str]:
-    """Fetch ``url`` over ``transport`` and reduce it to text. Returns ``(resolved_url, text)``; raises on failure."""
+async def _fetch_text(sandbox: Sandbox, url: str, transport: WebFetchTransport) -> tuple[str, str, bool]:
+    """Fetch ``url`` over ``transport`` and reduce it to text; raises on failure.
+
+    Returns ``(resolved_url, text, binary)``: for a binary or undecodable body ``text`` is a short marker.
+    """
     url = _validate_url(url)
     if transport == "curl":
         return await _fetch_curl(sandbox, url)
@@ -167,7 +236,7 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
     """
     if transport not in ("curl", "direct"):
         raise ValueError(f"web_fetch transport must be 'curl' or 'direct', got {transport!r}.")
-    cache: dict[str, tuple[float, str, str]] = {}
+    cache: dict[str, tuple[float, str, str, bool]] = {}
 
     @tool(name="web_fetch", context="tool_context")
     async def web_fetch(url: str, tool_context: ToolContext, prompt: str = "") -> str:
@@ -176,7 +245,9 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
         Performs an HTTP GET, reduces the response to text, and asks a small fast model to answer
         the prompt using only that content, returning the answer rather than the raw page so large
         pages do not flood the conversation. Fetched content is cached for 15 minutes, so repeated
-        fetches of the same URL are fast while each prompt is answered fresh.
+        fetches of the same URL are fast while each prompt is answered fresh. A binary or undecodable
+        response (an image, a PDF) comes back as a short marker such as
+        ``[binary image/png, 48,213 bytes; not shown]``.
 
         Args:
             url: The http(s) URL to fetch.
@@ -186,15 +257,15 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
         """
         cached = cache.get(url)
         if cached and cached[0] > time.monotonic():
-            resolved_url, text = cached[1], cached[2]
+            _, resolved_url, text, binary = cached
         else:
             try:
-                resolved_url, text = await _fetch_text(tool_context.agent.sandbox, url, transport)
+                resolved_url, text, binary = await _fetch_text(tool_context.agent.sandbox, url, transport)
             except Exception as exc:
                 return f"Failed to fetch {url}: {exc}"
-            cache[url] = (time.monotonic() + _CACHE_TTL_SECONDS, resolved_url, text)
+            cache[url] = (time.monotonic() + _CACHE_TTL_SECONDS, resolved_url, text, binary)
 
-        if not prompt.strip():
+        if binary or not prompt.strip():
             return text
 
         summarizer = Agent(model=model, system_prompt=_SUMMARIZER_PROMPT, callback_handler=None)

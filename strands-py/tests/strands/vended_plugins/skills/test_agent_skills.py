@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from strands.agent.agent import Agent
 from strands.hooks.events import BeforeInvocationEvent
 from strands.hooks.registry import HookRegistry
 from strands.plugins.registry import _PluginRegistry
@@ -22,6 +23,7 @@ from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvi
 from strands.types.tools import ToolContext
 from strands.vended_plugins.skills.agent_skills import AgentSkills
 from strands.vended_plugins.skills.skill import Skill
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def _make_skill(name: str = "test-skill", description: str = "A test skill", instructions: str = "Do the thing."):
@@ -1027,3 +1029,23 @@ class TestSetStateField:
         agent.state.set(plugin._state_key, "not-a-dict")
         with pytest.raises(TypeError, match="expected dict for state key"):
             plugin._set_state_field(agent, "k", "v")
+
+
+def test_skills_injected_once_across_as_tool_calls():
+    """Regression for #6334: an as_tool() reset must not leave a stale skills block behind."""
+    responses = [{"role": "assistant", "content": [{"text": "ok"}]}] * 3
+    skill = Skill(name="pdf-tools", description="Work with PDF files.", instructions="Use pypdf.")
+    sub_agent = Agent(
+        name="researcher",
+        model=MockedModelProvider(responses),
+        system_prompt="You research.",
+        plugins=[AgentSkills(skills=[skill])],
+        callback_handler=None,
+    )
+    parent = Agent(model=MockedModelProvider([]), tools=[sub_agent.as_tool()], callback_handler=None)
+
+    for i in range(3):
+        parent.tool.researcher(input=f"question {i}")
+
+    skills_blocks = [b for b in sub_agent.system_prompt_content if "<available_skills>" in b.get("text", "")]
+    assert len(skills_blocks) == 1

@@ -1,0 +1,22 @@
+---
+import type { ProductLandingPage } from '../config/product-landing'
+import { highlightCodeRows } from '../util/highlight-sdk-examples'
+import CommandPill from './CommandPill.astro'
+import ProductContent from './ProductContent.astro'
+import ProductLanding from './ProductLanding.astro'
+import ToolkitTerminal from './ToolkitTerminal.astro'
+
+interface Props {
+  page: ProductLandingPage
+}
+
+const { page } = Astro.props
+const { language, source } = page.example
+const code = { language, rows: await highlightCodeRows(source, language) }
+---
+
+<ProductLanding slug={page.slug} {page}>
+  <CommandPill slot="install" command={page.install} label={`Copy ${page.name} install command`} />
+  <ToolkitTerminal slot="example" {code} copyAriaLabel={`Copy the ${page.name} example`} />
+  <ProductContent slot="content" project={page.slug} />
+</ProductLanding>

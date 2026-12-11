@@ -334,6 +334,20 @@ def test_cancel_sets_signal(mock_model):
     assert signal.is_set()
 
 
+def test_cancel_stores_message_last_write_wins(mock_model):
+    """cancel(message=...) sets _cancel_message; a later message overwrites, a no-arg call leaves it alone."""
+    agent = BidiAgent(model=mock_model)
+
+    agent.cancel(message="first")
+    assert agent._cancel_message == "first"
+
+    agent.cancel(message="second")
+    assert agent._cancel_message == "second"
+
+    agent.cancel()
+    assert agent._cancel_message == "second"
+
+
 @pytest.mark.asyncio
 async def test_run_cancel_cleans_up_and_allows_reuse(mock_model):
     @tool(context=True)
@@ -486,18 +500,22 @@ async def test_send_normalizes_text(agent, input_data, as_list):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content_key", "content_type", "media_format"),
-    [("audio_delta", AudioDelta, "pcm"), ("image", ImageBlock, "jpeg")],
-    ids=["audio", "image"],
+    ("content_key", "content_type", "media_format", "options"),
+    [
+        ("audio_delta", AudioDelta, "pcm", {}),
+        ("image", ImageBlock, "jpeg", {}),
+        ("image", ImageBlock, "jpeg", {"detail": "low"}),
+    ],
+    ids=["audio", "image", "image_detail"],
 )
-async def test_send_normalizes_media(agent, content_key, content_type, media_format):
+async def test_send_normalizes_media(agent, content_key, content_type, media_format, options):
     """Media dictionaries retain their source, and complete blocks enter history."""
     await agent.start()
     agent.model.send = unittest.mock.AsyncMock()
     source = {"bytes": b"\x00\xff"}
 
-    content_data = {content_key: {"format": media_format, "source": source}}
-    exp_content = content_type(format=media_format, source=source)
+    content_data = {content_key: {"format": media_format, "source": source, **options}}
+    exp_content = content_type(format=media_format, source=source, **options)
     assert exp_content.to_dict() == content_data
 
     await agent.send(content_data)
