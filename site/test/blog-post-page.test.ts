@@ -26,15 +26,17 @@ describe('blog post page', () => {
     ])
   })
 
-  // No post sets coverImage today, so the branch that shows the image and omits the band has no page to assert.
-  it('opens with a decorative dot band in the lead product color', () => {
-    const band = post.querySelector('.blog-post-header .blog-post-band.blog-dots')
+  // No post sets coverImage today, so the branch that shows the image and omits the cover art has no page to assert.
+  it('opens with the cover art of its lead product', () => {
+    const cover = post.querySelector('.blog-post-header .blog-cover.blog-dots')
 
     expect(post.querySelector('.blog-post-header')?.getAttribute('data-accent')).toBe('orange')
-    expect(band?.getAttribute('aria-hidden')).toBe('true')
+    expect(cover?.textContent?.trim()).toBe('/harness')
+    expect(cover?.getAttribute('aria-hidden')).toBe('true')
+    expect(post.querySelector('.blog-post-band')).toBeNull()
   })
 
-  it('shares the dot pattern with the index featured cover', () => {
-    expect(page('').querySelector('.blog-featured-cover--generated.blog-dots')).not.toBeNull()
+  it('uses the same cover art as the index featured post', () => {
+    expect(page('').querySelector('.blog-featured .blog-cover.blog-dots')).not.toBeNull()
   })
 })

@@ -6,6 +6,7 @@
  * date, reading time, tags, JSON-LD structured data, and OG image.
  */
 import BlogLayout from './BlogLayout.astro'
+import BlogCover from '../components/blog/BlogCover.astro'
 import BlogProductSlugs from '../components/blog/BlogProductSlugs.astro'
 import type { HeadEntry } from './BlogLayout.astro'
 import type { BlogPost, Author } from '../util/blog'
@@ -84,7 +85,7 @@ const extraHead: HeadEntry[] = [
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
           All posts
         </a>
-        {!coverImage && <div class="blog-post-band blog-dots" aria-hidden="true" />}
+        {!coverImage && <BlogCover slug={products[0]?.slug} class="blog-post-cover-art" aria-hidden="true" />}
         <div class="blog-post-products">
           <BlogProductSlugs products={products} linked />
         </div>
@@ -224,9 +225,10 @@ const extraHead: HeadEntry[] = [
     color: var(--sl-color-white);
   }
 
-  .blog-post-band {
-    height: 5.5rem;
+  .blog-post-header .blog-post-cover-art {
+    height: 8.5rem;
     margin-bottom: 1.5rem;
+    padding: 1.1rem 1.4rem;
     border-radius: 12px;
   }
 
