@@ -46,7 +46,10 @@ choice when it can't commit. Set `uncertainty` on a question to change that:
 The minimum confidence,
 <Syntax py='{"min_confidence": 0.8}' ts="{ minConfidence: 0.8 }" />, applies only to
 decision models that report a confidence for each answer. The
-[LLM decision model](models/llm.mdx) doesn't, so it ignores the threshold.
+[LLM decision model](models/llm.mdx) doesn't, so it ignores the threshold. Decision models
+that do report a confidence each use their own scale (see the
+[Gemini decision model](models/gemini.mdx)), so a threshold tuned for one needs retuning
+for another.
 
 `Uncertain` carries an optional reason. Check for it before you use an answer, with
 <Syntax py="isinstance(answer, Uncertain)" ts="answer instanceof Uncertain" />.
@@ -154,3 +157,7 @@ call the provider, for:
     py="NaN and infinity count as input that can't be serialized."
     ts="NaN and infinity aren't rejected: they're sent as null."
   />
+
+The [Gemini](models/gemini.mdx) and [OpenAI](models/openai.mdx) decision models
+(TypeScript) also reject binary content before the call, but don't check the number of
+questions or labels: their APIs apply their own server-side limits.

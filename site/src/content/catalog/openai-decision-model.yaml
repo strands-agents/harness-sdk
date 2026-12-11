@@ -1,0 +1,9 @@
+name: OpenAI Decision Model
+description: Answer closed questions for Strands agents with OpenAI's Decisions API, called through the openai SDK.
+integrationType: decision-model
+maintainedBy: strands
+languages:
+  typescript: {}
+github: https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/decisions/openai-decision-model.ts
+docsPage: docs/user-guide/sdk/decision-models/models/openai
+addedDate: 2026-12-03
