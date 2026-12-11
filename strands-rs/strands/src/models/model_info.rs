@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// How a model supports prompt caching (`PromptCaching`).
@@ -237,6 +238,7 @@ struct Defaults {
 #[derive(Deserialize)]
 struct ModelInfoData {
     defaults: Defaults,
+    families: IndexMap<String, ModelInfo>,
     models: HashMap<String, ModelInfo>,
 }
 
@@ -253,6 +255,7 @@ static DATA: LazyLock<ModelInfoData> = LazyLock::new(|| {
                     context_window: FALLBACK_CONTEXT_WINDOW_LIMIT,
                 },
             },
+            families: IndexMap::new(),
             models: HashMap::new(),
         }
     })
@@ -300,23 +303,72 @@ fn strip_date_suffix(model_id: &str) -> &str {
 /// Tries the id as given, then without a trailing Bedrock version suffix, then without a trailing
 /// date, then with each leading dot-separated segment removed in turn
 /// (`us.anthropic.claude-x`, `anthropic.claude-x`, `claude-x`), the rule the Python SDK applies.
-pub(crate) fn lookup_model(model_id: &str) -> Option<&'static ModelInfo> {
-    lookup_key(model_id).and_then(|key| DATA.models.get(key))
+/// Every family pattern (`gpt-6*`) and entry that matches one of those ids is merged, the more
+/// specific winning: families by literal characters, then entries from the shortest id to the id
+/// as given.
+pub(crate) fn lookup_model(model_id: &str) -> Option<ModelInfo> {
+    let keys = lookup_keys(model_id);
+    let entries = keys
+        .iter()
+        .map(|key| DATA.families.get(*key).or_else(|| DATA.models.get(*key)));
+    (!keys.is_empty()).then(|| ModelInfo::merge(entries))
 }
 
-/// Finds the key of the entry for a model id, by the rule [`lookup_model`] documents.
-fn lookup_key(model_id: &str) -> Option<&'static str> {
-    let models = &DATA.models;
+/// Whether the data has an entry of its own for `model_id`, not just a family pattern that matches it.
+pub(crate) fn is_listed(model_id: &str) -> bool {
+    lookup_keys(model_id).iter().any(|key| !key.contains('*'))
+}
+
+/// Whether `text` matches `pattern` in full, where `*` matches any run of characters.
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = text.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = parts.collect();
+    let Some(last) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(index) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[index + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// The family patterns that match any of the candidate ids, fewest literal characters first.
+fn matching_families<'a>(patterns: impl Iterator<Item = &'a str>, candidates: &[&str]) -> Vec<&'a str> {
+    let mut matching: Vec<&str> = patterns
+        .filter(|pattern| candidates.iter().any(|id| glob_matches(pattern, id)))
+        .collect();
+    matching.sort_by_key(|pattern| pattern.chars().filter(|&c| c != '*').count());
+    matching
+}
+
+/// Finds the keys of the entries for a model id, broadest first, by the rule [`lookup_model`]
+/// documents.
+fn lookup_keys(model_id: &str) -> Vec<&'static str> {
+    let mut candidates = Vec::new();
     let mut candidate = model_id;
     loop {
         let unversioned = strip_version_suffix(candidate);
-        let keys = [candidate, unversioned, strip_date_suffix(unversioned)];
-        if let Some((key, _)) = keys.iter().find_map(|key| models.get_key_value(*key)) {
-            return Some(key.as_str());
-        }
-        let (_, rest) = candidate.split_once('.')?;
+        candidates.extend([candidate, unversioned, strip_date_suffix(unversioned)]);
+        let Some((_, rest)) = candidate.split_once('.') else {
+            break;
+        };
         candidate = rest;
     }
+    let mut keys = matching_families(DATA.families.keys().map(String::as_str), &candidates);
+    for id in candidates.iter().rev() {
+        if let Some((key, _)) = DATA.models.get_key_value(*id)
+            && !keys.contains(&key.as_str())
+        {
+            keys.push(key.as_str());
+        }
+    }
+    keys
 }
 
 /// The values of `capabilities.chatCompletionsTools` in the data (`ChatCompletionsTools`).
@@ -354,6 +406,7 @@ struct ProviderEntry {
 
 #[derive(Deserialize)]
 struct ProviderData {
+    families: HashMap<String, ProviderEntry>,
     models: HashMap<String, ProviderEntry>,
 }
 
@@ -361,30 +414,39 @@ struct ProviderData {
 static PROVIDER_CAPABILITIES: LazyLock<HashMap<String, ProviderCapabilities>> = LazyLock::new(|| {
     let data: ProviderData = serde_json::from_str(MODEL_INFO_JSON).unwrap_or_else(|error| {
         tracing::error!("error=<{error}> | embedded model info data is invalid | using no provider capabilities");
-        ProviderData { models: HashMap::new() }
+        ProviderData {
+            families: HashMap::new(),
+            models: HashMap::new(),
+        }
     });
-    data.models
+    // Family patterns share the map with exact ids; `*` never appears in a real model id.
+    data.families
         .into_iter()
+        .chain(data.models)
         .map(|(key, entry)| (key, entry.capabilities))
         .collect()
 });
 
-fn provider_capabilities(model_id: &str) -> Option<&'static ProviderCapabilities> {
-    lookup_key(model_id).and_then(|key| PROVIDER_CAPABILITIES.get(key))
+/// The provider capabilities of the entries for a model id, most specific first.
+fn provider_capabilities(model_id: &str) -> impl Iterator<Item = &'static ProviderCapabilities> {
+    lookup_keys(model_id)
+        .into_iter()
+        .rev()
+        .filter_map(|key| PROVIDER_CAPABILITIES.get(key))
 }
 
 /// Whether OpenAI's Chat Completions API accepts tools for a model: `ReasoningOff` when only with
 /// reasoning off, `Unsupported` when not at all, `None` when the data does not say.
 #[allow(dead_code, reason = "the OpenAI Chat Completions provider reads it")]
 pub(crate) fn lookup_chat_completions_tools(model_id: &str) -> Option<ChatCompletionsTools> {
-    provider_capabilities(model_id)?.chat_completions_tools
+    provider_capabilities(model_id).find_map(|capabilities| capabilities.chat_completions_tools)
 }
 
 /// Where a model's system prompt goes when not in the provider's system prompt field: `Message`
 /// at the start of the messages, `None` when the data does not say.
 #[allow(dead_code, reason = "the OpenAI Responses provider reads it")]
 pub(crate) fn lookup_system_prompt_placement(model_id: &str) -> Option<SystemPromptPlacement> {
-    provider_capabilities(model_id)?.system_prompt_placement
+    provider_capabilities(model_id).find_map(|capabilities| capabilities.system_prompt_placement)
 }
 
 /// Whether a model takes a MIME type in a user message, by its `accepted_mime_types`: true when
@@ -409,7 +471,7 @@ pub(crate) fn accepts_mime_type(info: &ModelInfo, mime_type: &str) -> bool {
 
 /// What the shared model info data knows about a model; empty when it knows nothing.
 pub(crate) fn lookup_model_info(model_id: &str) -> ModelInfo {
-    ModelInfo::merge([lookup_model(model_id)])
+    lookup_model(model_id).unwrap_or_default()
 }
 
 /// The context window limit the shared data lists for a model id.
@@ -587,7 +649,7 @@ mod tests {
             "us.anthropic.claude-opus-5-5",
             "arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5",
         ] {
-            assert!(std::ptr::eq(lookup_model(id).unwrap(), entry), "{id}");
+            assert_eq!(lookup_model(id).as_ref(), Some(&entry), "{id}");
         }
     }
 
@@ -629,7 +691,8 @@ mod tests {
         let cases = [
             ("gpt-6.2-sol", Some(SystemPromptPlacement::Message)),
             ("openai.gpt-6.2-astra", Some(SystemPromptPlacement::Message)),
-            ("gpt-6.1-sol", None),
+            ("gpt-6.1-sol", Some(SystemPromptPlacement::Message)),
+            ("gpt-5.4", None),
             ("unknown-model", None),
         ];
         for (model_id, placement) in cases {
@@ -751,17 +814,24 @@ mod tests {
         let data: JsonValue = serde_json::from_str(MODEL_INFO_JSON).unwrap();
         let mut keys: Vec<_> = data.as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["$comment", "defaults", "models"]);
+        assert_eq!(keys, ["$comment", "defaults", "families", "models"]);
         assert!(data["defaults"]["limits"]["contextWindow"].is_u64());
         assert_eq!(data["defaults"].as_object().unwrap().len(), 1);
         assert_eq!(data["defaults"]["limits"].as_object().unwrap().len(), 1);
-        for (id, entry) in data["models"].as_object().unwrap() {
+        let families = data["families"].as_object().unwrap();
+        for (id, entry) in families.iter().chain(data["models"].as_object().unwrap()) {
+            // Family patterns are model ids with `*` in them.
+            let wildcard = if families.contains_key(id) { "*" } else { "" };
+            assert!(families.contains_key(id) == id.contains('*'), "{id}");
             let mut chars = id.chars();
             assert!(
                 chars
                     .next()
-                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                    && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".:@-".contains(c)),
+                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || wildcard.contains(c))
+                    && chars.all(|c| c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || ".:@-".contains(c)
+                        || wildcard.contains(c)),
                 "{id}"
             );
             let entry = entry.as_object().unwrap();
@@ -808,6 +878,148 @@ mod tests {
             }
         }
         assert_eq!(DATA.models.len(), data["models"].as_object().unwrap().len());
+        assert_eq!(DATA.families.len(), families.len());
+    }
+
+    fn gpt_6_family() -> ModelInfo {
+        ModelInfo {
+            capabilities: ModelCapabilities {
+                prompt_caching: Some(PromptCaching::CachePoints),
+                ..Default::default()
+            },
+            limits: ModelLimits {
+                context_window: Some(1_050_000),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn gives_an_unlisted_model_its_family_facts() {
+        // No `provider/` stripping or dashed dates here, so `openai/gpt-6.4-luna-2027-01-01` stays unknown.
+        for id in ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0", "gpt-6.4-luna-20270101"] {
+            assert_eq!(lookup_model(id), Some(gpt_6_family()), "{id}");
+            assert_eq!(
+                lookup_system_prompt_placement(id),
+                Some(SystemPromptPlacement::Message),
+                "{id}"
+            );
+            assert_eq!(lookup_chat_completions_tools(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn lets_entries_override_the_family_and_the_shorter_id() {
+        let sol = lookup_model_info("openai.gpt-6.1-sol");
+        assert_eq!(sol.limits.context_window, Some(1_000_000));
+        assert_eq!(
+            sol.capabilities.accepted_mime_types,
+            Some(vec![
+                "image/*".to_owned(),
+                "application/*".to_owned(),
+                "text/*".to_owned()
+            ])
+        );
+        assert_eq!(
+            lookup_model_info("gpt-6-cyber").capabilities.prompt_caching,
+            Some(PromptCaching::Unsupported)
+        );
+        assert_eq!(
+            lookup_chat_completions_tools("gpt-6-luna"),
+            Some(ChatCompletionsTools::ReasoningOff)
+        );
+    }
+
+    #[test]
+    fn leaves_ids_no_family_fully_matches_unknown() {
+        for id in ["gpt-5.9", "my-gpt-6.4", "unknown-model"] {
+            assert_eq!(lookup_model(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn matches_a_glob_in_full_with_star_as_any_run_of_characters() {
+        let cases = [
+            ("gpt-6*", "gpt-6", true),
+            ("gpt-6*", "gpt-6.4-astra", true),
+            ("gpt-6*", "my-gpt-6", false),
+            ("gpt-*-sol", "gpt-6.1-sol", true),
+            ("gpt-*-sol", "gpt-6.1-sol-x", false),
+            ("*-sol*", "gpt-6-sol-healthcare", true),
+            ("a*a", "a", false),
+            ("gpt-6", "gpt-6", true),
+            ("gpt-6", "gpt-6.1", false),
+        ];
+        for (pattern, text, matches) in cases {
+            assert_eq!(glob_matches(pattern, text), matches, "{pattern} {text}");
+        }
+    }
+
+    #[test]
+    fn orders_matching_families_by_literal_characters() {
+        let patterns = ["gpt-7.1*", "gpt-*", "claude-*", "*"];
+        assert_eq!(
+            matching_families(patterns.into_iter(), &["us.gpt-7.1-x", "gpt-7.1-x"]),
+            ["*", "gpt-*", "gpt-7.1*"]
+        );
+    }
+
+    /// The facts a lookup reports, by field name.
+    fn facts(
+        info: &ModelInfo,
+        tools: Option<ChatCompletionsTools>,
+        placement: Option<SystemPromptPlacement>,
+    ) -> JsonValue {
+        let mut facts = serde_json::to_value(&info.capabilities).unwrap();
+        let facts_map = facts.as_object_mut().unwrap();
+        facts_map.extend(serde_json::to_value(&info.limits).unwrap().as_object().unwrap().clone());
+        facts_map.insert("chatCompletionsTools".to_owned(), json!(format!("{tools:?}")));
+        facts_map.insert("systemPromptPlacement".to_owned(), json!(format!("{placement:?}")));
+        facts
+    }
+
+    #[test]
+    fn changes_no_listed_model_beyond_what_it_is_known_to_inherit() {
+        let mut inherited: Vec<(&str, String)> = [
+            "gpt-6-astra",
+            "gpt-6.1-sol",
+            "openai.gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "openai.gpt-6.1-terra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-6-cyber",
+        ]
+        .into_iter()
+        .map(|id| (id, "systemPromptPlacement".to_owned()))
+        .chain([("openai.gpt-6.1-terra", "promptCaching".to_owned())])
+        .collect();
+        inherited.sort();
+        let mut changed = Vec::new();
+        for (id, own) in &DATA.models {
+            let own_capabilities = &PROVIDER_CAPABILITIES[id.as_str()];
+            let own = facts(
+                own,
+                own_capabilities.chat_completions_tools,
+                own_capabilities.system_prompt_placement,
+            );
+            let resolved = facts(
+                &lookup_model_info(id),
+                lookup_chat_completions_tools(id),
+                lookup_system_prompt_placement(id),
+            );
+            for (key, value) in resolved.as_object().unwrap() {
+                if own.get(key) != Some(value) {
+                    changed.push((id.as_str(), key.clone()));
+                }
+            }
+            assert!(
+                own.as_object().unwrap().keys().all(|key| resolved.get(key).is_some()),
+                "{id}"
+            );
+        }
+        changed.sort();
+        assert_eq!(changed, inherited);
     }
 
     #[test]
