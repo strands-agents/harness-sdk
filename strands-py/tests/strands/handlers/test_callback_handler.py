@@ -62,14 +62,11 @@ def test_call_with_data_incomplete(handler, mock_print):
     mock_print.assert_called_once_with("Test output", end="")
 
 
-def test_call_with_data_complete(handler, mock_print):
-    """Test calling the handler with data and complete=True."""
-    handler(data="Test output", complete=True)
-    # Should print with newline
-    # The handler prints the data, and then also prints a newline when complete=True and data exists
-    assert mock_print.call_count == 2
-    mock_print.assert_any_call("Test output", end="\n")
-    mock_print.assert_any_call("\n")
+def test_call_with_result_prints_newline(handler, mock_print):
+    """Test that the final result ends the output with a newline."""
+    handler(result=unittest.mock.Mock())
+
+    mock_print.assert_called_once_with()
 
 
 def test_call_with_tool_uses(handler, mock_print):
@@ -89,16 +86,6 @@ def test_call_with_tool_uses(handler, mock_print):
     assert handler.tool_count == 2
 
 
-def test_call_with_data_and_complete_extra_newline(handler, mock_print):
-    """Test that an extra newline is printed when data is complete."""
-    handler(data="Test output", complete=True)
-
-    # The handler prints the data with newline and an extra newline for completion
-    assert mock_print.call_count == 2
-    mock_print.assert_any_call("Test output", end="\n")
-    mock_print.assert_any_call("\n")
-
-
 def test_call_with_message_no_effect(handler, mock_print):
     """Test that passing a message without special content has no effect."""
     message = {"role": "user", "content": [{"text": "Hello"}]}
@@ -113,13 +100,12 @@ def test_call_with_multiple_parameters(handler, mock_print):
     """Test calling handler with multiple parameters."""
     event = {"contentBlockStart": {"start": {"toolUse": {"name": "test_tool"}}}}
 
-    handler(data="Test output", complete=True, event=event)
+    handler(data="Test output", event=event)
 
-    # Should print data with newline, tool information, and an extra newline for completion
+    # Should print data without newline, then tool information
     assert mock_print.call_args_list == [
-        unittest.mock.call("Test output", end="\n"),
+        unittest.mock.call("Test output", end=""),
         unittest.mock.call("\nTool #1: test_tool"),
-        unittest.mock.call("\n"),
     ]
 
 

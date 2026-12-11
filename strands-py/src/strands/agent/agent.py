@@ -1603,7 +1603,6 @@ class Agent(AgentBase, LocalAgent):
                 information about the current state of processing, such as:
 
                 - data: Text content being generated
-                - complete: Whether this is the final chunk
                 - current_tool_use: Information about tools being executed
                 - And other event data provided by the callback handler
 

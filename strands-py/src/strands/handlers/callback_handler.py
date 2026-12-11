@@ -23,19 +23,18 @@ class PrintingCallbackHandler:
             **kwargs: Callback event data including:
                 - reasoningText (Optional[str]): Reasoning text to print if provided.
                 - data (str): Text content to stream.
-                - complete (bool): Whether this is the final chunk of a response.
                 - event (dict): ModelStreamChunkEvent.
+                - result (AgentResult): Final result of the invocation; ends the output with a newline.
         """
         reasoningText = kwargs.get("reasoningText", False)
         data = kwargs.get("data", "")
-        complete = kwargs.get("complete", False)
         tool_use = kwargs.get("event", {}).get("contentBlockStart", {}).get("start", {}).get("toolUse")
 
         if reasoningText:
             print(reasoningText, end="")
 
         if data:
-            print(data, end="" if not complete else "\n")
+            print(data, end="")
 
         if tool_use:
             self.tool_count += 1
@@ -43,8 +42,8 @@ class PrintingCallbackHandler:
                 tool_name = tool_use["name"]
                 print(f"\nTool #{self.tool_count}: {tool_name}")
 
-        if complete and data:
-            print("\n")
+        if "result" in kwargs:
+            print()
 
 
 class CompositeCallbackHandler:

@@ -23,13 +23,11 @@ class ToolCountingCallbackHandler:
         Args:
             **kwargs: Callback event data including:
                 - data: Regular output
-                - complete: Completion status
                 - message: Message processing
                 - current_tool_use: Tool execution
         """
         # Extract event data
         data = kwargs.get("data", "")
-        complete = kwargs.get("complete", False)
         message = kwargs.get("message", {})
         current_tool_use = kwargs.get("current_tool_use", {})
 
@@ -48,10 +46,6 @@ class ToolCountingCallbackHandler:
         if message:
             self.message_count += 1
             print(f"📝 Message #{self.message_count}")
-
-        # Handle completion
-        if complete:
-            self.console.print("✨ Callback Complete", style="bold green")
 
 
 def test_basic_interaction():
