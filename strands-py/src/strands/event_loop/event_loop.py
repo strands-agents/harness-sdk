@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
 
+from .._exception_notes import add_exception_note
 from ..agent import _continuation
 from ..agent.invocation_context import (
     InvocationContext,
@@ -1299,8 +1300,9 @@ async def _handle_tool_execution(
     try:
         await agent._append_messages(tool_result_message, invocation_context=invocation_context)
     except Exception as append_error:
+        # Keep the append error's own cause; attach the deferred hook error as a note.
         if after_tools_exception is not None:
-            raise append_error from after_tools_exception
+            add_exception_note(append_error, f"AfterToolsEvent hook also failed: {after_tools_exception!r}")
         raise
 
     if after_tools_exception is not None:
