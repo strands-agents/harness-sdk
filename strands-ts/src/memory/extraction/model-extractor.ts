@@ -1,6 +1,7 @@
 import { Message, TextBlock, type MessageData } from '../../types/messages.js'
 import type { Model } from '../../models/model.js'
 import { ModelProxy } from '../../models/model-proxy.js'
+import { tagAuxiliarySpan } from '../../agent/invocation-context.js'
 import type { JSONValue } from '../../types/json.js'
 import { logger } from '../../logging/logger.js'
 import { normalizeError } from '../../errors.js'
@@ -76,6 +77,7 @@ export class ModelExtractor implements Extractor {
         ...(model.modelId !== undefined && { modelId: model.modelId }),
         systemPrompt: this._systemPrompt,
       }) ?? null
+    tagAuxiliarySpan(span, context?.invocationContext)
 
     let result: Awaited<ReturnType<ReturnType<typeof model.streamAggregated>['next']>> | undefined
     try {

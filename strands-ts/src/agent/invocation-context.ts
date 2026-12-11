@@ -1,3 +1,4 @@
+import type { Span } from '@opentelemetry/api'
 import { LIMITS_KEYS, type InvokeLimits } from '../types/agent.js'
 import type { StopReason } from '../types/messages.js'
 import { accumulateUsage, createEmptyUsage, type Usage } from '../models/streaming.js'
@@ -61,9 +62,21 @@ export class InvocationContextImpl implements InvocationContext {
     readonly limits?: InvokeLimits,
     readonly _parent?: InvocationContextImpl,
     readonly _auxiliary = false,
-    readonly source?: string,
-    readonly hostAgent?: LocalAgent
-  ) {}
+    source?: string,
+    hostAgent?: LocalAgent
+  ) {
+    // Non-enumerable, so serializing or spreading a handle never exposes the host agent.
+    Object.defineProperties(this, {
+      _source: { value: source, enumerable: false },
+      _hostAgent: { value: hostAgent, enumerable: false },
+    })
+  }
+
+  /** What an auxiliary call is for, if this is one. */
+  declare readonly _source?: string
+
+  /** The agent whose hooks receive an auxiliary call's model call events, if any. */
+  declare readonly _hostAgent?: LocalAgent
 
   /** Failed structured output attempts counted under this instance; see {@link recordStructuredOutputFailure}. */
   get structuredOutputFailures(): number {
@@ -188,6 +201,19 @@ export function auxiliaryAncestor(invocationContext: InvocationContext | undefin
     context = context._parent
   }
   return context
+}
+
+/**
+ * Sets the `strands.auxiliary.source` attribute on `span` when `invocationContext` is auxiliary.
+ *
+ * @internal
+ */
+export function tagAuxiliarySpan(
+  span: Span | null | undefined,
+  invocationContext: InvocationContext | undefined
+): void {
+  const source = auxiliaryAncestor(invocationContext)?._source
+  if (source !== undefined) span?.setAttribute('strands.auxiliary.source', source)
 }
 
 /**

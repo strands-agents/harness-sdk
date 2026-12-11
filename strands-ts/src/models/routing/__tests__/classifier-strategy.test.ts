@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { Agent } from '../../../agent/agent.js'
+import { AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent } from '../../../hooks/events.js'
 import { InvocationContextImpl } from '../../../agent/invocation-context.js'
 import { LLMDecisionModel } from '../../../decisions/llm-decision-model.js'
 import { logger } from '../../../logging/logger.js'
@@ -612,6 +613,34 @@ describe('ClassifierStrategy', () => {
 
       expect(result.lastMessage.content[0]).toEqual({ type: 'textBlock', text: 'nested' })
       expect(classifier.calls).toBe(1)
+    })
+
+    it("reports the classifier call to the agent's auxiliary model call events", async () => {
+      const usage = { inputTokens: 4, outputTokens: 5, totalTokens: 9 }
+      const classifier = new ClassifierModel().addTurn(
+        {
+          type: 'toolUseBlock',
+          name: STRUCTURED_OUTPUT_TOOL_NAME,
+          toolUseId: 'classification',
+          input: { [QUESTION_ID]: { answer: candidateKey(0) } },
+        },
+        { usage }
+      ) as ClassifierModel
+      const router = new ModelRouter([candidate('default'), candidate('other')], {
+        strategy: new ClassifierStrategy(classifier),
+      })
+      const agent = new Agent({ model: router, printer: false })
+      const events: Array<BeforeAuxiliaryModelCallEvent | AfterAuxiliaryModelCallEvent> = []
+      agent.addHook(BeforeAuxiliaryModelCallEvent, (event) => void events.push(event))
+      agent.addHook(AfterAuxiliaryModelCallEvent, (event) => void events.push(event))
+
+      await agent.invoke('hello')
+
+      expect(events.map((event) => [event.constructor, event.source, event.agent, event.model])).toEqual([
+        [BeforeAuxiliaryModelCallEvent, 'routing', agent, classifier],
+        [AfterAuxiliaryModelCallEvent, 'routing', agent, classifier],
+      ])
+      expect((events[1] as AfterAuxiliaryModelCallEvent).usage).toEqual(usage)
     })
   })
 

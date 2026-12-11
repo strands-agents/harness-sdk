@@ -577,45 +577,49 @@ export class AfterModelCallEvent extends HookableEvent {
 }
 
 /**
- * Event triggered before an SDK-internal model call outside the agent loop, such as a summarization.
- * Observation-only: it cannot change or cancel the call. Fired on the hooks of the agent the call is
- * made for, and only while a request is running.
+ * The SDK feature that made an auxiliary model call; open to values a later SDK version adds.
+ */
+export type AuxiliaryModelCallSource =
+  'summarization' | 'extraction' | 'routing' | 'hitl' | 'goal' | 'steering' | 'web_fetch' | (string & {})
+
+/**
+ * Event triggered before the SDK calls a model outside the agent loop on the agent's behalf, such as a summary.
+ * Observation-only: `messages` is a copy, so changing it doesn't change the call. Fired on the hooks of the
+ * agent the call is made for, for calls made for a request; `invocationContext` is that request.
  */
 export class BeforeAuxiliaryModelCallEvent extends HookableEvent {
   readonly type = 'beforeAuxiliaryModelCallEvent' as const
   readonly agent: LocalAgent
-  /**
-   * What the call is for: `'summarization'`, `'extraction'`, `'routing'`, `'hitl_classifier'`,
-   * `'goal_judge'`, `'steering'`, `'web_fetch'`, or a custom extension point's own value.
-   */
-  readonly source: string
-  /** The messages sent to the model. */
+  /** The SDK feature making the call; see {@link AuxiliaryModelCallSource}. */
+  readonly source: AuxiliaryModelCallSource
+  /** The model called. */
+  readonly model: Model
+  /** A copy of the messages sent to the model. */
   readonly messages: readonly Message[]
   /** The system prompt sent to the model, if any. */
   readonly systemPrompt?: SystemPrompt
-  readonly invocationState: InvocationState
 
   constructor(
     data: {
       agent: LocalAgent
-      source: string
+      source: AuxiliaryModelCallSource
+      model: Model
       messages: readonly Message[]
       systemPrompt?: SystemPrompt | undefined
-      invocationState: InvocationState
     } & HookableEventData
   ) {
     super(data)
     this.agent = data.agent
     this.source = data.source
+    this.model = data.model
     this.messages = data.messages
     if (data.systemPrompt !== undefined) {
       this.systemPrompt = data.systemPrompt
     }
-    this.invocationState = data.invocationState
   }
 
   /**
-   * Serializes for wire transport, excluding the agent reference, messages, and invocationState.
+   * Serializes for wire transport, excluding the agent and model references and the messages.
    * Called automatically by JSON.stringify().
    */
   toJSON(): Pick<BeforeAuxiliaryModelCallEvent, 'type' | 'source' | 'systemPrompt'> {
@@ -628,37 +632,41 @@ export class BeforeAuxiliaryModelCallEvent extends HookableEvent {
 }
 
 /**
- * Event triggered after an SDK-internal model call outside the agent loop ends, however it ends.
+ * Event triggered after a model call outside the agent loop ends, however it ends.
  * Observation-only. Pairs with {@link BeforeAuxiliaryModelCallEvent}.
  * Uses reverse callback ordering for proper cleanup semantics.
  */
 export class AfterAuxiliaryModelCallEvent extends HookableEvent {
   readonly type = 'afterAuxiliaryModelCallEvent' as const
   readonly agent: LocalAgent
-  /** What the call is for; see {@link BeforeAuxiliaryModelCallEvent.source}. */
-  readonly source: string
-  readonly invocationState: InvocationState
-  /** The model's response if the call finished. */
+  /** The SDK feature making the call; see {@link AuxiliaryModelCallSource}. */
+  readonly source: AuxiliaryModelCallSource
+  /** The model called. */
+  readonly model: Model
+  /** The model's response, when the call finished and returns one. */
   readonly stopData?: ModelStopData
-  /** The call's token usage if the call finished and the model reported it. */
+  /** The call's token usage, when the call finished and the model reported it. */
   readonly usage?: Usage
-  /** What ended the call early, including a cancellation; unset if it finished. */
+  /** The error the call failed with, if any. */
   readonly error?: Error
+  /** Whether the call was cancelled or abandoned before it finished. */
+  readonly cancelled: boolean
 
   constructor(
     data: {
       agent: LocalAgent
-      source: string
-      invocationState: InvocationState
+      source: AuxiliaryModelCallSource
+      model: Model
       stopData?: ModelStopData | undefined
       usage?: Usage | undefined
       error?: Error | undefined
+      cancelled?: boolean | undefined
     } & HookableEventData
   ) {
     super(data)
     this.agent = data.agent
     this.source = data.source
-    this.invocationState = data.invocationState
+    this.model = data.model
     if (data.stopData !== undefined) {
       this.stopData = data.stopData
     }
@@ -668,6 +676,7 @@ export class AfterAuxiliaryModelCallEvent extends HookableEvent {
     if (data.error !== undefined) {
       this.error = data.error
     }
+    this.cancelled = data.cancelled ?? false
   }
 
   override _shouldReverseCallbacks(): boolean {
@@ -675,16 +684,17 @@ export class AfterAuxiliaryModelCallEvent extends HookableEvent {
   }
 
   /**
-   * Serializes for wire transport, excluding the agent reference and invocationState.
+   * Serializes for wire transport, excluding the agent and model references.
    * Converts Error to an extensible object for safe wire serialization.
    * Called automatically by JSON.stringify().
    */
-  toJSON(): Pick<AfterAuxiliaryModelCallEvent, 'type' | 'source' | 'stopData' | 'usage'> & {
+  toJSON(): Pick<AfterAuxiliaryModelCallEvent, 'type' | 'source' | 'stopData' | 'usage' | 'cancelled'> & {
     error?: { message?: string }
   } {
     return {
       type: this.type,
       source: this.source,
+      cancelled: this.cancelled,
       ...(this.stopData !== undefined && { stopData: this.stopData }),
       ...(this.usage !== undefined && { usage: this.usage }),
       ...(this.error !== undefined && { error: { message: this.error.message } }),

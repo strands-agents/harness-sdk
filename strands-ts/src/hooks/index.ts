@@ -39,7 +39,7 @@ export {
 } from './events.js'
 
 // Event types
-export type { ModelStopData as ModelStopResponse, Redaction, ToolUseData } from './events.js'
+export type { AuxiliaryModelCallSource, ModelStopData as ModelStopResponse, Redaction, ToolUseData } from './events.js'
 
 // Registry
 export { HookRegistryImplementation as HookRegistry } from './registry.js'

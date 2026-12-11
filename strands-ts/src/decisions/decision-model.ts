@@ -4,7 +4,7 @@
 
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
 
-import { unwrapInvocationContext } from '../agent/invocation-context.js'
+import { tagAuxiliarySpan, unwrapInvocationContext } from '../agent/invocation-context.js'
 import { getOtelTracer } from '../telemetry/tracer.js'
 import type { AskOptions, DecisionCallOptions, DecisionInput, DecisionResult, Question } from './types.js'
 
@@ -48,11 +48,13 @@ export abstract class DecisionModel {
         'gen_ai.decision.questions': Object.keys(questions),
       },
     })
+    tagAuxiliarySpan(span, invocationContext)
 
     try {
       const result = await context.with(trace.setSpan(context.active(), span), () =>
         this._ask(state, questions, {
           ...(options.cancelSignal !== undefined && { cancelSignal: options.cancelSignal }),
+          ...(options.invocationContext !== undefined && { invocationContext: options.invocationContext }),
         })
       )
 
@@ -83,8 +85,8 @@ export abstract class DecisionModel {
    * Implementation-specific decision logic. Must return a complete
    * {@link DecisionResult}, including `metadata.latencyMs` sourced from the
    * underlying model provider. Implementations should forward `options.cancelSignal`
-   * to any cancellable work they start. The request's `invocationContext` is not
-   * passed: `ask` records the reported usage itself.
+   * to any cancellable work they start. `options.invocationContext` is the request the
+   * decision is made for, if any; `ask` records the reported usage itself, so don't add it again.
    */
   protected abstract _ask<const Q extends Record<string, Question>>(
     state: DecisionInput,

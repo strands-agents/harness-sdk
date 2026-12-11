@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { INVALID_SPAN_CONTEXT, trace, type Span, type Tracer } from '@opentelemetry/api'
+import { describe, expect, it, vi } from 'vitest'
 
 import { Agent } from '../../agent/agent.js'
 import { createAuxiliaryInvocationContext, InvocationContextImpl } from '../../agent/invocation-context.js'
@@ -39,7 +40,7 @@ class StubDecisionModel extends DecisionModel {
 
 describe('DecisionModel', () => {
   describe('ask', () => {
-    it('passes only the cancel signal to the implementation', async () => {
+    it('passes the cancel signal and the request to the implementation', async () => {
       const decision = new StubDecisionModel({ metadata: { latencyMs: 1 } })
       const controller = new AbortController()
       const invocationContext = new InvocationContextImpl()
@@ -47,7 +48,25 @@ describe('DecisionModel', () => {
       await decision.ask('ls', QUESTIONS, { cancelSignal: controller.signal, invocationContext })
       await decision.ask('ls', QUESTIONS)
 
-      expect(decision.options).toEqual([{ cancelSignal: controller.signal }, {}])
+      expect(decision.options).toEqual([{ cancelSignal: controller.signal, invocationContext }, {}])
+    })
+
+    it('tags its span with the source of an auxiliary request', async () => {
+      const span = trace.wrapSpanContext(INVALID_SPAN_CONTEXT)
+      const setAttribute = vi.spyOn(span, 'setAttribute')
+      const getTracer = vi
+        .spyOn(trace, 'getTracer')
+        .mockReturnValue({ startSpan: (): Span => span } as unknown as Tracer)
+      try {
+        const request = new InvocationContextImpl()
+        await new StubDecisionModel({ metadata: { latencyMs: 1 } }).ask('ls', QUESTIONS, {
+          invocationContext: createAuxiliaryInvocationContext(request, 'routing')!,
+        })
+      } finally {
+        getTracer.mockRestore()
+      }
+
+      expect(setAttribute).toHaveBeenCalledWith('strands.auxiliary.source', 'routing')
     })
 
     describe('when given an invocation context', () => {

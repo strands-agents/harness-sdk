@@ -585,18 +585,18 @@ describe('BeforeAuxiliaryModelCallEvent', () => {
     const event = new BeforeAuxiliaryModelCallEvent({
       agent,
       source: 'summarization',
+      model: agent.model,
       messages,
       systemPrompt: 'Summarize.',
-      invocationState: {},
     })
 
     expect(event).toEqual({
       type: 'beforeAuxiliaryModelCallEvent',
       agent,
       source: 'summarization',
+      model: agent.model,
       messages,
       systemPrompt: 'Summarize.',
-      invocationState: {},
     })
     expect(event._shouldReverseCallbacks()).toBe(false)
     // @ts-expect-error verifying that property is readonly
@@ -615,7 +615,7 @@ describe('AfterAuxiliaryModelCallEvent', () => {
     const event = new AfterAuxiliaryModelCallEvent({
       agent,
       source: 'extraction',
-      invocationState: {},
+      model: agent.model,
       stopData,
       usage,
     })
@@ -624,11 +624,19 @@ describe('AfterAuxiliaryModelCallEvent', () => {
       type: 'afterAuxiliaryModelCallEvent',
       agent,
       source: 'extraction',
-      invocationState: {},
+      model: agent.model,
       stopData,
       usage,
+      cancelled: false,
     })
     expect(event._shouldReverseCallbacks()).toBe(true)
+  })
+
+  it('reports a cancelled call without an error', () => {
+    const agent = new Agent()
+    const event = new AfterAuxiliaryModelCallEvent({ agent, source: 'steering', model: agent.model, cancelled: true })
+
+    expect([event.cancelled, event.error, event.stopData]).toEqual([true, undefined, undefined])
   })
 })
 
@@ -1375,9 +1383,9 @@ describe('toJSON serialization completeness', () => {
         event: new BeforeAuxiliaryModelCallEvent({
           agent,
           source: 'summarization',
+          model: agent.model,
           messages: [message],
           systemPrompt: 'test',
-          invocationState: {},
         }),
       },
       {
@@ -1385,7 +1393,7 @@ describe('toJSON serialization completeness', () => {
         event: new AfterAuxiliaryModelCallEvent({
           agent,
           source: 'summarization',
-          invocationState: {},
+          model: agent.model,
           stopData,
           usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
           error,

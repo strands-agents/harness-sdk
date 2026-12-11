@@ -1,14 +1,20 @@
 import { auxiliaryAncestor, unwrapInvocationContext, type InvocationContext } from '../agent/invocation-context.js'
 import type { Agent } from '../agent/agent.js'
-import type { InvocationState, LocalAgent } from '../types/agent.js'
-import { AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent } from '../hooks/events.js'
-import { normalizeError } from '../errors.js'
+import type { LocalAgent } from '../types/agent.js'
+import {
+  AfterAuxiliaryModelCallEvent,
+  BeforeAuxiliaryModelCallEvent,
+  type AuxiliaryModelCallSource,
+  type ModelStopData,
+} from '../hooks/events.js'
+import { CancelledError, normalizeError } from '../errors.js'
 import {
   Message,
   ReasoningBlock,
   TextBlock,
   ToolResultBlock,
   type ContentBlock,
+  type SystemPrompt,
   type ToolResultContent,
 } from '../types/messages.js'
 import { LOAD_TOOLS_TOOL_NAME } from '../tools/load-tools.js'
@@ -77,14 +83,12 @@ export class ModelProxy {
    * @param messages - The conversation history to send to the model
    * @param options - Optional streaming configuration
    * @param invocationContext - The request to add the usage to, or `undefined` to add it nowhere
-   * @param invocationState - State passed to the call, reported on the auxiliary model call events
    * @returns Async generator mirroring {@link Model.streamAggregated}
    */
   async *streamAggregated(
     messages: Message[],
     options?: StreamOptions,
-    invocationContext?: InvocationContext,
-    invocationState: InvocationState = {}
+    invocationContext?: InvocationContext
   ): AsyncGenerator<ModelStreamEvent | ContentBlock, StreamAggregatedResult, undefined> {
     this._recordTools(options)
     const { messages: prepared, dynamicTrailingBlocks } = this._prepare(messages, options?.toolSpecs)
@@ -95,42 +99,23 @@ export class ModelProxy {
       this._withStubs(keepsCachePoint ? { ...options, dynamicTrailingBlocks } : options)
     )
     const stream = this._model.streamAggregated(...request)
-    const auxiliary = auxiliaryAncestor(invocationContext)
-    const host = auxiliary?.hostAgent
-    if (auxiliary?.source === undefined || host === undefined || !('_invokeHooks' in host)) {
-      return yield* this._streamAndRecord(stream, invocationContext)
-    }
-
-    const hostAgent = host as Agent
-    const source = auxiliary.source
-    await hostAgent._invokeHooks(
-      new BeforeAuxiliaryModelCallEvent({
-        agent: hostAgent,
-        source,
-        messages: request[0],
-        systemPrompt: request[1]?.systemPrompt,
-        invocationState,
-      })
-    )
-    let result: StreamAggregatedResult | undefined
-    let error: Error = new Error('auxiliary model call abandoned before it finished')
+    const call = await startAuxiliaryCall({
+      invocationContext,
+      model: this._model,
+      messages: request[0],
+      systemPrompt: request[1]?.systemPrompt,
+      cancelSignal: request[1]?.cancelSignal,
+    })
     try {
-      result = yield* this._streamAndRecord(stream, invocationContext)
+      const result = yield* this._streamAndRecord(stream, invocationContext)
+      // A stub model can end without a result, as `_streamAndRecord` allows.
+      if (result) call.finish({ message: result.message, stopReason: result.stopReason }, result.metadata?.usage)
       return result
-    } catch (caught) {
-      error = normalizeError(caught)
-      throw caught
+    } catch (error) {
+      call.fail(error)
+      throw error
     } finally {
-      await hostAgent._invokeHooks(
-        new AfterAuxiliaryModelCallEvent({
-          agent: hostAgent,
-          source,
-          invocationState,
-          ...(result === undefined
-            ? { error }
-            : { stopData: { message: result.message, stopReason: result.stopReason }, usage: result.metadata?.usage }),
-        })
-      )
+      await call.end()
     }
   }
 
@@ -269,6 +254,127 @@ export class ModelProxy {
       context.recordUsage(usage)
     }
   }
+}
+
+/**
+ * How an auxiliary model call ended, filled in by the code making it; see {@link startAuxiliaryCall}.
+ *
+ * @internal
+ */
+export class AuxiliaryCall {
+  private _finished = false
+  private _failed = false
+  private _error: unknown
+  private _stopData: ModelStopData | undefined
+  private _usage: Usage | undefined
+
+  constructor(
+    private readonly _host: Agent | undefined,
+    private readonly _source: AuxiliaryModelCallSource,
+    private readonly _model: Model,
+    private readonly _request: InvocationContext | undefined,
+    private readonly _cancelSignal: AbortSignal | undefined
+  ) {}
+
+  /** Marks the call finished, with the model's response if it returns one and its usage if reported. */
+  finish(stopData: ModelStopData | undefined, usage: Usage | undefined): void {
+    this._finished = true
+    this._stopData = stopData
+    this._usage = usage
+  }
+
+  /** Records what the call threw; a cancellation leaves it cancelled rather than failed. */
+  fail(error: unknown): void {
+    if (this._cancelSignal?.aborted || isCancellation(error)) return
+    this._failed = true
+    this._error = error
+  }
+
+  /** Fires the After event: finished, failed, or otherwise cancelled or abandoned. */
+  async end(): Promise<void> {
+    if (this._host === undefined) return
+    await this._host._invokeHooks(
+      new AfterAuxiliaryModelCallEvent({
+        agent: this._host,
+        source: this._source,
+        model: this._model,
+        stopData: this._stopData,
+        usage: this._usage,
+        ...(!this._finished && this._failed && { error: normalizeError(this._error) }),
+        cancelled: !this._finished && !this._failed,
+        invocationContext: this._request,
+      })
+    )
+  }
+}
+
+/**
+ * A model call made outside the agent loop, as reported to the auxiliary model call events.
+ *
+ * @internal
+ */
+export interface AuxiliaryCallRequest {
+  /** The call's handle; the events fire only when it is auxiliary with a host agent. */
+  invocationContext: InvocationContext | undefined
+  model: Model
+  messages: readonly Message[]
+  systemPrompt?: SystemPrompt | undefined
+  /** The call's cancel signal; an error thrown once it fired reports the call cancelled. */
+  cancelSignal?: AbortSignal | undefined
+}
+
+/**
+ * Fires the Before auxiliary model call event when the call is auxiliary with a host agent, and returns the call
+ * to mark `finish`, `fail`, then `end` in a `finally`. Outside an auxiliary call it fires nothing.
+ *
+ * @internal
+ */
+export async function startAuxiliaryCall(request: AuxiliaryCallRequest): Promise<AuxiliaryCall> {
+  const { invocationContext, model, messages, systemPrompt, cancelSignal } = request
+  const auxiliary = auxiliaryAncestor(invocationContext)
+  const host = auxiliary?._hostAgent
+  if (auxiliary?._source === undefined || host === undefined || !('_invokeHooks' in host)) {
+    return new AuxiliaryCall(undefined, '', model, undefined, undefined)
+  }
+  const call = new AuxiliaryCall(host as Agent, auxiliary._source, model, auxiliary._parent, cancelSignal)
+  await (host as Agent)._invokeHooks(
+    new BeforeAuxiliaryModelCallEvent({
+      agent: host,
+      source: auxiliary._source,
+      model,
+      messages: messages.map((message) => message.clone()),
+      systemPrompt,
+      invocationContext: auxiliary._parent,
+    })
+  )
+  return call
+}
+
+/**
+ * Runs `body` as an auxiliary model call: the auxiliary model call events fire around it when the call is
+ * auxiliary with a host agent. `body` calls `call.finish` once the model's reply is in hand.
+ *
+ * @internal
+ */
+export async function observeAuxiliaryCall<T>(
+  request: AuxiliaryCallRequest,
+  body: (call: AuxiliaryCall) => Promise<T>
+): Promise<T> {
+  const call = await startAuxiliaryCall(request)
+  try {
+    return await body(call)
+  } catch (error) {
+    call.fail(error)
+    throw error
+  } finally {
+    await call.end()
+  }
+}
+
+/** Whether `error`, or the error it wraps, is a cancellation: the agent's own or an aborted transport. */
+function isCancellation(error: unknown): boolean {
+  if (error instanceof CancelledError) return true
+  return error instanceof Error && (error.name === 'AbortError' || isCancellation(error.cause))
 }
 
 /**

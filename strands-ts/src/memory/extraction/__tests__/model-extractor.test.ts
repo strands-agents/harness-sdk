@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { ModelExtractor } from '../model-extractor.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
-import { InvocationContextImpl } from '../../../agent/invocation-context.js'
+import { createAuxiliaryInvocationContext, InvocationContextImpl } from '../../../agent/invocation-context.js'
 import { Tracer } from '../../../telemetry/tracer.js'
 import type { Model } from '../../../models/model.js'
 import type { MessageData } from '../../../types/messages.js'
@@ -174,6 +174,23 @@ describe('ModelExtractor', () => {
 
     startSpy.mockRestore()
     endSpy.mockRestore()
+  })
+
+  it('tags its model-invoke span with the auxiliary source', async () => {
+    const model = new MockMessageModel().addTurn({ type: 'textBlock', text: '[]' })
+    const span = { setAttribute: vi.fn() }
+    const startSpy = vi.spyOn(Tracer.prototype, 'startModelInvokeSpan').mockReturnValue(span as never)
+    const endSpy = vi.spyOn(Tracer.prototype, 'endModelInvokeSpan').mockImplementation(() => {})
+    const invocationContext = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'extraction')!
+
+    try {
+      await new ModelExtractor({ model }).extract([userTurn('x')], { tracer: new Tracer(), invocationContext })
+    } finally {
+      startSpy.mockRestore()
+      endSpy.mockRestore()
+    }
+
+    expect(span.setAttribute).toHaveBeenCalledWith('strands.auxiliary.source', 'extraction')
   })
 
   it('extracts without a tracer in context (standalone use)', async () => {

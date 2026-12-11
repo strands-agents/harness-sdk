@@ -297,6 +297,7 @@ export {
   ModelStreamUpdateEvent,
 } from './hooks/index.js'
 export type {
+  AuxiliaryModelCallSource,
   HookCallback,
   HookableEventConstructor,
   HookCallbackOptions,

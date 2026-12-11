@@ -17,7 +17,7 @@ import type { ContentBlock, OffloadedBlock } from '../../../types/messages.js'
 import type { Model, SummarizeOptions } from '../../../models/model.js'
 import type { SummarizeResult } from '../../../models/summarize.js'
 import { unwrapInvocationContext, type InvocationContext } from '../../../agent/invocation-context.js'
-import { latestCallTools } from '../../../models/model-proxy.js'
+import { latestCallTools, observeAuxiliaryCall } from '../../../models/model-proxy.js'
 import type { LocalAgent } from '../../../types/agent.js'
 import type { ContextState } from '../../types.js'
 import { formatToolResultLabel, toolResultToContentBlocks } from '../../content-rendering.js'
@@ -199,7 +199,7 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     }
     let result: SummarizeResult
     try {
-      result = await model.summarize(covered, this._summarizeOptions(context.agent, true))
+      result = await this._summarizeObserved(model, covered, context, true)
     } catch (error) {
       logger.warn(`messages=<${replaced}>, error=<${normalizeError(error).message}> | summarization failed`, error)
       return false
@@ -319,13 +319,33 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     context: SummarizeCaller,
     replay: boolean
   ): Promise<string> {
-    const result = await model.summarize(request, this._summarizeOptions(context.agent, replay))
+    const result = await this._summarizeObserved(model, request, context, replay)
     recordSummaryUsage(context.invocationContext, result)
     const text = summaryText(result)
     if (!text) {
       logger.warn(`model=<${model.constructor.name}> | summary held no text | leaving the content unsummarized`)
     }
     return text
+  }
+
+  /** `model.summarize(request)`, reported to the auxiliary model call events. */
+  private _summarizeObserved(
+    model: Model,
+    request: Message[],
+    context: SummarizeCaller,
+    replay: boolean
+  ): Promise<SummarizeResult> {
+    const options = this._summarizeOptions(context.agent, replay)
+    const { invocationContext } = context
+    const { systemPrompt, cancelSignal } = options
+    return observeAuxiliaryCall(
+      { invocationContext, model, messages: request, systemPrompt, cancelSignal },
+      async (call) => {
+        const result = await model.summarize(request, options)
+        call.finish(undefined, result.usage)
+        return result
+      }
+    )
   }
 
   /** The options of a `summarize()` call, with the agent's own request around a replay. */

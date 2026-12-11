@@ -440,15 +440,15 @@ describe('Agent request-wide limits', () => {
 
     try {
       await inner.invoke('classify', {
-        invocationContext: createAuxiliaryInvocationContext(request, 'hitl_classifier', host)!,
+        invocationContext: createAuxiliaryInvocationContext(request, 'hitl', host)!,
       })
     } finally {
       spanSpy.mockRestore()
     }
 
     expect(hostEvents.map((event) => [event.constructor, event.source, event.agent])).toEqual([
-      [BeforeAuxiliaryModelCallEvent, 'hitl_classifier', host],
-      [AfterAuxiliaryModelCallEvent, 'hitl_classifier', host],
+      [BeforeAuxiliaryModelCallEvent, 'hitl', host],
+      [AfterAuxiliaryModelCallEvent, 'hitl', host],
     ])
     expect((hostEvents[1] as AfterAuxiliaryModelCallEvent).usage).toEqual({
       inputTokens: 4,
@@ -456,7 +456,7 @@ describe('Agent request-wide limits', () => {
       totalTokens: 9,
     })
     expect(innerEvents).toEqual([])
-    expect(spans[0]?.setAttribute).toHaveBeenCalledWith('strands.auxiliary.source', 'hitl_classifier')
+    expect(spans[0]?.setAttribute).toHaveBeenCalledWith('strands.auxiliary.source', 'hitl')
   })
 
   it('joins the request when a hand-written tool forwards context.invocationContext', async () => {

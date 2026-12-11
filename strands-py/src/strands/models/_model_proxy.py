@@ -368,7 +368,8 @@ async def _observe_auxiliary_call(
                 stop_response=call.stop_response,
                 usage=call.usage,
                 exception=None if call.finished else exception,
-                cancelled=not call.finished and exception is None,
+                cancelled=(exception is None and not call.finished)
+                or (call.stop_response is not None and call.stop_response.stop_reason == "cancelled"),
                 invocation_context=request,
             )
         )

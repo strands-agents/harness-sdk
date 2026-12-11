@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { Offload } from '../offload/index.js'
 import { BLOCK_SUMMARY_INSTRUCTIONS } from '../offload/summarize.js'
 import { formatOffloaded, formatSummarized, offloadPlaceholder, REMOVED_MESSAGES } from '../../placeholder.js'
-import { InvocationContextImpl } from '../../../agent/invocation-context.js'
+import { createAuxiliaryInvocationContext, InvocationContextImpl } from '../../../agent/invocation-context.js'
 import {
   Message,
   OffloadedBlock,
@@ -25,7 +25,8 @@ import {
 } from '../../../__fixtures__/context-manager-helpers.js'
 import { DEFAULT_SUMMARIZE_INSTRUCTIONS, SUMMARIZE_GUARD, type SummarizeResult } from '../../../models/summarize.js'
 import type { ModelStreamEvent, Usage } from '../../../models/streaming.js'
-import type { Agent } from '../../../agent/agent.js'
+import { Agent } from '../../../agent/agent.js'
+import { AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent } from '../../../hooks/events.js'
 import type { LocalAgent } from '../../../types/agent.js'
 import type { ContextState } from '../../types.js'
 import { ToolRegistry } from '../../../registry/tool-registry.js'
@@ -1314,6 +1315,27 @@ describe('client-side summaries use Model.summarize', () => {
       expect(await perBlock().apply({ messages, agent, utilization: 0.5, invocationContext })).toBe(true)
 
       expect(invocationContext.usage).toEqual({ turnsTaken: 0, ...STREAM_USAGE })
+    }
+  )
+
+  it.each([false, true])(
+    "a summary reports itself to the host's auxiliary model call events: serverSideSummary=%s",
+    async (serverSideSummary) => {
+      const messages = serverSideMessages()
+      const { agent, model } = mockAgent(messages, { serverSideSummary })
+      const host = new Agent({ printer: false })
+      const events: Array<BeforeAuxiliaryModelCallEvent | AfterAuxiliaryModelCallEvent> = []
+      host.addHook(BeforeAuxiliaryModelCallEvent, (event) => void events.push(event))
+      host.addHook(AfterAuxiliaryModelCallEvent, (event) => void events.push(event))
+      const invocationContext = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'summarization', host)!
+
+      expect(await perMessage().apply({ messages, agent, utilization: 0.9, invocationContext })).toBe(true)
+
+      expect(events.map((event) => [event.constructor, event.source, event.model])).toEqual([
+        [BeforeAuxiliaryModelCallEvent, 'summarization', model],
+        [AfterAuxiliaryModelCallEvent, 'summarization', model],
+      ])
+      expect((events[1] as AfterAuxiliaryModelCallEvent).usage).toEqual(STREAM_USAGE)
     }
   )
 

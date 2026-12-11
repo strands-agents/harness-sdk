@@ -530,3 +530,25 @@ async def test_stream_reports_a_cancelled_auxiliary_call():
         await task
 
     assert (events[-1].cancelled, events[-1].exception) == (True, None)
+
+
+@pytest.mark.asyncio
+async def test_stream_reports_an_auxiliary_call_stopped_by_its_cancel_signal_as_cancelled(alist):
+    host, events = _host_recording_auxiliary_events()
+    context = _create_auxiliary_invocation_context(_create_invocation_context(), "steering", host)
+    cancel_signal = threading.Event()
+    model = unittest.mock.MagicMock()
+
+    async def cancelling_stream(*_args, **_kwargs):
+        cancel_signal.set()
+        yield {"messageStart": {"role": "assistant"}}
+
+    model.stream = cancelling_stream
+
+    await alist(
+        ModelProxy(model).stream(
+            [user({"text": "go"})], None, None, cancel_signal=cancel_signal, invocation_context=context
+        )
+    )
+
+    assert (events[-1].cancelled, events[-1].stop_response.stop_reason) == (True, "cancelled")

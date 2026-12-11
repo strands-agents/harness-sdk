@@ -9,6 +9,7 @@ import { Agent } from '../../agent/agent.js'
 import { AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent, type HookableEvent } from '../../hooks/events.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { CancelledError } from '../../errors.js'
 import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import {
   InjectedBlock,
@@ -710,32 +711,51 @@ describe('ModelProxy', () => {
       const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' }, { usage })
       const { host, events } = hostRecordingAuxiliaryEvents()
-      const auxiliary = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'summarization', host)
+      const request = new InvocationContextImpl()
+      const auxiliary = createAuxiliaryInvocationContext(request, 'summarization', host)
       const context = withOwnLimits
         ? new InvocationContextImpl({ turns: 5 }, auxiliary as InvocationContextImpl)
         : auxiliary
       const messages = [userMessage('go')]
 
       const { result } = await drain(
-        new ModelProxy(model).streamAggregated(messages, { systemPrompt: 'Summarize.' }, context, { k: 'v' })
+        new ModelProxy(model).streamAggregated(messages, { systemPrompt: 'Summarize.' }, context)
       )
 
       expect(events).toEqual([
         new BeforeAuxiliaryModelCallEvent({
           agent: host,
           source: 'summarization',
+          model,
           messages,
           systemPrompt: 'Summarize.',
-          invocationState: { k: 'v' },
         }),
         new AfterAuxiliaryModelCallEvent({
           agent: host,
           source: 'summarization',
-          invocationState: { k: 'v' },
+          model,
           stopData: { message: result.message, stopReason: 'endTurn' },
           usage,
         }),
       ])
+      expect(events.every((event) => event.invocationContext === request)).toBe(true)
+    })
+
+    it('hands auxiliary hooks a copy of the messages', async () => {
+      const { host } = hostRecordingAuxiliaryEvents()
+      host.addHook(BeforeAuxiliaryModelCallEvent, (event) => {
+        ;(event.messages as Message[]).push(userMessage('x'))
+        event.messages[0]!.content.push(new TextBlock('y'))
+      })
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
+      const streamAggregated = vi.spyOn(model, 'streamAggregated')
+      const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'summarization', host)
+
+      await drain(new ModelProxy(model).streamAggregated([userMessage('go')], undefined, context))
+
+      const sent = streamAggregated.mock.calls[0]![0]
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.content).toHaveLength(1)
     })
 
     it('fires no events for a request call or an auxiliary call without a host', async () => {
@@ -758,7 +778,7 @@ describe('ModelProxy', () => {
     it('reports the error that ended an auxiliary call', async () => {
       const { host, events } = hostRecordingAuxiliaryEvents()
       const model = new MockMessageModel().addTurn(new Error('throttled'))
-      const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'goal_judge', host)
+      const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'goal', host)
 
       const error = await drain(new ModelProxy(model).streamAggregated([userMessage('go')], undefined, context)).catch(
         (caught: unknown) => caught
@@ -767,27 +787,64 @@ describe('ModelProxy', () => {
 
       const after = events.at(-1) as AfterAuxiliaryModelCallEvent
       expect(after).toBeInstanceOf(AfterAuxiliaryModelCallEvent)
-      expect([after.source, after.error, after.stopData, after.usage]).toEqual([
-        'goal_judge',
-        error,
-        undefined,
-        undefined,
-      ])
+      expect([after.error, after.cancelled, after.stopData, after.usage]).toEqual([error, false, undefined, undefined])
     })
 
-    it('reports an auxiliary call its consumer abandoned', async () => {
+    it.each([
+      { name: 'mid-stream', readToTheEnd: false },
+      { name: 'after reading to the end', readToTheEnd: true },
+    ])('reports an auxiliary call its consumer stopped reading $name', async ({ readToTheEnd }) => {
       const { host, events } = hostRecordingAuxiliaryEvents()
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
       const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'steering', host)
       const stream = new ModelProxy(model).streamAggregated([userMessage('go')], undefined, context)
 
-      await stream.next()
-      await stream.return(undefined as never)
+      if (readToTheEnd) {
+        // for-await discards the generator's return value, but the call still finished.
+        for await (const _ of stream) void _
+      } else {
+        await stream.next()
+        await stream.return(undefined as never)
+      }
 
       const after = events.at(-1) as AfterAuxiliaryModelCallEvent
       expect(after).toBeInstanceOf(AfterAuxiliaryModelCallEvent)
-      expect(after.error).toBeInstanceOf(Error)
-      expect(after.stopData).toBeUndefined()
+      expect([after.cancelled, after.error, after.stopData !== undefined]).toEqual([
+        !readToTheEnd,
+        undefined,
+        readToTheEnd,
+      ])
+    })
+
+    it('reports an auxiliary call that failed after its cancel signal fired as cancelled', async () => {
+      const { host, events } = hostRecordingAuxiliaryEvents()
+      const model = new MockMessageModel().addTurn(new Error('socket closed'))
+      const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'steering', host)
+      const controller = new AbortController()
+      controller.abort()
+
+      await expect(
+        drain(new ModelProxy(model).streamAggregated([userMessage('go')], { cancelSignal: controller.signal }, context))
+      ).rejects.toThrow('socket closed')
+
+      const after = events.at(-1) as AfterAuxiliaryModelCallEvent
+      expect([after.cancelled, after.error]).toEqual([true, undefined])
+    })
+
+    it.each([
+      { name: "the agent's cancellation", error: new CancelledError() },
+      { name: 'an aborted transport', error: new DOMException('aborted', 'AbortError') },
+    ])('reports an auxiliary call ended by $name as cancelled', async ({ error }) => {
+      const { host, events } = hostRecordingAuxiliaryEvents()
+      const model = new MockMessageModel().addTurn(error)
+      const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'steering', host)
+
+      await expect(
+        drain(new ModelProxy(model).streamAggregated([userMessage('go')], undefined, context))
+      ).rejects.toMatchObject({ cause: error })
+
+      const after = events.at(-1) as AfterAuxiliaryModelCallEvent
+      expect([after.cancelled, after.error]).toEqual([true, undefined])
     })
   })
 })

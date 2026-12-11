@@ -19,6 +19,8 @@ export type DecisionInput = string | ContentBlock[] | Message[]
 export interface DecisionCallOptions {
   /** Aborts the underlying decision call when signalled. Built-in implementations honor it; the provider decides how promptly the call stops. */
   cancelSignal?: AbortSignal
+  /** The request the decision is made for, if any. `ask` already adds the decision's usage to it, so don't add it again. */
+  invocationContext?: InvocationContext
 }
 
 /** Per-call options for {@link DecisionModel.ask}. */

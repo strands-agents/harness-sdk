@@ -9,6 +9,7 @@ import {
 } from '../coordinator.js'
 import { resolveExtractionConfig } from '../resolve-extraction-config.js'
 import { Tracer } from '../../../telemetry/tracer.js'
+import { InvocationContextImpl } from '../../../agent/invocation-context.js'
 import type { Model } from '../../../models/model.js'
 import type { ExtractionConfig, Extractor } from '../types.js'
 import type { MemoryStore, MemoryEntry, AddMessagesContext } from '../../types.js'
@@ -330,6 +331,21 @@ describe('MemoryManager extraction', () => {
       expect(store.add.mock.calls[1]![1]).toEqual({ k: 'v' })
       // Extractor route never uses the batch sink.
       expect(store.addMessages).not.toHaveBeenCalled()
+    })
+
+    it("hands the extractor an 'extraction' handle for the host agent that joins the request", async () => {
+      const extractor: Extractor = { extract: vi.fn().mockResolvedValue([{ content: 'fact' }]) }
+      const store = createExtractionStore('s', { trigger: [new InvocationTrigger()], extractor }, 'add')
+      const host = createMockAgent()
+      const coordinator = new ExtractionCoordinator([asExtractionStore(store)], {} as Model, new Tracer(), host)
+      coordinator.record(userMsg('I prefer dark mode').toJSON())
+      const request = new InvocationContextImpl()
+
+      await coordinator.process(store, request)
+
+      const handed = (extractor.extract as ReturnType<typeof vi.fn>).mock.calls[0]![1].invocationContext
+      expect(handed).toBeInstanceOf(InvocationContextImpl)
+      expect([handed._source, handed._hostAgent, handed._parent]).toEqual(['extraction', host, request])
     })
 
     it('passes the agent auxModel as defaultModel to the extractor', async () => {

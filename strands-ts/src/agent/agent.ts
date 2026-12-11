@@ -39,10 +39,10 @@ import type { AgentMetadata } from './agent-metadata.js'
 import { ModelPlugin } from '../plugins/model-plugin.js'
 import { totalPromptTokens, isModelStreamEvent, type ModelMetadataEvent } from '../models/streaming.js'
 import {
-  auxiliaryAncestor,
   InvocationContextImpl,
   reachedLimit,
   resolveInvocationContext,
+  tagAuxiliarySpan,
 } from './invocation-context.js'
 import { ToolRegistry } from '../registry/tool-registry.js'
 import { StateStore } from '../state-store.js'
@@ -2868,10 +2868,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           ...(modelId && { modelId }),
           ...(ctx.systemPrompt !== undefined && { systemPrompt: ctx.systemPrompt }),
         })
-        const auxiliarySource = auxiliaryAncestor(invocationContext)?.source
-        if (auxiliarySource !== undefined) {
-          modelSpan?.setAttribute('strands.auxiliary.source', auxiliarySource)
-        }
+        tagAuxiliarySpan(modelSpan, invocationContext)
 
         let gen: AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> | undefined
         let modelSpanEnded = false
@@ -2970,7 +2967,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   ): AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> {
     messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
     const proxy = new ModelProxy(model, this)
-    const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext, invocationState)
+    const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext)
     let streamedMetadata: ModelMetadataEvent | undefined
     try {
       let result = await streamGenerator.next()

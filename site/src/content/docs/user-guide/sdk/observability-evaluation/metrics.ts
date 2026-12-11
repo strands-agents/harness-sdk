@@ -1,4 +1,8 @@
-import { Agent } from '@strands-agents/sdk'
+import {
+  AfterAuxiliaryModelCallEvent,
+  Agent,
+  type AuxiliaryModelCallSource,
+} from '@strands-agents/sdk'
 import { notebook } from '@strands-agents/sdk/vended-tools/notebook'
 
 // Basic metrics example
@@ -96,4 +100,20 @@ async function metricsSummaryExample() {
   // Serialize metrics to JSON
   console.log(JSON.stringify(result?.metrics, null, 2))
   // --8<-- [end:metrics_summary]
+}
+
+// Usage by source example
+async function usageBySourceExample() {
+  const agent = new Agent()
+
+  // --8<-- [start:usage_by_source]
+  const tokensBySource = new Map<AuxiliaryModelCallSource, number>()
+  agent.addHook(AfterAuxiliaryModelCallEvent, (event) => {
+    if (event.usage === undefined) return
+    tokensBySource.set(
+      event.source,
+      (tokensBySource.get(event.source) ?? 0) + event.usage.totalTokens
+    )
+  })
+  // --8<-- [end:usage_by_source]
 }

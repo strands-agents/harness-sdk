@@ -101,12 +101,16 @@ providers can combine both conventions, so apply it per call in that case.
 
 ## Usage by Model and Source
 
-The request's `invocation_context.usage` on the result also counts the SDK-internal model
-calls made for the agent outside its loop: summarization, memory extraction, routing,
+The request's `invocation_context.usage` on the result also counts the model calls the
+SDK makes for the agent outside its loop: summarization, memory extraction, routing,
 judges, and classifiers. In Python, `result.invocation_context.usage_by_model` splits that
-total by model. To attribute usage by what made each internal call, subscribe to
-`AfterAuxiliaryModelCallEvent`: its `source` names the caller and its `usage` holds the
-call's tokens. See [Hook events](../agents/hooks-events.md#auxiliary-model-calls).
+total by model. To attribute usage by the feature that made each call, subscribe to
+`AfterAuxiliaryModelCallEvent`: its `source` names the feature, `model` is the model
+called, and `usage` holds the call's tokens. See
+[Hook events](../agents/hooks-events.md#auxiliary-model-calls).
+
+<Tabs>
+<Tab label="Python">
 
 ```python
 from collections import Counter
@@ -121,6 +125,16 @@ def track(event: AfterAuxiliaryModelCallEvent) -> None:
 
 agent.add_hook(track)
 ```
+
+</Tab>
+<Tab label="TypeScript">
+
+```typescript
+--8<-- "user-guide/sdk/observability-evaluation/metrics.ts:usage_by_source"
+```
+
+</Tab>
+</Tabs>
 
 ## Agent Loop Metrics
 

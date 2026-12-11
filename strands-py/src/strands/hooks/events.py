@@ -529,7 +529,7 @@ class AfterAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
         stop_response: The model's response, when the call finished and returns one.
         usage: The call's token usage, when the call finished and the model reported it.
         exception: The exception the call failed with, if any.
-        cancelled: Whether the call was cancelled or abandoned before it finished.
+        cancelled: Whether the call was cancelled, or abandoned before it finished.
     """
 
     source: AuxiliaryModelCallSource

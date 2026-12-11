@@ -122,11 +122,7 @@ export function createLlmRiskClassifier(config?: LlmClassifierConfig): HumanInTh
 
     const toolCall = untrustedJsonBlock('tool_call_data', { name: event.toolUse.name, input: event.toolUse.input })
     const prompt = `Should this tool call require human approval?\n\n${toolCall}`
-    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(
-      event.invocationContext,
-      'hitl_classifier',
-      event.agent
-    )
+    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(event.invocationContext, 'hitl', event.agent)
     const invokeOptions: InvokeOptions = {
       ...(auxiliaryInvocationContext && { invocationContext: auxiliaryInvocationContext }),
     }
