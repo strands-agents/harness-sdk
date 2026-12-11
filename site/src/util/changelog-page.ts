@@ -232,10 +232,6 @@ export function initChangelogPage(win: PageWindow, navigate: Navigate = (url) =>
       syncExpanders(v, hasEntryFilter)
       syncGroups(v)
       v.hidden = unsupported || (hasEntryFilter && !anyEntryVisible)
-      // "Latest" marks the stream's newest release (versions are newest first) whatever the
-      // filters, so filtering can't make an older release look like the latest.
-      const latestBadge = v.querySelector<HTMLElement>('[data-cl-latest]')
-      if (latestBadge) latestBadge.hidden = v.hidden || v !== versions[0]
       if (!v.hidden) visible++
     }
     if (emptyEl) emptyEl.hidden = unsupported || visible > 0

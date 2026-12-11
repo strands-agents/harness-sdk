@@ -113,6 +113,15 @@ describe('changelog stream page', () => {
     expect(badges().every((b) => b.closest('.cl-version') === doc.querySelector('.cl-version'))).toBe(true)
   })
 
+  // Rendered at build time so the badge doesn't pop in (and shift the meta column) after load.
+  it('ships "Latest" visible on the newest release before any script runs', () => {
+    const doc = builtPage('changelog/sdk/typescript/')
+    const visible = [...doc.querySelectorAll<HTMLElement>('[data-cl-latest]')].filter((b) => !b.hidden)
+
+    expect(visible).toHaveLength(1)
+    expect(visible[0]!.closest('.cl-version')).toBe(doc.querySelector('.cl-version'))
+  })
+
   it('counts releases, not entries, on each area option', () => {
     const { doc, shown, click } = openPage('changelog/sdk/python/')
     const option = doc.querySelector<HTMLElement>('[data-cl-area="model"]')!

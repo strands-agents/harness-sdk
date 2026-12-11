@@ -7,9 +7,9 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import ChangelogFilters from './ChangelogFilters.astro'
 import ChangelogVersion from './ChangelogVersion.astro'
-import { changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
+import { changelogFeedPath, changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
 import { changelogMenu, changelogSidebar } from '../../util/changelog-nav'
-import { getReleases, getAreaReleaseCounts } from '../../util/changelog'
+import { getReleases, getAreaReleaseCounts, inStream } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
 import '../../styles/changelog.css'
 
@@ -21,18 +21,18 @@ const { sdk, language } = Astro.props
 const label = streamLabel(sdk, language)
 const here = changelogStreamPath(sdk, language)
 
-const releases = (await getReleases()).filter((r) => r.data.sdk === sdk && (!language || r.data.language === language))
+const releases = (await getReleases()).filter((r) => inStream(r, { sdk, language }))
 const areaCounts = getAreaReleaseCounts(releases)
 
 const title = `${label} changelog`
 const description = `Every ${label} release of Strands Agents, with its features and fixes.`
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href
-const feedHref = pathWithBase('/changelog/feed.xml')
+const feedHref = pathWithBase(changelogFeedPath(sdk, language))
 const head = [
   { tag: 'link' as const, attrs: { rel: 'canonical', href: pageUrl } },
   {
     tag: 'link' as const,
-    attrs: { rel: 'alternate', type: 'application/rss+xml', title: 'Strands Agents Changelog', href: feedHref },
+    attrs: { rel: 'alternate', type: 'application/rss+xml', title: `Strands Agents ${label} changelog`, href: feedHref },
   },
 ]
 Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', type: 'application/rss+xml' }]
@@ -73,9 +73,10 @@ Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', ty
       <p class="cl-sr-status" role="status" aria-live="polite" data-cl-sr-status></p>
       <ol class="cl-feed-list" role="list">
         {
-          releases.map((release) => (
+          releases.map((release, i) => (
             <li class="cl-version-item">
-              <ChangelogVersion release={release} />
+              {/* Newest first (getReleases), matching the page script's versions[0]. */}
+              <ChangelogVersion release={release} latest={i === 0} />
             </li>
           ))
         }

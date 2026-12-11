@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from typing import Any
 
+from ..agent.agent_result import AgentResult
+
 
 class PrintingCallbackHandler:
     """Handler for streaming text output and tool invocations to stdout."""
@@ -23,8 +25,9 @@ class PrintingCallbackHandler:
             **kwargs: Callback event data including:
                 - reasoningText (Optional[str]): Reasoning text to print if provided.
                 - data (str): Text content to stream.
-                - complete (bool): Whether this is the final chunk of a response.
+                - complete (bool): Whether this is the final chunk of a response. The agent does not send it.
                 - event (dict): ModelStreamChunkEvent.
+                - result (AgentResult): Final result of the invocation; ends the output with a newline.
         """
         reasoningText = kwargs.get("reasoningText", False)
         data = kwargs.get("data", "")
@@ -45,6 +48,9 @@ class PrintingCallbackHandler:
 
         if complete and data:
             print("\n")
+
+        if isinstance(kwargs.get("result"), AgentResult):
+            print()
 
 
 class CompositeCallbackHandler:

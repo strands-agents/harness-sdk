@@ -8,7 +8,7 @@
  * @internal
  */
 
-import { NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
+import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
@@ -94,6 +94,16 @@ export class Archive {
     this._sessionId = sessionId
     this._storage = resolveArchiveNamespace(storage, sessionId, agentId, options?.customArchiveNamespace ?? false)
     this.storageTypeName = storage.constructor.name || 'unknown'
+  }
+
+  /**
+   * Whether the backing storage survives process restarts, so a session snapshot can point at it
+   * instead of embedding its entries.
+   *
+   * @returns true when the storage is not ephemeral
+   */
+  get isDurable(): boolean {
+    return !(EPHEMERAL in this._baseStorage)
   }
 
   /**

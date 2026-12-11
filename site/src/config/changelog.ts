@@ -60,6 +60,11 @@ export function changelogStreamPath(sdk: Sdk, language?: string): string {
   return own && hasLanguageStreams(sdk) ? `/changelog/${sdk}/${own}/` : changelogProductPath(sdk)
 }
 
+/** RSS feed of one stream, next to its page (`/changelog/sdk/python/feed.xml`), or of every release when `sdk` is omitted. */
+export function changelogFeedPath(sdk?: Sdk, language?: string): string {
+  return `${sdk ? changelogStreamPath(sdk, language) : '/changelog/'}feed.xml`
+}
+
 /** Every changelog stream in sidebar order: each language of SDK and Harness, then one per other product. */
 export function changelogStreams(): ChangelogStream[] {
   return (Object.keys(SDK_META) as Sdk[]).flatMap((sdk) =>

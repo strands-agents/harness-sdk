@@ -26,6 +26,7 @@ import { loadStateFromJSONSymbol, stateToJSONSymbol } from '../../types/serializ
 import { StateStore } from '../../state-store.js'
 import { logger } from '../../logging/logger.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
+import type { Storage } from '../../storage/storage.js'
 import { ContextManager } from '../../context-manager/context-manager.js'
 import { Archive } from '../../context-manager/archive.js'
 import { ARCHIVE_PREFIX } from '../../context-manager/archive.js'
@@ -74,6 +75,32 @@ function createMockAgent(id = 'agent'): Agent {
     },
   } as unknown as Agent
   return agent
+}
+
+/** Stands in for a ContextManager, exposing only the per-agent archive surface SessionManager reads. */
+function createMockContextManager(archive: Archive): ContextManager {
+  return { _archiveFor: () => archive } as unknown as ContextManager
+}
+
+/** Storage without the ephemeral marker, so an archive built on it reports itself durable. */
+class DurableStorage implements Storage {
+  private readonly _inner = new InMemoryStorage()
+
+  write(key: string, data: Uint8Array): Promise<void> {
+    return this._inner.write(key, data)
+  }
+
+  read(key: string): Promise<Uint8Array | null> {
+    return this._inner.read(key)
+  }
+
+  delete(key: string): Promise<void> {
+    return this._inner.delete(key)
+  }
+
+  list(query: string): Promise<string[]> {
+    return this._inner.list(query)
+  }
 }
 
 const MOCK_MESSAGE = new Message({ role: 'user', content: [new TextBlock('test')] })
@@ -781,7 +808,7 @@ describe('SessionManager — archive integration', () => {
   ): { agent: Agent; archive: Archive } {
     const storage = archiveStorage ?? rootStorage
     const archive = new Archive(storage, sessionId, agentId)
-    const contextManager = { archive } as unknown as ContextManager
+    const contextManager = createMockContextManager(archive)
     const agent = {
       ...createMockAgent(agentId),
       contextManager,
@@ -860,8 +887,8 @@ describe('SessionManager — archive integration', () => {
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const archive = new Archive(rootStorage, 'test-session', 'agent')
-      const contextManager = { archive, archiveIsDurable: true } as unknown as ContextManager
+      const archive = new Archive(new DurableStorage(), 'test-session', 'agent')
+      const contextManager = createMockContextManager(archive)
       const agent = { ...createMockAgent('agent'), contextManager } as unknown as Agent
       await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
 
@@ -871,7 +898,7 @@ describe('SessionManager — archive integration', () => {
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
       })
       expect(snapshot).not.toBeNull()
-      expect(snapshot!.data.archive).toEqual({ location: 'external', storageType: 'InMemoryStorage' })
+      expect(snapshot!.data.archive).toEqual({ location: 'external', storageType: 'DurableStorage' })
     })
   })
 
@@ -1030,7 +1057,7 @@ describe('SessionManager — archive integration', () => {
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { archive },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
@@ -1057,7 +1084,7 @@ describe('SessionManager — archive integration', () => {
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { archive },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
@@ -1084,7 +1111,7 @@ describe('SessionManager — archive integration', () => {
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { archive },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
@@ -1111,7 +1138,7 @@ describe('SessionManager — archive integration', () => {
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: namespacedRoot,
-          contextManager: { archive },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
@@ -1141,7 +1168,7 @@ describe('SessionManager — archive integration', () => {
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { archive: archiveA },
+          contextManager: createMockContextManager(archiveA),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
