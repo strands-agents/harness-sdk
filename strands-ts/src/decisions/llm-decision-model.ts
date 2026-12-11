@@ -22,6 +22,23 @@ import {
   type Question,
 } from './types.js'
 
+/** Category for a rejected structured answer from {@link LLMDecisionModel}. */
+export type DecisionAnswerRejectionReason = 'no_structured_answers' | 'invalid_answer_shape' | 'invalid_answer_value'
+
+/**
+ * Error thrown when the underlying model's structured decision answer is missing,
+ * malformed, or outside the allowed choices.
+ */
+export class DecisionAnswerRejectionError extends Error {
+  readonly reason: DecisionAnswerRejectionReason
+
+  constructor(reason: DecisionAnswerRejectionReason, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'DecisionAnswerRejectionError'
+    this.reason = reason
+  }
+}
+
 /** Reserved option value used to signal uncertainty on the wire. */
 const UNCERTAIN_LITERAL = 'uncertain'
 
@@ -98,9 +115,7 @@ export class LLMDecisionModel extends DecisionModel {
     options: DecisionCallOptions
   ): Promise<DecisionResult<Q>> {
     const answerSchemas = buildAnswerSchemas(questions)
-    const tool = new StructuredOutputTool(
-      z.object(answerSchemas).describe('Answer for each question in the input decision set.')
-    )
+    const tool = new StructuredOutputTool(z.object(answerSchemas).describe(buildAnswerSetDescription(questions)))
     const messages = buildMessages(state)
     const systemPrompt = buildSystemPrompt(this._systemPrompt)
 
@@ -124,7 +139,7 @@ export class LLMDecisionModel extends DecisionModel {
       )
     }
     if (toolUse === undefined) {
-      throw new Error('decision model returned no structured answers')
+      throw new DecisionAnswerRejectionError('no_structured_answers', 'decision model returned no structured answers')
     }
 
     const answers = parseAnswers(toolUse.input, answerSchemas, questions)
@@ -145,6 +160,11 @@ export class LLMDecisionModel extends DecisionModel {
   }
 }
 
+function buildAnswerSetDescription(questions: Record<string, Question>): string {
+  const questionLines = Object.entries(questions).map(([id, question]) => `${id}: ${question.question}`)
+  return ['Answer for each question in the input decision set.', ...questionLines].join('\n\n')
+}
+
 // Object.fromEntries keeps an id such as `__proto__` as an own key.
 function buildAnswerSchemas(questions: Record<string, Question>): Record<string, z.ZodObject> {
   return Object.fromEntries(
@@ -161,7 +181,7 @@ function buildAnswerSchemas(questions: Record<string, Question>): Record<string,
               .describe(`Explanation when answer is '${UNCERTAIN_LITERAL}'; omit otherwise.`),
           })
         : z.object({ answer })
-      return [id, entry.describe(question.question)]
+      return [id, entry]
     })
   )
 }
@@ -179,15 +199,31 @@ function parseAnswers<const Q extends Record<string, Question>>(
   questions: Q
 ): { [K in keyof Q]: AnswerOf<Q[K]> } {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw new Error('decision model returned an invalid answer set: expected an object')
+    throw new DecisionAnswerRejectionError(
+      'invalid_answer_shape',
+      'decision model returned an invalid answer set: expected an object'
+    )
   }
   const raw = input as Record<string, unknown>
   return Object.fromEntries(
     Object.keys(questions).map((id) => {
-      if (!Object.hasOwn(raw, id)) throw new Error(`decision model omitted answer for question id=<${id}>`)
-      const parsed = answerSchemas[id]!.safeParse(raw[id])
+      if (!Object.hasOwn(raw, id)) {
+        throw new DecisionAnswerRejectionError(
+          'invalid_answer_shape',
+          `decision model omitted answer for question id=<${id}>`
+        )
+      }
+      const entry = raw[id]
+      const parsed = answerSchemas[id]!.safeParse(entry)
       if (!parsed.success) {
-        throw new Error(
+        const hasStringAnswer =
+          typeof entry === 'object' &&
+          entry !== null &&
+          !Array.isArray(entry) &&
+          typeof (entry as Record<string, unknown>).answer === 'string'
+        const reason: DecisionAnswerRejectionReason = hasStringAnswer ? 'invalid_answer_value' : 'invalid_answer_shape'
+        throw new DecisionAnswerRejectionError(
+          reason,
           `decision model returned an invalid answer set: question id=<${id}> | ${parsed.error.message}`,
           { cause: parsed.error }
         )

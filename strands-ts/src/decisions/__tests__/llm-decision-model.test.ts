@@ -151,6 +151,22 @@ describe('LLMDecisionModel', () => {
       })
     })
 
+    it('places question text in the tool description rather than the nested answer property schema', async () => {
+      const model = toolUseModel({ q: 'yes' })
+      const decision = new LLMDecisionModel({ model })
+
+      await decision.ask('state', {
+        q: { question: 'Choose the right option.', choices: ['yes', 'no'], uncertainty: false },
+      })
+
+      const toolSpec = model.options[0]?.toolSpecs?.[0]
+      const schema = toolSpec?.inputSchema as {
+        properties?: Record<string, { description?: string }>
+      }
+      expect(toolSpec?.description).toContain('q: Choose the right option.')
+      expect(schema.properties?.['q']?.description).toBeUndefined()
+    })
+
     it('appends uncertain to the enum and offers a reason by default', async () => {
       const model = toolUseModel({ q: 'uncertain' })
       const decision = new LLMDecisionModel({ model })
