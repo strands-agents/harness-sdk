@@ -256,27 +256,30 @@ const extraHead: HeadEntry[] = [
     font-size: var(--sl-text-body);
     line-height: var(--sl-line-height);
     color: var(--sl-color-white);
-    /* Wide code, tables and images, as on docs pages (see "Wide tables and images" in
-       src/styles/custom.css). A top-level code block, table or image that doesn't fit the text column
-       grows into the spare room on both sides, staying centred on the text, up to --wide-max in
-       total. Anything that fits keeps its width. cqw is this column; the room per side is half
-       the space beside it less the wrapper's 1.5rem gutter, so nothing reaches the window edge.
-       Below 50rem (phones) there is no spare room, so nothing widens. Code inside tabs stays
-       put, so it doesn't leave the tab box behind. */
+    /* Wide tables and images, as on docs pages (see "Wide tables and images" in
+       src/styles/custom.css). A top-level table or image that doesn't fit the text column grows
+       into the spare room on both sides, staying centred on the text, up to --wide-max in total.
+       Anything that fits keeps its width, and code blocks keep the column width. cqw is this
+       column; the room per side is half the space beside it less the wrapper's 1.5rem gutter,
+       so nothing reaches the window edge. Below 50rem (phones) there is no spare room, so
+       nothing widens. */
     container-type: inline-size;
     --wide-grow: max(0px, min((100vw - 100cqw) / 2 - 1.5rem, (var(--wide-max) - 100cqw) / 2));
   }
 
   @media (min-width: 50rem) {
-    .blog-post-content :global(> :is(.expressive-code, table:not(.not-content))) {
+    .blog-post-content :global(> table:not(.not-content)) {
       width: max-content;
       min-width: 100%;
       max-width: calc(100cqw + 2 * var(--wide-grow));
       transform: translateX(min(0px, 50cqw - 50%));
     }
 
-    /* Markdown images sit in a <p>, inside the zoom control that image zoom wraps them in. */
-    .blog-post-content :global(> :is(p, starlight-image-zoom-zoomable) img) {
+    /* Markdown images sit in a <p>, inside the zoom control that image zoom wraps them in; an
+       MDX <img> on its own line is wrapped by the zoom control alone. */
+    .blog-post-content :global(> :is(p, starlight-image-zoom-zoomable) > img),
+    .blog-post-content :global(> p > starlight-image-zoom-zoomable > img),
+    .blog-post-content :global(> img) {
       max-width: calc(100cqw + 2 * var(--wide-grow));
       transform: translateX(min(0px, 50cqw - 50%));
     }
