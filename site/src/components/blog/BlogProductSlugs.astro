@@ -1,18 +1,29 @@
 ---
 import type { BlogProductMeta } from '../../util/blog-index'
+import { pathWithBase } from '../../util/links'
 import '../../styles/blog.css'
 
 interface Props {
   products: BlogProductMeta[]
+  /** Link each slug to the blog index filtered by that product. */
+  linked?: boolean
 }
 
-const { products } = Astro.props
+const { products, linked = false } = Astro.props
+const Slug = linked ? 'a' : 'span'
 ---
 
 <span class="blog-product-slugs">
   {products.map((product) => (
     <>
-      <span class="blog-product-slug" data-accent={product.accent}>{product.slug}</span>{' '}
+      <Slug
+        class="blog-product-slug"
+        data-accent={product.accent}
+        href={linked ? pathWithBase(`/blog/?product=${product.key}`) : undefined}
+        aria-label={linked ? `All ${product.label} posts` : undefined}
+      >
+        {product.slug}
+      </Slug>{' '}
     </>
   ))}
 </span>
