@@ -72,6 +72,9 @@ pub(crate) struct InFlight {
     pub(crate) invocation_context: InvocationContext,
     pub(crate) after_invocation_due: bool,
     pub(crate) structured_output_registered: bool,
+    /// A pass is running that has not stopped for interrupts: dropping it ends the request, so
+    /// its interrupts and approvals are spent.
+    pub(crate) clear_interrupts_on_drop: bool,
 }
 
 /// Hook runs a dropped stream can cut short, kept on the agent so the next call resumes them.

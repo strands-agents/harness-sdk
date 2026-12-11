@@ -413,6 +413,17 @@ fn before_tools_interrupt_uses_the_batch_scoped_id() {
 }
 
 #[test]
+fn before_model_call_interrupt_uses_the_call_scoped_id() {
+    let mut agent = local_agent();
+    let mut event = BeforeModelCallEvent::new(&mut agent, InvocationState::new(), model());
+    let error = event.interrupt("approve").unwrap_err();
+    let interrupt = &error.interrupts[0];
+    assert_eq!(interrupt.id, "hook:beforeModelCall:approve");
+    assert_eq!(interrupt.source, InterruptSource::Hook);
+    assert_eq!(event.take_interrupts(), error.interrupts);
+}
+
+#[test]
 fn after_tools_event_creates_instance_with_correct_properties() {
     let mut agent = local_agent();
     let event = AfterToolsEvent::new(&mut agent, InvocationState::new(), message());
@@ -647,7 +658,7 @@ fn text_delta_reads_text_deltas_only() {
 
 /// Event fields that never reach the record, including the crate-internal fields the loop reads
 /// back.
-const EXCLUDED_FIELDS: [&str; 14] = [
+const EXCLUDED_FIELDS: [&str; 13] = [
     "agent",
     "invocation_state",
     "invocation_context",
@@ -660,7 +671,6 @@ const EXCLUDED_FIELDS: [&str; 14] = [
     "resume",
     "end_turn",
     "continuation_inputs",
-    "raised_interrupts",
     "interrupts",
 ];
 
@@ -773,7 +783,7 @@ fn event_instances() -> Vec<(&'static str, Vec<&'static str>, JsonValue)> {
             projected_input_tokens,
             cancel,
             continuation_inputs,
-            raised_interrupts
+            interrupts
         }
     );
     let mut after_model = AfterModelCallEvent::new(&mut agent, state(), model(), 1)

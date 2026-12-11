@@ -223,11 +223,19 @@ The Rust examples on this page use `serde_json` directly:
 cargo add serde_json
 ```
 
-Both `BeforeToolCallEvent` and `BeforeToolsEvent` expose `interrupt()`.
-The first scopes approval to one tool call; the second pauses the whole batch.
+`BeforeToolCallEvent`, `BeforeToolsEvent`, and `BeforeModelCallEvent` expose
+`interrupt()`. The first scopes approval to one tool call; the second pauses the
+whole batch.
 
 ```rust
 --8<-- "user-guide/sdk/interrupts.rs:hooks"
+```
+
+Interrupting on `BeforeModelCallEvent` pauses the agent before it calls the
+model; resuming re-enters the same model call.
+
+```rust
+--8<-- "user-guide/sdk/interrupts.rs:hooks_before_model_call"
 ```
 
 </Tab>
@@ -278,14 +286,17 @@ For additional details on each of these components, refer to the [Python API Ref
 </Tab>
 <Tab label="Rust">
 
-- `BeforeToolCallEvent::interrupt()` and `BeforeToolsEvent::interrupt()` raise
-  named interrupts with optional JSON reasons.
+- `BeforeToolCallEvent::interrupt()`, `BeforeToolsEvent::interrupt()`, and
+  `BeforeModelCallEvent::interrupt()` raise named interrupts with optional JSON
+  reasons.
 - `AgentResult::stop_reason()` returns `StopReason::Interrupt`, and
   `AgentResult::interrupts()` returns the pending interrupts.
 - Resume with a `Vec<InterruptResponse>`. Each response is keyed by interrupt
   id and returned from the matching `interrupt()` call when the hook runs
   again.
-- `set_cancel()` rejects one tool call or the whole batch after a response.
+- `set_cancel()` rejects one tool call or the whole batch after a response. On
+  `BeforeModelCallEvent`, it ends the turn without calling the model and returns
+  the cancellation message as the assistant's final message.
 
 </Tab>
 </Tabs>
