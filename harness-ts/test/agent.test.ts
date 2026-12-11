@@ -12,12 +12,13 @@ import {
   type InterventionHandler,
   McpClient,
   MemoryManager,
-  type Message,
+  Message,
   Model,
   ModelRouter,
   type ModelStreamEvent,
   type Plugin,
   SessionManager,
+  TextBlock,
   Tool,
   tool,
   type ToolContext,
@@ -167,6 +168,34 @@ class RetrievingModel extends Model {
   }
 }
 
+/** Answers every call with one text block and counts the calls. */
+class RecordingModel extends Model {
+  calls = 0
+  private _config: BaseModelConfig
+
+  constructor(contextWindowLimit: number) {
+    super()
+    this._config = { modelId: 'recording', contextWindowLimit }
+  }
+
+  updateConfig(modelConfig: BaseModelConfig): void {
+    this._config = { ...this._config, ...modelConfig }
+  }
+
+  getConfig(): BaseModelConfig {
+    return this._config
+  }
+
+  async *stream(): AsyncGenerator<ModelStreamEvent> {
+    this.calls += 1
+    yield { type: 'modelMessageStartEvent', role: 'assistant' }
+    yield { type: 'modelContentBlockStartEvent' }
+    yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'summary' } }
+    yield { type: 'modelContentBlockStopEvent' }
+    yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+  }
+}
+
 const tempDirs: string[] = []
 
 function makeTempDir(): string {
@@ -213,13 +242,48 @@ describe('createHarness', () => {
     expect(anthropic.auxModel.getConfig().modelId).toBe('claude-haiku-4-5-20251001')
   })
 
-  it.each(['auto', 'agentic'] as const)('keeps %s context summarization on the main model', async (contextManager) => {
-    const agent = await createHarness({ contextManager })
-    type Strategy = { _resolveModel(agent: unknown): unknown }
-    const strategies = (agent.contextManager as unknown as { _strategies: Strategy[] })._strategies
-    const summarize = strategies.find((s) => s.constructor.name === 'SummarizeStrategy')!
-    expect(agent.auxModel).not.toBe(agent.model)
-    expect(summarize._resolveModel(agent)).toBe(agent.model)
+  it.each(['auto', 'agentic'] as const)('runs %s context summarization on the main model', async (contextManager) => {
+    // A small main window so 'auto' compacts on the next turn; 'agentic' summarizes when the model calls the tool.
+    const main = new RecordingModel(4_000)
+    const aux = new RecordingModel(200_000)
+    const agent = await createHarness({
+      model: main,
+      auxModel: aux,
+      contextManager,
+      builtinTools: [],
+      memory: false,
+      session: false,
+      printer: false,
+    })
+    for (let i = 0; i < 16; i++) {
+      const text = `turn ${i} ` + 'word '.repeat(200)
+      agent.messages.push(new Message({ role: i % 2 === 0 ? 'user' : 'assistant', content: [new TextBlock(text)] }))
+    }
+    if (contextManager === 'agentic') {
+      const result = await agent.tool.summarize_context!.invoke({ keepRecent: 2 }, { recordDirectToolCall: false })
+      expect(JSON.stringify(result.content)).toContain('Summarized')
+    } else {
+      await agent.invoke('next')
+    }
+    expect(agent.messages.length).toBeLessThan(16)
+    expect(main.calls).toBeGreaterThan(0)
+    expect(aux.calls).toBe(0)
+  })
+
+  it('gives the auxModel only to the harness side calls in agentic mode', async () => {
+    const { makeWebFetch } = await import('../src/tools/web-fetch.js')
+    const aux = new BedrockModel({ modelId: 'us.amazon.nova-lite-v1:0' })
+    const agent = await createHarness({ auxModel: aux, contextManager: 'agentic', memory: { dir: makeTempDir() } })
+    expect(agent.auxModel).toBe(agent.model)
+    expect(extractionModel(agent.memoryManager as MemoryManager)).toBe(aux)
+    expect(vi.mocked(makeWebFetch).mock.lastCall?.[0]?.model).toBe(aux)
+  })
+
+  it('still rejects a ModelRouter as auxModel in agentic mode', async () => {
+    const router = new ModelRouter([new BedrockModel({ modelId: 'fast' }), new BedrockModel({ modelId: 'deep' })])
+    await expect(createHarness({ auxModel: router as unknown as Model, contextManager: 'agentic' })).rejects.toThrow(
+      /ModelRouter/
+    )
   })
 
   it('sets no auxModel when null, so side calls follow the main model', async () => {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryManager, type MemoryEntry, type MemoryStore } from '@strands-agents/sdk'
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { FileMemoryStore } from '@strands-agents/sdk/vended-memory-stores/file-memory-store'
 
 import { createHarness } from '../src/agent.js'
@@ -47,6 +48,12 @@ describe('resolveMemory', () => {
   it('pins no extraction model, so extraction follows the agent auxModel', async () => {
     const manager = await resolveMemory({ dir: makeTempDir() })
     expect(extractionModel(manager)).toBeUndefined()
+  })
+
+  it('pins the default store extractor to extractorModel when given', async () => {
+    const model = new BedrockModel({ modelId: 'us.amazon.nova-lite-v1:0' })
+    const manager = await resolveMemory({ dir: makeTempDir(), extractorModel: model })
+    expect(extractionModel(manager)).toBe(model)
   })
 
   it('writes memory files directly under the memory dir, not a nested memory/ path', async () => {

@@ -24,6 +24,7 @@ from strands.memory import (
     ModelExtractor,
     SearchOptions,
 )
+from strands.models import Model
 from strands.storage import LocalFileStorage
 from strands.vended_memory_stores.file_memory_store import FileMemoryStore
 
@@ -38,6 +39,7 @@ def resolve_memory(
     stores: MemoryStore | list[MemoryStore] | None = None,
     memory_dir: str = DEFAULT_MEMORY_DIR,
     writable: bool = True,
+    extractor_model: Model | None = None,
 ) -> MemoryManager:
     """Build the memory manager: a ``MemoryManager`` wrapping either the consumer's ``stores`` or a
     default ``FileMemoryStore`` writing to ``memory_dir``, with the SDK's tool defaults
@@ -45,8 +47,8 @@ def resolve_memory(
 
     The default store's keys are pre-namespaced to ``memory_dir`` itself, so files land at
     ``memory_dir/<slug>.md`` without the store's own ``memory/<name>/`` scoping doubling the path.
-    Extraction runs on the agent's ``aux_model`` (the SDK's default for an extractor without its own
-    model) rather than the main model, so distilling facts every few turns stays cheap.
+    Extraction runs on ``extractor_model``, or else the agent's ``aux_model`` (the SDK's default for an
+    extractor without its own model), rather than the main model, so distilling facts stays cheap.
 
     Args:
         stores: Consumer-supplied store(s) to manage instead of the default file store. When omitted
@@ -59,6 +61,7 @@ def resolve_memory(
             read-only view, so the manager still searches and injects them but never extracts or
             writes. That is the shape for a subagent delegate, which reads the shared memory without
             promoting its throwaway subtask into the store.
+        extractor_model: The default store's extraction model; ``None`` follows the agent's ``aux_model``.
 
     Returns:
         A configured ``MemoryManager`` to pass as ``Agent(memory_manager=...)``.
@@ -73,12 +76,12 @@ def resolve_memory(
     if supplied:
         managed = [store if writable else _to_read_only(store) for store in supplied]
     else:
-        managed = [_build_default_store(memory_dir, writable)]
+        managed = [_build_default_store(memory_dir, writable, extractor_model)]
     # No injection override: the SDK's ``userTurn`` default is the harness policy.
     return MemoryManager(stores=managed)
 
 
-def _build_default_store(memory_dir: str, writable: bool) -> FileMemoryStore:
+def _build_default_store(memory_dir: str, writable: bool, extractor_model: Model | None) -> FileMemoryStore:
     """The default file-backed store, writing markdown directly under ``memory_dir``."""
     storage = LocalFileStorage(memory_dir).namespace("")
     if not writable:
@@ -87,7 +90,7 @@ def _build_default_store(memory_dir: str, writable: bool) -> FileMemoryStore:
         name=MEMORY_STORE_NAME,
         storage=storage,
         writable=True,
-        extraction=ExtractionConfig(extractor=ModelExtractor()),
+        extraction=ExtractionConfig(extractor=ModelExtractor(model=extractor_model)),
     )
 
 

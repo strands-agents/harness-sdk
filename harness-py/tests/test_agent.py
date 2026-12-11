@@ -21,7 +21,7 @@ from strands.vended_plugins.skills import AgentSkills
 from strands.vended_tools.file_editor import make_file_editor
 from strands.vended_tools.shell import make_shell
 
-from strands_harness import BUILTIN_TOOL_NAMES, HARNESS_CONTRACT, create_harness
+from strands_harness import BUILTIN_TOOL_NAMES, HARNESS_CONTRACT, create_harness, resolve_memory
 from strands_harness import agent as agent_module
 from strands_harness.defaults import DEFAULT_BUILTIN_TOOLS, DEFAULT_SUBAGENT_MAX_DEPTH
 from strands_harness.options import _memory_config, _normalize_builtin_tools
@@ -185,14 +185,83 @@ def test_aux_model_defaults_to_the_small_model_of_the_main_provider():
     assert agent.aux_model is not agent.model
 
 
-@pytest.mark.parametrize("context_manager", ["auto", "agentic"])
-def test_context_summarization_stays_on_the_main_model_with_an_aux_model(context_manager):
-    from strands._context_manager.strategies.offload.summarize import SummarizeStrategy
+class _RecordingModel(Model):
+    """Answers every call with one text block and counts the calls."""
 
-    agent = create_harness(context_manager=context_manager)
-    summarize = next(s for s in agent.context_manager._strategies if isinstance(s, SummarizeStrategy))
-    assert agent.aux_model is not agent.model
-    assert summarize._resolve_model(agent) is agent.model
+    def __init__(self, context_window_limit: int) -> None:
+        self.calls = 0
+        self._config = {"model_id": "recording", "context_window_limit": context_window_limit}
+
+    def update_config(self, **model_config):
+        self._config.update(model_config)
+
+    def get_config(self):
+        return self._config
+
+    async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):
+        raise NotImplementedError
+        yield
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        self.calls += 1
+        yield {"contentBlockStart": {"start": {}}}
+        yield {"contentBlockDelta": {"delta": {"text": "summary"}}}
+        yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": "end_turn"}}
+
+
+@pytest.mark.parametrize("context_manager", ["auto", "agentic"])
+def test_context_summarization_runs_on_the_main_model_not_the_aux_model(context_manager):
+    # A small main window so "auto" compacts on the next turn; "agentic" summarizes when the model calls the tool.
+    main, aux = _RecordingModel(4_000), _RecordingModel(200_000)
+    agent = create_harness(
+        model=main,
+        aux_model=aux,
+        context_manager=context_manager,
+        builtin_tools=[],
+        memory=False,
+        session=False,
+        callback_handler=None,
+    )
+    agent.messages.extend(
+        {"role": "user" if i % 2 == 0 else "assistant", "content": [{"text": f"turn {i} " + "word " * 200}]}
+        for i in range(16)
+    )
+    if context_manager == "agentic":
+        result = agent.tool.summarize_context(keep_recent=2, record_direct_tool_call=False)
+        assert result["content"][0]["text"].startswith("Summarized")
+    else:
+        agent("next")
+    assert len(agent.messages) < 16
+    assert main.calls > 0
+    assert aux.calls == 0
+
+
+def test_agentic_mode_gives_the_aux_model_only_to_the_harness_side_calls(monkeypatch, tmp_path):
+    aux = BedrockModel(model_id="us.amazon.nova-lite-v1:0")
+    seen: dict = {}
+
+    def web_fetch_spy(**kwargs):
+        seen["web_fetch"] = kwargs["model"]
+        return make_web_fetch(**kwargs)
+
+    def memory_spy(**kwargs):
+        seen["memory"] = kwargs["extractor_model"]
+        return resolve_memory(**kwargs)
+
+    monkeypatch.setattr(agent_module, "make_web_fetch", web_fetch_spy)
+    monkeypatch.setattr(agent_module, "resolve_memory", memory_spy)
+    agent = create_harness(aux_model=aux, context_manager="agentic", memory={"dir": str(tmp_path)})
+    assert agent.aux_model is agent.model
+    assert seen == {"web_fetch": aux, "memory": aux}
+    create_harness(aux_model=aux, memory={"dir": str(tmp_path)})
+    assert seen == {"web_fetch": None, "memory": None}
+
+
+def test_agentic_mode_still_rejects_a_router_aux_model():
+    router = ModelRouter([BedrockModel(model_id="fast"), BedrockModel(model_id="deep")])
+    with pytest.raises(TypeError, match="ModelRouter"):
+        create_harness(aux_model=router, context_manager="agentic")
 
 
 def test_aux_model_follows_the_main_models_provider():

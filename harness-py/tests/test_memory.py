@@ -105,6 +105,10 @@ class TestResolveMemory:
         assert isinstance(bindings[0].config.extractor, ModelExtractor)
         assert _extraction_model(manager) is None
 
+    def test_extractor_model_pins_the_default_stores_extractor(self, tmp_path):
+        model = AsyncMock(spec=Model)
+        assert _extraction_model(resolve_memory(memory_dir=str(tmp_path), extractor_model=model)) is model
+
     async def test_writes_files_flat_under_the_memory_dir(self, tmp_path):
         manager = resolve_memory(memory_dir=str(tmp_path))
         await _store_of(manager).add("# Stack\nThe user works in Python.")

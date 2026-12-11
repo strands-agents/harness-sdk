@@ -77,17 +77,17 @@ _ALWAYS_BACKGROUND_TOOL_NAMES = frozenset({"subagent"})
 _UNSET: Any = object()
 
 
-def _builtin_tools(parent_config: dict[str, Any], web_search: str | None) -> dict[str, Any]:
+def _builtin_tools(parent_config: dict[str, Any], web_search: str | None, aux_model: Model | None) -> dict[str, Any]:
     """The built-in tools by name. Each configurable one is built from its factory with the config it
     was enabled with (``{}`` for ``True``, see ``_BUILTIN_TOOL_CONFIG_KEYS``); ``web_fetch`` summarizes
-    on its own ``model`` override or else the agent's ``aux_model``, ``subagent`` takes the whole parent
-    config so it can rebuild a child the way this agent was built. ``subagent``'s own delegation-depth budget
-    lives on ``agent.state``, tracked by the tool itself. ``web_search`` is the AgentCore tool when
-    that is its mode (``_web_search_mode``) and the Exa tool otherwise."""
+    on its own ``model`` override, else ``aux_model``, else the agent's ``aux_model``; ``subagent`` takes the
+    whole parent config so it can rebuild a child the way this agent was built. ``subagent``'s own
+    delegation-depth budget lives on ``agent.state``, tracked by the tool itself. ``web_search`` is the
+    AgentCore tool when that is its mode (``_web_search_mode``) and the Exa tool otherwise."""
     enabled = parent_config["builtin_tools"]
     web_fetch_config = _builtin_tool_config(enabled, "web_fetch")
     web_fetch_override = web_fetch_config.pop("model", None)
-    web_fetch_model = None if web_fetch_override is None else resolve_aux_model(None, web_fetch_override)
+    web_fetch_model = aux_model if web_fetch_override is None else resolve_aux_model(None, web_fetch_override)
     tools = (
         make_shell(**_builtin_tool_config(enabled, "shell")),
         make_read(**{"media": _supports_media(parent_config["model"]), **_builtin_tool_config(enabled, "read")}),
@@ -278,7 +278,10 @@ def create_harness(
             ``"anthropic/claude-fable-5"``), a bare Bedrock model id, or ``None`` for the
             harness default (Bedrock Opus 5.5).
         aux_model: The model for the SDK's auxiliary side calls (``Agent(aux_model=...)``: memory
-            extraction, the ``web_fetch`` summarizer, ...); context summarization stays on ``model``.
+            extraction, the ``web_fetch`` summarizer, ...); context summarization stays on ``model``. With
+            ``context_manager="agentic"`` the SDK's ``summarize_context`` tool summarizes on
+            ``agent.aux_model``, so there it is not set on the ``Agent``: only the harness's ``web_fetch``
+            summarizer and memory extractor use it, and other side calls follow ``model``.
             ``"auto"`` (the default) picks the small fast model of the main model's provider so credentials
             align (Bedrock follows the main model's family; a ``Model`` instance as ``model`` is reused
             as-is); reasoning is off and caching never applied. ``None`` sets no auxiliary model, so
@@ -439,6 +442,13 @@ def create_harness(
         else aux_model
     )
 
+    # The SDK's agentic ``summarize_context`` tool summarizes on ``agent.aux_model``, which may have a smaller
+    # window than the context it summarizes; there only the harness's own side calls get the aux model.
+    agentic = context_manager == "agentic"
+    if agentic and not isinstance(resolved_aux_model, Model | None):
+        raise TypeError(f"aux_model must be a Model, a model string, or None, got {type(resolved_aux_model).__name__}")
+    side_call_model = resolved_aux_model if agentic else None
+
     if "system_prompt" not in agent_kwargs:
         agent_kwargs["system_prompt"] = build_system_prompt(instructions)
 
@@ -483,7 +493,8 @@ def create_harness(
     }
 
     builtin = _select_builtin_tools(
-        {**enabled_tools, "web_search": web_search in ("exa", "agentcore")}, _builtin_tools(parent_config, web_search)
+        {**enabled_tools, "web_search": web_search in ("exa", "agentcore")},
+        _builtin_tools(parent_config, web_search, side_call_model),
     )
     context_enabled = context_manager is not None and context_manager is not False
     # The SDK's Agent rejects a bare config dict; build the instance from it here.
@@ -526,6 +537,7 @@ def create_harness(
         memory_manager = resolve_memory(
             stores=child_memory.get("stores"),
             memory_dir=child_memory.get("dir") or defaults.DEFAULT_MEMORY_DIR,
+            extractor_model=side_call_model,
         )
     memory_tools = memory_manager.tools if isinstance(memory_manager, MemoryManager) else []
 
@@ -551,7 +563,7 @@ def create_harness(
 
     agent = Agent(
         model=resolved_model,
-        aux_model=resolved_aux_model,
+        aux_model=None if agentic else resolved_aux_model,
         tools=agent_tools,
         plugins=all_plugins,
         background_tasks=resolved_background_tasks,

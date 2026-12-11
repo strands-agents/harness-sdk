@@ -15,7 +15,7 @@
  * its injection/tool policy (injection on, `search_memory` on, `add_memory` off) applies either way.
  */
 
-import { MemoryManager, ModelExtractor, type MemoryStore } from '@strands-agents/sdk'
+import { MemoryManager, type Model, ModelExtractor, type MemoryStore } from '@strands-agents/sdk'
 import { LocalFileStorage } from '@strands-agents/sdk/storage'
 import { FileMemoryStore } from '@strands-agents/sdk/vended-memory-stores/file-memory-store'
 
@@ -41,6 +41,8 @@ export interface ResolveMemoryOptions {
    * delegate, which reads the shared memory without promoting its throwaway subtask into the store.
    */
   writable?: boolean | undefined
+  /** The default store's extraction model; `undefined` follows the agent's `auxModel`. */
+  extractorModel?: Model | undefined
 }
 
 /**
@@ -50,31 +52,31 @@ export interface ResolveMemoryOptions {
  *
  * The default store's keys are pre-namespaced to `dir` itself, so files land at
  * `dir/<slug>.md` without the store's own `memory/<name>/` scoping doubling the path.
- * Extraction runs on the agent's `auxModel` (the SDK's default for an extractor without its own model)
- * rather than the main model, so distilling facts every few turns stays cheap.
+ * Extraction runs on `extractorModel`, or else the agent's `auxModel` (the SDK's default for an extractor
+ * without its own model), rather than the main model, so distilling facts stays cheap.
  *
  * @returns A configured `MemoryManager` to pass as `Agent({ memoryManager })`.
  */
 export async function resolveMemory(options: ResolveMemoryOptions = {}): Promise<MemoryManager> {
-  const { stores, dir = DEFAULT_MEMORY_DIR, writable = true } = options
+  const { stores, dir = DEFAULT_MEMORY_DIR, writable = true, extractorModel } = options
   const supplied = stores === undefined ? [] : Array.isArray(stores) ? stores : [stores]
   const list =
     supplied.length > 0
       ? supplied.map((store) => (writable ? store : toReadOnly(store)))
-      : [buildDefaultStore(dir, writable)]
+      : [buildDefaultStore(dir, writable, extractorModel)]
   // No injection override: the SDK's `userTurn` default is the harness policy.
   return new MemoryManager({ stores: list })
 }
 
 /** The default file-backed store, writing markdown directly under `dir`. */
-function buildDefaultStore(dir: string, writable: boolean): FileMemoryStore {
+function buildDefaultStore(dir: string, writable: boolean, extractorModel: Model | undefined): FileMemoryStore {
   const storage = new LocalFileStorage(dir).namespace('')
   return new FileMemoryStore({
     name: MEMORY_STORE_NAME,
     storage,
     writable,
     ...(writable && {
-      extraction: { extractor: new ModelExtractor() },
+      extraction: { extractor: new ModelExtractor(extractorModel ? { model: extractorModel } : {}) },
     }),
   })
 }

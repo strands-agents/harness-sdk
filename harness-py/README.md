@@ -137,9 +137,13 @@ create_harness(model=OpenAIModel(model_id="gpt-5.6-sol"))   # full control
 ```
 
 The SDK's auxiliary side calls (memory extraction, the `web_fetch` summarizer, the approval
-classifier) run on `aux_model`; context summarization stays on the main model, so it reuses its prompt cache. The default, `"auto"`, picks the small
-fast model of your main provider so credentials line up (Bedrock Haiku for the default); `None`
-sets none, so side calls use the main model; or pass one in the same forms as `model`:
+classifier) run on `aux_model`. Context summarization stays on the main model, so it reuses the main
+prompt cache and never gets a smaller window than the context it summarizes. With `context_manager="agentic"`, the
+SDK's `summarize_context` tool would summarize on the agent's aux model, so there the harness doesn't
+set one on the agent: only `web_fetch` and memory extraction get `aux_model`, and other side calls use
+the main model. The default, `"auto"`, picks the small fast model of your main provider so credentials
+line up (Bedrock Haiku for the default); `None` sets none, so side calls use the main model; or pass
+one in the same forms as `model`:
 
 ```python
 create_harness(aux_model="bedrock/us.amazon.nova-lite-v1:0")

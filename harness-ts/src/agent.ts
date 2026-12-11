@@ -16,7 +16,7 @@ import {
   type McpServerConfig,
   MemoryManager,
   type Model,
-  type ModelRouter,
+  ModelRouter,
   type Plugin,
   SessionManager,
   Tool,
@@ -85,7 +85,10 @@ export interface HarnessAgentOptions extends Omit<
   model?: Model | ModelRouter | string
   /**
    * The model for the SDK's auxiliary side calls (`Agent({ auxModel })`: memory extraction, the
-   * `web_fetch` summarizer, ...); context summarization stays on `model`. `'auto'` (the default) picks the small fast model of
+   * `web_fetch` summarizer, ...); context summarization stays on `model`. With `contextManager: 'agentic'`
+   * the SDK's `summarize_context` tool summarizes on `agent.auxModel`, so there it is not set on the
+   * `Agent`: only the harness's `web_fetch` summarizer and memory extractor use it, and other side calls
+   * follow `model`. `'auto'` (the default) picks the small fast model of
    * the main model's provider so credentials align (Bedrock follows the main model's family; a `Model`
    * instance as `model` is reused as-is); reasoning is off and caching never applied. `null` sets no
    * auxiliary model, so side calls follow `model` like a plain `Agent`. Otherwise a `Model` or
@@ -423,6 +426,13 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
   // Only strings are the harness's to interpret; anything else is the SDK's to validate.
   const resolvedAuxModel =
     typeof auxModel === 'string' ? await resolveAuxModel(model, auxModel === 'auto' ? undefined : auxModel) : auxModel
+  // The SDK's agentic `summarize_context` tool summarizes on `agent.auxModel`, which may have a smaller window
+  // than the context it summarizes; there only the harness's own side calls get the aux model.
+  const agentic = contextManagerOption === 'agentic'
+  if (agentic && resolvedAuxModel instanceof ModelRouter) {
+    throw new Error('auxModel must be a Model or a model string, not a ModelRouter')
+  }
+  const sideCallModel = agentic ? (resolvedAuxModel ?? undefined) : undefined
 
   if (agentConfig.systemPrompt === undefined) {
     agentConfig.systemPrompt = buildSystemPrompt(instructions)
@@ -467,7 +477,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
 
   const builtin = selectBuiltinTools(
     enabledBuiltinTools({ ...resolvedBuiltins, web_search: webSearch === 'exa' || webSearch === 'agentcore' }),
-    await buildBuiltinTools(createHarness, parentConfig, resolvedBuiltins, webSearch)
+    await buildBuiltinTools(createHarness, parentConfig, resolvedBuiltins, webSearch, sideCallModel)
   )
 
   // Assemble plugins before the collision check so plugin-vended tools are checked too; consumer
@@ -519,6 +529,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
       memoryManager = await resolveMemory({
         stores: memoryConfig.stores,
         dir: memoryConfig.dir,
+        extractorModel: sideCallModel,
       })
     }
   }
@@ -551,7 +562,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
   const agent = new Agent({
     ...agentConfig,
     model: resolvedModel,
-    ...(resolvedAuxModel != null && { auxModel: resolvedAuxModel }),
+    ...(resolvedAuxModel != null && !agentic && { auxModel: resolvedAuxModel }),
     tools: agentTools,
     plugins: sessionDirectory ? [sessionDirectory, ...plugins] : plugins,
     backgroundTasks: resolvedBackgroundTasks,

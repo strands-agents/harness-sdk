@@ -4,7 +4,7 @@
  * from the same record.
  */
 
-import { type Agent, McpClient, MemoryManager, ModelRouter, Tool, type ToolList } from '@strands-agents/sdk'
+import { type Agent, McpClient, MemoryManager, type Model, ModelRouter, Tool, type ToolList } from '@strands-agents/sdk'
 import { type AgentBuilder, type AgentSpec, Choice, Fixed } from '@strands-agents/sdk/multiagent'
 import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
 import { GENERALIST, makeSubagent } from '@strands-agents/sdk/vended-tools/subagent'
@@ -153,14 +153,15 @@ export function webSearchMode(
 /** The `createHarness` factory, injected to avoid a value import from `agent.ts`. */
 export type BuildAgent = (options: HarnessAgentOptions) => Promise<Agent>
 
-// `web_fetch` summarizes on its own `model` override or else the agent's `auxModel`, and `subagent`
+// `web_fetch` summarizes on its own `model` override, else `auxModel`, else the agent's `auxModel`, and `subagent`
 // takes the whole parent config to rebuild a child. `web_search` is the AgentCore tool when that is its
 // mode (`webSearchMode`) and the Exa tool otherwise.
 export async function buildBuiltinTools(
   buildAgent: BuildAgent,
   parentConfig: HarnessAgentOptions,
   builtins: ResolvedBuiltinTools,
-  webSearch: WebSearchMode | undefined
+  webSearch: WebSearchMode | undefined,
+  auxModel?: Model
 ): Promise<Record<BuiltinToolName, Tool>> {
   const webFetch = builtinToolConfig(builtins, 'web_fetch')
   const caller = builtinToolConfig(builtins, 'programmatic_tool_caller') ?? {}
@@ -175,7 +176,7 @@ export async function buildBuiltinTools(
     write,
     edit,
     web_fetch: makeWebFetch({
-      model: webFetch?.model === undefined ? undefined : await resolveAuxModel(undefined, webFetch.model),
+      model: webFetch?.model === undefined ? auxModel : await resolveAuxModel(undefined, webFetch.model),
       transport: webFetch?.transport,
     }),
     web_search: webSearch === 'agentcore' ? makeAgentCoreWebSearch() : exaWebSearch,
