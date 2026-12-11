@@ -3,8 +3,12 @@ import itertools
 import graphviz
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import MultipleLocator
 
 BLUE, ORANGE, GREEN, GRAY = "#2a78d6", "#e66a36", "#159447", "#898781"
+PALE, SILVER = "#f0efec", "#d5d4cc"
+ROLL_COLORS = ("#7b3fb5", "#159447", "#2a78d6")
 plt.rcParams.update({"figure.dpi": 110, "font.size": 10, "legend.frameon": False})
 plt.rcParams.update({"axes.spines.top": False, "axes.spines.right": False})
 plt.rcParams.update({"axes.titleweight": "bold", "axes.titlelocation": "left"})
@@ -14,22 +18,41 @@ COLS = list(itertools.product(["low", "medium", "high"], ["auto", "agentic"]))
 
 
 def flow():
-    box = {"shape": "box", "style": "rounded,filled", "fillcolor": "#f0efec", "color": "#c3c2b7"}
     chart = graphviz.Digraph(
         graph_attr={"rankdir": "TB", "nodesep": "0.3", "ranksep": "0.3"},
-        node_attr={**box, "fontname": "Helvetica", "fontsize": "11"},
+        node_attr={
+            "shape": "box",
+            "style": "rounded,filled",
+            "fontname": "Helvetica",
+            "fontsize": "11",
+        },
         edge_attr={"fontname": "Helvetica", "fontsize": "9", "color": GRAY},
     )
-    chart.node("propose", "propose a few new candidates")
-    chart.node("run", "run each one on the training tasks\n(every run is a noisy pass or fail)")
-    chart.node("fit", "fit BayesBench to every result so far", fillcolor="#fbe0d5", color=ORANGE)
-    chart.node("rank", "rank the candidates by BayesBench's estimates,\nnot by their raw scores")
+    plain = {"fillcolor": PALE, "color": "#c3c2b7"}
+    chart.node("start", "score the baseline on the training tasks", **plain)
     chart.node(
-        "end", "rerun the top few on validation tasks,\npick one, and test it against the baseline"
+        "selection", "SELECTION\npick the candidate to build on", fillcolor="#dbe9fa", color=BLUE
     )
-    chart.edges([("propose", "run"), ("run", "fit"), ("fit", "rank")])
-    chart.edge("rank", "propose", label="  next step", constraint="false")
-    chart.edge("rank", "end", label="  budget spent")
+    chart.node("search", "SEARCH\npropose a few new candidates", fillcolor="#d9f0e1", color=GREEN)
+    chart.node(
+        "run", "run each one on the training tasks\n(every run is a noisy pass or fail)", **plain
+    )
+    chart.node(
+        "fit",
+        "SCORE MODEL\nfit BayesBench to every result so far,\nand rank the candidates by its estimates",
+        fillcolor="#fbe0d5",
+        color=ORANGE,
+    )
+    chart.node(
+        "end",
+        "rerun the top few on validation tasks,\npick one, and test it against the baseline",
+        **plain,
+    )
+    chart.edges(
+        [("start", "selection"), ("selection", "search"), ("search", "run"), ("run", "fit")]
+    )
+    chart.edge("fit", "selection", label="  next step", constraint="false")
+    chart.edge("fit", "end", label="  budget spent")
     return chart
 
 
@@ -222,5 +245,167 @@ def scoreboard(labels, results):
         ax.set_ylim(0, max(raw_value, model_value) * 1.18)
         ax.set_yticks([])
         ax.spines["left"].set_visible(False)
+    plt.tight_layout()
+    plt.show()
+
+
+name = "/".join
+
+
+def _board(ax, title, color="black", size=12):
+    ax.set_xlim(-0.5, len(COLS) - 0.5)
+    ax.set_ylim(len(ROWS) - 0.5, -0.5)
+    ax.set_xticks(range(len(COLS)), [f"{e}\n{c}" for e, c in COLS], fontsize=7.5)
+    ax.set_yticks(range(len(ROWS)), [f"planner {p}\nmemory {m}" for p, m in ROWS], fontsize=8)
+    ax.tick_params(length=0)
+    for side in ax.spines.values():
+        side.set_visible(False)
+    ax.set_title(title, color=color, fontsize=size)
+    for row in range(len(ROWS)):
+        for col in range(len(COLS)):
+            ax.add_patch(
+                Rectangle((col - 0.47, row - 0.47), 0.94, 0.94, facecolor="white", edgecolor=SILVER)
+            )
+
+
+def _square(ax, cell, face, edge="white", width=1.5, text="", ink="black"):
+    effort, context, planner, memory = cell
+    row, col = ROWS.index((planner, memory)), COLS.index((effort, context))
+    ax.add_patch(
+        Rectangle(
+            (col - 0.47, row - 0.47), 0.94, 0.94, facecolor=face, edgecolor=edge, linewidth=width
+        )
+    )
+    if text:
+        ax.text(col, row, text, ha="center", va="center", fontsize=9, color=ink, fontweight="bold")
+    return row, col
+
+
+def loop_step(step, before, after, raw, truth):
+    fig, (left, middle, right) = plt.subplots(
+        1, 3, figsize=(11.5, 3.5), gridspec_kw={"width_ratios": [1, 1.2, 1]}
+    )
+    ranked = sorted(before, key=before.get, reverse=True)
+    for y, cell in enumerate(ranked):
+        if cell == step["built_on"]:
+            left.axhspan(y - 0.42, y + 0.42, color="#dbe9fa")
+        left.plot(raw[cell], y, "o", markersize=8, markerfacecolor="white", markeredgecolor=GRAY)
+        left.plot(before[cell], y, "o", markersize=8, color=ORANGE)
+    left.set_yticks(range(len(ranked)), [name(cell) for cell in ranked], fontsize=8)
+    left.get_yticklabels()[ranked.index(step["built_on"])].set_fontweight("bold")
+    left.invert_yaxis()
+    left.set_xlim(0.3, 0.9)
+    left.set_title("1. Selection: top of the ranking", color=BLUE, fontsize=10)
+    left.set_xlabel("orange: our estimate, hollow: raw score", fontsize=9)
+
+    _board(middle, "2. Search: what to try next", GREEN, 10)
+    middle.tick_params(axis="x", labelsize=6.5)
+    for cell in before:
+        _square(middle, cell, SILVER)
+    _square(middle, step["built_on"], SILVER, BLUE, 2.5)
+    for cell in step["suggested"]:
+        _square(middle, cell, GREEN, text="new", ink="white")
+    middle.set_xlabel("gray: tried before, blue outline: built on", fontsize=9)
+
+    for y, cell in enumerate(step["suggested"]):
+        right.plot([raw[cell], after[cell]], [y, y], color=GRAY, linewidth=1, zorder=1)
+        right.plot(raw[cell], y, "o", markersize=8, markerfacecolor="white", markeredgecolor=GRAY)
+        right.plot(after[cell], y, "o", markersize=8, color=ORANGE)
+        right.plot([truth[cell]] * 2, [y - 0.25, y + 0.25], color="black", linewidth=2.5)
+    right.set_yticks(
+        range(len(step["suggested"])), [name(cell) for cell in step["suggested"]], fontsize=8
+    )
+    right.set_ylim(len(step["suggested"]) - 0.5, -0.5)
+    right.set_xlim(0.3, 0.9)
+    right.set_title("3. Score model: scores, cleaned", color=ORANGE, fontsize=10)
+    right.set_xlabel("hollow: raw, orange: estimate, black: truth", fontsize=9)
+    plt.tight_layout()
+    plt.show()
+
+
+def piles(shares):
+    labels = list(shares)
+    good, rest = zip(*shares.values())
+    y = np.arange(len(labels))
+    plt.figure(figsize=(8, 2.8))
+    plt.barh(y - 0.2, good, height=0.38, color=GREEN, label="share of the good pile")
+    plt.barh(y + 0.2, rest, height=0.38, color=SILVER, label="share of the rest")
+    plt.yticks(y, labels)
+    plt.gca().invert_yaxis()
+    plt.xlim(0, 1.05)
+    plt.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+    plt.title("TPE: which options show up more in the good pile?")
+    plt.show()
+
+
+def rolls(names, ranges, rolled, picks):
+    plt.figure(figsize=(9, 3.0))
+    for y, (mean, low, high) in enumerate(ranges):
+        plt.plot([low, high], [y, y], color=SILVER, linewidth=8, solid_capstyle="butt")
+        plt.plot(mean, y, "|", color="black", markersize=14, markeredgewidth=2)
+    for index, (values, pick) in enumerate(zip(rolled, picks)):
+        offsets = np.arange(len(names)) + (index - 1) * 0.2
+        plt.plot(
+            values,
+            offsets,
+            "o",
+            color=ROLL_COLORS[index],
+            markersize=7,
+            label=f"roll {index + 1}: try {pick}",
+        )
+    plt.axvline(0, color=GRAY, linewidth=1)
+    plt.yticks(range(len(names)), names)
+    plt.gca().invert_yaxis()
+    plt.xlim(-0.27, 0.27)
+    plt.xlabel(
+        "what the setting is worth, in pass rate (gray: our 90% range, black: our best guess)"
+    )
+    plt.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+    plt.title("Thompson: roll the dice inside the belief")
+    plt.show()
+
+
+def order(runs, through_step, best):
+    fig, axes = plt.subplots(1, len(runs), figsize=(5.6 * len(runs), 3.2))
+    shades = plt.get_cmap("Greens")
+    for ax, (title, steps) in zip(axes, runs.items()):
+        _board(ax, title)
+        for number, step in enumerate(steps[: through_step + 1]):
+            for cell in step["suggested"]:
+                shade = shades(0.95 - 0.75 * number / through_step)
+                _square(
+                    ax,
+                    cell,
+                    shade,
+                    text=str(number),
+                    ink="white" if number < through_step - 1 else "black",
+                )
+        row, col = _square(ax, best, "none", "none")
+        ax.text(col + 0.3, row - 0.28, "★", ha="center", va="center", fontsize=11, color=ORANGE)
+    fig.suptitle(
+        "The number is the step when a harness was tried (0 = the baseline, ★ = the true best)",
+        x=0.01,
+        ha="left",
+        fontsize=10,
+    )
+    plt.tight_layout()
+    plt.show()
+
+
+def race(results, titles):
+    names = list(results)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 2.9))
+    for column, (ax, title) in enumerate(zip(axes, titles)):
+        for y, label in enumerate(names):
+            values = results[label][:, column]
+            mean, error = values.mean(), 2 * values.std(ddof=1) / np.sqrt(len(values))
+            color = {"TPE": BLUE, "Thompson": GREEN}.get(label, GRAY)
+            ax.errorbar(mean, y, xerr=error, fmt="o", color=color, markersize=8, capsize=4)
+            ax.text(mean, y - 0.28, f"{mean:.3f}", ha="center", color=color, fontweight="bold")
+        ax.set_yticks(range(len(names)), names)
+        ax.set_ylim(len(names) - 0.5, -0.7)
+        ax.xaxis.set_major_locator(MultipleLocator(0.01))
+        ax.set_xlabel("average over the worlds, with ± 2 standard errors")
+        ax.set_title(title, fontsize=10)
     plt.tight_layout()
     plt.show()

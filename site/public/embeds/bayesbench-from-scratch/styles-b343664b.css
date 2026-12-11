@@ -7394,3 +7394,4 @@ body.nb2page-lab { margin: 0; background: var(--jp-layout-color2); color: var(--
 .jp-Cell-inputWrapper, .jp-Cell-outputWrapper { padding-left: 8px; }
 .cm-editor.cm-s-jupyter .highlight pre { padding: 4px 6px; line-height: 1.4; }
 .jp-MarkdownOutput { padding-left: 6px; }
+.nb2page-notebook .jp-Cell::before { display: none; }
