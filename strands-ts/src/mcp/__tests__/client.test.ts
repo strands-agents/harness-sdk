@@ -1217,6 +1217,20 @@ describe('MCP Integration', () => {
       expect(result.content[0]).toBeInstanceOf(JsonBlock)
     })
 
+    it.each(['image/png; charset=binary', 'IMAGE/PNG'])(
+      'maps image content with mime type %s by its media type',
+      async (mimeType) => {
+        vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
+          content: [{ type: 'image', data: 'iVBORw0KGgoAAAANSUhEUg==', mimeType }],
+        })
+
+        const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
+
+        expect(result.content[0]).toBeInstanceOf(ImageBlock)
+        expect((result.content[0] as ImageBlock).format).toBe('png')
+      }
+    )
+
     it('falls back to JsonBlock for image content missing data', async () => {
       vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
         content: [{ type: 'image', mimeType: 'image/png' }],
@@ -1262,6 +1276,43 @@ describe('MCP Integration', () => {
       const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
 
       expect(result.content[0]).toBeInstanceOf(JsonBlock)
+    })
+
+    it.each([
+      ['application/json', '{"k":"v"}'],
+      ['application/json; charset=utf-8', '{"k":"v"}'],
+      ['Text/Plain', 'inner text'],
+      ['application/yaml', 'key: value'],
+      ['application/vnd.api+json', '{"data":[]}'],
+    ])('decodes blob resource with textual mime type %s to TextBlock', async (mimeType, text) => {
+      vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
+        content: [{ type: 'resource', resource: { uri: 'file:///doc', blob: btoa(text), mimeType } }],
+      })
+
+      const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
+
+      expect(result.content).toHaveLength(1)
+      expect((result.content[0] as TextBlock).text).toBe(text)
+    })
+
+    it('maps blob resource by its media type, ignoring mime parameters', async () => {
+      vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
+        content: [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///img.png',
+              blob: 'iVBORw0KGgoAAAANSUhEUg==',
+              mimeType: 'image/png; charset=binary',
+            },
+          },
+        ],
+      })
+
+      const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
+
+      expect(result.content[0]).toBeInstanceOf(ImageBlock)
+      expect((result.content[0] as ImageBlock).format).toBe('png')
     })
 
     it('falls back to JsonBlock for resource with neither text nor blob', async () => {

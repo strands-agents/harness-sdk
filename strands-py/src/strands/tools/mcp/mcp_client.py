@@ -1972,9 +1972,9 @@ class MCPClient(ToolProvider):
         elif isinstance(content, MCPImageContent):
             image_mime = cast(str, mime_type(content))
             self._log_debug_with_thread("mapping MCP image content with mime type: %s", image_mime)
-            if image_mime not in MIME_TO_FORMAT:
+            if _media_type(image_mime) not in MIME_TO_FORMAT:
                 logger.warning("mime_type=<%s> | unsupported mcp image mime type, falling back to json", image_mime)
-                return {"json": content.model_dump()}
+                return {"json": content.model_dump(mode="json", by_alias=True, exclude_none=True)}
             return {
                 "image": {
                     "format": MIME_TO_FORMAT[cast(str, _media_type(image_mime))],
@@ -2001,8 +2001,10 @@ class MCPClient(ToolProvider):
                 try:
                     raw_bytes = base64.b64decode(resource.blob)
                 except Exception:
-                    self._log_debug_with_thread("embedded resource blob could not be decoded - dropping")
-                    return None
+                    logger.warning(
+                        "uri=<%s> | mcp resource blob could not be decoded, falling back to json", resource.uri
+                    )
+                    return {"json": content.model_dump(mode="json", by_alias=True, exclude_none=True)}
 
                 resource_mime = mime_type(resource)
                 # Classify on the bare media type: parameters and case do not change it.
@@ -2032,8 +2034,10 @@ class MCPClient(ToolProvider):
                         }
                     }
 
-                self._log_debug_with_thread("embedded resource blob with non-textual/unknown mimeType - dropping")
-                return None
+                logger.warning(
+                    "mime_type=<%s> | unsupported mcp resource blob mime type, falling back to json", resource_mime
+                )
+                return {"json": content.model_dump(mode="json", by_alias=True, exclude_none=True)}
 
             return None  # type: ignore[unreachable]  # Defensive: future MCP resource types
         else:

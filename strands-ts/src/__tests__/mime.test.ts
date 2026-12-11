@@ -49,6 +49,7 @@ describe('toMediaFormat', () => {
   it.each([
     ['image/png', 'png'],
     ['image/jpeg', 'jpeg'],
+    ['image/jpg', 'jpeg'],
     ['image/gif', 'gif'],
     ['image/webp', 'webp'],
     ['video/x-matroska', 'mkv'],

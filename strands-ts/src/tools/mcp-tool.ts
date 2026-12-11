@@ -151,7 +151,7 @@ export class McpTool extends Tool {
       return new JsonBlock({ json: record as JSONValue })
     }
 
-    const format = toMediaFormat(mimeType)
+    const format = toMediaFormat(this._mediaType(mimeType))
     if (!format || !this._isImageFormat(format)) {
       logger.warn(`mime_type=<${mimeType}> | unsupported mcp image mime type, falling back to json`)
       return new JsonBlock({ json: record as JSONValue })
@@ -165,7 +165,8 @@ export class McpTool extends Tool {
 
   /**
    * Maps an MCP embedded resource to an SDK content block.
-   * Text resources become TextBlock, blob resources with image MIME types become ImageBlock.
+   * Text resources and blobs with textual MIME types become TextBlock, blob resources with image MIME types
+   * become ImageBlock.
    *
    * @param record - MCP embedded resource content
    * @returns Mapped content block or undefined if unsupported
@@ -185,7 +186,11 @@ export class McpTool extends Tool {
 
     // Blob resource
     if (typeof res.blob === 'string' && typeof res.mimeType === 'string') {
-      const format = toMediaFormat(res.mimeType)
+      const mediaType = this._mediaType(res.mimeType)
+      if (this._isTextMediaType(mediaType)) {
+        return new TextBlock(new TextDecoder().decode(decodeBase64(res.blob)))
+      }
+      const format = toMediaFormat(mediaType)
       if (format && this._isImageFormat(format)) {
         return new ImageBlock({
           format,
@@ -219,5 +224,30 @@ export class McpTool extends Tool {
    */
   private _isImageFormat(format: string): format is ImageFormat {
     return (IMAGE_FORMATS as readonly string[]).includes(format)
+  }
+
+  /**
+   * Returns the bare, lowercased media type, dropping parameters such as `; charset=utf-8`.
+   */
+  private _mediaType(mimeType: string): string {
+    return mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  }
+
+  /**
+   * Checks if a bare media type holds text that a blob resource should be decoded to.
+   */
+  private _isTextMediaType(mediaType: string): boolean {
+    return (
+      mediaType.startsWith('text/') ||
+      [
+        'application/json',
+        'application/xml',
+        'application/javascript',
+        'application/yaml',
+        'application/x-yaml',
+      ].includes(mediaType) ||
+      mediaType.endsWith('+json') ||
+      mediaType.endsWith('+xml')
+    )
   }
 }

@@ -1245,7 +1245,10 @@ def test_call_tool_sync_image_content_unsupported_mime_falls_back_to_json(mock_t
     assert result == {
         "status": "success",
         "toolUseId": "img-svg",
-        "content": [{"text": "chart rendered"}, {"json": image_content.model_dump()}],
+        "content": [
+            {"text": "chart rendered"},
+            {"json": {"type": "image", "data": image_content.data, "mimeType": "image/svg+xml"}},
+        ],
         "isError": False,
     }
 
@@ -1365,16 +1368,21 @@ def test_call_tool_sync_embedded_blob_mime_with_parameters(
         assert tru_content == exp_content
 
 
-def test_call_tool_sync_embedded_non_textual_blob_dropped(mock_transport, mock_session):
-    """EmbeddedResource.resource (blob with non-textual/unknown MIME) should be dropped."""
-    payload = base64.b64encode(b"\x00\x01\x02\x03").decode()
-
+@pytest.mark.parametrize(
+    "blob, blob_mime_type",
+    [
+        (base64.b64encode(b"\x00\x01\x02\x03").decode(), "application/octet-stream"),
+        ("abc", "image/png"),  # not valid base64
+    ],
+)
+def test_call_tool_sync_embedded_unmapped_blob_falls_back_to_json(mock_transport, mock_session, blob, blob_mime_type):
+    """EmbeddedResource.resource (blob that maps to neither text nor image) should map to json content."""
     embedded_resource = {
         "type": "resource",
         "resource": {
             "uri": "mcp://resource/embedded-binary",
-            "blob": payload,
-            "mimeType": "application/octet-stream",
+            "blob": blob,
+            "mimeType": blob_mime_type,
         },
     }
     mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[embedded_resource])
@@ -1384,7 +1392,7 @@ def test_call_tool_sync_embedded_non_textual_blob_dropped(mock_transport, mock_s
 
         assert_session_call_tool_once_with(mock_session, "get_file_contents", {})
         assert result["status"] == "success"
-        assert len(result["content"]) == 0  # Content should be dropped
+        assert result["content"] == [{"json": embedded_resource}]
 
 
 def test_call_tool_sync_embedded_multiple_textual_mimes(mock_transport, mock_session):

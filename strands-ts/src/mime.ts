@@ -80,6 +80,7 @@ const TO_MEDIA_FORMAT: Record<string, MediaFormat> = {
   // Images
   'image/png': 'png',
   'image/jpeg': 'jpeg',
+  'image/jpg': 'jpeg',
   'image/gif': 'gif',
   'image/webp': 'webp',
   // Videos
