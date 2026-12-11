@@ -3,8 +3,10 @@ import copy
 import logging
 import unittest.mock
 
+import httpx
 import pydantic
 import pytest
+from mistralai.client.errors import SDKError
 from mistralai.client.models import UserMessage
 
 import strands
@@ -39,11 +41,6 @@ def max_tokens():
 @pytest.fixture
 def model(model_id, max_tokens):
     return MistralModel(model_id=model_id, max_tokens=max_tokens)
-
-
-@pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
 
 
 @pytest.fixture
@@ -678,8 +675,9 @@ def test_format_chunk_message_stop_tool_use(model):
     assert actual_chunk == exp_chunk
 
 
-def test_format_chunk_message_stop_max_tokens(model):
-    event = {"chunk_type": "message_stop", "data": "length"}
+@pytest.mark.parametrize("finish_reason", ["length", "model_length"])
+def test_format_chunk_message_stop_max_tokens(model, finish_reason):
+    event = {"chunk_type": "message_stop", "data": finish_reason}
 
     actual_chunk = model.format_chunk(event)
     exp_chunk = {"messageStop": {"stopReason": "max_tokens"}}
@@ -916,11 +914,26 @@ async def test_tool_choice_not_supported_warns(mistral_client, model, agenerator
 
 @pytest.mark.asyncio
 async def test_stream_rate_limit_error(mistral_client, model, alist):
-    mistral_client.chat.stream_async.side_effect = Exception("rate limit exceeded (429)")
+    error = SDKError("API error occurred", httpx.Response(429, text="Requests rate limit exceeded"))
+    mistral_client.chat.stream_async.side_effect = error
 
     messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(ModelThrottledException, match="rate limit exceeded"):
+    with pytest.raises(ModelThrottledException) as exc_info:
         await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_stream_bad_request_error(mistral_client, model, alist):
+    error = SDKError("API error occurred", httpx.Response(400, text="Unable to generate a response"))
+    mistral_client.chat.stream_async.side_effect = error
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(SDKError) as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value == error
 
 
 @pytest.mark.asyncio
@@ -945,6 +958,18 @@ async def test_stream_context_overflow_error(mistral_client, model, alist):
         await alist(model.stream(messages))
 
     assert overflow_message in str(exc_info.value)
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_rate_limit_error(mistral_client, model, test_output_model_cls, alist):
+    error = SDKError("API error occurred", httpx.Response(429, text="Requests rate limit exceeded"))
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException) as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
     assert exc_info.value.__cause__ == error
 
 
@@ -1212,3 +1237,18 @@ async def test_stream_non_streaming_splits_list_content_into_reasoning_and_text(
         {"messageStop": {"stopReason": "end_turn"}},
     ]
     assert tru_chunks == exp_chunks
+
+
+@pytest.mark.asyncio
+async def test_stream_non_streaming_model_length_is_max_tokens(mistral_client, model_id, max_tokens, alist):
+    """A response cut off by the model's context window is truncated, not a normal end of turn."""
+    model = MistralModel(model_id=model_id, max_tokens=max_tokens, stream=False)
+    message = unittest.mock.Mock(content="The answer is", tool_calls=None)
+    response = unittest.mock.Mock(
+        choices=[unittest.mock.Mock(message=message, finish_reason="model_length")], usage=None
+    )
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(return_value=response)
+
+    tru_chunks = await alist(model.stream([{"role": "user", "content": [{"text": "q"}]}]))
+
+    assert tru_chunks[-1] == {"messageStop": {"stopReason": "max_tokens"}}

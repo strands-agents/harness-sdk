@@ -526,7 +526,8 @@ export class AgentResult {
   readonly stopReason: StopReason
 
   /**
-   * The last message added to the messages array.
+   * The last message added to the messages array. After a `contentFiltered` or `refusal` stop, it is
+   * the model's partial output, and the messages array holds a placeholder instead.
    */
   readonly lastMessage: Message
 

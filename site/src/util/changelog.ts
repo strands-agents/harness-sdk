@@ -180,6 +180,20 @@ export function getAreaCounts(entries: ChangelogEntry[]): AreaCount[] {
     .sort((a, b) => b.count - a.count || a.area.localeCompare(b.area))
 }
 
+/**
+ * Count releases per area: how many releases have at least one entry in it.
+ * This is the number of releases selecting the area leaves on the page.
+ */
+export function getAreaReleaseCounts(releases: ChangelogRelease[]): AreaCount[] {
+  const map = new Map<string, number>()
+  for (const release of releases) {
+    for (const { area } of getAreaCounts(release.data.entries)) map.set(area, (map.get(area) ?? 0) + 1)
+  }
+  return [...map.entries()]
+    .map(([area, count]) => ({ area, count }))
+    .sort((a, b) => b.count - a.count || a.area.localeCompare(b.area))
+}
+
 export function formatChangelogDate(date: Date): string {
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
 }

@@ -3,8 +3,8 @@
  *
  * Adds <lastmod> dates to the XML sitemap by looking up each page's
  * last git commit date. Runs a single `git log` command at config time
- * to build a map of file paths to ISO dates, then injects them via
- * the @astrojs/sitemap `serialize` callback.
+ * across the site source tree to build a map of file paths to ISO dates,
+ * then injects them via the @astrojs/sitemap `serialize` callback.
  *
  * Dynamically-generated routes have no backing content file, so they
  * derive lastmod from the content that feeds them:
@@ -25,9 +25,18 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import sitemap from '@astrojs/sitemap'
+import { INDEXABLE_STANDALONE_PAGES } from '../config/standalone-pages'
 import { loadGeneratedExternalDocsNavigation } from '../external-docs-navigation'
 import type { SitemapItem } from '@astrojs/sitemap'
 import { buildLastModMap, getGitPrefix } from '../util/git-dates'
+import {
+  changelogProductPath,
+  changelogStreamPath,
+  changelogStreams,
+  hasLanguageStreams,
+  SDK_META,
+  type Sdk,
+} from '../config/changelog'
 
 /**
  * Convert a URL path to likely content file paths.
@@ -73,15 +82,62 @@ export function newestDateUnder(lastModMap: Map<string, string>, pathPrefix: str
   return newest
 }
 
+/**
+ * Newest commit date among exact files and directory prefixes.
+ *
+ * A source ending in `/` represents a directory; every other source is an
+ * exact file path. This prevents a file such as `box.astro-old` from
+ * accidentally contributing to the `/box/` route.
+ */
+export function newestDateForSources(lastModMap: Map<string, string>, sources: string[]): string | undefined {
+  let newest: string | undefined
+  let newestMs = -Infinity
+
+  for (const source of sources) {
+    const date = source.endsWith('/') ? newestDateUnder(lastModMap, source) : lastModMap.get(source)
+    if (!date) continue
+
+    const ms = Date.parse(date)
+    if (!Number.isNaN(ms) && ms > newestMs) {
+      newestMs = ms
+      newest = date
+    }
+  }
+
+  return newest
+}
+
 // Blog tag/author archives are noindexed thin content — keep them out of the
 // sitemap so it only lists indexable URLs. Anchored to the deploy base path
 // (subpath previews) so a content page like /docs/blog/tags/ can't be caught.
 const EXCLUDED_ROUTES = ['blog/tags/', 'blog/authors/', 'frogs/']
+// Pages left out by exact path because their path prefixes indexed pages: the
+// SDK and Harness changelog pages only forward to a language page.
+const EXCLUDED_EXACT_ROUTES = (Object.keys(SDK_META) as Sdk[])
+  .filter(hasLanguageStreams)
+  .map((sdk) => changelogProductPath(sdk).slice(1))
+
+/** Whether a page belongs in the sitemap, given its pathname and the deploy base path. */
+export function inSitemap(
+  pathname: string,
+  base: string,
+  excludedRoutes: readonly string[] = EXCLUDED_ROUTES
+): boolean {
+  if (EXCLUDED_EXACT_ROUTES.some((route) => pathname === `${base}/${route}`)) return false
+  return !excludedRoutes.some((route) => pathname.startsWith(`${base}/${route}`))
+}
 const basePath = (process.env.ASTRO_BASE_PATH || '/').replace(/\/+$/, '')
 
-export function sitemapWithLastmod(contentDir: string = 'src/content') {
+interface SitemapLastmodOptions {
+  /** Content directory used to resolve generated routes to source files. */
+  contentDir?: string
+  /** Git-log scope covering content and every standalone page's lastmod sources. */
+  sourceRoot?: string
+}
+
+export function sitemapWithLastmod({ contentDir = 'src/content', sourceRoot = 'src' }: SitemapLastmodOptions = {}) {
   const gitPrefix = getGitPrefix()
-  const lastModMap = buildLastModMap(contentDir)
+  const lastModMap = buildLastModMap(sourceRoot)
   console.log(`[sitemap-lastmod] Loaded ${lastModMap.size} git dates`)
 
   const contentPrefix = (rel: string) => gitPrefix + path.posix.join(contentDir, rel)
@@ -96,6 +152,18 @@ export function sitemapWithLastmod(contentDir: string = 'src/content') {
     [`${basePath}/blog/`]: newestDateUnder(lastModMap, contentPrefix('blog/')),
     [`${basePath}/changelog/`]: newestDateUnder(lastModMap, contentPrefix('changelog/')),
   }
+  // Each changelog stream page lists the releases of one stream.
+  for (const { sdk, language } of changelogStreams()) {
+    const files = language ? `changelog/${sdk}/${language}-` : `changelog/${sdk}/`
+    indexDates[`${basePath}${changelogStreamPath(sdk, language)}`] = newestDateUnder(lastModMap, contentPrefix(files))
+  }
+  for (const page of INDEXABLE_STANDALONE_PAGES) {
+    if (!page.lastmodSources) continue
+    indexDates[`${basePath}/${page.slug}/`] = newestDateForSources(
+      lastModMap,
+      page.lastmodSources.map((source) => gitPrefix + source)
+    )
+  }
   // API reference pages are regenerated from SDK source at each release, and
   // every release commits a changelog file — its commit date approximates the
   // release date for the matching stream.
@@ -105,10 +173,7 @@ export function sitemapWithLastmod(contentDir: string = 'src/content') {
   ]
 
   return sitemap({
-    filter: (page: string) => {
-      const pathname = new URL(page).pathname
-      return !excludedRoutes.some((route) => pathname.startsWith(`${basePath}/${route}`))
-    },
+    filter: (page: string) => inSitemap(new URL(page).pathname, basePath, excludedRoutes),
     serialize(item: SitemapItem) {
       const url = new URL(item.url)
       const pathname = url.pathname

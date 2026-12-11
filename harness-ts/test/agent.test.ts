@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,7 +32,6 @@ import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore'
 import { DockerSandbox } from '@strands-agents/sdk/sandbox/docker'
 import { makeFileEditor } from '@strands-agents/sdk/vended-tools/file-editor'
 import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
-import { makeShell as makeShellFactory } from '@strands-agents/sdk/vended-tools/bash'
 import { makeSubagent } from '@strands-agents/sdk/vended-tools/subagent'
 import { AgentSkills } from '@strands-agents/sdk/vended-plugins/skills'
 import { HumanInTheLoop } from '@strands-agents/sdk/vended-interventions/hitl'
@@ -49,8 +48,8 @@ import type { HarnessAgentOptions } from '../src/agent.js'
 import { storeOf } from './memory-internals.js'
 
 // Wrap the configurable built-ins' factories so tests can see the config each was built with.
-vi.mock('@strands-agents/sdk/vended-tools/bash', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@strands-agents/sdk/vended-tools/bash')>()
+vi.mock('@strands-agents/sdk/vended-tools/shell', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@strands-agents/sdk/vended-tools/shell')>()
   return { ...actual, makeShell: vi.fn(actual.makeShell) }
 })
 vi.mock('../src/tools/programmatic-tool-caller.js', async (importOriginal) => {
@@ -204,11 +203,23 @@ describe('createHarness', () => {
 
   it('backgrounds the subagent and leaves other compatible tools agent-selectable', async () => {
     const agent = await createHarness()
+    await agent.initialize()
 
+    expect(toolNames(agent)).toContain('manage_background_task')
     expect([...backgroundTaskPolicy(agent)!]).toEqual([
       ['*', 'agentic'],
       ['subagent', 'always'],
     ])
+  })
+
+  it('uses the harness management tool name when the supplied name is undefined', async () => {
+    const agent = await createHarness({
+      // @ts-expect-error JavaScript callers can pass undefined explicitly.
+      backgroundTasks: { manageToolName: undefined },
+    })
+    await agent.initialize()
+
+    expect(toolNames(agent)).toContain('manage_background_task')
   })
 
   it('treats backgroundTasks true the same as the default', async () => {
@@ -223,12 +234,15 @@ describe('createHarness', () => {
   it('keeps the subagent backgrounded under a custom policy', async () => {
     const agent = await createHarness({
       backgroundTasks: {
+        manageToolName: 'task_admin',
         always: ['sample_tool', 'subagent'],
         never: ['*', 'subagent'],
         waitForCompletion: false,
       },
     })
+    await agent.initialize()
 
+    expect(toolNames(agent)).toContain('task_admin')
     expect([...backgroundTaskPolicy(agent)!]).toEqual([
       ['sample_tool', 'always'],
       ['subagent', 'always'],
@@ -310,7 +324,7 @@ describe('createHarness', () => {
   })
 
   it.each([
-    ['shell', { description: 'Run a command.' }, makeShellFactory, [{ description: 'Run a command.' }]],
+    ['shell', { description: 'Run a command.' }, makeShell, [{ description: 'Run a command.' }]],
     [
       'programmatic_tool_caller',
       { allowedTools: ['read'], timeout: 60 },
@@ -328,7 +342,7 @@ describe('createHarness', () => {
   })
 
   it.each([
-    ['shell', makeShellFactory, [{}]],
+    ['shell', makeShell, [{}]],
     ['programmatic_tool_caller', makeProgrammaticToolCaller, [{}]],
     ['subagent', makeSubagent, [expect.objectContaining({ maxDepth: DEFAULT_SUBAGENT_MAX_DEPTH })]],
   ] as const)('builds %s from its factory with no config when enabled with true', async (name, factory, args) => {
@@ -753,6 +767,87 @@ describe('createHarness', () => {
     expect(existsSync(join(dir, 'retrieval', 'context', 'retrieval', agentScope, 'tooluse-0_0'))).toBe(true)
     // Every folder under the session dir is read as a session, so the archive stays inside this one.
     expect(readdirSync(dir)).toEqual(['retrieval'])
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/6248
+  describe.skipIf(process.platform === 'win32')('session directory', () => {
+    it.each([
+      ['the stash writes before the first snapshot', {}],
+      [
+        'initial messages are stashed while plugins initialize',
+        {
+          messages: [
+            { role: 'user' as const, content: [{ text: 'Earlier question' }] },
+            { role: 'assistant' as const, content: [{ text: 'Earlier answer' }] },
+          ],
+        },
+      ],
+      [
+        'a plugin writes to storage while it initializes',
+        {
+          plugins: [
+            {
+              name: 'writes-on-init',
+              initAgent: async (agent): Promise<void> => {
+                await agent.storage?.write('probe', new Uint8Array([1]))
+              },
+            } satisfies Plugin,
+          ],
+        },
+      ],
+    ])('is private when %s', async (_, options: HarnessAgentOptions) => {
+      const parent = makeTempDir()
+      mkdirSync(parent)
+      const dir = join(parent, 'agent', 'sessions')
+      // The SDK logs its warnings through the console by default.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const agent = await createHarness({
+          ...options,
+          model: new RetrievingModel(),
+          tools: [readLargeTool],
+          session: { id: 'retrieval', dir },
+          builtinTools: [],
+          builtinPlugins: [],
+          memory: false,
+          skills: false,
+          printer: false,
+        })
+        expect(existsSync(dir)).toBe(false)
+        await agent.invoke('Read the document.', { limits: { turns: 4 } })
+
+        const mode = (path: string): number => statSync(path).mode & 0o777
+        expect(mode(dir)).toBe(0o700)
+        expect(mode(join(parent, 'agent'))).toBe(mode(parent))
+        expect(warn.mock.calls.flat().filter((message) => String(message).includes('accessible by'))).toEqual([])
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it('refuses a session folder that is a symbolic link before anything is stashed', async () => {
+      const parent = makeTempDir()
+      const dir = join(parent, 'sessions')
+      const outside = join(parent, 'outside')
+      mkdirSync(dir, { recursive: true })
+      mkdirSync(outside)
+      symlinkSync(outside, join(dir, 'linked'))
+      const agent = await createHarness({
+        model: new RetrievingModel(),
+        messages: [{ role: 'user', content: [{ text: 'Earlier question' }] }],
+        session: { id: 'linked', dir },
+        builtinTools: [],
+        builtinPlugins: [],
+        memory: false,
+        skills: false,
+        printer: false,
+      })
+
+      await expect(agent.initialize()).rejects.toThrow(
+        `Refusing to use session folder ${join(dir, 'linked')}: it is a symbolic link.`
+      )
+      expect(readdirSync(outside)).toEqual([])
+    })
   })
 
   it.each([

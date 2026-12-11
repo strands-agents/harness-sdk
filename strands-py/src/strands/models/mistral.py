@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, Iterable
 from typing import Any, TypeVar
 
 from mistralai.client import Mistral
+from mistralai.client.errors import MistralError
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
@@ -417,7 +418,9 @@ class MistralModel(Model):
                 reason: StopReason
                 if event["data"] == "tool_calls":
                     reason = "tool_use"
-                elif event["data"] == "length":
+                elif event["data"] in ("length", "model_length"):
+                    # "model_length" means the model's context window ran out mid-generation, so the
+                    # response is truncated just as it is for "length".
                     reason = "max_tokens"
                 else:
                     reason = "end_turn"
@@ -629,7 +632,7 @@ class MistralModel(Model):
         except Exception as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e
-            if "rate" in str(e).lower() or "429" in str(e):
+            if isinstance(e, MistralError) and e.status_code == 429:
                 raise ModelThrottledException(str(e)) from e
             raise
 
@@ -652,6 +655,7 @@ class MistralModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: When the model service is throttling requests.
             ValueError: If the response cannot be parsed into the output model.
         """
         tool_spec: ToolSpec = {
@@ -671,6 +675,8 @@ class MistralModel(Model):
         except Exception as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e
+            if isinstance(e, MistralError) and e.status_code == 429:
+                raise ModelThrottledException(str(e)) from e
             raise
 
         if response.choices and response.choices[0].message.tool_calls:

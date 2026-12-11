@@ -9,7 +9,7 @@ import unittest.mock
 import pytest
 
 from strands import Agent
-from strands.experimental.context_manager import ContextState, Offload
+from strands.context_manager import ContextState, Offload
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.tools import ToolResult, ToolUse
 from tests_integ.models import providers
@@ -51,6 +51,10 @@ async def test_summarize_tool_call_history_in_single_request(provider: providers
 
     assert acted is True
     assert stream.call_count == 1
+    # The tool call and its result both reach the summarizer.
+    request = stream.call_args.args[0]
+    assert any("toolUse" in block for message in request for block in message["content"])
+    assert any("toolResult" in block for message in request for block in message["content"])
     summaries = [
         block["text"]
         for message in agent.messages
@@ -58,4 +62,5 @@ async def test_summarize_tool_call_history_in_single_request(provider: providers
         if block.get("text", "").startswith("[Summarized: earlier messages")
     ]
     assert len(summaries) == 1
-    assert "FX-7731" in summaries[0]
+    # Models differ on whether they keep the call's order ID or its tracking number, so either one passes.
+    assert ORDER_ID in summaries[0] or "FX-7731" in summaries[0]

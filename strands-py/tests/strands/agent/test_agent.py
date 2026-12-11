@@ -33,6 +33,7 @@ from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
 from strands.models.routing import ModelRouter
 from strands.session.repository_session_manager import RepositorySessionManager
 from strands.telemetry.tracer import Tracer, serialize
+from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.types._events import EventLoopStopEvent, ModelStreamEvent
 from strands.types.agent import ConcurrentInvocationMode
 from strands.types.content import ContentBlock, Messages
@@ -1653,6 +1654,23 @@ async def test_stream_async_passes_invocation_state(agent, mock_model, mock_even
 
 
 @pytest.mark.asyncio
+async def test_stream_async_keeps_text_when_invocation_state_uses_event_keys(alist):
+    """Text events carry the model's text when invocation_state has a key the event also uses.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/6951.
+    """
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "hello"}]}])
+    agent = Agent(model=model, callback_handler=None)
+
+    stream = agent.stream_async("test message", invocation_state={"data": "state data", "tenant": "acme"})
+    text_events = [event for event in await alist(stream) if "delta" in event]
+
+    tru_events = [{key: event[key] for key in ("data", "delta", "tenant")} for event in text_events]
+    exp_events = [{"data": "hello", "delta": {"text": "hello"}, "tenant": "acme"}]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
 async def test_stream_async_raises_exceptions(mock_event_loop_cycle):
     mock_event_loop_cycle.side_effect = ValueError("Test exception")
 
@@ -2059,6 +2077,68 @@ def test_agent_session_management():
     model = MockedModelProvider([{"role": "assistant", "content": [{"text": "hello!"}]}])
     agent = Agent(session_manager=session_manager, model=model)
     agent("Hello!")
+
+
+class _AbortRun(BaseException):
+    pass
+
+
+@pytest.mark.parametrize(
+    "tool_executor", [ConcurrentToolExecutor(), SequentialToolExecutor()], ids=["concurrent", "sequential"]
+)
+def test_agent_base_exception_from_tool_stops_the_run(tool_executor):
+    # guards against a BaseException raised by a tool being dropped by the concurrent executor (#4713):
+    # the run stops, and neither partial tool results nor a further model turn reach the session
+    @strands.tool
+    def abort_tool() -> str:
+        """Raise a BaseException."""
+        raise _AbortRun("stop")
+
+    @strands.tool
+    def ok_tool() -> str:
+        """Succeed."""
+        return "fine"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"toolUse": {"toolUseId": "abort", "name": "abort_tool", "input": {}}},
+                    {"toolUse": {"toolUseId": "ok", "name": "ok_tool", "input": {}}},
+                ],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    session_repository = MockedSessionRepository()
+    agent = Agent(
+        model=model,
+        tools=[abort_tool, ok_tool],
+        tool_executor=tool_executor,
+        session_manager=RepositorySessionManager(session_id="s", session_repository=session_repository),
+        callback_handler=None,
+    )
+
+    with pytest.raises(_AbortRun):
+        agent("go")
+
+    tru_messages = [
+        {"role": m.message["role"], "content": m.message["content"]}
+        for m in session_repository.list_messages("s", agent.agent_id)
+    ]
+    exp_messages = [
+        {"role": "user", "content": [{"text": "go"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"toolUse": {"toolUseId": "abort", "name": "abort_tool", "input": {}}},
+                {"toolUse": {"toolUseId": "ok", "name": "ok_tool", "input": {}}},
+            ],
+        },
+    ]
+    assert tru_messages == exp_messages
+    assert model.index == 1
 
 
 def test_agent_restored_from_session_management():
@@ -4125,6 +4205,52 @@ async def test_checkpoint_resume_schema_mismatch_raises_checkpoint_exception() -
         await agent.invoke_async(prompt)
 
 
+@pytest.mark.parametrize(
+    ("opt_in", "expected_input", "expected_output"),
+    [
+        # Default: the agent span repeats its calls' usage, so summing every span counts each call twice.
+        ("", 600, 60),
+        ("gen_ai_usage_on_model_spans_only", 300, 30),
+    ],
+)
+def test_trace_usage_sum_with_usage_on_model_spans_only(monkeypatch, opt_in, expected_input, expected_output):
+    """Summing gen_ai.usage.* over every span, as Opik or Datadog do, matches the real usage once opted in."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", opt_in)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = Tracer()
+    tracer.tracer_provider = provider
+    tracer.tracer = provider.get_tracer(tracer.service_name)
+    monkeypatch.setattr(strands.telemetry.tracer, "_tracer_instance", tracer)
+
+    @strands.tool
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": "add", "input": {"a": 1, "b": 2}}}],
+            },
+            {"role": "assistant", "content": [{"text": "3"}]},
+        ],
+        usages=[
+            {"inputTokens": 100, "outputTokens": 10, "totalTokens": 110},
+            {"inputTokens": 200, "outputTokens": 20, "totalTokens": 220},
+        ],
+    )
+    Agent(model=model, tools=[add], callback_handler=None)("add 1 and 2")
+
+    provider.force_flush()
+    spans = exporter.get_finished_spans()
+    assert len([span for span in spans if span.name == "chat"]) == 2
+    assert sum(span.attributes.get("gen_ai.usage.input_tokens", 0) for span in spans) == expected_input
+    assert sum(span.attributes.get("gen_ai.usage.output_tokens", 0) for span in spans) == expected_output
+
+
 @pytest.mark.asyncio
 async def test_agent_span_ends_on_cancellation():
     """Root agent span is exported when the invocation is cancelled via asyncio timeout."""
@@ -4371,3 +4497,148 @@ def test_agent_sends_an_injected_block_to_the_model_as_text_and_keeps_it_in_agen
         {"text": "Refactor the tokenizer."},
         {"injected": {"text": "reminder", "source": "test"}},
     ]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}],
+        [{"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}],
+    ],
+)
+def test_agent_rejects_tool_use_in_user_prompt_without_breaking_later_calls(prompt):
+    calls: list[str] = []
+
+    @strands.tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    # A trailing assistant toolUse checks the rejection runs before the toolResult repair
+    history = [
+        {"role": "user", "content": [{"text": "earlier"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]},
+    ]
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
+    agent = Agent(model=model, tools=[probe], messages=copy.deepcopy(history), callback_handler=None)
+
+    with pytest.raises(ValueError, match="User messages cannot contain 'toolUse' content blocks"):
+        agent(prompt)
+
+    assert calls == []
+    assert model.index == 0
+    assert agent.messages == history
+    assert str(agent("hello")) == "world!\n"
+
+
+@pytest.mark.parametrize("prompt", [None, "hello"])
+def test_agent_preseeded_user_tool_use_is_not_run_or_repaired(prompt):
+    calls: list[str] = []
+
+    @strands.tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "from-model"}]}])
+    agent = Agent(
+        model=model,
+        tools=[probe],
+        messages=[{"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}],
+        callback_handler=None,
+    )
+
+    result = agent(prompt)
+
+    assert str(result) == "from-model\n"
+    assert model.index == 1
+    assert calls == []
+    assert not any("toolResult" in block for message in agent.messages for block in message["content"])
+
+
+def test_agent_user_tool_use_check_preserves_valid_history_and_assistant_resume():
+    calls: list[str] = []
+
+    @strands.tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    # Paired historical assistant toolUse + user toolResult + user follow-up still works.
+    hist_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "continued"}]}])
+    hist_agent = Agent(model=hist_model, tools=[probe], callback_handler=None)
+    hist_res = hist_agent(
+        [
+            {"role": "user", "content": [{"text": "earlier"}]},
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "h1", "name": "probe", "input": {}}}]},
+            {
+                "role": "user",
+                "content": [{"toolResult": {"toolUseId": "h1", "status": "success", "content": [{"text": "1"}]}}],
+            },
+            {"role": "user", "content": [{"text": "now summarize"}]},
+        ]
+    )
+    assert str(hist_res) == "continued\n"
+    assert hist_model.index == 1
+    assert calls == []
+
+    # Explicit assistant-role toolUse resume path stays untouched by user-role validation.
+    resume_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "after-tool"}]}])
+    resume_agent = Agent(model=resume_model, tools=[probe], callback_handler=None)
+    resume_res = resume_agent(
+        [{"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]}]
+    )
+    assert str(resume_res) == "after-tool\n"
+    assert calls == ["called"]
+    assert resume_model.index == 1
+
+
+class _FilteredThenOkModel(MockedModelProvider):
+    def __init__(self, agent_responses, stop_reason="content_filtered"):
+        super().__init__(agent_responses)
+        self.first_stop_reason = stop_reason
+
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event and self.index == 0:
+                yield {"messageStop": {"stopReason": self.first_stop_reason}}
+            else:
+                yield event
+
+
+@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
+def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_request(stop_reason):
+    partial = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "partial thought", "signature": "sig"}}},
+            {"text": "half an ans"},
+        ],
+    }
+    model = _FilteredThenOkModel([partial, {"role": "assistant", "content": [{"text": "ok"}]}], stop_reason)
+    stream_spy = unittest.mock.Mock(wraps=model.stream)
+    model.stream = stream_spy
+    agent = Agent(model=model, callback_handler=None)
+
+    first = agent("first")
+    agent("second")
+
+    sent_messages = stream_spy.call_args_list[1].args[0]
+    assert {
+        "stop_reason": first.stop_reason,
+        "last_message": first.message["content"][-1],
+        "stored": agent.messages[1]["content"],
+        "same_tracking_id": agent.messages[1]["tracking_id"] == first.message["tracking_id"],
+        "sent_partial": "half an ans" in json.dumps(sent_messages) or "partial thought" in json.dumps(sent_messages),
+    } == {
+        "stop_reason": stop_reason,
+        "last_message": {"text": "half an ans"},
+        "stored": [
+            {
+                "text": f"[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
+        "same_tracking_id": True,
+        "sent_partial": False,
+    }

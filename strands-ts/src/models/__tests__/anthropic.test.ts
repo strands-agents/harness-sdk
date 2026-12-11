@@ -3,9 +3,11 @@ import Anthropic from '@anthropic-ai/sdk'
 import { VERSION as SDK_VERSION } from '@anthropic-ai/sdk/version'
 import { isNode } from '../../__fixtures__/environment.js'
 import { AnthropicModel } from '../anthropic.js'
+import { acceptsMimeType, lookupModelInfo } from '../model-info.js'
 import { ModelProxy } from '../model-proxy.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
+import { thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import {
   Message,
   TextBlock,
@@ -54,12 +56,20 @@ vi.mock('@anthropic-ai/sdk', async (importOriginal) => {
     }
   })
   // The real error classes, so `instanceof Anthropic.APIError` works against the mock.
-  const { APIError, APIConnectionError, APIConnectionTimeoutError, BadRequestError, InternalServerError } = actual
+  const {
+    APIError,
+    APIConnectionError,
+    APIConnectionTimeoutError,
+    APIUserAbortError,
+    BadRequestError,
+    InternalServerError,
+  } = actual
   return {
     default: Object.assign(mockConstructor, {
       APIError,
       APIConnectionError,
       APIConnectionTimeoutError,
+      APIUserAbortError,
       BadRequestError,
       InternalServerError,
     }),
@@ -116,9 +126,22 @@ describe('AnthropicModel', () => {
         expect(Anthropic).toHaveBeenCalled()
       })
 
-      it('throws error when no API key is available', () => {
+      it('defers credential resolution to the SDK when none is set', () => {
         vi.stubEnv('ANTHROPIC_API_KEY', '')
-        expect(() => new AnthropicModel()).toThrow('Anthropic API key is required')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', '')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts ANTHROPIC_AUTH_TOKEN without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'tok-env')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts clientConfig.authToken without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        new AnthropicModel({ clientConfig: { authToken: 'tok-config' } })
+        expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ authToken: 'tok-config' }))
       })
     }
 
@@ -127,6 +150,22 @@ describe('AnthropicModel', () => {
       const provider = new AnthropicModel({ client: mockClient })
       expect(Anthropic).not.toHaveBeenCalled()
       expect(provider).toBeDefined()
+    })
+
+    it.each([
+      { name: 'apiKey', options: { apiKey: 'sk-ant-test' } },
+      { name: 'clientConfig', options: { clientConfig: { defaultHeaders: { 'anthropic-beta': 'client-beta' } } } },
+    ])('throws when a provided client is combined with $name', ({ options }) => {
+      const mockClient = {} as Anthropic
+      expect(() => new AnthropicModel({ client: mockClient, ...options })).toThrow(
+        "'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'."
+      )
+    })
+
+    it('accepts a provided client with an empty clientConfig', () => {
+      const mockClient = {} as Anthropic
+      expect(() => new AnthropicModel({ client: mockClient, clientConfig: {} })).not.toThrow()
+      expect(Anthropic).not.toHaveBeenCalled()
     })
 
     it('warns when maxTokens is not explicitly set', () => {
@@ -147,6 +186,14 @@ describe('AnthropicModel', () => {
 
     it('does not warn when maxTokens is pinned through modelInfo', () => {
       new AnthropicModel({ apiKey: 'sk-ant-test', modelInfo: { limits: { maxOutputTokens: 2_000 } } })
+      expect(warnOnce).not.toHaveBeenCalledWith(
+        expect.objectContaining({ warn: expect.any(Function) }),
+        expect.stringContaining('using default maxTokens')
+      )
+    })
+
+    it('does not warn when maxTokens is set through params', () => {
+      new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-unknown-9', params: { max_tokens: 1000 } })
       expect(warnOnce).not.toHaveBeenCalledWith(
         expect.objectContaining({ warn: expect.any(Function) }),
         expect.stringContaining('using default maxTokens')
@@ -229,11 +276,65 @@ describe('AnthropicModel', () => {
       ['claude-opus-5-5', true],
       ['claude-opus-5-5-20260401', true],
       ['claude-haiku-5-5', false], // the API takes them, the model rarely uses their text (#6227)
+      ['claude-fable-5-1', false], // the API takes them, the model often ignores their text (#6227)
       ['claude-sonnet-5', false],
       ['claude-sonnet-4-6', false],
     ])('reports temporary messages from the shared model info for %s: %s', (modelId, expected) => {
       const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId })
       expect(model.modelInfo.capabilities?.temporaryMessages).toBe(expected)
+    })
+
+    const sendable = [
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+      'application/pdf',
+      'text/csv',
+      'text/html',
+      'text/markdown',
+      'text/plain',
+    ]
+
+    it('keeps only the listed types it sends', () => {
+      const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      expect(acceptsMimeType(lookupModelInfo('claude-sonnet-4-6'), docx)).toBe(true)
+      const info = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' }).modelInfo
+
+      expect(info.capabilities?.acceptedMimeTypes).toEqual([...sendable, 'application/json', 'application/xml'])
+      expect(acceptsMimeType(info, docx)).toBe(false)
+      expect(Object.isFrozen(info.capabilities?.acceptedMimeTypes)).toBe(true)
+    })
+
+    it.each(['claude-sonnet-4-20250514', 'claude-mythos-preview'])(
+      'narrows wildcards for %s to the types it sends',
+      (modelId) => {
+        const shared = lookupModelInfo(modelId)
+        expect(acceptsMimeType(shared, 'application/msword') || acceptsMimeType(shared, 'video/mp4')).toBe(true)
+        const info = new AnthropicModel({ apiKey: 'sk-ant-test', modelId }).modelInfo
+
+        for (const type of info.capabilities?.acceptedMimeTypes ?? [])
+          expect([...sendable, 'application/json', 'application/xml']).toContain(type)
+        expect(acceptsMimeType(info, 'application/msword')).toBe(false)
+        expect(acceptsMimeType(info, 'video/mp4')).toBe(false)
+      }
+    )
+
+    it('reports the types it sends when the shared data has no list', () => {
+      expect(lookupModelInfo('claude-3-opus-20240229').capabilities?.acceptedMimeTypes).toBeUndefined()
+      const info = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-3-opus-20240229' }).modelInfo
+
+      expect(info.capabilities?.acceptedMimeTypes).toEqual([...sendable, 'application/json', 'application/xml'])
+      expect(acceptsMimeType(info, 'video/mp4')).toBe(false)
+    })
+
+    it('lets the modelInfo config set the accepted types', () => {
+      const model = new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-sonnet-4-6',
+        modelInfo: { capabilities: { acceptedMimeTypes: ['application/msword'] } },
+      })
+      expect(model.modelInfo.capabilities?.acceptedMimeTypes).toEqual(['application/msword'])
     })
 
     it('lets the modelInfo config turn temporary messages off', () => {
@@ -253,6 +354,21 @@ describe('AnthropicModel', () => {
 
       expect(model.getConfig().maxTokens).toBe(32_000)
       expect(model.modelInfo.limits?.maxOutputTokens).toBe(32_000)
+    })
+
+    it('treats a null params.max_tokens as unset', () => {
+      const model = new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: null },
+      })
+      expect(model.getConfig().maxTokens).toBe(128_000)
+    })
+
+    it('reports params.max_tokens added through updateConfig', () => {
+      const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' })
+      model.updateConfig({ params: { max_tokens: 1000 } })
+      expect(model.getConfig().maxTokens).toBe(1000)
     })
 
     it('defaults maxTokens to an info override of the output ceiling', () => {
@@ -408,6 +524,7 @@ describe('AnthropicModel', () => {
       ['refusal', 'refusal'],
       ['max_tokens', 'maxTokens'],
       ['stop_sequence', 'stopSequence'],
+      ['model_context_window_exceeded', 'modelContextWindowExceeded'],
     ])('maps anthropic stop reason "%s" to "%s"', async (anthropicReason, expectedReason) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'message_start', message: { role: 'assistant', usage: { input_tokens: 1 } } }
@@ -452,7 +569,11 @@ describe('AnthropicModel', () => {
       })
       expect(events).toContainEqual({
         type: 'modelContentBlockDeltaEvent',
-        delta: { type: 'reasoningContentDelta', signature: 'sig_123' },
+        delta: {
+          type: 'reasoningContentDelta',
+          signature: 'sig_123',
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
+        },
       })
     })
 
@@ -476,7 +597,11 @@ describe('AnthropicModel', () => {
 
       expect(events).toContainEqual({
         type: 'modelContentBlockDeltaEvent',
-        delta: { type: 'reasoningContentDelta', redactedContent: new Uint8Array([117, 171, 90]) },
+        delta: {
+          type: 'reasoningContentDelta',
+          redactedContent: new Uint8Array([117, 171, 90]),
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
+        },
       })
     })
 
@@ -578,6 +703,9 @@ describe('AnthropicModel', () => {
       'input is too long',
       'input length exceeds context window',
       'input and output tokens exceed your context limit',
+      // Media-limit wording (#6402)
+      'Too much media: 0 document pages + 101 images > 100',
+      'too many images and documents: 601 + 0 > 600',
     ])('maps overflow phrase %p to ContextWindowOverflowError', async (phrase) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'ping' }
@@ -611,6 +739,29 @@ describe('AnthropicModel', () => {
 
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow('Rate limit exceeded')
+    })
+
+    it.each([
+      { name: 'an HTTP 529', error: new Anthropic.InternalServerError(529, undefined, 'Overloaded', new Headers()) },
+      {
+        name: 'a mid-stream overloaded_error event',
+        error: new Anthropic.APIError(
+          undefined,
+          { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+          undefined,
+          new Headers(),
+          'overloaded_error'
+        ),
+      },
+    ])('maps $name to ModelThrottledError', async ({ error }) => {
+      const mockClient = createMockClient(async function* () {
+        yield { type: 'ping' }
+        throw error
+      })
+      const provider = new AnthropicModel({ client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
     })
 
     it.each(['throttlingException', 'serviceUnavailableException'])(
@@ -699,7 +850,7 @@ describe('AnthropicModel', () => {
       '400 messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.'
     const bindingError = Object.assign(new Error(bindingMessage), { status: 400 })
     const dropBlockThinking = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } }
-    const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+    const messages = thinkingHistory('sig')
     const forced = {
       toolSpecs: [
         { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -744,6 +895,13 @@ describe('AnthropicModel', () => {
 
       expect(stream).toHaveBeenCalledTimes(3)
       expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), expectedOptions)
+
+      // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+      await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: { type: 'adaptive' } }), {
+        headers: { 'anthropic-beta': 'other-beta' },
+      })
       warnSpy.mockRestore()
     })
 
@@ -816,11 +974,16 @@ describe('AnthropicModel', () => {
         params: { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'error' } } },
       },
       { name: 'a forced tool and no thinking config', params: undefined, options: forced },
-    ])('re-throws the binding error with $name', async ({ params, options }) => {
+      {
+        name: 'no replayed thinking block',
+        params: { thinking: { type: 'adaptive' } },
+        history: [new Message({ role: 'user', content: [new TextBlock('Hi')] })],
+      },
+    ])('re-throws the binding error with $name', async ({ params, options, history }) => {
       const { stream, client } = createRejectingOnceClient()
       const provider = new AnthropicModel({ client, modelId: 'm1', ...(params && { params }) })
 
-      await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+      await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
         'bound to a different conversation'
       )
       expect(stream).toHaveBeenCalledOnce()
@@ -857,6 +1020,32 @@ describe('AnthropicModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect((stream.mock.calls.at(-1) as unknown[])[0]).not.toHaveProperty('thinking')
+    })
+
+    it('keeps drop_block on when the retry fails after streaming', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      let calls = 0
+      const stream = vi.fn(() =>
+        (async function* () {
+          calls += 1
+          if (calls === 1) throw bindingError
+          yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+          if (calls === 2) throw new Error('connection reset')
+        })()
+      )
+      const provider = new AnthropicModel({
+        client: { messages: { stream } } as unknown as Anthropic,
+        modelId: 'm1',
+        params: { thinking: { type: 'adaptive' } },
+      })
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow('connection reset')
+      await collectIterator(provider.stream(messages))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), {
+        headers: { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' },
+      })
+      warnSpy.mockRestore()
     })
 
     it('re-throws the binding message on a non-400 error', async () => {
@@ -988,7 +1177,7 @@ describe('AnthropicModel', () => {
       const { stream, client } = createRejectingClient(bindingError, forcedRejection)
       const provider = new AnthropicModel({ client, modelId: 'm1', params: { thinking: { type: 'adaptive' } } })
 
-      await collectIterator(provider.stream(messages, structuredOutputOptions))
+      await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
       expect(
         sentRequests(stream).map((request) => [mechanismOf(request), 'block_binding' in (request.thinking ?? {})])
@@ -1041,6 +1230,46 @@ describe('AnthropicModel', () => {
       return { captured, mockClient }
     }
 
+    it('passes the cancellation signal to the stream request', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ modelId: 'claude-3-opus', maxTokens: 1000, client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const controller = new AbortController()
+
+      await collectIterator(provider.stream(messages, { cancelSignal: controller.signal }))
+
+      expect(captured.options.signal).toBe(controller.signal)
+    })
+
+    it('omits request options entirely without betas or a cancellation signal', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ modelId: 'claude-3-opus', maxTokens: 1000, client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(captured.options).toBeUndefined()
+    })
+
+    it('merges betas and the cancellation signal into one request options object', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-3-opus',
+        maxTokens: 1000,
+        client: mockClient,
+        betas: ['interleaved-thinking-2025-05-14'],
+      })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const controller = new AbortController()
+
+      await collectIterator(provider.stream(messages, { cancelSignal: controller.signal }))
+
+      expect(captured.options).toEqual({
+        headers: { 'anthropic-beta': 'interleaved-thinking-2025-05-14' },
+        signal: controller.signal,
+      })
+    })
+
     it('formats basic request correctly', async () => {
       const { captured, mockClient } = setupCapture()
       const provider = new AnthropicModel({
@@ -1060,6 +1289,35 @@ describe('AnthropicModel', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
         stream: true,
       })
+    })
+
+    it('uses params.max_tokens when the model info has no output limit', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-unknown-9',
+        params: { max_tokens: 1000 },
+        client: mockClient,
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(provider.getConfig().maxTokens).toBe(1000)
+      expect(captured.request.max_tokens).toBe(1000)
+    })
+
+    it.each([{}, { maxTokens: 500 }])('getConfig reports params.max_tokens, the value sent (%o)', async (config) => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: 1000 },
+        client: mockClient,
+        ...config,
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(provider.getConfig().maxTokens).toBe(1000)
+      expect(captured.request.max_tokens).toBe(1000)
     })
 
     it('never sends the durable message id to the provider', async () => {
@@ -1675,6 +1933,19 @@ describe('AnthropicModel', () => {
 
         expect(captured.request.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'first' }] }])
         expect(captured.options).toBeUndefined()
+      })
+
+      it('receives a JSON document through the proxy, which it sends as text', async () => {
+        const { captured, mockClient } = setupCapture()
+        const proxy = new ModelProxy(new AnthropicModel({ client: mockClient, modelId: 'claude-sonnet-4-6' }))
+        const json = new DocumentBlock({ name: 'data', format: 'json', source: { text: '{"a": 1}' } })
+
+        // The capture client sends no response, so the aggregated stream ends in an error after the request.
+        await expect(
+          collectIterator(proxy.streamAggregated([new Message({ role: 'user', content: [json] })]))
+        ).rejects.toThrow()
+
+        expect(captured.request.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: '{"a": 1}' }] }])
       })
 
       it('leaves cleared injected blocks out of the token estimate', async () => {
@@ -2384,6 +2655,18 @@ describe('AnthropicModel', () => {
       await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt: 'static prompt' }))
 
       expect(captured.request.system[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
+    })
+
+    it('raises the system cache point to a longer messagesTTL behind it', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: '1h' } })
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt: 'static prompt' }))
+
+      expect(breakpoints(captured.request)).toEqual([
+        ['system', 'text', { type: 'ephemeral', ttl: '1h' }],
+        ['messages', 0, { type: 'ephemeral', ttl: '1h' }],
+      ])
     })
 
     it('does not auto-inject a system cache point when systemPromptTTL is false', async () => {
@@ -3754,6 +4037,37 @@ describe('AnthropicModel server-side summary', () => {
     expect(result).toEqual({ content: [storedCompaction('the summary', 's1')] })
   })
 
+  it('drops stale thinking in the compaction request after a binding error', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const { captured, client } = compactionClient({
+      stop_reason: 'compaction',
+      content: [{ type: 'compaction', content: 'the summary' }],
+    })
+    const bindingError = Object.assign(new Error('400 The block is bound to a different conversation.'), {
+      status: 400,
+    })
+    let calls = 0
+    client.messages.stream = vi.fn(() =>
+      (async function* () {
+        calls += 1
+        if (calls === 1) throw bindingError
+        yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+      })()
+    ) as unknown as Anthropic['messages']['stream']
+    const model = compactionModel(client)
+    const history = thinkingHistory('sig')
+
+    await collectIterator(model.stream(history))
+    await model.summarize(history)
+
+    expect(captured.request.thinking).toStrictEqual({
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    })
+    expect(captured.options.headers['anthropic-beta']).toContain('thinking-binding-controls-2026-08-01')
+    warnSpy.mockRestore()
+  })
+
   it.each([
     { name: 'a 429', error: Object.assign(new Error('rate limited'), { status: 429 }), type: ModelThrottledError },
     {
@@ -3899,6 +4213,47 @@ describe('AnthropicModel server-side summary', () => {
 
     expect(result).toEqual({ content: [], usage: createEmptyUsage() })
     expect(client.messages.stream).not.toHaveBeenCalled()
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
+  })
+
+  it('passes the cancellation signal to the compaction request (#3992)', async () => {
+    const { captured, client } = compactionClient({
+      stop_reason: 'compaction',
+      content: [{ type: 'compaction', content: 'the summary', signature: 's1' }],
+    })
+    const controller = new AbortController()
+
+    await compactionModel(client).summarize(hi(), { cancelSignal: controller.signal })
+
+    expect(captured.options).toEqual({
+      headers: { 'anthropic-beta': 'compact-2026-09-04' },
+      signal: controller.signal,
+    })
+  })
+
+  it('stops on a cancel during compaction instead of reporting a failure (#3992)', async () => {
+    const controller = new AbortController()
+    const client = {
+      messages: { stream: vi.fn() },
+      beta: {
+        messages: {
+          stream: vi.fn(() => ({
+            finalMessage: async () => {
+              controller.abort()
+              throw new Anthropic.APIUserAbortError()
+            },
+          })),
+        },
+      },
+    } as unknown as Anthropic
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    const result = await compactionModel(client).summarize(hi(), { cancelSignal: controller.signal })
+
+    expect(result).toEqual({ content: [], usage: createEmptyUsage() })
+    expect(client.messages.stream).not.toHaveBeenCalled()
+    expect(warnSpy).not.toHaveBeenCalled()
     warnSpy.mockRestore()
   })
 

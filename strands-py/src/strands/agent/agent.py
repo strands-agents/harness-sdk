@@ -37,7 +37,13 @@ from .. import _identifier
 from .._async import run_async
 from ..background_tasks import BackgroundTasksConfig
 from ..event_loop._retry import ModelRetryStrategy
-from ..event_loop.event_loop import INITIAL_DELAY, MAX_ATTEMPTS, MAX_DELAY, event_loop_cycle
+from ..event_loop.event_loop import (
+    INITIAL_DELAY,
+    MAX_ATTEMPTS,
+    MAX_DELAY,
+    _has_tool_use_in_latest_message,
+    event_loop_cycle,
+)
 from ..experimental.checkpoint import Checkpoint, CheckpointPosition
 from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..types._snapshot import (
@@ -129,7 +135,7 @@ from .invocation_context import (
     _create_invocation_context,
     _invocation_context_kwargs,
     _reached_limit,
-    _unwrap_invocation_context,
+    _resolve_invocation_context,
 )
 from .state import AgentState
 
@@ -216,6 +222,17 @@ def _raise_if_blank_user_message(messages: Messages) -> None:
     for message in messages:
         if message["role"] == "user" and all(_is_blank_text_block(block) for block in message["content"]):
             raise ValueError("Input prompt is blank. Provide non-blank text or at least one non-text content block.")
+
+
+def _raise_if_user_tool_use(messages: Messages) -> None:
+    """Reject a user message carrying a toolUse block before it enters the conversation.
+
+    toolUse blocks belong to assistant turns; accepting them on a user message is invalid
+    for model providers and must not trigger unmediated tool dispatch.
+    """
+    for message in messages:
+        if message["role"] == "user" and any("toolUse" in block for block in message["content"]):
+            raise ValueError("User messages cannot contain 'toolUse' content blocks.")
 
 
 class Agent(AgentBase, LocalAgent):
@@ -318,6 +335,10 @@ class Agent(AgentBase, LocalAgent):
                 If explicitly set to None, null_callback_handler is used.
             conversation_manager: Manager for conversation history and context window.
                 Defaults to strands.agent.conversation_manager.SlidingWindowConversationManager if None.
+
+                Deprecated: This parameter will be removed in v2.0.0. Use ``context_manager`` instead.
+                Migration guide:
+                https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api
             record_direct_tool_call: Whether to record direct tool calls in message history.
                 Defaults to True.
             load_tools_from_directory: Whether to load and automatically reload tools in the `./tools/` directory.
@@ -334,10 +355,10 @@ class Agent(AgentBase, LocalAgent):
                 Defaults to an empty AgentState object.
             context_manager: Context management strategy.
                 ``"auto"``: Proactive truncation of tool results + summarization at 85% utilization.
-                ``"agentic"``: Model-driven context management via injected tools.
-                A :class:`~strands._context_manager.types.ContextManagerConfig` dict for custom
+                ``"agentic"``: (Experimental) Model-driven context management via injected tools.
+                A :class:`~strands.context_manager.ContextManagerConfig` dict for custom
                 strategy pipelines.
-                A :class:`~strands._context_manager.context_manager.ContextManager` instance
+                A :class:`~strands.context_manager.ContextManager` instance
                 for full control.
                 ``False``: Disable all context management.
                 When set (except ``False``), any co-provided ``conversation_manager`` is ignored.
@@ -373,7 +394,8 @@ class Agent(AgentBase, LocalAgent):
             tool_executor: Definition of tool execution strategy (e.g., sequential, concurrent, etc.).
             retry_strategy: Strategy for retrying model calls on throttling or other transient errors.
                 Defaults to ModelRetryStrategy with max_attempts=6, initial_delay=4s, max_delay=240s.
-                Implement a custom HookProvider for custom retry logic, or pass None to disable retries.
+                Pass ModelRetryStrategy(backoff=...) to change delays, subclass ModelRetryStrategy to customize
+                retry decisions, or pass None to disable retries.
             concurrent_invocation_mode: Mode controlling concurrent invocation behavior.
                 Defaults to "throw" which raises ConcurrencyException if concurrent invocation is attempted.
                 Set to "unsafe_reentrant" to skip lock acquisition entirely, allowing concurrent invocations.
@@ -499,7 +521,10 @@ class Agent(AgentBase, LocalAgent):
         # Deferred cancellation requested via cancel(after_current_tools=True); read after the tool batch.
         self._deferred_cancel = False
         self._cancel_message: str | None = None
+        # cancel() writes state only while an invocation or a direct tool call is running.
         self._invoking_depth = 0
+        self._direct_tool_calls = 0
+        self._cancel_lock = threading.Lock()
 
         self.tool_registry = ToolRegistry(sort_tool_specs=sort_tools)
 
@@ -711,6 +736,9 @@ class Agent(AgentBase, LocalAgent):
         for example, the model answers with plain text and no tools in the same turn -- is a no-op
         and the invocation returns with its natural ``stop_reason``.
 
+        Calling cancel() while the agent is idle is a no-op, so it never affects the next invocation. A direct
+        tool call (``agent.tool.X()``) counts as running, so cancel() reaches it through its ``cancel_signal``.
+
         For cancellation driven from outside the agent (a client disconnect, a request
         lifecycle, a timeout), pass a ``cancel_signal`` into the invocation instead. The agent
         observes both, so either cancels independently.
@@ -721,11 +749,10 @@ class Agent(AgentBase, LocalAgent):
         model, and ``cancel()`` may block briefly (at most a few seconds) until the cancel has landed. If the
         invocation was only waiting for its background tasks, it returns its natural ``stop_reason`` and the
         results are delivered on the next invocation. On an
-        idle agent, ``cancel(cancel_background_tasks=True)`` cancels only the background tasks and leaves the
-        next invocation alone, while plain ``cancel()`` cancels the next invocation. An invocation scheduled with
-        ``asyncio.create_task`` counts as idle until it starts running, so in the example below the flagged call
-        would not cancel it; pass a ``cancel_signal`` into the invocation instead. A ``cancel_signal`` passed
-        into an invocation never cancels background tasks.
+        idle agent, ``cancel(cancel_background_tasks=True)`` cancels only the background tasks. An invocation
+        scheduled with ``asyncio.create_task`` counts as idle until it starts running, so a ``cancel()`` issued
+        before then does nothing; pass a ``cancel_signal`` into the invocation instead. A ``cancel_signal``
+        passed into an invocation never cancels background tasks.
 
         Args:
             message: Text of the final assistant message the invocation ends with.
@@ -738,8 +765,9 @@ class Agent(AgentBase, LocalAgent):
 
             # Start agent in background
             task = asyncio.create_task(agent.invoke_async("Hello"))
+            ...
 
-            # Cancel from another context
+            # Later, from another context while the invocation runs (a "Stop" button, a disconnect)
             agent.cancel()
 
             result = await task
@@ -749,15 +777,57 @@ class Agent(AgentBase, LocalAgent):
         Note:
             Multiple calls to cancel() are safe and idempotent.
         """
-        if not cancel_background_tasks or self._invoking_depth > 0:
-            if message is not None:
-                self._cancel_message = message
-            if after_current_tools:
-                self._deferred_cancel = True
-            else:
-                self._cancel_signal.set()
+        with self._cancel_lock:
+            if self._invoking_depth + self._direct_tool_calls > 0:
+                if message is not None:
+                    self._cancel_message = message
+                if after_current_tools:
+                    self._deferred_cancel = True
+                else:
+                    self._cancel_signal.set()
         if cancel_background_tasks and self._background_tasks is not None:
             self._background_tasks.cancel_all()
+
+    def _enter_invocation(self, *, direct_tool_call: bool = False) -> None:
+        """Count a running invocation or direct tool call, so cancel() reaches it.
+
+        The first agent invocation in clears cancel state left by a cancel aimed at a direct tool call.
+        """
+        with self._cancel_lock:
+            if direct_tool_call:
+                self._direct_tool_calls += 1
+                return
+            self._invoking_depth += 1
+            if self._invoking_depth == 1:
+                self._reset_cancel_state()
+
+    def _exit_invocation(self, *, direct_tool_call: bool = False) -> None:
+        """Uncount it, and clear the cancel state so it never reaches the next invocation.
+
+        The last agent invocation out clears it even while a direct tool call still runs; a direct
+        tool call clears it only when nothing else is running.
+        """
+        with self._cancel_lock:
+            if direct_tool_call:
+                self._direct_tool_calls -= 1
+            else:
+                self._invoking_depth -= 1
+            if self._invoking_depth == 0 and (not direct_tool_call or self._direct_tool_calls == 0):
+                self._reset_cancel_state()
+
+    def _reset_cancel_state(self) -> None:
+        """Clear the cancel signal, deferred cancel and message; callers hold the cancel lock."""
+        self._cancel_signal.clear()
+        self._deferred_cancel = False
+        self._cancel_message = None
+
+    @property
+    def is_invoking(self) -> bool:
+        """Whether an agent invocation is running.
+
+        A direct tool call (``agent.tool.X()``) does not count.
+        """
+        return self._invoking_depth > 0
 
     @property
     def cancel_signal(self) -> threading.Event:
@@ -765,8 +835,8 @@ class Agent(AgentBase, LocalAgent):
 
         Set by :meth:`cancel` and by a ``cancel_signal`` passed into the invocation. SDK-built tool
         contexts receive this same event as ``tool_context.cancel_signal``, and hooks can check
-        ``event.agent.cancel_signal.is_set()``. Cleared when an invocation completes, so the agent
-        stays reusable.
+        ``event.agent.cancel_signal.is_set()``. Cleared when the last running invocation completes, so
+        the agent stays reusable.
 
         Treat as read-only: call :meth:`cancel` to trigger cancellation. Setting or clearing this
         event directly is unsupported.
@@ -1552,7 +1622,7 @@ class Agent(AgentBase, LocalAgent):
                     yield event["data"]
             ```
         """
-        resolved_invocation_context = self._resolve_invocation_context(limits, invocation_context)
+        resolved_invocation_context = _resolve_invocation_context(limits, invocation_context)
 
         begin = self._concurrency.begin(idempotency_token)
 
@@ -1583,13 +1653,7 @@ class Agent(AgentBase, LocalAgent):
         cancel_watcher: asyncio.Task[None] | None = None
 
         try:
-            self._invoking_depth += 1
-            # Clear cancel state that bypassed stream_async's finally (e.g.
-            # agent.tool.stop(...) called directly). Keep _cancel_message when the signal is
-            # set so a pre-invocation agent.cancel(message=...) still carries its text.
-            self._deferred_cancel = False
-            if not self._cancel_signal.is_set():
-                self._cancel_message = None
+            self._enter_invocation()
 
             self._external_cancel_signal = cancel_signal
             cancel_watcher = self._start_cancel_watcher(cancel_signal)
@@ -1689,11 +1753,7 @@ class Agent(AgentBase, LocalAgent):
                 cancel_watcher.cancel()
             self._external_cancel_signal = None
 
-            self._invoking_depth -= 1
-            # Clear cancel state to allow agent reuse after cancellation
-            self._cancel_signal.clear()
-            self._deferred_cancel = False
-            self._cancel_message = None
+            self._exit_invocation()
 
             self._concurrency.complete(begin.registered_token, result=result)
             if self._concurrency.mode == ConcurrentInvocationMode.THROW:
@@ -1994,7 +2054,7 @@ class Agent(AgentBase, LocalAgent):
                     and event.chunk.get("redactContent")
                     and event.chunk["redactContent"].get("redactUserContentMessage")
                 ):
-                    self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
+                    await self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
                 yield event
 
         return terminal
@@ -2092,21 +2152,6 @@ class Agent(AgentBase, LocalAgent):
 
         messages: Messages | None = None
         if prompt is not None:
-            # Check if the latest message is toolUse
-            if len(self.messages) > 0 and any("toolUse" in content for content in self.messages[-1]["content"]):
-                # Add toolResult message after to have a valid conversation
-                logger.info(
-                    "Agents latest message is toolUse, appending a toolResult message to have valid conversation."
-                )
-                tool_use_ids = [
-                    content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
-                ]
-                await self._append_messages(
-                    {
-                        "role": "user",
-                        "content": generate_missing_tool_result_content(tool_use_ids),
-                    }
-                )
             if isinstance(prompt, str):
                 # String input - convert to user message
                 messages = [{"role": "user", "content": [{"text": prompt}]}]
@@ -2139,6 +2184,20 @@ class Agent(AgentBase, LocalAgent):
         if messages is None:
             raise ValueError("Input prompt must be of type: `str | list[Contentblock] | Messages | None`.")
         _raise_if_blank_user_message(messages)
+        _raise_if_user_tool_use(messages)
+        # Validate before repairing so a rejected prompt leaves history unchanged
+        if prompt is not None and _has_tool_use_in_latest_message(self.messages):
+            # Add toolResult message after to have a valid conversation
+            logger.info("Agents latest message is toolUse, appending a toolResult message to have valid conversation.")
+            tool_use_ids = [
+                content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
+            ]
+            await self._append_messages(
+                {
+                    "role": "user",
+                    "content": generate_missing_tool_result_content(tool_use_ids),
+                }
+            )
         return messages
 
     def _start_agent_trace_span(self, messages: Messages) -> trace_api.Span:
@@ -2187,23 +2246,6 @@ class Agent(AgentBase, LocalAgent):
                 trace_attributes["error"] = error
 
             self.tracer.end_agent_span(**trace_attributes)
-
-    @staticmethod
-    def _resolve_invocation_context(
-        limits: Limits | None, invocation_context: InvocationContext | None
-    ) -> InvocationContext:
-        """Join the request in ``invocation_context``, or start a new request with this call's limits.
-
-        A nested call that sets its own ``limits`` gets child state, bound by both its own limits
-        and the request's.
-
-        Raises:
-            TypeError: If ``invocation_context`` was not created by the SDK, or ``limits`` is invalid.
-        """
-        inherited = _unwrap_invocation_context(invocation_context)
-        if inherited is None:
-            return _create_invocation_context(limits)
-        return inherited if limits is None else _create_invocation_context(limits, inherited)
 
     @staticmethod
     def _should_resume(event: AfterInvocationEvent, invocation_context: InvocationContext) -> bool:
@@ -2294,9 +2336,9 @@ class Agent(AgentBase, LocalAgent):
         if "state" in fields:
             data["state"] = self.state.get()
         if "conversation_manager_state" in fields:
-            data["conversation_manager_state"] = self.conversation_manager.get_state()
+            data["conversation_manager_state"] = copy.deepcopy(self.conversation_manager.get_state())
         if "interrupt_state" in fields:
-            data["interrupt_state"] = self._interrupt_state.to_dict()
+            data["interrupt_state"] = copy.deepcopy(self._interrupt_state.to_dict())
         if "system_prompt" in fields:
             # Store the content-block representation so round-trips preserve caching hints and
             # other block-level metadata.
@@ -2336,9 +2378,9 @@ class Agent(AgentBase, LocalAgent):
         if "state" in data:
             self.state = AgentState(data["state"])
         if "conversation_manager_state" in data:
-            self.conversation_manager.restore_from_session(data["conversation_manager_state"])
+            self.conversation_manager.restore_from_session(copy.deepcopy(data["conversation_manager_state"]))
         if "interrupt_state" in data:
-            self._interrupt_state = _InterruptState.from_dict(data["interrupt_state"])
+            self._interrupt_state = _InterruptState.from_dict(copy.deepcopy(data["interrupt_state"]))
         if "system_prompt" in data:
             self.system_prompt = copy.deepcopy(data["system_prompt"])
         if "model_state" in data:
@@ -2346,8 +2388,8 @@ class Agent(AgentBase, LocalAgent):
         if self._background_tasks is not None and "state" in data:
             self._background_tasks.load_state()
 
-    def _redact_last_user_message(self, redact_message: str) -> None:
-        """Redact the last user message in history and in the session.
+    async def _redact_last_user_message(self, redact_message: str) -> None:
+        """Redact the last user message in history, the archive, and the session.
 
         Args:
             redact_message: redact message to be replaced
@@ -2358,7 +2400,11 @@ class Agent(AgentBase, LocalAgent):
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
+        archive = self._context_manager.archive if self._context_manager is not None else None
+        owner_ids = archive.owner_ids_of(last_user_message) if archive is not None else []
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
+        if archive is not None:
+            await archive.redact_message(last_user_message, owner_ids)
         if self._session_manager:
             self._session_manager.redact_latest_message(last_user_message, self)
 

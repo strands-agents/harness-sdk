@@ -29,7 +29,7 @@ function decode(bytes: Uint8Array): unknown {
 
 /**
  * An archive key, `<id>_<index>`. The id is a tool result's `toolUseId`, a message's `trackingId`,
- * or `removed-<trackingId>` for messages removed together.
+ * or `removed-<uuid>` for messages removed together.
  *
  * @internal
  */
@@ -145,13 +145,18 @@ export class Archive {
   /**
    * Store messages removed from the context window as one entry.
    *
+   * The reference is fresh for every removal rather than derived from the messages, because two removals can begin
+   * at the same message: a later pass removes the message an earlier marker was folded into, and a server-side
+   * summary always stands for the messages after message 0. Deriving it would have the second removal overwrite the
+   * first, leaving the earlier content unretrievable.
+   *
    * @param removed - The removed messages, in conversation order
    * @returns The reference the placeholder left in their place carries
    */
   async storeRemoved(removed: Message[]): Promise<string> {
-    const id = `removed-${removed[0]!.trackingId}`
-    await this.store(id, 0, encode(removed.map((message) => message.toJSON())))
-    return id
+    const reference = `removed-${globalThis.crypto.randomUUID()}`
+    await this.store(reference, 0, encode(removed.map((message) => message.toJSON())))
+    return reference
   }
 
   /**
@@ -181,6 +186,44 @@ export class Archive {
       } catch (error) {
         logger.warn(`trackingId=<${message.trackingId}>, error=<${error}> | failed to archive block`)
       }
+    }
+  }
+
+  /**
+   * The ids a message's archived blocks are keyed under: its tool result ids and its tracking id.
+   * Redaction rewrites the content these ids come from, so read them before redacting.
+   *
+   * @param message - The message about to be redacted
+   * @returns The owner ids
+   */
+  ownerIdsOf(message: Message): string[] {
+    const toolUseIds = message.content
+      .filter((block): block is ToolResultBlock => block instanceof ToolResultBlock)
+      .map((block) => block.toolUseId)
+    return [...toolUseIds, message.trackingId]
+  }
+
+  /**
+   * Replace the blocks archived under `ownerIds` with the message's redacted content.
+   * Best-effort: a storage failure is logged, not thrown, so the caller can still redact elsewhere.
+   *
+   * @param message - The redacted message
+   * @param ownerIds - Ids from {@link ownerIdsOf}, read before redaction
+   */
+  async redactMessage(message: Message, ownerIds: readonly string[]): Promise<void> {
+    for (const ownerId of ownerIds) {
+      await this._deleteOwnedBy(ownerId)
+    }
+    await this.storeMessage(message)
+  }
+
+  private async _deleteOwnedBy(ownerId: string): Promise<void> {
+    try {
+      for (const key of await this.keysOf(ownerId)) {
+        await this.delete(key)
+      }
+    } catch (error) {
+      logger.warn(`ownerId=<${ownerId}>, error=<${error}> | failed to delete archived blocks`)
     }
   }
 

@@ -26,7 +26,16 @@ from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
 from ..tools._tool_helpers import noop_tool
 from ..tools.structured_output._structured_output_context import json_object_from_message
-from ..types.content import CachePoint, ContentBlock, Messages, ReasoningContentBlock, SystemContentBlock
+from ..tools.structured_output.structured_output_utils import _output_json_schema
+from ..types.content import (
+    CachePoint,
+    ContentBlock,
+    Message,
+    Messages,
+    ReasoningContentBlock,
+    ReasoningProviderData,
+    SystemContentBlock,
+)
 from ..types.exceptions import (
     ContextWindowOverflowException,
     ModelThrottledException,
@@ -34,6 +43,14 @@ from ..types.exceptions import (
 )
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolSpec
+from ._cache_points import (
+    MAX_CACHE_POINTS,
+    SectionTTLs,
+    cache_point,
+    check_section_ttls,
+    section_ttls,
+    step_back_over_documents,
+)
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._native_output import (
@@ -44,9 +61,16 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._strict_schema import ensure_strict_json_schema
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
+from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +92,16 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
     "prompt is too long",
     "This model's maximum context length is",
     "Input Tokens Exceeded",
+    "Too much media",
+    "too many images and documents",
+    "image inputs but this model supports at most",
 ]
 
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
+
+# Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
+_CONTENT_FILTER_STREAM_ERROR_MESSAGE = "Output blocked by content filtering policy"
 
 # Models Bedrock documents as supporting the toolResult status field. Deliberately an allow-list: undocumented
 # models may accept it (Llama 4) or reject it with a ValidationException (Writer).
@@ -109,6 +139,13 @@ _MODELS_REJECT_REASONING_TEXT = [
 # Cache of model IDs for which CountTokens API calls should be skipped.
 _SKIP_COUNT_TOKENS_MODELS: set[str] = set()
 
+# The regions Converse refused cache points in, by OpenAI GPT model ID. Requests to a model in one of its regions go
+# without cache points for the lifetime of the process.
+_CACHE_POINTS_REFUSED: dict[str, set[str]] = {}
+
+# The AccessDeniedException message Converse refuses every cache point for a model with.
+_CACHE_POINTS_REFUSED_MESSAGE = "did not allow prompt caching"
+
 # The Nova models Converse caches at cache points (measured on Converse). Nova Premier is end-of-life and Nova 2 Pro
 # is not in the Bedrock prompt-caching docs, so neither is listed.
 _NOVA_CACHE_POINT_MODELS = (
@@ -118,8 +155,6 @@ _NOVA_CACHE_POINT_MODELS = (
     "amazon.nova-2-lite-v1",
 )
 
-# Converse rejects a request with more cache points than this.
-_MAX_CACHE_POINTS = 4
 # With one point on the system prompt, that is the four Converse accepts.
 _NOVA_CONVERSATION_CACHE_POINTS = 3
 
@@ -144,20 +179,23 @@ def _converse_cache_model_info(model_id: str) -> ModelInfo | None:
     which it does not cache) and xAI implicitly. The shared info lists no caching for Nova, which takes cache points.
     """
     model_id = model_id.lower()
-    if ("openai." in model_id and "gpt-oss" not in model_id) or "xai." in model_id:
+    if _is_openai_gpt(model_id) or "xai." in model_id:
         return _IMPLICIT_CACHE
     return _CACHE_POINTS if _converse_limits_cache_points(model_id) else None
 
 
-def _step_back_over_documents(content: list[dict[str, Any]], idx: int) -> int:
-    """Step a cache point index back over the adjacent run of non-PDF documents directly ahead of it.
+def _converse_takes_gpt_cache_points(model_id: str, model_info: ModelInfo) -> bool:
+    """Whether BedrockModel places cache points on Converse for this OpenAI GPT model (GPT-5.6 and later).
 
-    Claude on Bedrock only rejects a cache point *directly* preceded by a non-PDF document; moving further would
-    evict durable content - usually the document itself, the expensive part - from the cached prefix for no reason.
+    These are the GPT models the model info, before the Converse caching override, lists with cache points. Converse
+    takes them under the Nova limits (measured on Converse) but documents no support, so BedrockModel falls back to
+    implicit caching when Converse refuses them.
     """
-    while idx > 0 and "document" in content[idx - 1] and content[idx - 1]["document"].get("format", "") != "pdf":
-        idx -= 1
-    return idx
+    return _is_openai_gpt(model_id.lower()) and model_info.capabilities.prompt_caching == "cache_points"
+
+
+def _is_openai_gpt(lowercase_model_id: str) -> bool:
+    return "openai." in lowercase_model_id and "gpt-oss" not in lowercase_model_id
 
 
 def _step_back_to_text(content: list[dict[str, Any]], idx: int) -> int:
@@ -193,6 +231,41 @@ def _nova_cache_point_positions(
     return positions
 
 
+def _strip_blank_json_keys(value: Any) -> Any:
+    """Drop empty/whitespace-only object keys (recursively) for Bedrock Converse.
+
+    Bedrock rejects toolUse.input and toolResult json objects that contain blank keys
+    at any depth with a ValidationException. Models can emit such keys; a @tool with a
+    Pydantic input model ignores them, so the tool may succeed while a later
+    replay of the same history fails.
+
+    A key is blank when ``str.strip()`` leaves nothing. That also drops keys made only
+    of a few characters Bedrock accepts, such as U+00A0, which is simpler than tracking
+    Bedrock's undocumented set of rejected characters.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _strip_blank_json_keys(child)
+            for key, child in value.items()
+            if isinstance(key, str) and key.strip() != ""
+        }
+    if isinstance(value, list):
+        return [_strip_blank_json_keys(child) for child in value]
+    return value
+
+
+def _normalize_bedrock_tool_input(tool_input: Any) -> dict[str, Any]:
+    """Normalize toolUse.input before sending it to Bedrock Converse.
+
+    Non-dict inputs become ``{}`` (see #4625). Dict inputs also have blank keys
+    stripped, since Bedrock rejects them (#5667).
+    """
+    if not isinstance(tool_input, dict):
+        return {}
+    stripped: dict[str, Any] = _strip_blank_json_keys(tool_input)
+    return stripped
+
+
 def _clear_skip_count_tokens_cache() -> None:
     """Clear the cache of model IDs for which CountTokens API calls should be skipped."""
     _SKIP_COUNT_TOKENS_MODELS.clear()
@@ -200,7 +273,7 @@ def _clear_skip_count_tokens_cache() -> None:
 
 def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str, Any]:
     """Build the Converse outputConfig that constrains the response to the output model's schema."""
-    schema = to_native_output_schema(structured_output_model.model_json_schema())
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     return {
         "textFormat": {
             "type": "json_schema",
@@ -271,6 +344,27 @@ async def _next_stream_event(
     return None
 
 
+def _is_content_filter_stream_error(error: ClientError) -> bool:
+    """Whether a Converse stream error is Bedrock's content filter blocking the model's output."""
+    error_details = error.response.get("Error", {})
+    return error_details.get("Code", "").lower() == "validationexception" and (
+        _CONTENT_FILTER_STREAM_ERROR_MESSAGE in error_details.get("Message", "")
+    )
+
+
+def _is_text_block_open(chunk: dict[str, Any], was_open: bool) -> bool:
+    """Whether a text block is still open after this Converse stream chunk.
+
+    Citations arrive as deltas inside a text block. Tool use and reasoning blocks never count as open text.
+    """
+    if "contentBlockDelta" in chunk:
+        delta = chunk["contentBlockDelta"]["delta"]
+        return "text" in delta or "citation" in delta
+    if "contentBlockStart" in chunk or "contentBlockStop" in chunk:
+        return False
+    return was_open
+
+
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_READ_TIMEOUT = 120
@@ -292,6 +386,40 @@ def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:
     return {**request, "additionalModelRequestFields": {**fields, "anthropic_beta": betas, "thinking": thinking}}
 
 
+def _is_cache_points_refusal(error: ClientError) -> bool:
+    """Whether Converse refused the request because the model takes no cache points at all."""
+    details = error.response.get("Error", {})
+    return details.get("Code") == "AccessDeniedException" and _CACHE_POINTS_REFUSED_MESSAGE in details.get(
+        "Message", ""
+    )
+
+
+def _request_without_cache_points(request: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the request with every cache point removed from the system prompt, messages and tools, or None."""
+    system = request.get("system")
+    messages = request.get("messages")
+    tool_config = request.get("toolConfig") or {}
+    tools = tool_config.get("tools")
+    blocks = [
+        *(system or []),
+        *(tools or []),
+        *(block for message in messages or [] for block in message.get("content", [])),
+    ]
+    if not any("cachePoint" in block for block in blocks):
+        return None
+    stripped = {**request}
+    if system is not None:
+        stripped["system"] = [block for block in system if "cachePoint" not in block]
+    if messages is not None:
+        stripped["messages"] = [
+            {**message, "content": [block for block in message.get("content", []) if "cachePoint" not in block]}
+            for message in messages
+        ]
+    if tools is not None:
+        stripped["toolConfig"] = {**tool_config, "tools": [tool for tool in tools if "cachePoint" not in tool]}
+    return stripped
+
+
 class BedrockModel(Model):
     """AWS Bedrock model provider implementation.
 
@@ -310,7 +438,9 @@ class BedrockModel(Model):
         """Configuration options for Bedrock models.
 
         Attributes:
-            additional_args: Any additional arguments to include in the request
+            additional_args: Any additional arguments to include in the request. Spread over the built request;
+                an ``inferenceConfig`` here is merged per key over the one built from the typed options, so the
+                caller's keys win.
             additional_request_fields: Additional fields to include in the Bedrock request
             additional_response_field_paths: Additional response field paths to extract
             cache_prompt: Cache point type for the system prompt (deprecated, use cache_config)
@@ -327,7 +457,7 @@ class BedrockModel(Model):
             guardrail_redact_input_message: If a Bedrock Input guardrail triggers, replace the input with this message.
             guardrail_redact_output: Flag to redact output if guardrail is triggered. Defaults to False.
             guardrail_redact_output_message: If a Bedrock Output guardrail triggers, replace output with this message.
-            guardrail_latest_message: Flag to send only the lastest user message to guardrails.
+            guardrail_latest_message: Flag to send only the latest user message to guardrails.
                 Defaults to False.
             max_tokens: Maximum number of tokens to generate in the response. Defaults to the model's
                 output limit from the model info (``model_info.limits.max_output_tokens``) when known;
@@ -416,7 +546,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
         logger.debug("config=<%s> | initializing", self.config)
@@ -463,21 +593,50 @@ class BedrockModel(Model):
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Reports server-side summary as off, and how Converse caches the model where the shared model info differs.
+        """Reports server-side summary as off, how Converse caches the model, and the reasoning it takes back.
 
-        A ``model_info`` override still wins over both.
+        Claude-signed reasoning is taken back on a Claude model id, and on a model id that names no vendor, such as an
+        application inference profile ARN. Reasoning produced through such an id is not tagged, so it is not kept from
+        other vendors. A ``model_info`` override still wins over all of these.
         """
+        # A foundation-model or system profile ARN ends in a vendor-qualified id; an application profile's does not.
+        model_id = self.config.get("model_id")
+        names_no_vendor = isinstance(model_id, str) and "." not in model_id.rsplit("/", 1)[-1]
+        reasoning = ModelCapabilities(
+            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None
+        )
+        info = super().model_info
         return ModelInfo.merge(
-            super().model_info,
+            info,
             SERVER_SIDE_SUMMARY_OFF,
-            _converse_cache_model_info(str(self.config.get("model_id", ""))),
+            None
+            if self._takes_gpt_cache_points(info)
+            else _converse_cache_model_info(str(self.config.get("model_id", ""))),
+            ModelInfo(capabilities=reasoning),
             self.config.get("model_info"),
         )
 
     @property
     def _limits_cache_points(self) -> bool:
-        """Whether Converse limits where this model takes cache points (Nova: no tools point, no TTL, text only)."""
-        return _converse_limits_cache_points(str(self.config.get("model_id", "")))
+        """Whether Converse limits where this model takes cache points.
+
+        Nova and GPT-5.6+ take no tools point and no TTL, and a point only directly after text.
+        """
+        model_id = str(self.config.get("model_id", ""))
+        return _converse_limits_cache_points(model_id) or self._takes_gpt_cache_points(super().model_info)
+
+    def _takes_gpt_cache_points(self, info: ModelInfo) -> bool:
+        """Whether this is an OpenAI GPT model that takes cache points, unless Converse refused them in this region.
+
+        Args:
+            info: The model info before the Converse caching override.
+        """
+        model_id = str(self.config.get("model_id", ""))
+        return _converse_takes_gpt_cache_points(model_id, info) and not self._cache_points_refused()
+
+    def _cache_points_refused(self) -> bool:
+        """Whether Converse has refused cache points for this model ID in the client's region."""
+        return self.client.meta.region_name in _CACHE_POINTS_REFUSED.get(str(self.config.get("model_id", "")), ())
 
     def _supported_ttl(self, ttl: str | None) -> str | None:
         """Return the TTL to send, dropping it with a one-time warning when the model rejects any TTL."""
@@ -528,6 +687,7 @@ class BedrockModel(Model):
         guardrail_version = model_config.get("guardrail_version", self.config.get("guardrail_version"))
         if bool(guardrail_id) != bool(guardrail_version):
             raise ValueError("guardrail_id and guardrail_version must be set together")
+        check_section_ttls({**self.config, **model_config})
 
         self.config.update(model_config)
 
@@ -597,10 +757,22 @@ class BedrockModel(Model):
         if self._tool_result_turn_separation_model_id == self.config["model_id"]:
             formatted_messages = self._separate_tool_result_turns(formatted_messages)
 
-        return {
+        additional_args = self.config.get("additional_args") or {}
+        inference_config = {
+            key: value
+            for key, value in [
+                ("maxTokens", self.get_config().get("max_tokens")),
+                ("temperature", self.config.get("temperature")),
+                ("topP", self.config.get("top_p")),
+                ("stopSequences", self.config.get("stop_sequences")),
+            ]
+            if value is not None
+        }
+
+        request: dict[str, Any] = {
             "modelId": self.config["model_id"],
             "messages": formatted_messages,
-            "system": self._apply_system_cache_ttl(system_blocks, tools_cache_point),
+            "system": self._apply_system_cache_ttl(system_blocks),
             **({"serviceTier": {"type": self.config["service_tier"]}} if self.config.get("service_tier") else {}),
             **(
                 {
@@ -651,22 +823,11 @@ class BedrockModel(Model):
                 if self.config.get("guardrail_id") and self.config.get("guardrail_version")
                 else {}
             ),
-            "inferenceConfig": {
-                key: value
-                for key, value in [
-                    ("maxTokens", self.get_config().get("max_tokens")),
-                    ("temperature", self.config.get("temperature")),
-                    ("topP", self.config.get("top_p")),
-                    ("stopSequences", self.config.get("stop_sequences")),
-                ]
-                if value is not None
-            },
-            **(
-                self.config["additional_args"]
-                if "additional_args" in self.config and self.config["additional_args"] is not None
-                else {}
-            ),
+            "inferenceConfig": inference_config,
         }
+        request.update(additional_args)
+        request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
+        return request
 
     def _get_additional_request_fields(self, tool_choice: ToolChoice | None) -> dict[str, Any]:
         """Get additional request fields, removing thinking if tool_choice forces tool use.
@@ -699,17 +860,28 @@ class BedrockModel(Model):
     def _converse(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Invoke the model, retrying once with drop_block when an edit before replayed thinking made it stale.
 
-        The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+        The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+        blocks stay in history.
         """
-        if self._drop_stale_thinking_model_id == request["modelId"] and (latched := _request_with_drop_block(request)):
+        if (
+            self._stale_thinking
+            and not self._stale_thinking.keys().isdisjoint(
+                replayed_thinking_keys(request["modelId"], request.get("messages") or [])
+            )
+            and (latched := _request_with_drop_block(request))
+        ):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
-            return converse_method(**request)
+            return self._send_with_cache_point_fallback(converse_method, request)
         except ClientError as error:
             error_code = error.response.get("Error", {}).get("Code")
             is_binding_error = error_code == "ValidationException" and is_thinking_binding_error(error)
-            retry_request = _request_with_drop_block(request) if is_binding_error else None
+            replayed = (
+                replayed_thinking_keys(request["modelId"], request.get("messages") or []) if is_binding_error else set()
+            )
+            # Without a replayed key nothing latches, so like AnthropicModel it raises rather than retry every turn.
+            retry_request = _request_with_drop_block(request) if replayed else None
             if retry_request is None:
                 raise
 
@@ -717,42 +889,62 @@ class BedrockModel(Model):
             "model_id=<%s> | history edit invalidated replayed thinking blocks, retrying with drop_block",
             request["modelId"],
         )
-        response = converse_method(**retry_request)
+        response = self._send_with_cache_point_fallback(converse_method, retry_request)
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        self._drop_stale_thinking_model_id = request["modelId"]
+        record_stale_thinking(self._stale_thinking, replayed)
         return response
 
-    def _apply_system_cache_ttl(
-        self, system_blocks: list[SystemContentBlock], tools_cache_point: list[dict[str, Any]]
-    ) -> list[SystemContentBlock]:
-        """Apply ``cache_config.ttl`` to a caller-placed system cache point that carries no TTL of its own.
+    def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
+        """Send the request, resending it once without cache points when Converse refuses every cache point.
+
+        Converse takes cache points for some OpenAI GPT models and refuses them for others with an
+        ``AccessDeniedException``. Once the resend is accepted, every later request to this model ID in the client's
+        region goes without cache points for the process, caller-placed ones included. Any other error, including a
+        ``ValidationException`` for one misplaced cache point, and any error for another model, is raised.
+        """
+        model_id = str(self.config.get("model_id", ""))
+        if not _converse_takes_gpt_cache_points(model_id, super().model_info):
+            return converse_method(**request)
+        if self._cache_points_refused():
+            return converse_method(**(_request_without_cache_points(request) or request))
+        try:
+            return converse_method(**request)
+        except ClientError as error:
+            retry_request = _request_without_cache_points(request) if _is_cache_points_refusal(error) else None
+            if retry_request is None:
+                raise
+
+        response = converse_method(**retry_request)
+        region = self.client.meta.region_name
+        _CACHE_POINTS_REFUSED.setdefault(model_id, set()).add(region)
+        logger.warning(
+            "model_id=<%s>, region=<%s> | converse rejected cache points for this model, sending none",
+            model_id,
+            region,
+        )
+        return response
+
+    def _apply_system_cache_ttl(self, system_blocks: list[SystemContentBlock]) -> list[SystemContentBlock]:
+        """Apply the system prompt section's TTL to a system cache point that carries no TTL of its own.
 
         Bedrock rejects a TTL that exceeds an earlier cache point's, in the order toolConfig, system,
         messages. Filling the system point in keeps it from sitting at the default between two configured
-        points. A TTL the caller wrote on the point is left as written. An explicit ``cache_config.system_prompt_ttl``
-        string is honored as written.
+        points. A TTL the caller wrote on the point is left as written.
 
         Args:
             system_blocks: System content blocks for the request.
-            tools_cache_point: The toolConfig cache point emitted for this request, if any.
 
         Returns:
             The blocks, with a cache point replaced rather than mutated since the caller owns the block.
         """
+        if not system_blocks:
+            return system_blocks
+
         ttl: str | None = None
         cache_config = self.config.get("cache_config")
         caching = cache_config is not None and self._cache_strategy == "anthropic"
-        if caching and cache_config is not None:
-            system_prompt_ttl = cache_config.system_prompt_ttl
-            section_ttl = self._supported_ttl(
-                system_prompt_ttl if isinstance(system_prompt_ttl, str) else cache_config.ttl
-            )
-            if section_ttl:
-                tools_ttl_differs = bool(tools_cache_point) and (
-                    tools_cache_point[0]["cachePoint"].get("ttl") != section_ttl
-                )
-                if isinstance(system_prompt_ttl, str) or not tools_ttl_differs:
-                    ttl = section_ttl
+        if caching:
+            ttl = self._supported_ttl(self._section_ttls().system_prompt)
 
         normalized: list[SystemContentBlock] = []
         for block in system_blocks:
@@ -774,6 +966,13 @@ class BedrockModel(Model):
             normalized.append(SystemContentBlock(**{**block, "cachePoint": point}))
 
         return normalized
+
+    def _section_ttls(self) -> SectionTTLs:
+        """The TTL of each cache section, the deprecated ``cache_tools`` standing in for an unset ``tools_ttl``."""
+        cache_config = self.config.get("cache_config")
+        if cache_config is None:
+            return SectionTTLs(None, None, None)
+        return section_ttls(cache_config, self.config.get("cache_tools"))
 
     def _should_cache_system(self, system_blocks: list[SystemContentBlock]) -> bool:
         """Whether to auto-inject a cache point at the end of the system prompt.
@@ -830,12 +1029,7 @@ class BedrockModel(Model):
         if tools_ttl is False or self._cache_strategy != "anthropic":
             return []
 
-        ttl = tools_ttl if isinstance(tools_ttl, str) else cache_config.ttl
-        cache_point: dict[str, Any] = {"type": "default"}
-        if ttl:
-            cache_point["ttl"] = ttl
-
-        return [{"cachePoint": cache_point}]
+        return [{"cachePoint": cache_point(self._section_ttls().tools)}]
 
     def _build_deprecated_cache_tools_point(self, cache_config: CacheConfig | None) -> list[dict[str, Any]]:
         """Build the tools cache point from the deprecated model-level ``cache_tools`` option.
@@ -857,8 +1051,8 @@ class BedrockModel(Model):
         else:
             cache_type, ttl = cache_tools, None
 
-        if not ttl and cache_config and cache_config.ttl and self._cache_strategy == "anthropic":
-            ttl = cache_config.ttl
+        if not ttl and cache_config and self._cache_strategy == "anthropic":
+            ttl = self._section_ttls().tools
 
         cache_point: dict[str, Any] = {"type": cache_type}
         if ttl:
@@ -885,9 +1079,9 @@ class BedrockModel(Model):
             True when the point was kept, possibly relocated. False when nothing cacheable precedes it,
             or, on a model that takes a cache point only after text, no text precedes it, so the point was
             removed: Bedrock rejects a cache point with no content ahead of it ("There
-            is nothing available to cache"). The caller then retries automatic placement, which lands a
-            point only if the remaining content allows one - for a leading document it declines too, so
-            the message ends up with no cache point at all.
+            is nothing available to cache"). The caller then retries automatic placement, except after a
+            leading document, where the blocks after the point are per-call content and no position ahead
+            of them is legal, so the message ends up with no cache point at all.
         """
         placed = content[placed_idx]
 
@@ -904,14 +1098,14 @@ class BedrockModel(Model):
         # Bedrock respectively reject before the request can even be judged on placement. The
         # non-increasing rule itself is documented on CacheConfig.
         cache_point.pop("ttl", None)
-        if ttl := self._supported_ttl(_messages_cache_ttl(self.config.get("cache_config"))):
+        if ttl := self._supported_ttl(self._section_ttls().messages):
             cache_point["ttl"] = ttl
 
         nova_rules = self._limits_cache_points
         if nova_rules:
             target_idx = _step_back_to_text(content, placed_idx)
         else:
-            target_idx = _step_back_over_documents(content, placed_idx)
+            target_idx = step_back_over_documents(content, placed_idx)
 
         if target_idx != placed_idx:
             del content[placed_idx]
@@ -924,8 +1118,7 @@ class BedrockModel(Model):
                 )
                 return False
             if target_idx == 0:
-                # Nothing precedes the documents, so there is no prefix to cache. Automatic placement
-                # declines for the same reason, leaving the message with no cache point.
+                # Nothing precedes the documents, so the point has nowhere legal to go ahead of the caller's boundary.
                 logger.warning("msg_idx=<%s> | dropped cache point ahead of a leading document", msg_idx)
                 return False
             content.insert(target_idx, placed)
@@ -978,15 +1171,13 @@ class BedrockModel(Model):
                     )
 
         if last_user_idx is not None and messages[last_user_idx].get("content"):
-            cache_point: dict[str, Any] = {"type": "default"}
-            if ttl := self._supported_ttl(_messages_cache_ttl(self.config.get("cache_config"))):
-                cache_point["ttl"] = ttl
+            point = cache_point(self._supported_ttl(self._section_ttls().messages))
 
             content = messages[last_user_idx]["content"]
 
             # Blocks after the caller's boundary are per-call content, so a fallback point never lands among them.
             trailing_blocks = dynamic_trailing_blocks
-            nova_points = min(_NOVA_CONVERSATION_CACHE_POINTS, _MAX_CACHE_POINTS - system_cache_points)
+            nova_points = min(_NOVA_CONVERSATION_CACHE_POINTS, MAX_CACHE_POINTS - system_cache_points)
             placed_idxs = [idx for idx, block in enumerate(content) if "cachePoint" in block]
             if placed_idxs:
                 # One boundary per message, so this message contributes a single cache point to the budget.
@@ -1023,6 +1214,10 @@ class BedrockModel(Model):
                     # empty message too, exactly as the pre-existing strip path already did.
                     logger.debug("msg_idx=<%s> | no content left to cache", last_user_idx)
                     return
+                if placed_idxs[0] > 0 and not self._limits_cache_points:
+                    # Only leading documents preceded the point, and the blocks after it are per-call content.
+                    logger.debug("msg_idx=<%s> | no position ahead of the caller's boundary", last_user_idx)
+                    return
                 # The point could not legally stay, so fall through to automatic placement below.
 
             if self._limits_cache_points:
@@ -1035,29 +1230,16 @@ class BedrockModel(Model):
                 if boundary_idx == 0:
                     logger.debug("msg_idx=<%s> | skipped cache point, no durable prefix", last_user_idx)
                     return
-                content.insert(boundary_idx, {"cachePoint": cache_point})
-                # A False here means a leading document left no prefix to cache; automatic placement
-                # declines for the same reason, so there is nothing to fall back to.
+                content.insert(boundary_idx, {"cachePoint": point})
+                # A False here means a leading document left no legal position ahead of the per-call blocks.
                 self._honor_placed_cache_point(content, boundary_idx, last_user_idx)
                 return
 
-            # Insert before non-PDF document blocks to avoid Bedrock ValidationException
-            first_non_pdf_doc_idx: int | None = None
-            for i, block in enumerate(content):
-                if "document" in block and block["document"].get("format", "") != "pdf":
-                    first_non_pdf_doc_idx = i
-                    break
-
-            # Insert the cache point before the first non-PDF document so it is not directly
-            # preceded by that block, which Bedrock rejects with a ValidationException
-            if first_non_pdf_doc_idx is None:
-                content.append({"cachePoint": cache_point})
-            elif first_non_pdf_doc_idx > 0:
-                content.insert(first_non_pdf_doc_idx, {"cachePoint": cache_point})
-            else:
-                # A leading non-PDF document leaves no prefix to cache and Bedrock rejects it
-                logger.debug("msg_idx=<%s> | skipped cache point for leading non-PDF document", last_user_idx)
+            insert_idx = step_back_over_documents(content, len(content))
+            if insert_idx == 0:
+                logger.debug("msg_idx=<%s> | skipped cache point, message holds only non-PDF documents", last_user_idx)
                 return
+            content.insert(insert_idx, {"cachePoint": point})
 
             logger.debug("msg_idx=<%s> | added cache point to last user message", last_user_idx)
 
@@ -1084,10 +1266,28 @@ class BedrockModel(Model):
         Returns:
             Index of the last user message with text/image content, or None if not found
         """
+        idx: int
+        msg: Message
         for idx, msg in reversed(list(enumerate(messages))):
             if msg["role"] == "user" and any("text" in cb or "image" in cb for cb in msg.get("content", [])):
                 return idx
         return None
+
+    def _names_anthropic(self) -> bool:
+        model_id = str(self.config.get("model_id", "")).lower()
+        return "anthropic" in model_id or "claude" in model_id
+
+    def _tag_reasoning(self, event: StreamEvent) -> StreamEvent:
+        """Tag a Claude model's signed or redacted reasoning; a model id that names no vendor stays untagged."""
+        if not self._names_anthropic() or not isinstance(event, dict):
+            return event
+        reasoning = event.get("contentBlockDelta", {}).get("delta", {}).get("reasoningContent", {})
+        if not (reasoning.get("signature") or reasoning.get("redactedContent")):
+            return event
+        provider_data: ReasoningProviderData = {"provider": "anthropic", "modelId": self.config["model_id"], "data": {}}
+        block_delta = event["contentBlockDelta"]
+        delta = {**block_delta["delta"], "reasoningContent": {**reasoning, "providerData": provider_data}}
+        return cast(StreamEvent, {**event, "contentBlockDelta": {**block_delta, "delta": delta}})
 
     def _rejects_reasoning_block(self, reasoning: ReasoningContentBlock) -> bool:
         """Whether the configured model would reject this ``reasoningContent`` block if it were replayed.
@@ -1475,6 +1675,18 @@ class BedrockModel(Model):
 
             return {"reasoningContent": result}
 
+        # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_SearchResultBlock.html
+        if "searchResult" in content:
+            search_result = content["searchResult"]
+            result = {
+                "source": search_result["source"],
+                "title": search_result["title"],
+                "content": [{"text": block["text"]} for block in search_result["content"]],
+            }
+            if "citations" in search_result:
+                result["citations"] = {"enabled": search_result["citations"]["enabled"]}
+            return {"searchResult": result}
+
         # Pass through text and other simple content types
         if "text" in content:
             return {"text": content["text"]}
@@ -1496,7 +1708,7 @@ class BedrockModel(Model):
                         formatted_content.append({"text": json.dumps(tool_result_content["json"])})
                     else:
                         # Handle json field since not in ContentBlock but valid in ToolResultContent
-                        formatted_content.append({"json": tool_result_content["json"]})
+                        formatted_content.append({"json": _strip_blank_json_keys(tool_result_content["json"])})
                 else:
                     formatted_message_content = self._format_request_message_content(
                         cast(ContentBlock, tool_result_content)
@@ -1516,10 +1728,9 @@ class BedrockModel(Model):
         # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolUseBlock.html
         if "toolUse" in content:
             tool_use = content["toolUse"]
-            tool_input = tool_use.get("input")
             return {
                 "toolUse": {
-                    "input": tool_input if isinstance(tool_input, dict) else {},
+                    "input": _normalize_bedrock_tool_input(tool_use.get("input")),
                     "name": tool_use["name"],
                     "toolUseId": tool_use["toolUseId"],
                 }
@@ -1560,6 +1771,10 @@ class BedrockModel(Model):
                             filtered_citation["sourceContent"] = filtered_source_content
                     if "title" in citation:
                         filtered_citation["title"] = citation["title"]
+                    # Send source only when Bedrock returned one. Search result citations require it,
+                    # and some models reject it on document citations.
+                    if citation.get("source"):
+                        filtered_citation["source"] = citation["source"]
                     result["citations"].append(filtered_citation)
 
             if "content" in citations:
@@ -1881,28 +2096,44 @@ class BedrockModel(Model):
                 redaction_emitted = False
                 saw_guardrail_trace = False
                 last_stop_reason: str | None = None
-                for chunk in response["stream"]:
-                    if cancel_signal is not None and cancel_signal.is_set():
-                        # Closing from this thread only: botocore's teardown is not safe against a
-                        # read in flight, and this thread is the one reading.
-                        response["stream"].close()
-                        break
+                text_block_open = False
+                try:
+                    for chunk in response["stream"]:
+                        if cancel_signal is not None and cancel_signal.is_set():
+                            # Closing from this thread only: botocore's teardown is not safe against a
+                            # read in flight, and this thread is the one reading.
+                            response["stream"].close()
+                            break
 
-                    if "messageStop" in chunk:
-                        last_stop_reason = chunk["messageStop"].get("stopReason")
+                        if "messageStop" in chunk:
+                            last_stop_reason = chunk["messageStop"].get("stopReason")
 
-                    # Wait for a metadata chunk before deciding: the guardrail trace arrives there
-                    # and is authoritative for BLOCKED vs ANONYMIZED (masking).
-                    if not redaction_emitted and "metadata" in chunk:
-                        guardrail_data = chunk["metadata"].get("trace", {}).get("guardrail")
-                        if guardrail_data is not None:
-                            saw_guardrail_trace = True
-                        if self._should_redact_guardrail_content(guardrail_data, last_stop_reason):
-                            for event in self._generate_redaction_events():
-                                callback(event)
-                            redaction_emitted = True
+                        # Wait for a metadata chunk before deciding: the guardrail trace arrives there
+                        # and is authoritative for BLOCKED vs ANONYMIZED (masking).
+                        if not redaction_emitted and "metadata" in chunk:
+                            guardrail_data = chunk["metadata"].get("trace", {}).get("guardrail")
+                            if guardrail_data is not None:
+                                saw_guardrail_trace = True
+                            if self._should_redact_guardrail_content(guardrail_data, last_stop_reason):
+                                for event in self._generate_redaction_events():
+                                    callback(event)
+                                redaction_emitted = True
 
-                    callback(chunk)
+                        text_block_open = _is_text_block_open(chunk, text_block_open)
+                        callback(self._tag_reasoning(chunk))
+                except ClientError as error:
+                    if not _is_content_filter_stream_error(error):
+                        raise
+
+                    # Bedrock reports an output content-filter block as a stream error, not a messageStop.
+                    # Keep streamed text; drop an unfinished tool use or reasoning block.
+                    logger.info(
+                        "text_block_open=<%s> | output blocked by content filter, ending stream", text_block_open
+                    )
+                    if text_block_open:
+                        callback({"contentBlockStop": {}})
+                    last_stop_reason = "content_filtered"
+                    callback({"messageStop": {"stopReason": "content_filtered"}})
 
                 # Safety net: guardrail_intervened but no metadata chunk arrived.
                 if not redaction_emitted and not saw_guardrail_trace and last_stop_reason == "guardrail_intervened":
@@ -1911,7 +2142,7 @@ class BedrockModel(Model):
 
             else:
                 for event in self.convert_non_streaming_to_streaming(response):
-                    callback(event)
+                    callback(self._tag_reasoning(event))
 
                 guardrail_data = response.get("trace", {}).get("guardrail")
                 if self._should_redact_guardrail_content(guardrail_data, response.get("stopReason")):
@@ -2049,6 +2280,8 @@ class BedrockModel(Model):
                         citation_metadata["location"] = citation["location"]
                     if "sourceContent" in citation:
                         citation_metadata["sourceContent"] = citation["sourceContent"]
+                    if "source" in citation:
+                        citation_metadata["source"] = citation["source"]
                     yield {"contentBlockDelta": {"delta": {"citation": citation_metadata}}}
 
             # Yield contentBlockStop event
