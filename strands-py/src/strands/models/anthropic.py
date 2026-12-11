@@ -626,7 +626,7 @@ class AnthropicModel(Model):
                         logger.warning("no preceding block accepts a cache point | skipped cache point")
                     continue
 
-                # Check for location sources in image, document, or video content
+                # Check for location sources in image, document, video, or audio content
                 if _has_location_source(content):
                     skipped["Location sources are not supported by Anthropic | skipping content block"] += 1
                     continue
