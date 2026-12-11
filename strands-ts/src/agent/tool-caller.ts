@@ -211,37 +211,43 @@ export class ToolCaller {
       )
     }
 
-    // Resolve the tool via the registry's normalization (exact → hyphen → case-insensitive)
-    const tool = this._agent.toolRegistry.resolve(name)
+    // Counted as running so agent.cancel() reaches the tool through its cancelSignal.
+    this._agent._enterDirectToolCall()
+    try {
+      // Resolve the tool via the registry's normalization (exact → hyphen → case-insensitive)
+      const tool = this._agent.toolRegistry.resolve(name)
 
-    // Generate unique tool use ID
-    const toolUseId = `tooluse_${globalThis.crypto.randomUUID()}`
-    const toolUse: ToolUse = {
-      toolUseId,
-      name: tool.name,
-      input,
+      // Generate unique tool use ID
+      const toolUseId = `tooluse_${globalThis.crypto.randomUUID()}`
+      const toolUse: ToolUse = {
+        toolUseId,
+        name: tool.name,
+        input,
+      }
+
+      // Create tool context
+      const toolContext: ToolContext = {
+        toolUse,
+        agent: this._agent,
+        invocationState: {},
+        cancelSignal: this._agent.cancelSignal,
+        interrupt: (): never => {
+          throw new Error('Interrupts are not supported in direct tool calls')
+        },
+      }
+
+      // Execute the tool, yielding stream events
+      const toolResult = yield* this._executeTool(tool, toolContext)
+
+      // Record in message history if configured
+      if (shouldRecord) {
+        await this._recordToolExecution(toolUse, toolResult)
+      }
+
+      return toolResult
+    } finally {
+      this._agent._exitDirectToolCall()
     }
-
-    // Create tool context
-    const toolContext: ToolContext = {
-      toolUse,
-      agent: this._agent,
-      invocationState: {},
-      cancelSignal: this._agent.cancelSignal,
-      interrupt: (): never => {
-        throw new Error('Interrupts are not supported in direct tool calls')
-      },
-    }
-
-    // Execute the tool, yielding stream events
-    const toolResult = yield* this._executeTool(tool, toolContext)
-
-    // Record in message history if configured
-    if (shouldRecord) {
-      await this._recordToolExecution(toolUse, toolResult)
-    }
-
-    return toolResult
   }
 
   /**

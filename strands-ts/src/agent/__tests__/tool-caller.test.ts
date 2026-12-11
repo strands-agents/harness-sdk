@@ -7,6 +7,9 @@ import { ConcurrentInvocationError, ToolNotFoundError } from '../../errors.js'
 import { ToolStreamEvent } from '../../tools/tool.js'
 import type { ToolContext } from '../../tools/tool.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { BeforeModelCallEvent } from '../../hooks/index.js'
+import { tool } from '../../tools/tool-factory.js'
+import { z } from 'zod'
 
 describe('ToolCaller', () => {
   describe('basic tool calling via .invoke()', () => {
@@ -649,5 +652,182 @@ describe('MessageAddedEvent hooks', () => {
 
     // No events should fire when recording is disabled
     expect(firedEvents).toHaveLength(0)
+  })
+})
+
+describe('cancellation of direct tool calls', () => {
+  // Mirrors the vended stop tool, which core tests may not import.
+  const stop = tool({
+    name: 'stop',
+    description: 'End the agent loop.',
+    inputSchema: z.object({ message: z.string() }),
+    callback: (input, context) => {
+      context!.agent.cancel({ message: input.message, afterCurrentTools: true })
+      return input.message
+    },
+  })
+
+  const blockingTool = (): { slow: ReturnType<typeof tool>; started: Promise<void>; release: () => void } => {
+    let markStarted!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => (markStarted = resolve))
+    const released = new Promise<void>((resolve) => (release = resolve))
+    const slow = tool({
+      name: 'slow',
+      description: 'Block until released.',
+      callback: async () => {
+        markStarted()
+        await released
+        return 'ok'
+      },
+    })
+    return { slow, started, release }
+  }
+
+  it('clears cancel state a direct stop call sets, so the next invocation runs to completion', async () => {
+    const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'hello' })
+    const agent = new Agent({ model, tools: [stop], printer: false })
+
+    await agent.tool.stop!.invoke({ message: 'done' }, { recordDirectToolCall: false })
+
+    expect(agent._cancelRequested).toBe(false)
+    const result = await agent.invoke('hi')
+    expect(result.stopReason).toBe('endTurn')
+  })
+
+  it('reaches a running direct tool call through its cancelSignal', async () => {
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => (markStarted = resolve))
+    const waitForCancel = tool({
+      name: 'waitForCancel',
+      description: 'Block until cancelled.',
+      callback: (_input, context) =>
+        new Promise<string>((resolve) => {
+          const timer = setTimeout(() => resolve('timed out'), 5000)
+          context!.cancelSignal.addEventListener('abort', () => {
+            clearTimeout(timer)
+            resolve('cancelled')
+          })
+          markStarted()
+        }),
+    })
+    const agent = new Agent({ model: new MockMessageModel(), tools: [waitForCancel], printer: false })
+
+    const call = agent.tool.waitForCancel!.invoke({}, { recordDirectToolCall: false })
+    await started
+    agent.cancel()
+    const result = await call
+
+    expect(result.content).toStrictEqual([new TextBlock('cancelled')])
+    expect(agent.cancelSignal.aborted).toBe(false)
+  })
+
+  it('reaches a running direct tool call after an overlapping invocation ends', async () => {
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => (markStarted = resolve))
+    const waitForCancel = tool({
+      name: 'waitForCancel',
+      description: 'Block until cancelled.',
+      callback: (_input, context) =>
+        new Promise<string>((resolve) => {
+          const timer = setTimeout(() => resolve('timed out'), 5000)
+          context!.cancelSignal.addEventListener('abort', () => {
+            clearTimeout(timer)
+            resolve('cancelled')
+          })
+          markStarted()
+        }),
+    })
+    const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [waitForCancel], printer: false })
+
+    const call = agent.tool.waitForCancel!.invoke({}, { recordDirectToolCall: false })
+    await started
+    await agent.invoke('hi')
+    agent.cancel()
+    const result = await call
+
+    expect(result.content).toStrictEqual([new TextBlock('cancelled')])
+  })
+
+  it('does not carry a cancel of an overlapping invocation into the next invocation', async () => {
+    const { slow, started, release } = blockingTool()
+    const model = new MockMessageModel()
+      .addTurn({ type: 'textBlock', text: 'done' })
+      .addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [slow], printer: false })
+    const directCall = agent.tool.slow!.invoke({}, { recordDirectToolCall: false })
+    await started
+
+    let cancelled = false
+    agent.addHook(BeforeModelCallEvent, () => {
+      if (!cancelled) {
+        cancelled = true
+        agent.cancel()
+      }
+    })
+    try {
+      const first = await agent.invoke('first')
+      const next = await agent.invoke('next')
+
+      expect(first.stopReason).toBe('cancelled')
+      expect(next.stopReason).toBe('endTurn')
+    } finally {
+      release()
+      await directCall
+    }
+  })
+
+  it.each([
+    { name: 'plain', cancel: (agent: Agent): unknown => agent.cancel() },
+    {
+      name: 'deferred',
+      cancel: (agent: Agent): unknown => agent.cancel({ message: 'm', afterCurrentTools: true }),
+    },
+    { name: 'background tasks', cancel: (agent: Agent): unknown => agent.cancel({ cancelBackgroundTasks: true }) },
+    {
+      name: 'stop tool',
+      cancel: (agent: Agent): unknown => agent.tool.stop!.invoke({ message: 'bye' }, { recordDirectToolCall: false }),
+    },
+  ])('drops a $name cancel issued during a direct tool call when an invocation starts', async ({ cancel }) => {
+    const { slow, started, release } = blockingTool()
+    const work = createMockTool('work', () => 'ok')
+    const model = new MockMessageModel()
+      .addTurn({ type: 'toolUseBlock', name: 'work', toolUseId: 't1', input: {} })
+      .addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [slow, work, stop], printer: false })
+    const directCall = agent.tool.slow!.invoke({}, { recordDirectToolCall: false })
+    await started
+
+    try {
+      await cancel(agent)
+      const result = await agent.invoke('next')
+
+      expect(result.stopReason).toBe('endTurn')
+    } finally {
+      release()
+      await directCall
+    }
+  })
+
+  it.each([
+    {
+      name: 'failing',
+      call: (agent: Agent): Promise<unknown> => agent.tool.failing!.invoke({}, { recordDirectToolCall: false }),
+    },
+    {
+      name: 'missing',
+      call: (agent: Agent): Promise<unknown> => agent.tool.missing!.invoke({}, { recordDirectToolCall: false }),
+    },
+  ])('leaves the agent idle when a $name direct tool call fails', async ({ call }) => {
+    const failing = createMockTool('failing', () => {
+      throw new Error('boom')
+    })
+    const agent = new Agent({ model: new MockMessageModel(), tools: [failing], printer: false })
+
+    await expect(call(agent)).rejects.toThrow()
+
+    agent.cancel()
+    expect(agent.cancelSignal.aborted).toBe(false)
   })
 })
