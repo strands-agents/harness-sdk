@@ -994,7 +994,7 @@ async fn is_invoking_is_true_for_hooks_and_tools_while_an_invocation_runs() {
     agent.invoke("Hi").await.unwrap();
 
     assert_eq!(*seen.lock().unwrap(), vec![true, true, true, true, true]);
-    assert!(!agent.is_invoking());
+    assert!(!agent.cancel_handle().is_invoking());
 }
 
 #[tokio::test]

@@ -53,7 +53,7 @@ fn message_json(message: &Message) -> JsonValue {
 
 #[test]
 fn is_invoking_is_false_on_a_fresh_agent() {
-    assert!(!agent_with(vec![]).is_invoking());
+    assert!(!agent_with(vec![]).cancel_handle().is_invoking());
 }
 
 #[tokio::test]

@@ -753,6 +753,12 @@ impl Agent {
     /// A handle that cancels the agent's current invocation (`agent.cancel`). Cancels while the
     /// agent is idle do nothing; the invocation in progress ends with `StopReason::Cancelled`.
     ///
+    /// It also reports whether an invocation runs ([`CancelHandle::is_invoking`], `agent.isInvoking`).
+    /// Both live on the handle rather than on `Agent` because an invocation borrows the agent
+    /// mutably: no other code can call the agent while it runs, so `agent.is_invoking()` could only
+    /// ever return `false`. Clone the handle before invoking and read it from another task. Hooks and
+    /// tools read it through `event.agent().is_invoking()` and `ctx.agent().is_invoking()`.
+    ///
     /// ```
     /// use strands::{Agent, CancelOptions};
     /// use strands::testing::MockModel;
@@ -771,17 +777,6 @@ impl Agent {
     #[must_use]
     pub fn cancel_signal(&self) -> CancelSignal {
         self.local.cancel_signal()
-    }
-
-    /// Whether an agent invocation is running (`isInvoking`). A direct tool call does not count.
-    ///
-    /// Invoking takes `&mut self`, so code holding the agent sees `false`; hooks and tools read it
-    /// through `event.agent()` and `ctx.agent()` while the invocation runs. To read it from another
-    /// task, clone [`cancel_handle`](Self::cancel_handle) first and call
-    /// [`CancelHandle::is_invoking`].
-    #[must_use]
-    pub fn is_invoking(&self) -> bool {
-        self.local.is_invoking()
     }
 
     /// Registers a hook closure; see [`HookRegistry::add_hook`](crate::hooks::HookRegistry::add_hook).
