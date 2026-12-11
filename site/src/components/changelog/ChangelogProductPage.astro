@@ -1,0 +1,118 @@
+---
+/**
+ * One stream's changelog: the releases of `sdk` (in `language`, for SDK and
+ * Harness), laid out like the docs pages. The left sidebar links every stream
+ * and holds the search box; the row above the feed filters by area.
+ */
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
+import ChangelogFilters from './ChangelogFilters.astro'
+import ChangelogVersion from './ChangelogVersion.astro'
+import { changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
+import { changelogMenu, changelogSidebar } from '../../util/changelog-nav'
+import { getReleases, getAreaReleaseCounts } from '../../util/changelog'
+import { pathWithBase } from '../../util/links'
+import '../../styles/changelog.css'
+
+interface Props {
+  sdk: Sdk
+  language?: Language
+}
+const { sdk, language } = Astro.props
+const label = streamLabel(sdk, language)
+const here = changelogStreamPath(sdk, language)
+
+const releases = (await getReleases()).filter((r) => r.data.sdk === sdk && (!language || r.data.language === language))
+const areaCounts = getAreaReleaseCounts(releases)
+
+const title = `${label} changelog`
+const description = `Every ${label} release of Strands Agents, with its features and fixes.`
+const pageUrl = new URL(Astro.url.pathname, Astro.site).href
+const feedHref = pathWithBase('/changelog/feed.xml')
+const head = [
+  { tag: 'link' as const, attrs: { rel: 'canonical', href: pageUrl } },
+  {
+    tag: 'link' as const,
+    attrs: { rel: 'alternate', type: 'application/rss+xml', title: 'Strands Agents Changelog', href: feedHref },
+  },
+]
+Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', type: 'application/rss+xml' }]
+---
+
+<StarlightPage frontmatter={{ title, description, tableOfContents: false, head }} sidebar={changelogSidebar()}>
+  <div class="cl-page cl-index" data-cl-product={sdk} data-cl-language={language}>
+    <div class="cl-index-head">
+      <p class="cl-subtitle">Every {label} release</p>
+      <p class="cl-note" data-cl-count>{releases.length} releases</p>
+    </div>
+
+    {/* The sidebar (stream links + search) is hidden below 50rem; this bar stands in for it. */}
+    <div class="cl-mobile-filters not-content" data-pagefind-ignore>
+      <input type="search" class="cl-mobile-search" data-cl-search placeholder="Search…" aria-label="Search changelog" />
+      {/* Links, not a <select>: a select that navigates on change moves on the first arrow key. */}
+      <details class="cl-mobile-product" data-cl-page-menu>
+        <summary>{label}</summary>
+        <ul>
+          {
+            changelogMenu().map(({ label: optionLabel, path }) => (
+              <li>
+                <a href={pathWithBase(path)} aria-current={path === here ? 'page' : undefined}>
+                  {optionLabel}
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </details>
+    </div>
+
+    <ChangelogFilters areas={areaCounts} />
+
+    {/* Each release has its own indexed page; keep the feed out of the index so
+        search results point at the release, not this aggregate page. */}
+    <div class="cl-feed" data-pagefind-ignore>
+      <p class="cl-sr-status" role="status" aria-live="polite" data-cl-sr-status></p>
+      <ol class="cl-feed-list" role="list">
+        {
+          releases.map((release) => (
+            <li class="cl-version-item">
+              <ChangelogVersion release={release} />
+            </li>
+          ))
+        }
+      </ol>
+      <p class="cl-empty" data-cl-empty hidden>No releases match the current filters.</p>
+      {
+        sdk === 'evals' && (
+          <div class="cl-novel" data-cl-unsupported-lang hidden>
+            <div class="cl-novel-emoji">🛸</div>
+            <h2 class="cl-novel-title">
+              Evals doesn't have <span data-cl-unsupported-label>this language</span> releases yet.
+            </h2>
+            <p class="cl-novel-body">Strands Evals is currently Python-only.</p>
+            <p class="cl-novel-body">Tell us if you want another SDK language so the team can prioritize it.</p>
+            <div class="cl-novel-actions">
+              <a
+                class="cl-novel-btn"
+                data-cl-unsupported-request
+                href="https://github.com/strands-agents/evals/issues/new?title=Feature%20request%3A%20TypeScript%20support%20for%20Strands%20Evals&body=I%27d%20like%20to%20use%20Strands%20Evals%20from%20TypeScript."
+                target="_blank"
+                rel="noopener"
+              >
+                Request support <span aria-hidden="true">↗</span>
+              </a>
+              <button class="cl-novel-link" type="button" data-cl-switch-python>
+                …or show me the Python releases
+              </button>
+            </div>
+          </div>
+        )
+      }
+    </div>
+  </div>
+</StarlightPage>
+
+<script>
+  import { initChangelogPage } from '../../util/changelog-page'
+
+  initChangelogPage(window)
+</script>

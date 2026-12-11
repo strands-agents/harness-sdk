@@ -1,0 +1,98 @@
+---
+import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
+import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../util/language-preference'
+
+interface Props {
+  py: string
+  ts: string
+  rs?: string
+  plain?: boolean
+}
+
+const { py, ts, rs, plain = false } = Astro.props
+---
+
+<syntax-switch>
+  {plain ? (
+    <>
+      <span data-lang="Python">{py}</span>
+      <span data-lang="TypeScript">{ts}</span>
+      {rs !== undefined && <span data-lang="Rust">{rs}</span>}
+    </>
+  ) : (
+    <>
+      <code data-lang="Python">{py}</code>
+      <code data-lang="TypeScript">{ts}</code>
+      {rs !== undefined && <code data-lang="Rust">{rs}</code>}
+    </>
+  )}
+</syntax-switch>
+
+<style>
+  syntax-switch [data-lang] {
+    display: none;
+  }
+
+  :global(html:not([data-lang-pref])) syntax-switch [data-lang='TypeScript'],
+  :global(html[data-lang-pref='python']) syntax-switch [data-lang='Python'],
+  :global(html[data-lang-pref='typescript']) syntax-switch [data-lang='TypeScript'],
+  :global(html[data-lang-pref='rust']) syntax-switch [data-lang='Rust'] {
+    display: inline;
+  }
+</style>
+
+<script
+  is:inline
+  define:vars={{
+    STORAGE_KEY: LANGUAGE_STORAGE_KEY,
+    DEFAULT_LANG: DEFAULT_LANGUAGE_LABEL,
+    LANGUAGE_LABELS: SDK_LANGUAGE_LABEL_LIST,
+  }}
+>
+  (function () {
+    if (window.__strandsSyntaxSwitchInit) return;
+    window.__strandsSyntaxSwitchInit = true;
+
+    function getLang() {
+      var pageLanguage = document.documentElement.dataset.sdkLanguage;
+      if (LANGUAGE_LABELS.indexOf(pageLanguage) !== -1) return pageLanguage;
+      var pageLabel = LANGUAGE_LABELS.find(function (label) {
+        return label.toLowerCase() === pageLanguage;
+      });
+      if (pageLabel) return pageLabel;
+      try {
+        var stored = localStorage.getItem(STORAGE_KEY);
+        return LANGUAGE_LABELS.indexOf(stored) !== -1 ? stored : DEFAULT_LANG;
+      }
+      catch (e) { return DEFAULT_LANG; }
+    }
+
+    function updateAll() {
+      var lang = getLang();
+      document.querySelectorAll('syntax-switch').forEach(function (syntaxSwitch) {
+        var variants = Array.prototype.slice.call(syntaxSwitch.querySelectorAll('[data-lang]'));
+        var selected = variants.some(function (variant) {
+          return variant.getAttribute('data-lang') === lang;
+        }) ? lang : null;
+        variants.forEach(function (variant) {
+          variant.style.display = variant.getAttribute('data-lang') === selected ? 'inline' : 'none';
+        });
+      });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', updateAll);
+    } else {
+      updateAll();
+    }
+
+    window.addEventListener('storage', function (e) {
+      if (e.key === STORAGE_KEY) updateAll();
+    });
+
+    window.addEventListener('lang-effective-change', updateAll);
+    window.addEventListener('lang-change', function () {
+      Promise.resolve().then(updateAll);
+    });
+  })();
+</script>
