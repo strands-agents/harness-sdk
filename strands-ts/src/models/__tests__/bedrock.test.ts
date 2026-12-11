@@ -6901,6 +6901,36 @@ describe('BedrockModel', () => {
     })
   })
 
+  // guards against Bedrock ValidationException on non-object tool-result json (#4923)
+  describe('non-object json tool results', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    it.each([
+      [[{ id: 1 }, { id: 2 }], { $value: [{ id: 1 }, { id: 2 }] }],
+      [[], { $value: [] }],
+      [[{ id: 1, ' ': 'x' }], { $value: [{ id: 1 }] }],
+      [5, { $value: 5 }],
+      [3.14, { $value: 3.14 }],
+      ['x', { $value: 'x' }],
+      [null, { $value: null }],
+      [true, { $value: true }],
+      [{ key: 'value' }, { key: 'value' }],
+    ])('sends %j as %j', (json, expected) => {
+      const message = new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'tool_001', status: 'success', content: [new JsonBlock({ json })] }),
+        ],
+      })
+
+      collectIterator(new BedrockModel().stream([message]))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content).toEqual([
+        { json: expected },
+      ])
+    })
+  })
+
   describe('region configuration', () => {
     beforeEach(() => {
       vi.clearAllMocks()

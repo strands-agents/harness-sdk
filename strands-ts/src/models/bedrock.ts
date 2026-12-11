@@ -93,7 +93,7 @@ import { ensureDefined } from '../types/validation.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { NOOP_TOOL_SPEC } from '../tools/noop-tool.js'
-import { ensureStrictJsonSchema, findUnsupportedStrictKeywords } from './strict-schema.js'
+import { ensureStrictJsonSchema, findUnsupportedStrictKeywords, isRecord } from './strict-schema.js'
 import {
   handleRejectedMechanism,
   structuredOutputMechanisms,
@@ -2043,12 +2043,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
               return [{ text: `Loaded ${content.name}.` }]
             case 'textBlock':
               return [{ text: content.text }]
-            case 'jsonBlock':
-              return [
-                this._shouldConvertJsonToText()
-                  ? { text: JSON.stringify(content.json) }
-                  : { json: stripBlankJsonKeys(content.json) },
-              ]
+            case 'jsonBlock': {
+              if (this._shouldConvertJsonToText()) {
+                return [{ text: JSON.stringify(content.json) }]
+              }
+              // Converse requires tool-result json to be an object; wrap anything else under the
+              // same "$value" key FunctionTool uses for array results.
+              const json = stripBlankJsonKeys(content.json)
+              return [{ json: isRecord(json) ? json : { $value: json } }]
+            }
             case 'imageBlock':
               return [
                 {

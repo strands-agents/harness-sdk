@@ -8592,7 +8592,9 @@ def test_claude_model_preserves_json_in_tool_result(bedrock_client):
     [
         ([{"id": 1}, {"id": 2}], {"$value": [{"id": 1}, {"id": 2}]}),
         ([], {"$value": []}),
+        ([{"id": 1, " ": "x"}], {"$value": [{"id": 1}]}),
         (5, {"$value": 5}),
+        (3.14, {"$value": 3.14}),
         ("x", {"$value": "x"}),
         (None, {"$value": None}),
         (True, {"$value": True}),
@@ -8608,7 +8610,7 @@ def test_bedrock_wraps_non_object_json_in_tool_result(bedrock_client, json_value
 
     Guards against https://github.com/strands-agents/harness-sdk/issues/4923.
     """
-    model = BedrockModel(model_id="us.anthropic.claude-sonnet-4-20250514-v1:0")
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
     messages = [
         {
             "role": "user",
