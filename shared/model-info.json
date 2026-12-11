@@ -824,7 +824,15 @@
         "chatCompletionsTools": "unsupported",
         "systemPromptPlacement": "message",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/*",
+          "text/*",
+          "audio/*"
+        ]
       }
     },
     "gpt-6-astra": {
