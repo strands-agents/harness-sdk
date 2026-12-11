@@ -129,18 +129,8 @@ impl ResponsesServer {
         crate::test_support::env(&[("OPENAI_API_KEY", "offline-test-key"), ("OPENAI_BASE_URL", &self.url)])
     }
 
-    /// The requests received, with the leading developer message GPT-6 gets the system prompt in
-    /// moved to `instructions`, where other models get it.
     fn requests(&self) -> Vec<Value> {
-        let mut requests = self.requests.lock().unwrap().clone();
-        for request in &mut requests {
-            let input = request["input"].as_array_mut().unwrap();
-            if input.first().is_some_and(|item| item["role"] == "developer") {
-                let developer = input.remove(0);
-                request["instructions"] = developer["content"][0]["text"].clone();
-            }
-        }
-        requests
+        self.requests.lock().unwrap().clone()
     }
 }
 
@@ -250,7 +240,8 @@ async fn keeps_durable_checkpoints_ahead_of_changing_todos_environment_and_tool_
     agent.invoke("First question").await.unwrap();
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
-    let input = requests[0]["input"].as_array().unwrap();
+    // After the system prompt, checked below.
+    let input = &requests[0]["input"].as_array().unwrap()[1..];
     assert_eq!(input.len(), 1);
     assert_user_turn(&input[0], "First question", &[first, "Date: ", MEMORY_ENTRY]);
     assert!(requests[0]["input"].to_string().contains("Working directory: "));
@@ -263,7 +254,7 @@ async fn keeps_durable_checkpoints_ahead_of_changing_todos_environment_and_tool_
     agent.invoke("Second question").await.unwrap();
     let requests = server.requests();
     assert_eq!(requests.len(), 3);
-    let input = requests[1]["input"].as_array().unwrap();
+    let input = &requests[1]["input"].as_array().unwrap()[1..];
     assert_eq!(input[0], user_input("First question"));
     assert_eq!(input[1], json!({ "role": "assistant", "content": "First answer" }));
     assert_user_turn(&input[2], "Second question", &[second, "Date: ", MEMORY_ENTRY]);
@@ -278,7 +269,7 @@ async fn keeps_durable_checkpoints_ahead_of_changing_todos_environment_and_tool_
         "call_id": "call_todos",
         "output": [cached_text(&format!("1 todos remaining\n  [in_progress] {tool}"))],
     });
-    let input = requests[2]["input"].as_array().unwrap();
+    let input = &requests[2]["input"].as_array().unwrap()[1..];
     assert_eq!(
         &input[..5],
         &[
@@ -303,7 +294,7 @@ async fn keeps_durable_checkpoints_ahead_of_changing_todos_environment_and_tool_
     agent.invoke("Third question").await.unwrap();
     let requests = server.requests();
     assert_eq!(requests.len(), 4);
-    let input = requests[3]["input"].as_array().unwrap();
+    let input = &requests[3]["input"].as_array().unwrap()[1..];
     assert_eq!(
         &input[..5],
         &[
@@ -357,7 +348,15 @@ async fn keeps_durable_checkpoints_ahead_of_changing_todos_environment_and_tool_
         assert_eq!(request["model"], json!("gpt-6-sol"));
         assert_eq!(request["stream"], json!(true));
         assert_eq!(request["store"], json!(false));
-        assert_eq!(request["instructions"], json!("Keep this system prompt stable."));
+        // GPT-6 takes the system prompt as a leading developer message, with no breakpoint.
+        assert!(request.get("instructions").is_none());
+        assert_eq!(
+            request["input"][0],
+            json!({
+                "role": "developer",
+                "content": [{ "type": "input_text", "text": "Keep this system prompt stable." }],
+            })
+        );
         assert_eq!(request["prompt_cache_options"], json!({ "mode": "explicit" }));
         assert!(request.get("previous_response_id").is_none());
     }

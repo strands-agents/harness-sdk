@@ -216,7 +216,7 @@ describe('Responses durable prompt caching', () => {
     ['gpt-5.6', undefined, true],
     ['gpt-6.1-terra', undefined, true],
     ['openai.gpt-6.1-sol', undefined, true],
-    // Inherited from gpt-6.1-terra; measured on Bedrock.
+    // Inherited from gpt-6.1-terra; Bedrock Mantle served cache reads at its breakpoints (2026-12-11).
     ['openai.gpt-6.1-terra', undefined, true],
     // Listed without cache points, or not listed at all: no id-based inference.
     ['gpt-5.5', undefined, false],
