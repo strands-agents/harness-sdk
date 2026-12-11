@@ -55,6 +55,7 @@ from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._native_output import (
     StructuredOutputMechanism,
+    find_unsupported_native_output_feature,
     handle_rejected_mechanism,
     structured_output_mechanisms,
     to_native_output_schema,
@@ -280,6 +281,36 @@ def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str,
             "structure": {"jsonSchema": {"schema": json.dumps(schema), "name": structured_output_model.__name__}},
         }
     }
+
+
+def _tool_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tool use and tool result blocks of a Converse conversation."""
+    return [
+        block for message in messages for block in message["content"] if "toolUse" in block or "toolResult" in block
+    ]
+
+
+def _remove_output_tool(request: dict[str, Any], output_tool_name: str) -> None:
+    """Remove the structured output tool from a native output request, which returns the result as text.
+
+    Without the tool, the schema is sent once, and Converse doesn't check it against tool input schema rules such as
+    Claude's limits on property names. The tool stays when the conversation already calls it. When no other tool is
+    left and the conversation holds tool blocks, the no-op tool takes its place, since Converse rejects tool blocks in
+    a request that defines no tools.
+    """
+    tool_config = request.get("toolConfig")
+    if not tool_config:
+        return
+    tool_blocks = _tool_blocks(request["messages"])
+    if any(block.get("toolUse", {}).get("name") == output_tool_name for block in tool_blocks):
+        return
+    tools = [tool for tool in tool_config["tools"] if tool.get("toolSpec", {}).get("name") != output_tool_name]
+    if any("toolSpec" in tool for tool in tools):
+        request["toolConfig"] = {**tool_config, "tools": tools}
+    elif tool_blocks:
+        request["toolConfig"] = {**tool_config, "tools": [{"toolSpec": noop_tool.tool_spec}]}
+    else:
+        del request["toolConfig"]
 
 
 def _is_unsupported_mechanism_error(
@@ -1475,6 +1506,20 @@ class BedrockModel(Model):
             converse_method, self._structured_output_request(request, mechanisms[-1], structured_output_model)
         )
 
+    def _asks_native_output_from_start(self, output_model: type[BaseModel]) -> bool:
+        """Whether this call sends native structured output for an output model from the first model call.
+
+        Converse keeps tool calls available under native output. This call sends it when the model info marks the model
+        as supporting it, the installed botocore accepts it, the model has not rejected it for ``output_model`` in this
+        process, and native output can represent the schema; the same conditions _converse_structured_output applies.
+        """
+        return (
+            self.model_info.capabilities.native_structured_output is True
+            and "native" not in unsupported_mechanisms("bedrock", self.config["model_id"], output_model)
+            and self._client_supports_native_output()
+            and find_unsupported_native_output_feature(output_model.model_json_schema()) is None
+        )
+
     def _client_supports_native_output(self) -> bool:
         """Whether the installed botocore accepts the Converse outputConfig field, added in 1.42.42."""
         operation = "ConverseStream" if self.config.get("streaming", True) else "Converse"
@@ -1504,6 +1549,7 @@ class BedrockModel(Model):
                 **request.get("outputConfig", {}),
                 **_native_output_config(structured_output_model),
             }
+            _remove_output_tool(variant, structured_output_model.__name__)
         return variant
 
     @staticmethod

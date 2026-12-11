@@ -508,6 +508,77 @@ async def test_event_loop_accepts_json_text_on_forced_retry(mock_agent, agenerat
     assert stop_event["stop"][5] == exp_result
 
 
+PRODUCT_JSON_TEXT = '{"title": "Book", "price": 19.99, "in_stock": true}'
+
+
+def _native_output_model(asks_native_output):
+    model = Mock(_supports_structured_output=True)
+    model._asks_native_output_from_start.side_effect = asks_native_output
+    return model
+
+
+def _text_turn(text):
+    return [
+        {"contentBlockDelta": {"delta": {"text": text}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "end_turn"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("asks_native_output", "exp_first_structured_output_model"),
+    [(True, ProductModel), (False, None)],
+    ids=["native", "provider_declines"],
+)
+@pytest.mark.asyncio
+async def test_event_loop_asks_for_native_output_on_the_first_attempt(
+    mock_agent, agenerator, alist, asks_native_output, exp_first_structured_output_model
+):
+    """Text that does not validate on the first attempt falls through to the forced retry."""
+    structured_output_context = StructuredOutputContext(structured_output_model=ProductModel)
+    mock_agent.model = model = _native_output_model([asks_native_output])
+    model.stream.side_effect = [agenerator(_text_turn(text)) for text in ("Here is the answer", PRODUCT_JSON_TEXT)]
+
+    await alist(
+        event_loop_cycle(agent=mock_agent, invocation_state={}, structured_output_context=structured_output_context)
+    )
+
+    tru_structured_output_models = [call.kwargs.get("structured_output_model") for call in model.stream.call_args_list]
+    assert tru_structured_output_models == [exp_first_structured_output_model, ProductModel]
+    # The forced retry does not ask the provider again
+    model._asks_native_output_from_start.assert_called_once_with(ProductModel)
+
+
+@pytest.mark.parametrize(
+    ("asks_native_output", "exp_stream_calls"),
+    [([True, False], 1), ([False, True], 2)],
+    ids=["native", "provider_declines"],
+)
+@pytest.mark.asyncio
+async def test_event_loop_accepts_json_text_only_when_the_attempt_asked_for_native_output(
+    mock_agent, agenerator, alist, asks_native_output, exp_stream_calls
+):
+    """JSON text ends the turn when the cycle asked for native output, decided once for the request and the reply.
+
+    The provider's answer changing after the request was sent does not change whether the reply is accepted.
+    """
+    structured_output_context = StructuredOutputContext(structured_output_model=ProductModel)
+    mock_agent.model = model = _native_output_model(asks_native_output)
+    model.stream.side_effect = [agenerator(_text_turn(PRODUCT_JSON_TEXT)) for _ in range(2)]
+
+    events = await alist(
+        event_loop_cycle(agent=mock_agent, invocation_state={}, structured_output_context=structured_output_context)
+    )
+
+    assert model.stream.call_count == exp_stream_calls
+    exp_result = ProductModel(title="Book", price=19.99, in_stock=True)
+    tru_results = [event["structured_output"] for event in events if isinstance(event, StructuredOutputEvent)]
+    assert tru_results == [exp_result]
+    stop_event = next(event for event in events if isinstance(event, EventLoopStopEvent))
+    assert stop_event["stop"][0] == "end_turn"
+    assert stop_event["stop"][5] == exp_result
+
+
 @pytest.mark.asyncio
 async def test_recurse_event_loop_with_structured_output(mock_agent, structured_output_context, agenerator, alist):
     """Test recurse_event_loop preserves structured output context."""

@@ -4179,3 +4179,14 @@ async def test_count_tokens_counts_the_system_message_natively_with_the_beta(ant
         tools=[],
         extra_headers={"anthropic-beta": "mid-conversation-system-clear-at-2026-08-21"},
     )
+
+
+def test_asks_native_output_from_start_is_false(anthropic_client, test_output_model_cls):
+    """Native output rules out tool calls on Anthropic, so the first model call keeps the structured output tool."""
+    model = AnthropicModel(
+        model_id="claude-opus-5-5",
+        max_tokens=1,
+        model_info=ModelInfo(capabilities=ModelCapabilities(native_structured_output=True)),
+    )
+
+    assert model._asks_native_output_from_start(test_output_model_cls) is False

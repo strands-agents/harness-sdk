@@ -46,6 +46,18 @@ For each call with a schema:
    stream the call, it's on the final result event.
 5. Strands removes the structured output tool when the invocation ends.
 
+In Python, the Amazon Bedrock provider skips the tool for a model the
+[shared model info](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json)
+marks as having native structured output, when botocore is 1.42.42 or later. From the
+first model call, Strands asks Bedrock to make the model's reply match your schema, and
+the model returns the object as JSON text. The model can still call your other tools
+first. The request sends your schema once, so tool rules such as Claude's limits on
+property names don't apply. Since no structured output tool call takes place, tool hooks
+don't fire for it. The JSON streams as ordinary text events, so the default callback
+handler prints it, and it stays in the conversation history as the assistant's reply.
+If the reply doesn't validate, Strands runs the [forced tool call](#forced-tool-call)
+retry as usual.
+
 ## Schemas
 
 A schema lists the fields the object must have. Strands builds the tool from it, so the

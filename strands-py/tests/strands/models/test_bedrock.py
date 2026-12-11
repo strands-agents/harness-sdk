@@ -25,7 +25,15 @@ import strands
 from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
 from strands.event_loop.streaming import process_stream
-from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
+from strands.models import (
+    BedrockModel,
+    CacheConfig,
+    CacheToolsConfig,
+    ModelCapabilities,
+    ModelInfo,
+    ModelLimits,
+    _native_output,
+)
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
     DEFAULT_BEDROCK_REGION,
@@ -2806,7 +2814,7 @@ def _validation_error(message):
 
 def _mechanism(request):
     """The structured output mechanism a sent Converse request uses."""
-    if "tool" in request["toolConfig"]["toolChoice"]:
+    if "tool" in request.get("toolConfig", {}).get("toolChoice", {}):
         return "forced"
     return "native" if "outputConfig" in request else "auto"
 
@@ -2861,7 +2869,9 @@ async def test_stream_structured_output_starts_at_native_when_the_model_info_for
     )
 
     native_output_client.converse_stream.assert_called_once()
-    assert _mechanism(native_output_client.converse_stream.call_args.kwargs) == "native"
+    request = native_output_client.converse_stream.call_args.kwargs
+    assert _mechanism(request) == "native"
+    assert "toolConfig" not in request
 
 
 @pytest.mark.asyncio
@@ -2938,6 +2948,105 @@ async def test_stream_structured_output_skips_native(
     assert tru_mechanisms == ["forced", "auto"]
 
 
+NATIVE_OUTPUT_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+
+
+@pytest.mark.parametrize(
+    ("model_id", "supports_native_output", "rejected_mechanism", "output_model", "exp_asks"),
+    [
+        (NATIVE_OUTPUT_MODEL_ID, True, None, None, True),
+        ("m1", True, None, None, False),
+        (NATIVE_OUTPUT_MODEL_ID, False, None, None, False),
+        (NATIVE_OUTPUT_MODEL_ID, True, "native", None, False),
+        (NATIVE_OUTPUT_MODEL_ID, True, "forced", None, True),
+        (NATIVE_OUTPUT_MODEL_ID, True, None, Scores, False),
+    ],
+    ids=[
+        "native",
+        "model_info_unknown",
+        "old_botocore",
+        "native_rejected",
+        "forcing_rejected",
+        "unrepresentable_schema",
+    ],
+)
+def test_asks_native_output_from_start(
+    bedrock_client,
+    test_output_model_cls,
+    model_id,
+    supports_native_output,
+    rejected_mechanism,
+    output_model,
+    exp_asks,
+):
+    members = {"outputConfig": {}} if supports_native_output else {}
+    bedrock_client.meta.service_model.operation_model.return_value.input_shape.members = members
+    if rejected_mechanism:
+        _native_output._record_unsupported_mechanism("bedrock", model_id, rejected_mechanism)
+    model = BedrockModel(model_id=model_id)
+
+    assert model._asks_native_output_from_start(output_model or test_output_model_cls) is exp_asks
+
+
+TOOL_USE_TURN = [
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "TestOutputModel"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"name": "John", "age": 30}'}}}},
+    {"contentBlockStop": {}},
+    {"messageStop": {"stopReason": "tool_use"}},
+]
+JSON_TEXT_TURN = [
+    {"contentBlockDelta": {"delta": {"text": '{"name": "John", "age": 30}'}}},
+    {"contentBlockStop": {}},
+    {"messageStop": {"stopReason": "end_turn"}},
+]
+
+
+@pytest.mark.parametrize(
+    ("supports_native_output", "native_rejected", "first_turn", "exp_mechanisms", "exp_botocore_warnings"),
+    [
+        (False, False, TOOL_USE_TURN, ["auto"], 0),
+        # Only the forced retry, which may fall back past native output, warns about botocore
+        (False, False, JSON_TEXT_TURN, ["auto", "forced"], 1),
+        (True, True, JSON_TEXT_TURN, ["auto", "forced"], 0),
+    ],
+    ids=["old_botocore_tool_use", "old_botocore_json_text", "native_rejected_json_text"],
+)
+@pytest.mark.asyncio
+async def test_agent_structured_output_offers_the_tool_when_native_output_is_not_sent(
+    bedrock_client,
+    test_output_model_cls,
+    supports_native_output,
+    native_rejected,
+    first_turn,
+    exp_mechanisms,
+    exp_botocore_warnings,
+):
+    """When Bedrock will not send native output, the first call offers the structured output tool.
+
+    JSON text that ends that call is not taken as the result, since the request did not ask for native output.
+    """
+    members = {"outputConfig": {}} if supports_native_output else {}
+    bedrock_client.meta.service_model.operation_model.return_value.input_shape.members = members
+    if native_rejected:
+        _native_output._record_unsupported_mechanism("bedrock", NATIVE_OUTPUT_MODEL_ID, "native")
+    turns = iter([first_turn, TOOL_USE_TURN])
+    bedrock_client.converse_stream.side_effect = lambda **_: {
+        "stream": [{"messageStart": {"role": "assistant"}}, *next(turns)]
+    }
+    agent = strands.Agent(model=BedrockModel(model_id=NATIVE_OUTPUT_MODEL_ID), callback_handler=None)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = await agent.invoke_async("Generate a person", structured_output_model=test_output_model_cls)
+
+    assert result.structured_output == test_output_model_cls(name="John", age=30)
+    requests = [call.kwargs for call in bedrock_client.converse_stream.call_args_list]
+    assert [_mechanism(request) for request in requests] == exp_mechanisms
+    assert [tool["toolSpec"]["name"] for tool in requests[0]["toolConfig"]["tools"]] == ["TestOutputModel"]
+    tru_botocore_warnings = [warning for warning in caught if "botocore>=1.42.42" in str(warning.message)]
+    assert len(tru_botocore_warnings) == exp_botocore_warnings
+
+
 @pytest.mark.asyncio
 async def test_stream_structured_output_surfaces_unrelated_error(
     native_output_client, stream_structured_output, messages
@@ -2990,11 +3099,13 @@ async def test_stream_structured_output_separates_tool_result_turns(
 )
 @pytest.mark.parametrize("mechanism", ["native", "auto"])
 def test_structured_output_request_rebuilds_request_fields_for_auto_tool_choice(
-    bedrock_client, messages, test_output_model_cls, config, exp_request_fields, mechanism
+    bedrock_client, messages, test_output_model_cls, tool_spec, config, exp_request_fields, mechanism
 ):
     model = BedrockModel(model_id="m1", **config)
-    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
-    forced_request = model.format_request(messages, [tool_spec], tool_choice={"tool": {"name": tool_spec["name"]}})
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    forced_request = model.format_request(
+        messages, [tool_spec, output_tool_spec], tool_choice={"tool": {"name": output_tool_spec["name"]}}
+    )
 
     tru_request = model._structured_output_request(forced_request, mechanism, test_output_model_cls)
 
@@ -3024,6 +3135,66 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
     }
     assert tru_output_config == exp_output_config
     assert tru_schema == exp_schema
+
+
+@pytest.mark.parametrize(
+    ("with_other_tool", "history_tool_name", "cache_tools", "exp_tool_names"),
+    [
+        (False, None, None, None),
+        (True, None, None, ["name"]),
+        (True, "TestOutputModel", None, ["name", "TestOutputModel"]),
+        (False, "name", None, ["noop"]),
+        (False, None, "default", None),
+        (True, None, "default", ["name", "cachePoint"]),
+        (False, "name", "default", ["noop"]),
+    ],
+    ids=[
+        "only_output_tool",
+        "other_tool",
+        "history_calls_output_tool",
+        "history_holds_tool_blocks",
+        "only_output_tool_with_cache_point",
+        "other_tool_with_cache_point",
+        "history_holds_tool_blocks_with_cache_point",
+    ],
+)
+def test_structured_output_request_native_removes_the_output_tool(
+    bedrock_client,
+    messages,
+    test_output_model_cls,
+    tool_spec,
+    with_other_tool,
+    history_tool_name,
+    cache_tools,
+    exp_tool_names,
+):
+    model = BedrockModel(model_id="m1", cache_tools=cache_tools)
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    tool_specs = [tool_spec, output_tool_spec] if with_other_tool else [output_tool_spec]
+    if history_tool_name:
+        messages = [
+            *messages,
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": history_tool_name, "input": {}}}],
+            },
+            {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": [{"text": "ok"}]}}]},
+        ]
+    forced_request = model.format_request(
+        messages, tool_specs, tool_choice={"tool": {"name": output_tool_spec["name"]}}
+    )
+
+    tru_request = model._structured_output_request(forced_request, "native", test_output_model_cls)
+
+    tru_tool_names = (
+        [
+            tool["toolSpec"]["name"] if "toolSpec" in tool else "cachePoint"
+            for tool in tru_request["toolConfig"]["tools"]
+        ]
+        if "toolConfig" in tru_request
+        else None
+    )
+    assert tru_tool_names == exp_tool_names
 
 
 def test_structured_output_request_native_wraps_root_model(bedrock_client, messages):
