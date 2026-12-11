@@ -1,21 +1,67 @@
 ---
+/**
+ * Filter row above the release feed: the Area dropdown and a pill per selected
+ * area. The stream and search live in the left sidebar. The page script binds
+ * every data-cl-* hook.
+ */
 import type { AreaCount } from '../../util/changelog'
 
-interface Props { areas: AreaCount[] }
+interface Props {
+  areas: AreaCount[]
+}
 const { areas } = Astro.props
 ---
-<div class="cl-scrim" data-cl-scrim></div>
-<form class="cl-rail" role="search" aria-label="Filter changelog" data-cl-rail onsubmit="return false">
-  <button class="cl-rail-close" type="button" data-cl-filter-close>Done</button>
-  <input class="cl-search" type="search" placeholder="Search titles, authors…" data-cl-search aria-label="Search changelog" />
-  <p class="cl-rail-label" id="cl-area-label">Area</p>
-  <ul class="cl-areas" aria-labelledby="cl-area-label">
-    {areas.map(({ area, count }) => (
-      <li class="cl-area-item">
-        <button class="cl-area" type="button" data-cl-area={area} aria-pressed="false">
-          {area}<span class="cl-count">{count}</span>
+
+{/* A stream with no areas (Box, Shell) gets no row. */}
+{
+  areas.length > 0 && (
+    <div class="cl-facets not-content" data-pagefind-ignore>
+      <div class="cl-area-filter" data-cl-area-filter>
+        <button
+          class="cl-area-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="cl-area-panel"
+          data-cl-area-toggle
+        >
+          Area <span class="cl-badge" data-cl-active-count hidden>0</span>
+          <svg class="cl-chevron" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M7 10l5 5 5-5z" />
+          </svg>
         </button>
-      </li>
-    ))}
-  </ul>
-</form>
+        <div
+          class="cl-area-panel"
+          id="cl-area-panel"
+          role="group"
+          aria-labelledby="cl-area-label"
+          data-cl-area-panel
+          hidden
+        >
+          <div class="cl-area-panel-head">
+            <span class="cl-area-panel-title" id="cl-area-label">
+              Area
+            </span>
+            <button class="cl-text-btn" type="button" data-cl-area-clear>
+              Clear
+            </button>
+            <button class="cl-text-btn cl-area-done" type="button" data-cl-area-close>
+              Done
+            </button>
+          </div>
+          <ul class="cl-areas">
+            {areas.map(({ area, count }) => (
+              <li class="cl-area-item">
+                <button class="cl-area" type="button" data-cl-area={area} aria-pressed="false">
+                  <span class="cl-check" aria-hidden="true" />
+                  <span class="cl-area-name">{area}</span>
+                  <span class="cl-count">{count}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <ul class="cl-area-pills" aria-label="Selected areas" data-cl-area-pills />
+    </div>
+  )
+}

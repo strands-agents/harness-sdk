@@ -24,11 +24,14 @@ jobs:
       mcp: ${{ steps.filter.outputs.mcp }}
       harness-py: ${{ steps.filter.outputs.harness-py }}
       harness-ts: ${{ steps.filter.outputs.harness-ts }}
+      rust: ${{ steps.filter.outputs.rust }}
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
+      strands-cli-runtime: ${{ steps.filter.outputs.strands-cli-runtime }}
       pr-metrics: ${{ steps.filter.outputs.pr-metrics }}
       integ-metrics: ${{ steps.filter.outputs.integ-metrics }}
+      markdown: ${{ steps.filter.outputs.markdown }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -39,10 +42,13 @@ jobs:
           filters: |
             python:
               - 'strands-py/**/!(*.md)'
+              # Data both SDKs copy into their packages at build.
+              - 'shared/**/!(*.md)'
               - '.github/workflows/python-*'
               - '.github/workflows/ci.yml'
             typescript:
               - 'strands-ts/**/!(*.md)'
+              - 'shared/**/!(*.md)'
               - 'package.json'
               - 'package-lock.json'
               - '.github/workflows/typescript-*'
@@ -63,16 +69,42 @@ jobs:
               - 'harness-ts/**/!(*.md)'
               - '.github/workflows/harness-ts-*'
               - '.github/workflows/ci.yml'
+            rust:
+              - 'strands-rs/**/!(*.md)'
+              - 'harness-rs/**/!(*.md)'
+              - 'strands-ts/src/**'
+              - 'shared/model-info.json'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'deny.toml'
+              - 'rustfmt.toml'
+              - 'clippy.toml'
+              - '.github/workflows/strands-rs-*'
+              - '.github/workflows/ci.yml'
             # SDK runtime sources: changes here also run the harness suites against the local SDK.
             strands-py-src:
               - 'strands-py/src/**/!(*.md)'
               - 'strands-py/pyproject.toml'
+              - 'shared/**/!(*.md)'
             strands-ts-src:
               - 'strands-ts/src/**/!(*.md)'
               - 'strands-ts/package.json'
               - 'strands-ts/tsconfig.base.json'
+              - 'shared/**/!(*.md)'
             strands-cli:
               - 'strands-cli/**/!(*.md)'
+              - '.github/workflows/harness-cli-*'
+              - '.github/workflows/ci.yml'
+            # strands-cli minus the unit tests in test/<folder>/ (test/fixtures/ stays in), so a
+            # unit-test-only change skips the TUI and package jobs. picomatch's `!(test)` also
+            # drops test*-named folders, which `test?*` adds back. Keep in sync with the
+            # pull_request_target paths in harness-cli-integration-test.yml.
+            strands-cli-runtime:
+              - 'strands-cli/!(test)/**/!(*.md)'
+              - 'strands-cli/test?*/**/!(*.md)'
+              - 'strands-cli/test/!(*.md)'
+              - 'strands-cli/test/fixtures/**/!(*.md)'
               - '.github/workflows/harness-cli-*'
               - '.github/workflows/ci.yml'
             pr-metrics:
@@ -85,6 +117,10 @@ jobs:
               - '.github/scripts/upload-integ-test-metrics.py'
               - '.github/scripts/test_upload_integ_test_metrics.py'
               - 'test-infra/dashboards/**'
+              - '.github/workflows/ci.yml'
+            markdown:
+              - '**/*.md'
+              - '.markdownlint-cli2.jsonc'
               - '.github/workflows/ci.yml'
 
   dependency-review:
@@ -129,7 +165,7 @@ jobs:
   docs:
     name: Docs
     needs: detect-changes
-    if: needs.detect-changes.outputs.docs == 'true' || needs.detect-changes.outputs.python == 'true' || needs.detect-changes.outputs.typescript == 'true'
+    if: needs.detect-changes.outputs.docs == 'true' || needs.detect-changes.outputs.python == 'true' || needs.detect-changes.outputs.typescript == 'true' || needs.detect-changes.outputs.rust == 'true'
     uses: ./.github/workflows/docs-ci.yml
     permissions:
       contents: read
@@ -164,6 +200,16 @@ jobs:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
       local-strands-ts: ${{ needs.detect-changes.outputs.strands-ts-src == 'true' }}
 
+  rust:
+    name: Rust
+    needs: detect-changes
+    if: needs.detect-changes.outputs.rust == 'true'
+    uses: ./.github/workflows/strands-rs-test-lint.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
   cli:
     name: Strands CLI
     needs: detect-changes
@@ -171,8 +217,22 @@ jobs:
     uses: ./.github/workflows/harness-cli-test-lint.yml
     permissions:
       contents: read
-    with:
-      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  cli-tui-integration:
+    name: Strands CLI TUI Integration
+    needs: detect-changes
+    if: needs.detect-changes.outputs.strands-cli == 'true' && needs.detect-changes.outputs.strands-cli-runtime == 'true'
+    uses: ./.github/workflows/harness-cli-tui-integration-test.yml
+    permissions:
+      contents: read
+
+  cli-package:
+    name: Strands CLI Package
+    needs: detect-changes
+    if: needs.detect-changes.outputs.strands-cli == 'true' && needs.detect-changes.outputs.strands-cli-runtime == 'true'
+    uses: ./.github/workflows/harness-cli-test-package-pack.yml
+    permissions:
+      contents: read
 
   pr-metrics:
     name: PR Metrics Scripts
@@ -208,7 +268,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
       - name: Install publisher dependencies
@@ -221,14 +281,54 @@ jobs:
       - name: Check dashboards are up to date
         run: python test-infra/dashboards/generate.py --check
 
+  markdown:
+    name: Markdown Line Length
+    needs: detect-changes
+    if: needs.detect-changes.outputs.markdown == 'true'
+    runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # Keep in sync with the markdownlint-cli2 version in package.json.
+      - name: Check markdown line length
+        run: |
+          npx --yes markdownlint-cli2@0.22.1 || {
+            echo "::error::Markdown lines must be 250 characters or fewer (code blocks, tables, and headings are exempt). Run npm run format:md to fix; see CONTRIBUTING.md#markdown-line-length."
+            exit 1
+          }
+
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [detect-changes, dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, cli, pr-metrics, integ-metrics]
+    needs:
+      [
+        detect-changes,
+        dependency-review,
+        python,
+        typescript,
+        docs,
+        mcp,
+        harness-python,
+        harness-typescript,
+        rust,
+        cli,
+        cli-tui-integration,
+        cli-package,
+        pr-metrics,
+        integ-metrics,
+        markdown,
+      ]
     runs-on: strands-agents_ubuntu-latest_4-core
     permissions: {}
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, cli, pr-metrics, integ-metrics
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown
           jobs: ${{ toJSON(needs) }}

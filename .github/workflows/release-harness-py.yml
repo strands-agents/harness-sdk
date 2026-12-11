@@ -224,7 +224,7 @@ jobs:
           name: harness-pypi-build-output
           path: dist
 
-      - uses: actions/setup-python@v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.10'
 
@@ -314,7 +314,7 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      - uses: actions/setup-python@v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.10'
 
@@ -440,8 +440,7 @@ jobs:
             || echo "::warning::Failed to dispatch changelog sync for $NEW_TAG; the cron will backstop."
           {
             echo "### Next steps"
-            echo "1. Merge the [changelog PR](https://github.com/strands-agents/harness-sdk/pulls?q=is%3Apr+is%3Aopen+head%3Achangelog%2Fsync) once the sync opens or updates it (a few minutes)."
-            echo "2. Run **Docs: Deploy to GitHub Pages**. It fails until step 1 is done."
+            echo "Run **Docs: Deploy to GitHub Pages** to publish the docs. It syncs this release's changelog first."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ── Publish to PyPI ────────────────────────────────────────────────────
