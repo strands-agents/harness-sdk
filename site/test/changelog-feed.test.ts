@@ -40,7 +40,7 @@ describe('changelog feeds', () => {
       const prefix = `/changelog/${sdk}/${language ? `${language}-` : ''}v`
 
       expect(feed.items.length, `${sdk} ${language ?? ''}`).toBeGreaterThan(0)
-      expect(feed.items.every((i) => new URL(i.link).pathname.startsWith(prefix))).toBe(true)
+      expect(feed.items.filter((i) => !new URL(i.link).pathname.startsWith(prefix))).toEqual([])
     }
   })
 
@@ -49,13 +49,11 @@ describe('changelog feeds', () => {
     expect(feedItems('/changelog/box/feed.xml').title).toBe('Strands Agents Box changelog')
   })
 
-  it('keeps every release in the site-wide feed', () => {
-    const all = feedItems('/changelog/feed.xml').items.length
-    const streams = changelogStreams()
-      .map(({ sdk, language }) => feedItems(changelogFeedPath(sdk, language)).items.length)
-      .reduce((a, b) => a + b, 0)
+  it('splits the site-wide feed into the stream feeds, each release in exactly one', () => {
+    const links = (path: string) => feedItems(path).items.map((i) => i.link)
+    const streamLinks = changelogStreams().flatMap(({ sdk, language }) => links(changelogFeedPath(sdk, language)))
 
-    expect(all).toBe(streams)
+    expect(streamLinks.sort()).toEqual(links('/changelog/feed.xml').sort())
   })
 })
 
