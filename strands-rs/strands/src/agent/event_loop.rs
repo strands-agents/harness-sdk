@@ -358,6 +358,13 @@ impl Agent {
         loop {
             self.begin_cancel_scope(options.cancel_signal.as_ref());
             if let InvokeArgs::InterruptResponses(responses) = &current {
+                // Mirror of stream_core's guard: responses to an answered or cleared interrupt must not be
+                // silently dropped.
+                if !responses.is_empty() && !self.local.interrupt_state().activated() {
+                    return Err(Error::other(
+                        "Received interrupt responses but agent is not in interrupt state. Ensure the agent instance is preserved between calls, or use session management to persist interrupt state across requests.",
+                    ));
+                }
                 self.local.interrupt_state().resume(responses)?;
             }
             let input_messages = normalize_input(&current)?;
