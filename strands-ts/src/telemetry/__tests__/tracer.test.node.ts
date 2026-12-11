@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest'
 import type { Span, SpanAttributeValue } from '@opentelemetry/api'
-import { SpanStatusCode, trace, context } from '@opentelemetry/api'
+import { SpanKind, SpanStatusCode, trace, context } from '@opentelemetry/api'
 import { Tracer } from '../tracer.js'
 import { logger } from '../../logging/index.js'
 import {
@@ -51,6 +51,12 @@ describe('Tracer', () => {
   /** Get the [spanName, options] from the startSpan call for the span under test. */
   function getStartSpanCall(): [string, { attributes: Record<string, SpanAttributeValue | undefined> }] {
     return mockStartSpan.mock.calls[0] as [string, { attributes: Record<string, SpanAttributeValue | undefined> }]
+  }
+
+  /** Get the span kind passed to startSpan for the span under test. */
+  function getStartSpanKind(): SpanKind | undefined {
+    const [, options] = mockStartSpan.mock.calls[0] as [string, { kind?: SpanKind }]
+    return options.kind
   }
 
   describe('constructor', () => {
@@ -382,6 +388,35 @@ describe('Tracer', () => {
       const [, options] = getStartSpanCall()
       expect(options.attributes['session.id']).toBe('sess-1')
       expect(options.attributes['gen_ai.request.model']).toBe('override')
+    })
+
+    it('uses INTERNAL span kind by default', () => {
+      const tracer = new Tracer()
+
+      tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hello')] })
+
+      expect(getStartSpanKind()).toBe(SpanKind.INTERNAL)
+    })
+
+    it('uses CLIENT span kind when gen_ai_chat_span_kind=client is set', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_chat_span_kind=client')
+      const tracer = new Tracer()
+
+      tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hello')] })
+
+      expect(getStartSpanKind()).toBe(SpanKind.CLIENT)
+    })
+
+    it('falls back to INTERNAL and warns on an invalid gen_ai_chat_span_kind value', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_chat_span_kind=bogus')
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const tracer = new Tracer()
+
+      tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hello')] })
+
+      expect(getStartSpanKind()).toBe(SpanKind.INTERNAL)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('gen_ai_chat_span_kind'))
+      warnSpy.mockRestore()
     })
   })
 
