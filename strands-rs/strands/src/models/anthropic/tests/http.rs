@@ -181,7 +181,7 @@ async fn maps_a_429_after_the_retries_to_model_throttled_error() {
 
 #[tokio::test]
 async fn maps_a_529_after_the_retries_to_model_throttled_error() {
-    let body = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
+    let body = json!({});
     let server = MockServer::start(vec![
         MockResponse::json(529, &body),
         MockResponse::json(529, &body),

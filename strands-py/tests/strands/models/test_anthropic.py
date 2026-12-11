@@ -1455,7 +1455,7 @@ def _mid_stream_error(error_type, message="Too many requests"):
             anthropic.InternalServerError(
                 "Overloaded",
                 response=httpx.Response(529, request=httpx.Request("POST", "https://api.anthropic.com")),
-                body={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+                body=None,
             ),
             ModelThrottledException,
         ),
