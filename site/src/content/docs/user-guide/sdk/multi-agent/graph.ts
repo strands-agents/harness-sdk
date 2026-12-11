@@ -432,6 +432,8 @@ async function waitingDependencies() {
     systemPrompt: 'Combine the research into a project plan.',
   })
 
+  // Z runs only after A, B, and C have all completed.
+  // TypeScript uses AND semantics by default, so no edge conditions are needed.
   const graph = new Graph({
     nodes: [technicalResearcher, budgetResearcher, staffingResearcher, planner],
     edges: [
