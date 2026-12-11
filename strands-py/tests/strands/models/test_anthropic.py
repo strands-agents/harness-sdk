@@ -1,9 +1,11 @@
+import asyncio
 import copy
 import importlib
 import json
 import logging
 import mimetypes
 import re
+import threading
 import types
 import unittest.mock
 import warnings
@@ -15,6 +17,7 @@ import pytest
 
 import strands
 from strands.agent.agent_metadata import AgentMetadata
+from strands.event_loop.streaming import process_stream
 from strands.models import Model, ModelCapabilities, ModelInfo, ModelLimits, SummarizeResult
 from strands.models._model_info import _accepts_mime_type, lookup_model_info
 from strands.models._model_proxy import ModelProxy
@@ -1250,6 +1253,122 @@ async def test_stream_empty(anthropic_client, model, alist, caplog):
 
     assert tru_events == []
     assert "failed to retrieve message snapshot, usage metadata unavailable" in caplog.text
+
+
+def generate_stalled_stream_context(events, stalled):
+    """A stream context whose stream yields ``events`` and then waits for an event that never arrives."""
+    mock_context = generate_mock_stream_context(events)
+    mock_stream = mock_context.__aenter__.return_value
+
+    async def mock_aiter(self):
+        for event in events:
+            yield event
+        stalled.set()
+        await asyncio.Event().wait()
+
+    mock_stream.__aiter__ = mock_aiter
+    return mock_context
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_signal_stops_waiting_for_the_next_event(anthropic_client, model, alist):
+    """A cancellation while the response is between events ends the stream without waiting for the next one.
+
+    Regression test for #6974.
+    """
+    message_start = unittest.mock.Mock(type="message_start", model_dump=lambda: {"type": "message_start"})
+    stalled = asyncio.Event()
+    mock_context = generate_stalled_stream_context([message_start], stalled)
+    anthropic_client.messages.stream.return_value = mock_context
+    cancel_signal = threading.Event()
+
+    messages = [{"role": "user", "content": [{"text": "hello"}]}]
+
+    consumer = asyncio.create_task(alist(model.stream(messages, cancel_signal=cancel_signal)))
+    await stalled.wait()
+    cancel_signal.set()
+
+    tru_chunks = await asyncio.wait_for(consumer, timeout=5)
+    exp_chunks = [{"messageStart": {"role": "assistant"}}]
+    assert tru_chunks == exp_chunks
+    mock_context.__aexit__.assert_awaited_once()
+    mock_context.__aenter__.return_value.get_final_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_signal_stops_waiting_for_the_response(anthropic_client, model, alist):
+    """A cancellation before the response arrives ends the stream without any chunk.
+
+    Regression test for #6974.
+    """
+    entered = asyncio.Event()
+
+    async def wait_for_response(*_):
+        entered.set()
+        await asyncio.Event().wait()
+
+    mock_context = unittest.mock.AsyncMock()
+    mock_context.__aenter__.side_effect = wait_for_response
+    anthropic_client.messages.stream.return_value = mock_context
+    cancel_signal = threading.Event()
+
+    messages = [{"role": "user", "content": [{"text": "hello"}]}]
+
+    consumer = asyncio.create_task(alist(model.stream(messages, cancel_signal=cancel_signal)))
+    await entered.wait()
+    cancel_signal.set()
+
+    tru_chunks = await asyncio.wait_for(consumer, timeout=5)
+    exp_chunks = []
+    assert tru_chunks == exp_chunks
+    mock_context.__aexit__.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_signal_already_set_sends_no_request(anthropic_client, model, alist):
+    """A model called after the agent was cancelled ends without sending the request.
+
+    Regression test for #6974.
+    """
+    cancel_signal = threading.Event()
+    cancel_signal.set()
+
+    tru_chunks = await alist(
+        model.stream([{"role": "user", "content": [{"text": "hello"}]}], cancel_signal=cancel_signal)
+    )
+    exp_chunks = []
+    assert tru_chunks == exp_chunks
+    anthropic_client.messages.stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_signal_ends_the_model_call_as_cancelled(anthropic_client, model, alist):
+    """A cancelled Anthropic stream is reported as a cancelled stop with no usage.
+
+    Regression test for #6974.
+    """
+    message_start = unittest.mock.Mock(type="message_start", model_dump=lambda: {"type": "message_start"})
+    stalled = asyncio.Event()
+    anthropic_client.messages.stream.return_value = generate_stalled_stream_context([message_start], stalled)
+    cancel_signal = threading.Event()
+
+    async def cancel_once_stalled():
+        await stalled.wait()
+        cancel_signal.set()
+
+    canceller = asyncio.create_task(cancel_once_stalled())
+    chunks = model.stream([{"role": "user", "content": [{"text": "hello"}]}], cancel_signal=cancel_signal)
+    events = await asyncio.wait_for(alist(process_stream(chunks, cancel_signal=cancel_signal)), timeout=5)
+    await canceller
+
+    tru_stop = events[-1]["stop"]
+    exp_stop = (
+        "cancelled",
+        {"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+        {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0},
+        {"latencyMs": 0, "timeToFirstByteMs": 0},
+    )
+    assert tru_stop == exp_stop
 
 
 @pytest.mark.asyncio
