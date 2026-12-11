@@ -7,6 +7,7 @@ truncation, and timeout/cancellation.
 """
 
 import asyncio
+import contextlib
 import inspect
 import re
 import subprocess
@@ -73,6 +74,16 @@ def _run(agent, code, tool_name="programmatic_tool_caller"):
 
 def _text(result):
     return result["content"][0]["text"]
+
+
+@contextlib.contextmanager
+def _active(agent):
+    """Count a direct tool call as an active invocation, so agent.cancel() reaches it."""
+    agent._enter_invocation(direct_tool_call=True)
+    try:
+        yield
+    finally:
+        agent._exit_invocation(direct_tool_call=True)
 
 
 def _context(agent, name="programmatic_tool_caller", **fields):
@@ -957,8 +968,9 @@ def test_cancellation_keeps_what_the_code_printed():
 
 def test_cancellation_is_honored():
     agent = _agent(calculator)
-    agent.cancel()
-    result = _run(agent, "import asyncio\nawait asyncio.sleep(5)\nprint('late')")
+    with _active(agent):
+        agent.cancel()
+        result = _run(agent, "import asyncio\nawait asyncio.sleep(5)\nprint('late')")
     assert result["status"] == "error"
     assert _text(result) == "Execution cancelled."
 
@@ -979,11 +991,12 @@ def test_in_flight_cancellation_stops_promptly():
         invocation_state={},
         cancel_signal=agent.cancel_signal,
     )
-    threading.Timer(0.1, agent.cancel).start()
-    start = time.monotonic()
-    loop = asyncio.new_event_loop()
-    result = loop.run_until_complete(_events(programmatic_tool_caller, "await hang()", context))[-1]
-    elapsed = time.monotonic() - start
+    with _active(agent):
+        threading.Timer(0.1, agent.cancel).start()
+        start = time.monotonic()
+        loop = asyncio.new_event_loop()
+        result = loop.run_until_complete(_events(programmatic_tool_caller, "await hang()", context))[-1]
+        elapsed = time.monotonic() - start
     pending = asyncio.all_tasks(loop)
     loop.close()
     assert pending == set()
