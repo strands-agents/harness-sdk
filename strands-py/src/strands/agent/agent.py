@@ -822,13 +822,21 @@ class Agent(AgentBase, LocalAgent):
         self._cancel_message = None
 
     @property
+    def is_invoking(self) -> bool:
+        """Whether an agent invocation is running.
+
+        A direct tool call (``agent.tool.X()``) does not count.
+        """
+        return self._invoking_depth > 0
+
+    @property
     def cancel_signal(self) -> threading.Event:
         """The cancellation signal for the current invocation.
 
         Set by :meth:`cancel` and by a ``cancel_signal`` passed into the invocation. SDK-built tool
         contexts receive this same event as ``tool_context.cancel_signal``, and hooks can check
-        ``event.agent.cancel_signal.is_set()``. Cleared when an invocation completes, so the agent
-        stays reusable.
+        ``event.agent.cancel_signal.is_set()``. Cleared when the last running invocation completes, so
+        the agent stays reusable.
 
         Treat as read-only: call :meth:`cancel` to trigger cancellation. Setting or clearing this
         event directly is unsupported.

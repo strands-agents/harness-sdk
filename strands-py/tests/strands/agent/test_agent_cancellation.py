@@ -8,7 +8,14 @@ from unittest.mock import ANY
 import pytest
 
 from strands import Agent, LocalAgent, ToolContext, tool
-from strands.hooks import AfterModelCallEvent, BeforeModelCallEvent, BeforeToolCallEvent, BeforeToolsEvent
+from strands.hooks import (
+    AfterInvocationEvent,
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    BeforeToolsEvent,
+)
 from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.types.agent import ConcurrentInvocationMode
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -52,6 +59,71 @@ async def test_agent_cancel_on_idle_agent_is_noop(cancel_kwargs):
         "metadata": ANY,
         "tracking_id": ANY,
     }
+
+
+def test_is_invoking_is_false_on_a_fresh_agent():
+    assert Agent(model=MockedModelProvider([DEFAULT_RESPONSE])).is_invoking is False
+
+
+@pytest.mark.asyncio
+async def test_is_invoking_is_true_only_while_an_invocation_runs():
+    tru_seen = []
+
+    @tool(context=True)
+    def report(tool_context: ToolContext) -> str:
+        """Report whether the agent is invoking."""
+        tru_seen.append(("tool", tool_context.agent.is_invoking))
+        return "ok"
+
+    agent = Agent(
+        model=MockedModelProvider([_tool_use_message(("t1", "report", {})), DEFAULT_RESPONSE]), tools=[report]
+    )
+    agent.add_hook(lambda event: tru_seen.append(("model", event.agent.is_invoking)), BeforeModelCallEvent)
+    agent.add_hook(lambda event: tru_seen.append(("before_tool", event.agent.is_invoking)), BeforeToolCallEvent)
+    agent.add_hook(lambda event: tru_seen.append(("before_invocation", event.agent.is_invoking)), BeforeInvocationEvent)
+    agent.add_hook(lambda event: tru_seen.append(("after_invocation", event.agent.is_invoking)), AfterInvocationEvent)
+
+    await agent.invoke_async("go")
+
+    assert tru_seen == [
+        ("before_invocation", True),
+        ("model", True),
+        ("before_tool", True),
+        ("tool", True),
+        ("model", True),
+        ("after_invocation", True),
+    ]
+    assert agent.is_invoking is False
+
+
+@pytest.mark.asyncio
+async def test_is_invoking_is_false_after_a_failed_invocation():
+    class FailingProvider(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            raise RuntimeError("model failed")
+            yield  # pragma: no cover
+
+    agent = Agent(model=FailingProvider([]))
+
+    with pytest.raises(RuntimeError, match="model failed"):
+        await agent.invoke_async("fails")
+
+    assert agent.is_invoking is False
+
+
+def test_is_invoking_is_false_during_a_direct_tool_call():
+    tru_seen = []
+
+    @tool(context=True)
+    def report(tool_context: ToolContext) -> str:
+        """Report whether the agent is invoking."""
+        tru_seen.append(tool_context.agent.is_invoking)
+        return "ok"
+
+    agent = Agent(model=MockedModelProvider([DEFAULT_RESPONSE]), tools=[report])
+    agent.tool.report(record_direct_tool_call=False)
+
+    assert tru_seen == [False]
 
 
 @pytest.mark.asyncio

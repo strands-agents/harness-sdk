@@ -753,6 +753,12 @@ impl Agent {
     /// A handle that cancels the agent's current invocation (`agent.cancel`). Cancels while the
     /// agent is idle do nothing; the invocation in progress ends with `StopReason::Cancelled`.
     ///
+    /// It also reports whether an invocation runs ([`CancelHandle::is_invoking`], `agent.isInvoking`).
+    /// Both live on the handle rather than on `Agent` because an invocation borrows the agent
+    /// mutably: no other code can call the agent while it runs, so `agent.is_invoking()` could only
+    /// ever return `false`. Clone the handle before invoking and read it from another task. Hooks and
+    /// tools read it through `event.agent().is_invoking()` and `ctx.agent().is_invoking()`.
+    ///
     /// ```
     /// use strands::{Agent, CancelOptions};
     /// use strands::testing::MockModel;

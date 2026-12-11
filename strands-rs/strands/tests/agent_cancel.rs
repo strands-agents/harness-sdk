@@ -19,8 +19,8 @@ use common::{MockTool, async_tool, tool_use_turn, tool_uses_turn};
 use futures::StreamExt;
 use serde_json::json;
 use strands::hooks::{
-    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AgentResultEvent, BeforeModelCallEvent,
-    BeforeToolCallEvent,
+    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AgentResultEvent, BeforeInvocationEvent,
+    BeforeModelCallEvent, BeforeToolCallEvent,
 };
 use strands::models::streaming::{ModelMessageStartEvent, ModelStreamEvent};
 use strands::models::{BaseModelConfig, BoxStream, Model, ModelRequest};
@@ -959,4 +959,94 @@ async fn honours_the_message_and_deferral_of_an_external_cancel_signal() {
     assert_eq!(result.stop_reason(), StopReason::Cancelled);
     assert_eq!(first_text(result.last_message()), "Stopped outside");
     assert_eq!(model.requests().len(), 1);
+}
+
+// is_invoking
+
+#[tokio::test]
+async fn is_invoking_is_true_for_hooks_and_tools_while_an_invocation_runs() {
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let from_tool = seen.clone();
+    let tool = common::MockTool::new("report", move |context| {
+        from_tool.lock().unwrap().push(context.agent().is_invoking());
+        success(&context.tool_use().tool_use_id, "ok").into()
+    });
+    let mut agent = agent_with(
+        MockModel::new()
+            .with_turn(tool_use_turn("report", "tool-1", json!({})))
+            .with_turn("done"),
+        vec![tool.into()],
+        None,
+    );
+    let from_hook = seen.clone();
+    agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+        from_hook.lock().unwrap().push(event.agent().is_invoking());
+    });
+    let from_before_invocation = seen.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        from_before_invocation.lock().unwrap().push(event.agent().is_invoking());
+    });
+    let from_after_invocation = seen.clone();
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        from_after_invocation.lock().unwrap().push(event.agent().is_invoking());
+    });
+
+    agent.invoke("Hi").await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![true, true, true, true, true]);
+    assert!(!agent.cancel_handle().is_invoking());
+}
+
+#[tokio::test]
+async fn is_invoking_is_false_during_a_direct_tool_call() {
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let from_tool = seen.clone();
+    let tool = common::MockTool::new("report", move |context| {
+        from_tool.lock().unwrap().push(context.agent().is_invoking());
+        success(&context.tool_use().tool_use_id, "ok").into()
+    });
+    let mut agent = agent_with(MockModel::new(), vec![tool.into()], None);
+
+    agent.tool("report").invoke(json!({})).await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![false]);
+}
+
+#[tokio::test]
+async fn is_invoking_is_readable_from_a_cloned_cancel_handle_while_the_agent_streams() {
+    let mut agent = test_agent(MockModel::new().with_turn("Hello"));
+    let handle = agent.cancel_handle();
+    assert!(!handle.is_invoking());
+
+    let mut seen_while_streaming = Vec::new();
+    let mut stream = agent.stream("Hi");
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+        seen_while_streaming.push(handle.is_invoking());
+    }
+    drop(stream);
+
+    assert!(!seen_while_streaming.is_empty());
+    assert!(seen_while_streaming.iter().all(|invoking| *invoking));
+    assert!(!handle.is_invoking());
+}
+
+#[test]
+fn is_invoking_is_false_for_a_handle_that_is_not_an_agents() {
+    assert!(!CancelHandle::new().is_invoking());
+}
+
+#[tokio::test]
+async fn is_invoking_is_false_in_hooks_deferred_by_a_dropped_stream() {
+    let mut agent = test_agent(MockModel::new().with_turn("A long story...").with_turn("Again"));
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let recorded = seen.clone();
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        recorded.lock().unwrap().push(event.agent().is_invoking());
+    });
+
+    cancel_and_drop_at_first_stream_update(&mut agent, "Write a story").await;
+    agent.invoke("Again").await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![false, true]);
 }
