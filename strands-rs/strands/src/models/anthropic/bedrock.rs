@@ -94,7 +94,8 @@ impl AnthropicModel {
     ///
     /// Fails when `options` sets `api_key` or a `client_config` field other than `anthropic-beta`
     /// default headers, which the AWS SDK and `bedrock_config` replace, when `params` is not a JSON
-    /// object, or when `anthropic_tools` holds anything but server tool objects.
+    /// object, when `anthropic_tools` holds anything but server tool objects, or when
+    /// `cache_config` sets a longer TTL on a section after a shorter one.
     pub fn bedrock(options: impl Into<AnthropicModelOptions>, bedrock_config: AnthropicBedrockConfig) -> Result<Self> {
         Self::bedrock_with_env(options.into(), bedrock_config, &|name| std::env::var(name).ok())
     }

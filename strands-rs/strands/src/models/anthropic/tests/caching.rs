@@ -380,6 +380,66 @@ async fn carries_system_prompt_ttl_into_the_auto_injected_system_cache_point() {
 }
 
 #[tokio::test]
+async fn raises_the_system_cache_point_to_a_longer_messages_ttl_behind_it() {
+    let request = sent(
+        cached(CacheConfig::builder().messages_ttl("1h").build()),
+        with_system("static prompt".into()),
+    )
+    .await;
+    assert_eq!(
+        breakpoints(&request),
+        [
+            json!(["system", "text", ephemeral_ttl("1h")]),
+            json!(["messages", 0, ephemeral_ttl("1h")])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn raises_every_inherited_cache_point_to_a_longer_messages_ttl() {
+    let request = sent(
+        cached(CacheConfig::builder().messages_ttl("1h").build()),
+        ModelRequest {
+            system_prompt: Some("static prompt".into()),
+            ..with_tools(vec![Message::user("Hi")])
+        },
+    )
+    .await;
+    assert_eq!(
+        breakpoints(&request),
+        [
+            json!(["tools", "t2", ephemeral_ttl("1h")]),
+            json!(["system", "text", ephemeral_ttl("1h")]),
+            json!(["messages", 0, ephemeral_ttl("1h")])
+        ]
+    );
+}
+
+#[test]
+fn rejects_ttls_set_on_two_sections_that_put_a_longer_one_after_a_shorter_one_at_configuration() {
+    let error = "cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h> | cache checkpoints are read \
+                 as tools, system prompt, messages, and a longer ttl may not follow a shorter one";
+    let cache = || CacheConfig::builder().tools_ttl("5m").messages_ttl("1h").build();
+    let options = AnthropicModelOptions::builder()
+        .api_key("sk")
+        .cache_config(cache())
+        .build_options();
+    let built = constructing(|| AnthropicModel::with_env(options, &|_| None));
+    assert_eq!(built.unwrap_err().to_string(), error);
+
+    let model = model(&MockClient::capture(), cached(CacheConfig::builder().ttl("1h").build()));
+    let update = AnthropicModelConfig {
+        cache_config: Some(cache()),
+        ..AnthropicModelConfig::default()
+    };
+    assert_eq!(model.update_config(update).unwrap_err().to_string(), error);
+    assert_eq!(
+        model.config().cache_config,
+        Some(CacheConfig::builder().ttl("1h").build())
+    );
+}
+
+#[tokio::test]
 async fn does_not_auto_inject_a_system_cache_point_when_system_prompt_ttl_is_false() {
     let cache = CacheConfig::builder()
         .strategy(CacheStrategy::Auto)
@@ -798,6 +858,14 @@ async fn agrees_on_cache_config_across_providers() {
         (
             CacheConfig::builder().tools_ttl(false).messages_ttl(false).build(),
             json!({"tools": [], "messages": []}),
+        ),
+        (
+            CacheConfig::builder().messages_ttl("1h").build(),
+            json!({"tools": ["1h"], "messages": ["1h"]}),
+        ),
+        (
+            CacheConfig::builder().ttl("1h").tools_ttl("5m").build(),
+            json!({"tools": ["5m"], "messages": ["5m"]}),
         ),
     ];
     for (cache_config, expected) in cases {

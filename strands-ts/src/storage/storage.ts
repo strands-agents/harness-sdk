@@ -191,7 +191,7 @@ export interface Storage<ListQuery = string, SearchQuery = string> {
  * @returns A namespaced Storage view
  */
 export function namespace(storage: Storage, prefix: string): Storage {
-  const normalized = normalizePrefix(prefix)
+  const normalized = normalizePrefix(prefix).replace(/\/$/, '')
   const p = normalized ? `${normalized}/` : ''
   // A key with no segments would address the namespace itself, outside the view.
   const fullKey = (key: string): string => {

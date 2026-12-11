@@ -341,6 +341,7 @@ class Tracer:
 
             # Handle error if present
             if error:
+                span.set_attribute("error.type", type(error).__qualname__)
                 status_description = error_message or str(error) or type(error).__name__
                 span.set_status(StatusCode.ERROR, status_description)
                 span.record_exception(error)
@@ -506,6 +507,7 @@ class Tracer:
             "gen_ai.usage.completion_tokens": usage["outputTokens"],
             "gen_ai.usage.output_tokens": usage["outputTokens"],
             "gen_ai.usage.total_tokens": usage["totalTokens"],
+            "gen_ai.response.finish_reasons": [str(stop_reason)],
         }
 
         # Add optional attributes if they have values
