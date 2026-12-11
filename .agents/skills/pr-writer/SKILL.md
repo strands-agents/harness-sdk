@@ -130,9 +130,7 @@ user and proceed with the context you have.
   GitHub renders Markdown that way, and narrow hard wraps are awkward to read in the rendered view and painful to edit
   later. Hard line breaks are only for actual structure (list items, headings, code blocks, table rows).
 - Fill in ALL sections of `.github/PULL_REQUEST_TEMPLATE.md`. Don't skip or rearrange them.
-- When a PR template contains checkboxes (`- [ ]`), pre-check them (`- [x]`) by default — except for any checkbox
-  related to documentation updates or documentation examples, which should be left unchecked for the user to verify
-  manually.
+- Put Testing notes inside the template's collapsed `<details>` block, and only list what you ran beyond CI.
 - Output the final PR as a single markdown code block so the user can copy it directly.
 - Also write the PR body to `.local/pr-body.md` (create the `.local/` directory if it doesn't exist). If there's an
   existing PR description for unrelated work in this location, overwrite it.
