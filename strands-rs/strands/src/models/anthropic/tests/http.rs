@@ -180,6 +180,23 @@ async fn maps_a_429_after_the_retries_to_model_throttled_error() {
 }
 
 #[tokio::test]
+async fn maps_a_529_after_the_retries_to_model_throttled_error() {
+    let body = json!({});
+    let server = MockServer::start(vec![
+        MockResponse::json(529, &body),
+        MockResponse::json(529, &body),
+        MockResponse::json(529, &body),
+    ])
+    .await;
+    let sleeper = Arc::new(RecordingSleeper::default());
+
+    let error = collect(&retrying_model(&server, &sleeper), hi()).await.unwrap_err();
+
+    assert!(matches!(error, Error::ModelThrottled(_)), "{error:?}");
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[tokio::test]
 async fn maps_a_400_context_overflow_without_retrying() {
     let body = json!({"type": "error", "error": {"type": "invalid_request_error", "message": "prompt is too long: 250000 tokens > 200000 maximum"}});
     let server = MockServer::start(vec![MockResponse::json(400, &body)]).await;
@@ -204,7 +221,7 @@ async fn maps_a_dropped_connection_to_model_network_error() {
 }
 
 #[tokio::test]
-async fn surfaces_an_error_event_mid_stream_as_a_model_error() {
+async fn maps_a_mid_stream_overloaded_error_to_model_throttled_error() {
     let server = MockServer::start(vec![MockResponse::sse(&[
         ("message_start", message_start(3)),
         (
@@ -219,7 +236,7 @@ async fn surfaces_an_error_event_mid_stream_as_a_model_error() {
     let error = stream.next().await.unwrap().unwrap_err();
 
     assert!(matches!(first, ModelStreamEvent::MessageStart(_)));
-    assert!(matches!(error, Error::Model(_)), "{error:?}");
+    assert!(matches!(error, Error::ModelThrottled(_)), "{error:?}");
     assert_eq!(
         error.to_string(),
         r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#

@@ -204,6 +204,8 @@ _SAMPLING_PARAMS = frozenset({"temperature", "top_k", "top_p"})
 # An anthropic_version set in params["extra_body"] wins.
 _BEDROCK_INVOKE_MODEL_API_VERSION = "bedrock-2023-05-31"
 _BEDROCK_THROTTLING_EVENTS = ("throttlingException", "serviceUnavailableException")
+_OVERLOADED_STATUS = 529
+_THROTTLING_ERROR_TYPES = (*_BEDROCK_THROTTLING_EVENTS, "overloaded_error")
 _LEGACY_API_VERSION = "2023-06-01"
 _SAMPLING_PARAMS_REMOVED_VERSION = "2026-10-21"
 _API_VERSION_HEADER = "anthropic-version"
@@ -1439,13 +1441,13 @@ class AnthropicModel(Model):
                 raise error
 
         except (anthropic.APIStatusError, ValueError) as error:
-            # Bedrock InvokeModel reports an error that arrives mid-stream as an event on the 200 response, not as
-            # an HTTP status: anthropic raises it as APIStatusError, or as a bare ValueError before 1.0.
+            # An error that arrives mid-stream is an event on the 200 response, not an HTTP status: anthropic raises
+            # it as APIStatusError, or as a bare ValueError before 1.0.
             message = str(error)
             body = getattr(error, "body", None)
             error_type = ((body.get("error") or {}) if isinstance(body, dict) else {}).get("type")
             throttled = (
-                error_type in _BEDROCK_THROTTLING_EVENTS
+                error.status_code == _OVERLOADED_STATUS or error_type in _THROTTLING_ERROR_TYPES
                 if isinstance(error, anthropic.APIStatusError)
                 else any(name in message for name in _BEDROCK_THROTTLING_EVENTS)
             )

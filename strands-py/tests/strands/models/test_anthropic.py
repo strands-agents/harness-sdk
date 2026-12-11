@@ -1448,6 +1448,15 @@ def _mid_stream_error(error_type, message="Too many requests"):
     [
         (_mid_stream_error("throttlingException"), ModelThrottledException),
         (_mid_stream_error("serviceUnavailableException"), ModelThrottledException),
+        (_mid_stream_error("overloaded_error", "Overloaded"), ModelThrottledException),
+        (
+            anthropic.InternalServerError(
+                "Overloaded",
+                response=httpx.Response(529, request=httpx.Request("POST", "https://api.anthropic.com")),
+                body=None,
+            ),
+            ModelThrottledException,
+        ),
         (
             _mid_stream_error("validationException", "Input is too long for requested model."),
             ContextWindowOverflowException,
@@ -1460,9 +1469,7 @@ def _mid_stream_error(error_type, message="Too many requests"):
     ],
 )
 @pytest.mark.asyncio
-async def test_stream_maps_a_mid_stream_bedrock_error_to_sdk_exception(
-    anthropic_client, alist, messages, error, exp_exception
-):
+async def test_stream_maps_a_status_error_to_sdk_exception(anthropic_client, alist, messages, error, exp_exception):
     anthropic_client.messages.stream.side_effect = error
     model = AnthropicModel(model_id="m1", max_tokens=1)
 
