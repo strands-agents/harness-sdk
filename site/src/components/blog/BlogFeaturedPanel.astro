@@ -28,7 +28,7 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
       </div>
     )}
     <div class="blog-featured-body">
-      <BlogProductSlugs products={products} />
+      {coverImage && <BlogProductSlugs products={products} />}
       <h2 class="blog-featured-title">{title}</h2>
       <p class="blog-featured-description">{description}</p>
       <p class="blog-featured-meta">

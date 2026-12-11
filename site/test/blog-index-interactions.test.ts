@@ -64,11 +64,12 @@ describe('blog index interactions', () => {
     expect(page.pill('').getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('separates each group heading from its count', () => {
+  it('shows group headings without post counts', () => {
     const page = loadPage()
 
+    expect(page.headings.length).toBeGreaterThan(0)
     for (const heading of page.headings) {
-      expect(heading.textContent?.trim()).toMatch(/\S\s+\d+ posts?$/)
+      expect(heading.textContent).not.toMatch(/\d+ posts?/)
     }
   })
 
@@ -162,28 +163,15 @@ describe('blog index interactions', () => {
     expect(page.window.document.activeElement).toBe(firstNew?.querySelector('a'))
   })
 
-  it('keeps a year heading count at the matching total while paging', () => {
+  it('pages in whole rows of six', () => {
     const page = loadPage()
-    const totals = new Map<string, number>()
-    for (const card of page.cards) {
-      for (const key of products(card)) totals.set(key, (totals.get(key) ?? 0) + 1)
-    }
-    const [key] = [...totals].sort(([, a], [, b]) => b - a)[0]!
+    const listed = page.cards.filter((card) => !card.hasAttribute('data-in-featured')).length
 
-    page.click(page.pill(key))
-
-    const heading = page.headings.find((candidate) => !candidate.hidden)!
-    const inGroup = page.cards.filter(
-      (card) => products(card).includes(key) && card.dataset.month?.startsWith(heading.dataset.group ?? '')
-    )
-    const label = () => heading.querySelector('[data-blog-heading-count]')?.textContent
-
-    expect(page.visibleCards().length).toBeLessThan(inGroup.length)
-    expect(label()).toBe(`${inGroup.length} posts`)
+    expect(page.visibleCards().length).toBe(Math.min(6, listed))
 
     page.click(page.more)
 
-    expect(label()).toBe(`${inGroup.length} posts`)
+    expect(page.visibleCards().length).toBe(Math.min(12, listed))
   })
 
   it('heads the default view by month and a filtered view by year', () => {
@@ -244,6 +232,11 @@ describe('blog index markup', () => {
       const firstSlug = link.querySelector('.blog-product-slug')
       expect(link.getAttribute('data-accent')).toBe(firstSlug?.getAttribute('data-accent') ?? null)
     }
+  })
+
+  it('does not repeat the product slug beside a generated cover', () => {
+    expect(document.querySelector('.blog-featured-cover--generated')).not.toBeNull()
+    expect(document.querySelector('.blog-featured .blog-featured-body .blog-product-slug')).toBeNull()
   })
 
   it('lists the also-new posts as plain links under the featured box', () => {

@@ -1200,7 +1200,7 @@ coverImage: "/path/to/image"  # Optional
 ---
 ```
 
-`product` drives the product pills and colored slugs on the blog index. Known keys come from `products` in `src/config/navigation.yml` (the slug without its slash, such as `harness-sdk` or `box`). `labs` and `community` are blog-only keys. Any other lowercase kebab-case key gets its own pill in the default color.
+`product` drives the product pills and colored slugs on the blog index. Known keys come from `products` in `src/config/navigation.yml` (the slug without its slash, such as `harness-sdk` or `box`). `labs` and `community` are blog-only keys. Any other lowercase kebab-case key gets its own pill in the default color. A misspelled key is therefore not rejected: it shows up as a new pill, so check the pill row when reviewing a post.
 
 The `readingTime` field is injected automatically by the remark plugin (see below).
 

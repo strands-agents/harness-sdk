@@ -31,11 +31,6 @@ export function recentMonthsFrom(latestMonth: string): string {
   return monthKey(new Date(Date.UTC(year!, month! - RECENT_MONTHS, 1)))
 }
 
-/** Recent months group by month; older posts, and any filtered view, group by year. */
-export function groupKey(month: string, recentFrom: string, byYear: boolean): string {
-  return !byYear && month >= recentFrom ? month : month.slice(0, 4)
-}
-
 export function groupLabel(key: string): string {
   if (key.length === 4) return key
   return new Date(`${key}-01T00:00:00Z`).toLocaleDateString('en-US', {
@@ -104,23 +99,10 @@ export function headingsBefore(posts: { month: string; listed: boolean }[], rece
   })
 }
 
-const isMonthKey = (key: string | undefined) => key?.length === 7
-
-/** How many items to show. A page finishes the month it ends in; year groups page freely. */
-export function pageEnd(keys: string[], target: number): number {
-  let end = Math.min(target, keys.length)
-  while (end > 0 && end < keys.length && isMonthKey(keys[end]) && keys[end] === keys[end - 1]) end++
-  return end
-}
-
 export function summarizeNames(names: string[]): string {
   const [first, ...others] = names
   if (!first) return ''
   return others.length > 0 ? `${first} +${others.length}` : first
-}
-
-export function postCountLabel(count: number): string {
-  return `${count} post${count === 1 ? '' : 's'}`
 }
 
 export interface BlogFilterState {

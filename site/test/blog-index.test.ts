@@ -3,13 +3,10 @@ import {
   splitFeatured,
   monthKey,
   recentMonthsFrom,
-  groupKey,
   groupLabel,
   headingsBefore,
   headingCovers,
-  pageEnd,
   summarizeNames,
-  postCountLabel,
   matchesPost,
   stateToQuery,
   queryToState,
@@ -54,17 +51,6 @@ describe('grouping', () => {
     expect(recentMonthsFrom('2026-12')).toBe('2026-01')
     expect(recentMonthsFrom('2027-01')).toBe('2026-02')
     expect(recentMonthsFrom('2027-06')).toBe('2026-07')
-  })
-
-  it('groups recent months by month and older posts by year', () => {
-    expect(groupKey('2026-11', '2026-01', false)).toBe('2026-11')
-    expect(groupKey('2025-12', '2026-01', false)).toBe('2025')
-    expect(groupKey('2026-11', '2026-01', true)).toBe('2026')
-  })
-
-  it('keeps month groups for the previous year after a January post', () => {
-    expect(groupKey('2026-11', '2026-02', false)).toBe('2026-11')
-    expect(groupKey('2026-01', '2026-02', false)).toBe('2026')
   })
 
   it('labels month and year keys', () => {
@@ -130,42 +116,11 @@ describe('headingsBefore', () => {
   })
 })
 
-describe('pageEnd', () => {
-  const nov = '2026-11'
-  const oct = '2026-10'
-
-  it('stops at the target when it ends a month', () => {
-    expect(pageEnd([nov, nov, nov, nov, nov, nov, oct, oct], 6)).toBe(6)
-  })
-
-  it('extends to finish the month the target lands in', () => {
-    expect(pageEnd([nov, nov, nov, nov, nov, nov, nov, oct], 6)).toBe(7)
-    expect(pageEnd([nov, nov, oct, oct, oct, '2026-09'], 3)).toBe(5)
-  })
-
-  it('pages through a year group without finishing it', () => {
-    expect(pageEnd(['2026', '2026', '2026', '2026', '2026', '2026', '2026', '2025'], 6)).toBe(6)
-  })
-
-  it('clamps to the list length', () => {
-    expect(pageEnd([nov, oct], 6)).toBe(2)
-    expect(pageEnd([], 6)).toBe(0)
-  })
-})
-
 describe('summarizeNames', () => {
   it('shows the first name and a count of the rest', () => {
     expect(summarizeNames(['Noor Randhawa'])).toBe('Noor Randhawa')
     expect(summarizeNames(['Noor Randhawa', 'A', 'B'])).toBe('Noor Randhawa +2')
     expect(summarizeNames([])).toBe('')
-  })
-})
-
-describe('postCountLabel', () => {
-  it('pluralizes', () => {
-    expect(postCountLabel(1)).toBe('1 post')
-    expect(postCountLabel(6)).toBe('6 posts')
-    expect(postCountLabel(0)).toBe('0 posts')
   })
 })
 

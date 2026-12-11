@@ -19,7 +19,6 @@ import {
   headingsBefore,
   monthKey,
   orderProductKeys,
-  postCountLabel,
   recentMonthsFrom,
   splitFeatured,
   summarizeNames,
@@ -123,8 +122,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
                 data-group={heading.group}
                 hidden={heading.kind !== 'year' && heading.count === 0}
               >
-                {heading.label}{' '}
-                <span data-blog-heading-count>{postCountLabel(heading.count)}</span>
+                {heading.label}
               </h2>
             ))}
             <div
@@ -245,17 +243,15 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    padding: 0.5rem 0.9rem;
+    padding: 0.5rem 0.25rem;
     font-family: var(--sl-font-mono);
     font-size: 0.8rem;
-    color: var(--sl-color-white);
+    color: var(--sl-color-gray-3);
     text-decoration: none;
-    border: 1px solid var(--border);
-    border-radius: 9999px;
   }
 
   .blog-rss:hover {
-    border-color: var(--sl-color-white);
+    color: var(--sl-color-white);
   }
 
   .blog-pills {
@@ -340,13 +336,6 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     display: none;
   }
 
-  .blog-group-heading span {
-    font-family: var(--sl-font);
-    font-size: 0.8rem;
-    font-weight: 400;
-    color: var(--sl-color-gray-3);
-  }
-
   /* Year headings belong to filtered views; the default view uses month and older headings. */
   [data-blog-mode='default'] [data-blog-heading='year'],
   [data-blog-mode='default'] [data-in-featured] {
@@ -388,15 +377,6 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 
   .blog-shelf {
     margin-top: 4.5rem;
-    padding: 2rem 2.25rem 2.25rem;
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    background: color-mix(in srgb, var(--accent-green) 8%, var(--bg));
-  }
-
-  /* Accent colors are tuned for the page background; deepen them on the tint to keep AA contrast. */
-  .blog-shelf :global(.blog-product-slug) {
-    color: color-mix(in srgb, var(--post-accent) 85%, var(--fg));
   }
 
   .blog-shelf-header {
@@ -410,7 +390,8 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 
   .blog-shelf-header h2 {
     font-family: var(--sl-font-mono);
-    font-size: 1.15rem;
+    font-size: 1.05rem;
+    font-weight: 700;
     color: var(--sl-color-white);
     margin: 0;
   }
@@ -444,6 +425,8 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
     text-decoration: none;
     color: inherit;
   }
@@ -508,7 +491,6 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 
     .blog-shelf {
       margin-top: 3rem;
-      padding: 1.25rem;
     }
 
     .blog-shelf-grid {
@@ -524,11 +506,8 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
   import {
     PAGE_SIZE,
     SEARCH_PAGE_SIZE,
-    groupKey,
     headingCovers,
     matchesPost,
-    pageEnd,
-    postCountLabel,
     queryToState,
     stateToQuery,
     type BlogCardData,
@@ -576,12 +555,6 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     return listed.filter((card) => matchesPost(cardData.get(card)!, state))
   }
 
-  function visibleCount(current: Mode, matching: HTMLElement[]): number {
-    if (current === 'search') return Math.min(target, matching.length)
-    const keys = matching.map((card) => groupKey(card.dataset.month ?? '', recentFrom, current === 'filtered'))
-    return pageEnd(keys, target)
-  }
-
   function headingApplies(heading: HTMLElement, current: Mode): boolean {
     if (current === 'search') return false
     return (heading.dataset.blogHeading === 'year') === (current === 'filtered')
@@ -593,8 +566,6 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
       const group = heading.dataset.group ?? ''
       const inGroup = matching.filter((card) => headingCovers(kind, group, card.dataset.month ?? '', recentFrom))
       heading.hidden = !inGroup.some((card) => visible.has(card)) || !headingApplies(heading, current)
-      const label = heading.querySelector('[data-blog-heading-count]')
-      if (label) label.textContent = postCountLabel(inGroup.length)
     }
   }
 
@@ -607,7 +578,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
   function apply(): HTMLElement[] {
     const current = mode()
     const matching = matchingCards(current)
-    shown = visibleCount(current, matching)
+    shown = Math.min(target, matching.length)
     const visible = new Set(matching.slice(0, shown))
     const allShown = shown >= matching.length
     // In the default view the featured panel can hold every post, which is not an empty result.
