@@ -86,9 +86,10 @@ describe('lookupModel with families', () => {
     vi.resetModules()
     vi.doMock('../src/model-info.json', () => ({
       default: {
+        // Listed narrow first, so the result shows the lookup orders them.
         families: {
-          'gpt-*': { capabilities: { defaultEffort: 'high' }, limits: { maxOutputTokens: 3 } },
           'gpt-7.1*': { capabilities: { defaultEffort: 'low' } },
+          'gpt-*': { capabilities: { defaultEffort: 'high' }, limits: { maxOutputTokens: 3 } },
         },
         models: {},
       },
