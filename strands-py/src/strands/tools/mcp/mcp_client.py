@@ -1996,9 +1996,11 @@ class MCPClient(ToolProvider):
                     return None
 
                 resource_mime = mime_type(resource)
-                if resource_mime and (
-                    resource_mime.startswith("text/")
-                    or resource_mime
+                # Classify on the bare media type: parameters such as `; charset=utf-8` do not change it.
+                resource_media_type = resource_mime.split(";", 1)[0].strip() if resource_mime else None
+                if resource_media_type and (
+                    resource_media_type.startswith("text/")
+                    or resource_media_type
                     in (
                         "application/json",
                         "application/xml",
@@ -2006,17 +2008,17 @@ class MCPClient(ToolProvider):
                         "application/yaml",
                         "application/x-yaml",
                     )
-                    or resource_mime.endswith(("+json", "+xml"))
+                    or resource_media_type.endswith(("+json", "+xml"))
                 ):
                     try:
                         return {"text": raw_bytes.decode("utf-8", errors="replace")}
                     except Exception:
                         pass
 
-                if resource_mime in MIME_TO_FORMAT:
+                if resource_media_type in MIME_TO_FORMAT:
                     return {
                         "image": {
-                            "format": MIME_TO_FORMAT[resource_mime],
+                            "format": MIME_TO_FORMAT[resource_media_type],
                             "source": {"bytes": raw_bytes},
                         }
                     }
