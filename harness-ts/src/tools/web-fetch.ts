@@ -28,6 +28,8 @@ const MAX_CHARS = 50_000
 const CACHE_TTL_MS = 15 * 60 * 1000
 // Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
 const UNDECODABLE_RATIO = 0.3
+/** RFC 6838 type/subtype; anything else from the server stays out of the marker. */
+const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/
 // The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 // characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 const URL_CHARS = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/
@@ -135,7 +137,8 @@ function binaryMarker(contentType: string, text: string, size: number): string |
     if (text.charCodeAt(i) === 0xfffd) replaced++
   }
   if (!text.includes('\u0000') && replaced <= size * UNDECODABLE_RATIO) return undefined
-  const mediaType = (contentType.split(';')[0] ?? '').trim().toLowerCase()
+  let mediaType = (contentType.split(';')[0] ?? '').trim().toLowerCase()
+  if (!MEDIA_TYPE.test(mediaType)) mediaType = ''
   const kind = mediaType.startsWith('text/') ? 'undecodable' : 'binary'
   // Every transport caps the body at MAX_BYTES, so a capped size is only a lower bound.
   const bytes = size.toLocaleString('en-US')

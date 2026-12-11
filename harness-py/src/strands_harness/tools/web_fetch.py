@@ -39,6 +39,8 @@ _MAX_CHARS = 50_000
 _CACHE_TTL_SECONDS = 15 * 60
 # Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
 _UNDECODABLE_RATIO = 0.3
+# RFC 6838 type/subtype; anything else from the server stays out of the marker.
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}")
 # The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 # characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 _URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
@@ -151,6 +153,8 @@ def _binary_marker(content_type: str, text: str, size: int) -> str | None:
     if "\x00" not in text and text.count("\ufffd") <= size * _UNDECODABLE_RATIO:
         return None
     media_type = content_type.split(";")[0].strip().lower()
+    if not _MEDIA_TYPE.fullmatch(media_type):
+        media_type = ""
     kind = "undecodable" if media_type.startswith("text/") else "binary"
     # Every transport caps the body at _MAX_BYTES, so a capped size is only a lower bound.
     count = f"at least {size:,}" if size >= _MAX_BYTES else f"{size:,}"
