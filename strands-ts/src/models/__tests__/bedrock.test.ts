@@ -885,6 +885,29 @@ describe('BedrockModel', () => {
       })
     })
 
+    it('sends requestMetadata when configured', () => {
+      const provider = new BedrockModel()
+      provider.updateConfig({ requestMetadata: { team: 'orchestrator', environment: 'prod' } })
+
+      collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestMetadata: { team: 'orchestrator', environment: 'prod' } })
+      )
+    })
+
+    it.each([
+      ['unset', {}],
+      ['empty', { requestMetadata: {} }],
+    ])('omits requestMetadata when %s', (_, config) => {
+      const provider = new BedrockModel(config)
+
+      collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(mockConverseStreamCommand).toHaveBeenCalledOnce()
+      expect(mockConverseStreamCommand.mock.lastCall?.[0]).not.toHaveProperty('requestMetadata')
+    })
+
     it('formats tool use messages', async () => {
       const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
       const provider = new BedrockModel()
