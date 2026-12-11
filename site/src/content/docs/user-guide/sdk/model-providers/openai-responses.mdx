@@ -524,6 +524,13 @@ Set `detail` (`ImageDetail::Low`, `High`, or `Auto`) on an image block with
 </Tab>
 </Tabs>
 
+### Audio input
+
+On models that take audio, such as GPT-6.3 Astra, the Python and TypeScript providers send an audio block
+with `bytes` in `wav`, `mp3`, `m4a`, `mp4`, `ogg`, or `webm` format as Responses `input_audio`. Python also
+sends one in a tool result. Other formats and S3 sources are skipped with a warning, and an agent sends a model
+without audio input a text placeholder instead. The Rust provider does not send audio yet.
+
 ## References
 
 - [Migrate from OpenAI to Strands](../../migrate/openai.md) — move a hand-written OpenAI loop or an OpenAI Agents SDK app to Strands

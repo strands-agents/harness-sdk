@@ -32,9 +32,9 @@ import {
   type ToolResultBlock,
 } from '../../types/messages.js'
 import type { JSONValue } from '../../types/json.js'
-import type { ImageBlock, DocumentBlock } from '../../types/media.js'
+import type { AudioBlock, AudioFormat, ImageBlock, DocumentBlock } from '../../types/media.js'
 import { encodeBase64 } from '../../types/media.js'
-import { toMimeType } from '../../mime.js'
+import { toAudioMimeType, toMimeType } from '../../mime.js'
 import type { StateStore } from '../../state-store.js'
 import type { ModelStreamEvent } from '../streaming.js'
 import type { StreamOptions } from '../model.js'
@@ -53,7 +53,23 @@ import type { ModelInfo } from '../model-info.js'
 export const DEFAULT_RESPONSES_MODEL_ID = MODEL_DEFAULTS.openai.modelId
 
 /** Input content types that accept `prompt_cache_breakpoint` (gpt-5.6+). */
-const CACHEABLE_INPUT_TYPES = new Set(['input_text', 'input_image', 'input_file'])
+const CACHEABLE_INPUT_TYPES = new Set(['input_text', 'input_image', 'input_file', 'input_audio'])
+
+/**
+ * The audio formats the Responses API takes.
+ *
+ * @internal
+ */
+export const RESPONSES_AUDIO_FORMATS: ReadonlySet<AudioFormat> = new Set([
+  'wav',
+  'mp3',
+  'mpeg',
+  'mpga',
+  'mp4',
+  'm4a',
+  'ogg',
+  'webm',
+])
 
 type InputPart = { type: string; prompt_cache_breakpoint?: { mode: 'explicit'; ttl?: string } }
 
@@ -307,6 +323,12 @@ function formatResponsesMessages(messages: Message[], reasoningModelId?: string)
           break
         }
 
+        case 'audioBlock': {
+          const formatted = formatAudioInput(block)
+          if (formatted) contentItems.push(formatted)
+          break
+        }
+
         case 'citationsBlock': {
           const citBlock = block as { content: Array<{ text: string }> }
           for (const c of citBlock.content) {
@@ -528,6 +550,19 @@ function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> |
   }
   logger.warn(`source_type=<${docBlock.source.type}> | only byte source documents supported in responses api`)
   return undefined
+}
+
+function formatAudioInput(audioBlock: AudioBlock): Record<string, unknown> | undefined {
+  if (audioBlock.source.type !== 'audioSourceBytes') {
+    logger.warn(`source_type=<${audioBlock.source.type}> | only byte source audio supported in responses api`)
+    return undefined
+  }
+  if (!RESPONSES_AUDIO_FORMATS.has(audioBlock.format)) {
+    logger.warn(`format=<${audioBlock.format}> | audio format not supported in responses api | skipping`)
+    return undefined
+  }
+  const base64 = encodeBase64(audioBlock.source.bytes)
+  return { type: 'input_audio', audio_url: `data:${toAudioMimeType(audioBlock.format)};base64,${base64}` }
 }
 
 /**
