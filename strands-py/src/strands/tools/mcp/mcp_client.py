@@ -224,6 +224,14 @@ def _media_type(mime: str | None) -> str | None:
     return mime.split(";", 1)[0].strip().lower() if mime else None
 
 
+def _blob_metadata(content: MCPEmbeddedResource) -> dict[str, Any]:
+    """Dump an embedded blob resource in MCP wire form, leaving out the base64 content.
+
+    The model can't use base64 text, and a large blob would cost tokens or overflow the context window.
+    """
+    return content.model_dump(mode="json", by_alias=True, exclude_none=True, exclude={"resource": {"blob"}})
+
+
 CLIENT_SESSION_NOT_RUNNING_ERROR_MESSAGE = (
     "the client session is not running. Ensure the agent is used within "
     "the MCP client context manager. For more information see: "
@@ -1972,10 +1980,18 @@ class MCPClient(ToolProvider):
         elif isinstance(content, MCPImageContent):
             image_mime = cast(str, mime_type(content))
             self._log_debug_with_thread("mapping MCP image content with mime type: %s", image_mime)
+            if _media_type(image_mime) not in MIME_TO_FORMAT:
+                logger.warning("mime_type=<%s> | unsupported mcp image mime type, falling back to json", image_mime)
+                return {"json": content.model_dump(mode="json", by_alias=True, exclude_none=True)}
+            try:
+                image_bytes = base64.b64decode(content.data)
+            except Exception:
+                logger.warning("mime_type=<%s> | mcp image data could not be decoded, falling back to json", image_mime)
+                return {"json": content.model_dump(mode="json", by_alias=True, exclude_none=True)}
             return {
                 "image": {
                     "format": MIME_TO_FORMAT[cast(str, _media_type(image_mime))],
-                    "source": {"bytes": base64.b64decode(content.data)},
+                    "source": {"bytes": image_bytes},
                 }
             }
         elif isinstance(content, MCPEmbeddedResource):
@@ -1998,8 +2014,10 @@ class MCPClient(ToolProvider):
                 try:
                     raw_bytes = base64.b64decode(resource.blob)
                 except Exception:
-                    self._log_debug_with_thread("embedded resource blob could not be decoded - dropping")
-                    return None
+                    logger.warning(
+                        "uri=<%s> | mcp resource blob could not be decoded, falling back to json", resource.uri
+                    )
+                    return {"json": _blob_metadata(content)}
 
                 resource_mime = mime_type(resource)
                 # Classify on the bare media type: parameters and case do not change it.
@@ -2029,8 +2047,10 @@ class MCPClient(ToolProvider):
                         }
                     }
 
-                self._log_debug_with_thread("embedded resource blob with non-textual/unknown mimeType - dropping")
-                return None
+                logger.warning(
+                    "mime_type=<%s> | unsupported mcp resource blob mime type, falling back to json", resource_mime
+                )
+                return {"json": _blob_metadata(content)}
 
             return None  # type: ignore[unreachable]  # Defensive: future MCP resource types
         else:

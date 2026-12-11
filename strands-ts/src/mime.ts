@@ -80,6 +80,7 @@ const TO_MEDIA_FORMAT: Record<string, MediaFormat> = {
   // Images
   'image/png': 'png',
   'image/jpeg': 'jpeg',
+  'image/jpg': 'jpeg',
   'image/gif': 'gif',
   'image/webp': 'webp',
   // Videos
@@ -118,11 +119,39 @@ export function toMimeType(format: string): string | undefined {
 /**
  * Convert a MIME type to its canonical media format.
  *
+ * Case and parameters such as `; charset=utf-8` are ignored.
+ *
  * @param mimeType - MIME type string (e.g., 'image/png', 'application/pdf')
  * @returns Media format or undefined if not a known MIME type
  */
 export function toMediaFormat(mimeType: string): MediaFormat | undefined {
-  return TO_MEDIA_FORMAT[mimeType.toLowerCase()]
+  return TO_MEDIA_FORMAT[mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '']
+}
+
+const TEXTUAL_APPLICATION_TYPES = [
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/yaml',
+  'application/x-yaml',
+]
+
+/**
+ * Check if a MIME type's content is text: `text/*`, JSON, XML, JavaScript, YAML, and `+json`/`+xml` types.
+ *
+ * Case and parameters such as `; charset=utf-8` are ignored.
+ *
+ * @param mimeType - MIME type string (e.g., 'application/json; charset=utf-8')
+ * @returns True if the content is text
+ */
+export function isTextualMimeType(mimeType: string): boolean {
+  const mediaType = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  return (
+    mediaType.startsWith('text/') ||
+    TEXTUAL_APPLICATION_TYPES.includes(mediaType) ||
+    mediaType.endsWith('+json') ||
+    mediaType.endsWith('+xml')
+  )
 }
 
 const TO_AUDIO_MIME_TYPE: Record<AudioFormat, string> = {
