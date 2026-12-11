@@ -129,8 +129,18 @@ impl ResponsesServer {
         crate::test_support::env(&[("OPENAI_API_KEY", "offline-test-key"), ("OPENAI_BASE_URL", &self.url)])
     }
 
+    /// The requests received, with the leading developer message GPT-6 gets the system prompt in
+    /// moved to `instructions`, where other models get it.
     fn requests(&self) -> Vec<Value> {
-        self.requests.lock().unwrap().clone()
+        let mut requests = self.requests.lock().unwrap().clone();
+        for request in &mut requests {
+            let input = request["input"].as_array_mut().unwrap();
+            if input.first().is_some_and(|item| item["role"] == "developer") {
+                let developer = input.remove(0);
+                request["instructions"] = developer["content"][0]["text"].clone();
+            }
+        }
+        requests
     }
 }
 
