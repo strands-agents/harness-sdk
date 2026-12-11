@@ -724,6 +724,7 @@ mod stream_event_handling {
             ("refusal", "refusal"),
             ("max_tokens", "maxTokens"),
             ("stop_sequence", "stopSequence"),
+            ("model_context_window_exceeded", "modelContextWindowExceeded"),
         ] {
             let [delta, stop] = message_end(anthropic_reason, 1);
             let client = MockClient::replying(vec![message_start(1), delta, stop]);
