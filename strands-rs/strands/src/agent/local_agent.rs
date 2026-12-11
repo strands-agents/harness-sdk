@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::tool_agent::{ChildInheritance, ToolAgent};
 use crate::background_tasks::BackgroundTasks;
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
-use crate::context_manager::{AgentArchive, ContextManager};
+use crate::context_manager::{Archive, ContextManager};
 use crate::hooks::{
     HookCallbackOptions, HookCleanup, HookEvent, HookRegistry, IntoAsyncHook, IntoHookImpl, IntoSyncHook,
 };
@@ -53,7 +53,7 @@ pub struct LocalAgent {
     printer: bool,
     storage: Option<Arc<dyn Storage>>,
     context_manager: Option<ContextManager>,
-    context_archive: Option<AgentArchive>,
+    context_archive: Option<Archive>,
     latest_call_tools: CallToolsRecord,
     interventions: Arc<[Arc<dyn InterventionHandler>]>,
 }
@@ -139,12 +139,13 @@ impl LocalAgent {
         self.context_manager.as_ref()
     }
 
-    pub(crate) fn set_context_archive(&mut self, context_archive: Option<AgentArchive>) {
+    pub(crate) fn set_context_archive(&mut self, context_archive: Option<Archive>) {
         self.context_archive = context_archive;
     }
 
-    /// The archive the context manager made for this agent, once it is attached.
-    pub(crate) fn context_archive(&self) -> Option<&AgentArchive> {
+    /// The archive the context manager made for this agent, kept here so its hooks, strategies,
+    /// retrieval tool and session manager use it even when the manager serves several agents.
+    pub(crate) fn context_archive(&self) -> Option<&Archive> {
         self.context_archive.as_ref()
     }
 

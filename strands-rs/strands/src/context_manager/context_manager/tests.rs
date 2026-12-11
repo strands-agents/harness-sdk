@@ -578,8 +578,8 @@ async fn gives_each_agent_of_a_shared_manager_its_own_archive() {
             .unwrap();
     }
 
-    let first_archive = first.context_archive().unwrap().archive.clone();
-    let second_archive = second.context_archive().unwrap().archive.clone();
+    let first_archive = first.context_archive().unwrap().clone();
+    let second_archive = second.context_archive().unwrap().clone();
     assert_eq!(first_archive.list("").await.unwrap(), ["call-first_0"]);
     assert_eq!(second_archive.list("").await.unwrap(), ["call-second_0"]);
     assert_eq!(manager.archive().unwrap().list("").await.unwrap(), ["call-second_0"]);
