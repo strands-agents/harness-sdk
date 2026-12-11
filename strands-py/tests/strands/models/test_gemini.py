@@ -1675,14 +1675,22 @@ def test_format_request_tools_gemini_tools_only_has_no_empty_function_declaratio
     tools = model._format_request_tools(tool_specs)
 
     assert tools == [gemini_tool]
-    assert all(not getattr(tool, "function_declarations", None) for tool in tools)
 
 
 def test_format_request_tools_function_tools_only(model, tool_spec):
     tools = model._format_request_tools([tool_spec])
 
-    assert len(tools) == 1
-    assert [declaration.name for declaration in tools[0].function_declarations] == [tool_spec["name"]]
+    assert tools == [
+        genai.types.Tool(
+            function_declarations=[
+                genai.types.FunctionDeclaration(
+                    description=tool_spec["description"],
+                    name=tool_spec["name"],
+                    parameters_json_schema=tool_spec["inputSchema"]["json"],
+                )
+            ]
+        )
+    ]
 
 
 def test_format_request_tools_no_tools(model):
