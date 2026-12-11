@@ -31,7 +31,8 @@ pub(crate) const DEFAULT_MAX_CONTENT_CHARS: usize = 50_000;
 pub(crate) const WEB_FETCH_DESCRIPTION_MARKDOWN: &str = concat!(
     "Fetches an HTTP(S) URL and returns its content as clean markdown. ",
     "HTML pages are converted to markdown with scripts, styles, and noise stripped; ",
-    "other content types are returned as-is."
+    "other content types are returned as-is. Long pages are returned one window at a time: ",
+    "a truncation marker reports the total length and the offset to pass to read the next window."
 );
 
 /// The description of the agentic-mode tool (`WEB_FETCH_DESCRIPTION_AGENTIC`).
@@ -39,12 +40,13 @@ pub(crate) const WEB_FETCH_DESCRIPTION_AGENTIC: &str = concat!(
     "Fetches an HTTP(S) URL and answers a prompt about its content. ",
     "The analyst processes the page directly so the full content never enters ",
     "the main agent's context. ",
-    "The prompt parameter is required."
+    "The prompt parameter is required. Long pages are analyzed one window at a time: ",
+    "a truncation marker on the result reports the total length and the offset to pass ",
+    "to ask about the next window."
 );
 
 const USER_AGENT: &str = "strands-agents-web-fetch/1.0";
 const ACCEPT: &str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8";
-const TRUNCATED: &str = "\n\n[content truncated]";
 
 const ANALYST_PROMPT: &str = concat!(
     "You answer a request about a single fetched web page. Use only the provided ",
@@ -74,8 +76,9 @@ pub struct MakeWebFetchOptions {
     pub description: Option<String>,
     /// The largest response body read, in bytes; 5 MiB when absent.
     pub max_bytes: Option<usize>,
-    /// The most characters of extracted content delivered (UTF-16 code units);
-    /// 50,000 when absent.
+    /// The most characters of extracted content delivered per call (UTF-16 code units); longer
+    /// content is truncated with a marker that reports the total length and the `offset` to pass
+    /// to read the next window. 50,000 when absent.
     pub max_content_chars: Option<usize>,
     /// The analyst's model in agentic mode. When absent the calling agent's
     /// [`aux_model`](crate::ToolAgent::aux_model) is used, which is its model unless it set one.
@@ -96,12 +99,24 @@ impl std::fmt::Debug for MakeWebFetchOptions {
     }
 }
 
+fn offset_schema(action: &str) -> JsonSchema {
+    json!({
+        "description": format!(
+            "Character offset into the extracted content to start from. Use the value given in a \
+             previous result's truncation marker to {action} the next part of a long page. Defaults to 0."
+        ),
+        "type": "integer",
+        "minimum": -9_007_199_254_740_991_i64,
+        "maximum": 9_007_199_254_740_991_i64
+    })
+}
+
 fn input_schema(mode: WebFetchMode) -> JsonSchema {
     let url = json!({"type": "string", "description": "URL to fetch. Must be http:// or https://."});
     match mode {
         WebFetchMode::Markdown => json!({
             "type": "object",
-            "properties": {"url": url},
+            "properties": {"url": url, "offset": offset_schema("read")},
             "required": ["url"],
             "additionalProperties": false
         }),
@@ -109,7 +124,8 @@ fn input_schema(mode: WebFetchMode) -> JsonSchema {
             "type": "object",
             "properties": {
                 "url": url,
-                "prompt": {"type": "string", "description": "Question or instruction about the page content."}
+                "prompt": {"type": "string", "description": "Question or instruction about the page content."},
+                "offset": offset_schema("ask about")
             },
             "required": ["url", "prompt"],
             "additionalProperties": false
@@ -144,9 +160,11 @@ pub fn web_fetch() -> FunctionTool {
 /// Creates a web fetch tool.
 ///
 /// The tool GETs `url` (http and https only), reads at most `max_bytes` of the body, decodes it
-/// with the response charset, converts HTML and XML to markdown and truncates the result to
-/// `max_content_chars`. In markdown mode that is the result; in agentic mode a fresh analyst
-/// agent answers `prompt` from it. The request is cancelled with the call.
+/// with the response charset, converts HTML and XML to markdown and takes the window of at most
+/// `max_content_chars` starting at `offset`. In markdown mode that window is the result; in
+/// agentic mode a fresh analyst agent answers `prompt` from it. A truncated window ends with a
+/// marker giving its bounds, the total length and the `offset` of the next window. The request
+/// is cancelled with the call.
 ///
 /// ```
 /// use strands::vended_tools::web_fetch::{MakeWebFetchOptions, WebFetchMode, make_web_fetch};
@@ -209,11 +227,14 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
         WebFetchMode::Agentic => reader.string("prompt"),
         WebFetchMode::Markdown => None,
     };
+    let offset = reader.optional_integer("offset");
     reader.finish()?;
     let url = url.unwrap_or_default();
+    let offset = offset.unwrap_or_default();
     let signal = context.cancel_signal();
     if settings.mode == WebFetchMode::Markdown {
-        return page_content(settings, url, signal).await;
+        let window = page_window(settings, url, offset, signal).await?;
+        return Ok(append_marker(&window, &window.text, true));
     }
     let prompt = prompt.unwrap_or_default();
     if prompt.trim().is_empty() {
@@ -223,7 +244,9 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
         .model
         .clone()
         .unwrap_or_else(|| context.agent().aux_model().clone());
-    let content = page_content(settings, url, signal).await?;
+    let window = page_window(settings, url, offset, signal).await?;
+    // The analyst sees the bounds only; the paging hint is for the calling agent.
+    let content = append_marker(&window, &window.text, false);
     let options = InvokeOptions {
         cancel_signal: Some(signal.clone()),
         invocation_context: InvocationContext::auxiliary(context.invocation_context()),
@@ -232,6 +255,7 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
     let invoke_prompt = format!("URL: {url}\n\nRequest: {prompt}\n\n--- Content ---\n{content}");
     analyze(model, invoke_prompt, options)
         .await
+        .map(|answer| append_marker(&window, &answer, true))
         .map_err(|error| ToolError::msg(format!("url=<{url}> | web fetch analyst failed: {error}")))
 }
 
@@ -254,7 +278,12 @@ async fn analyze(model: Arc<dyn Model>, prompt: String, options: InvokeOptions) 
         .collect())
 }
 
-async fn page_content(settings: &Settings, url: &str, signal: &CancelSignal) -> std::result::Result<String, ToolError> {
+async fn page_window(
+    settings: &Settings,
+    url: &str,
+    offset: i64,
+    signal: &CancelSignal,
+) -> std::result::Result<ContentWindow, ToolError> {
     let (content_type, raw) = tokio::select! {
         fetched = fetch_once(&settings.client, url, settings.max_bytes) => fetched?,
         () = signal.cancelled() => return Err(ToolError::msg("Web fetch tool request cancelled")),
@@ -265,23 +294,70 @@ async fn page_content(settings: &Settings, url: &str, signal: &CancelSignal) -> 
     } else {
         raw
     };
-    Ok(truncate(content, settings.max_content_chars))
+    select_window(&content, offset, settings.max_content_chars)
 }
 
-/// Cuts `content` to `max_chars` UTF-16 code units, keeping whole characters, and marks the cut.
-fn truncate(content: String, max_chars: usize) -> String {
-    if content.encode_utf16().count() <= max_chars {
-        return content;
+/// The slice of extracted content delivered for one call, with its bounds in UTF-16 code units.
+struct ContentWindow {
+    text: String,
+    offset: usize,
+    end: usize,
+    total: usize,
+}
+
+/// The window of at most `max_chars` UTF-16 code units of `content` from `offset`. A window keeps
+/// whole characters, and holds at least one so paging always advances. Fails when `offset` is
+/// negative or past the end of the content.
+fn select_window(content: &str, offset: i64, max_chars: usize) -> std::result::Result<ContentWindow, ToolError> {
+    let total = content.encode_utf16().count();
+    let Ok(offset) = usize::try_from(offset) else {
+        return Err(ToolError::msg(format!("offset must be non-negative, got {offset}")));
+    };
+    if offset > 0 && offset >= total {
+        return Err(ToolError::msg(format!(
+            "offset {offset} is past the end of the content ({total} characters); omit offset or pass a value below {total}"
+        )));
     }
+    let limit = offset.saturating_add(max_chars);
+    let mut start = None;
+    let mut end = (content.len(), total);
     let mut units = 0;
-    let end = content
-        .char_indices()
-        .find(|(_, c)| {
-            units += c.len_utf16();
-            units > max_chars
-        })
-        .map_or(content.len(), |(index, _)| index);
-    format!("{}{TRUNCATED}", &content[..end])
+    for (index, c) in content.char_indices() {
+        if start.is_none() && units >= offset {
+            start = Some((index, units));
+        }
+        let next = units + c.len_utf16();
+        if next > limit && start.is_some_and(|(_, first)| first < units) {
+            end = (index, units);
+            break;
+        }
+        units = next;
+    }
+    let (start_index, start_units) = start.unwrap_or((content.len(), total));
+    Ok(ContentWindow {
+        text: content[start_index..end.0].to_owned(),
+        offset: start_units,
+        end: end.1,
+        total,
+    })
+}
+
+/// `text` with a truncation marker unless `window` is the whole content. The marker gives the
+/// window's bounds and the total; `with_hint` adds the next `offset` or the end of content.
+fn append_marker(window: &ContentWindow, text: &str, with_hint: bool) -> String {
+    if window.offset == 0 && window.end == window.total {
+        return text.to_owned();
+    }
+    let ContentWindow { offset, end, total, .. } = window;
+    let mut marker = format!("[content truncated: showing characters {offset}-{end} of {total}");
+    if with_hint {
+        if end < total {
+            marker.push_str(&format!("; pass offset={end} to read the next window"));
+        } else {
+            marker.push_str("; end of content");
+        }
+    }
+    format!("{text}\n\n{marker}]")
 }
 
 async fn fetch_once(

@@ -128,6 +128,26 @@ impl<'a> InputReader<'a> {
         None
     }
 
+    /// An optional integer, which as with Zod's `.int()` may be an integer-valued float (`2.0`)
+    /// and must be a safe integer.
+    pub(crate) fn optional_integer(&mut self, key: &str) -> Option<i64> {
+        let number = self.optional_number(key)?;
+        if number.fract() != 0.0 {
+            self.issue(key, "Invalid input: expected int, received number");
+            return None;
+        }
+        if number > MAX_SAFE_INTEGER {
+            self.issue(key, "Too big: expected int to be <=9007199254740991");
+            return None;
+        }
+        if number < -MAX_SAFE_INTEGER {
+            self.issue(key, "Too small: expected int to be >=-9007199254740991");
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "a safe integer")]
+        Some(number as i64)
+    }
+
     /// An optional integer of at least 1, with `message` when it is smaller. As with Zod's
     /// `.int()`, an integer-valued float (`2.0`) is an integer and the value must be a safe
     /// integer.
@@ -235,6 +255,22 @@ mod tests {
         assert_eq!(
             reader.finish().unwrap_err().to_string(),
             "Validation failed:\n- /big: Too big: expected int to be <=9007199254740991\n- /low: Too small: expected int to be >=-9007199254740991\n- /low: at least 1\n- /zero: at least 1"
+        );
+    }
+
+    #[test]
+    fn reads_an_optional_integer_of_either_sign() {
+        let input = json!({"neg": -1, "two": 2.0, "half": 1.5, "big": 1e20, "low": -1e20});
+        let mut reader = InputReader::new(&input);
+        assert_eq!(reader.optional_integer("missing"), None);
+        assert_eq!(reader.optional_integer("neg"), Some(-1));
+        assert_eq!(reader.optional_integer("two"), Some(2));
+        assert_eq!(reader.optional_integer("half"), None);
+        assert_eq!(reader.optional_integer("big"), None);
+        assert_eq!(reader.optional_integer("low"), None);
+        assert_eq!(
+            reader.finish().unwrap_err().to_string(),
+            "Validation failed:\n- /half: Invalid input: expected int, received number\n- /big: Too big: expected int to be <=9007199254740991\n- /low: Too small: expected int to be >=-9007199254740991"
         );
     }
 }

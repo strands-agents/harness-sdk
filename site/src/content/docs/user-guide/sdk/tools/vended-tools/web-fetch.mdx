@@ -25,7 +25,7 @@ types) instead, without calling the analyst.
 
 The `max_bytes` / `maxBytes` parameter caps the HTTP response size (default 5 MiB);
 `max_content_chars` / `maxContentChars` caps the extracted content delivered to the model or
-analyst per call (default 50,000 characters). In Python and TypeScript, longer pages are read one window at a time: the
+analyst per call (default 50,000 characters). Longer pages are read one window at a time: the
 truncation marker reports the total length and the `offset` to pass on the next call to continue
 from where the previous window ended. Each call re-fetches the URL, so supply a
 caching client when paging through large pages. For `mode='agentic'` / `mode: 'agentic'`,
