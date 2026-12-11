@@ -15,7 +15,6 @@ import { z } from 'zod'
 import { Sandbox } from '../../sandbox/base.js'
 import { DocumentBlock, ImageBlock } from '../../types/media.js'
 import type { DocumentFormat, ImageFormat } from '../../mime.js'
-import { splitLines } from '../lines.js'
 import { validateAbsolutePath } from '../paths.js'
 
 const READ_DEFAULT_LIMIT = 2000
@@ -179,7 +178,7 @@ export function makeRead(sandboxOrOptions?: Sandbox | MakeReadOptions, maybeOpti
         })
       }
 
-      const lines = splitLines(content)
+      const lines = content === '' ? [] : content.replace(/\n$/, '').split('\n')
       if (lines.length === 0) {
         return `[File ${input.path} is empty.]`
       }

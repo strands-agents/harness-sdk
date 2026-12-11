@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, cast
 from ...tools.decorator import tool
 from ...types.media import DocumentFormat, ImageFormat
 from ...types.tools import ToolContext, ToolResult
-from .._lines import split_lines
 from .._paths import validate_absolute_path
 
 if TYPE_CHECKING:
@@ -178,7 +177,7 @@ def make_read(
                 f"available, inspect it there."
             ) from error
 
-        lines = split_lines(content)
+        lines = [] if content == "" else content.removesuffix("\n").split("\n")
         if not lines:
             return f"[File {path} is empty.]"
         start = max(0, (offset - 1) if offset else 0)
