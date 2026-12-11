@@ -58,6 +58,7 @@ const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPENAI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "none"];
 // OpenAI families that reject `reasoning.effort`, matched as the id or the id plus `-...`.
+// Keep in sync with the copies in harness-py and harness-ts (#6525).
 const OPENAI_NON_REASONING_PREFIXES: [&str; 8] = [
     "gpt-4o",
     "gpt-4.1",

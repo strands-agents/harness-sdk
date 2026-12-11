@@ -446,8 +446,10 @@ mod resolve_model {
     fn sends_no_reasoning_field_to_non_reasoning_openai_models() {
         for name in [
             "gpt-4.1-mini",
+            "gpt-4.1-2025-04-14",
             "gpt-4o",
             "gpt-4o-mini",
+            "gpt-4o-2024-08-06",
             "gpt-4",
             "gpt-4-turbo",
             "gpt-4.5-preview",
@@ -456,7 +458,9 @@ mod resolve_model {
             "gpt-5-chat-latest",
             "chat-latest",
             "o1-mini",
+            "o1-mini-2024-09-12",
             "o1-preview",
+            "o1-preview-2024-09-12",
         ] {
             let spec = format!("openai/{name}");
             assert_eq!(plan(&spec, Effort::Auto).params, None, "{spec}");
@@ -466,6 +470,16 @@ mod resolve_model {
                     "not supported by model {name}. It supports no reasoning levels"
                 )),
                 "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn sends_only_the_web_search_tool_to_non_reasoning_openai_models() {
+        for effort in [Effort::Auto, Effort::Off] {
+            assert_eq!(
+                plan_with("openai/gpt-4o", effort, true, false, false).unwrap().params,
+                Some(json!({ "tools": [{ "type": "web_search" }] }))
             );
         }
     }
