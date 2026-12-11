@@ -225,7 +225,7 @@ async fn yields_and_validates_citation_events_correctly() {
 
 #[tokio::test]
 async fn throws_error_mapping_cases() {
-    let cases: [(&str, BedrockError, &str); 4] = [
+    let cases: [(&str, BedrockError, &str); 7] = [
         (
             "ContextWindowOverflowError for context overflow",
             plain_error("Input is too long for requested model"),
@@ -241,6 +241,23 @@ async fn throws_error_mapping_cases() {
         (
             "ContextWindowOverflowError for OpenAI-style maximum context length (#5739)",
             validation("The model returned the following errors: This model's maximum context length is 32768 tokens."),
+            "ContextWindowOverflowError",
+        ),
+        (
+            "ContextWindowOverflowError for Claude media limit (#6402)",
+            validation("The model returned the following errors: Too much media: 0 document pages + 101 images > 100"),
+            "ContextWindowOverflowError",
+        ),
+        (
+            "ContextWindowOverflowError for Claude images and documents limit (#6402)",
+            validation("The model returned the following errors: too many images and documents: 601 + 0 > 600"),
+            "ContextWindowOverflowError",
+        ),
+        (
+            "ContextWindowOverflowError for OpenAI image input limit (#6402)",
+            validation(
+                "The model returned the following errors: Request contains 101 image inputs but this model supports at most 100.",
+            ),
             "ContextWindowOverflowError",
         ),
         (

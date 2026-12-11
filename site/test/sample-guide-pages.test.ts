@@ -1,38 +1,54 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { getCollection } from 'astro:content'
-import { JSDOM } from 'jsdom'
 import { parse } from 'node-html-parser'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { SAMPLE_LANGUAGES, type SampleLanguage } from '../src/config/samples'
 import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
 import { pathWithBase } from '../src/util/links'
-import { languageLabel } from '../src/util/source-links'
 import {
   buildSampleGuideSidebar,
   groupSampleGuideCategories,
   groupSampleGuideFamilies,
+  groupSampleGuideWorkshops,
   isSampleGuidePath,
+  sampleGuideKind,
   sampleGuideLanguageFromPath,
   sampleGuidePath,
   sampleGuideSwitchPath,
+  sampleGuideWorkshopForGuide,
+  sampleGuideWorkshopLesson,
+  sampleGuideWorkshopSummary,
+  sampleWorkshopGuideSequence,
   sortSampleGuides,
+  standaloneSampleGuides,
   type SampleGuideEntry,
+  type SampleGuideKind,
 } from '../src/util/sample-guides'
+import { languageLabel } from '../src/util/source-links'
 
 let guides: SampleGuideEntry[]
-const examplesPageSource = readFileSync(new URL('../src/pages/examples.astro', import.meta.url), 'utf8')
+
+type FamilyMetadataFixture = NonNullable<SampleGuideEntry['data']['familyMetadata']>
+type WorkshopLessonReferenceFixture = NonNullable<SampleGuideEntry['data']['workshopLesson']>
 
 interface GuideFixtureOptions {
   catalogMode?: 'legacy' | 'curated'
+  guideKind?: SampleGuideKind
   family?: string
   category?: string
   categoryLabel?: string
   collection?: { id: string; label: string; description?: string; order: number }
+  familyMetadata?: FamilyMetadataFixture
+  workshopLesson?: WorkshopLessonReferenceFixture
+  sourceUrl?: string
+  title?: string
+  description?: string
 }
 
 function guideFixture(
   slug: string,
-  language: 'python' | 'typescript' | 'rust',
+  language: SampleLanguage,
   order: number,
   options: GuideFixtureOptions = {}
 ): SampleGuideEntry {
@@ -42,8 +58,9 @@ function guideFixture(
     collection: 'sampleGuides',
     data: {
       catalogMode,
-      title: slug,
-      description: `${slug} description`,
+      guideKind: options.guideKind ?? (options.familyMetadata ? 'workshop-overview' : 'sample'),
+      title: options.title ?? slug,
+      description: options.description ?? `${slug} description`,
       slug,
       language,
       category: options.category ?? 'learn',
@@ -51,25 +68,107 @@ function guideFixture(
       collection: options.collection,
       docs: [],
       family: options.family,
-      sourceUrl: `https://github.com/strands-agents/samples/tree/commit/${slug}`,
+      familyMetadata: options.familyMetadata,
+      workshopLesson: options.workshopLesson,
+      sourceUrl: options.sourceUrl ?? `https://github.com/strands-agents/samples/tree/commit/${slug}`,
       order,
     },
   } as SampleGuideEntry
+}
+
+const workshopLessons = [
+  {
+    id: 'first-agent',
+    section: 'Agent fundamentals',
+    title: 'Create your first agent',
+    description: 'Configure a minimal agent.',
+    checkpoint: 'The agent responds using its system prompt.',
+    implementation: 'assembly',
+    sources: {
+      python: { path: '01_first_agent.py', run: 'python 01_first_agent.py' },
+      typescript: { path: 'src/01_first_agent.ts', run: 'npm run lesson:1' },
+      rust: { path: 'examples/first_agent.rs', run: 'cargo run --example first_agent' },
+    },
+  },
+  {
+    id: 'add-a-tool',
+    section: 'Build the application',
+    title: 'Add a tool',
+    description: 'Give the agent one capability.',
+    checkpoint: 'The agent returns the known order fixture.',
+    implementation: 'assembly',
+    sources: {
+      python: { path: '02_add_a_tool.py', run: 'python 02_add_a_tool.py' },
+      typescript: { path: 'src/02_add_a_tool.ts', run: 'npm run lesson:2' },
+      rust: { path: 'examples/add_a_tool.rs', run: 'cargo run --example add_a_tool' },
+    },
+  },
+] as const
+
+const workshopMetadata = {
+  id: 'agent-application',
+  order: 0,
+  kind: 'workshop',
+  title: 'Build an Agent Application',
+  description: 'Start with one agent and progressively turn it into an interactive application.',
+  level: 'beginner',
+  durationMinutes: 60,
+  defaultImplementation: 'harness',
+  lessons: workshopLessons,
+  samples: {
+    python: 'python/agent-application',
+    typescript: 'typescript/agent-application',
+    rust: 'rust/agent-application',
+  },
+} as unknown as FamilyMetadataFixture
+
+function workshopOverview(language: SampleLanguage, order: number): SampleGuideEntry {
+  return guideFixture(`${language}/agent-application`, language, order, {
+    guideKind: 'workshop-overview',
+    family: 'agent-application',
+    familyMetadata: workshopMetadata,
+    title: `Build an Agent Application (${languageLabel(language)})`,
+  })
+}
+
+function workshopLesson(language: SampleLanguage, lessonIndex: number, order: number): SampleGuideEntry {
+  const lesson = workshopLessons[lessonIndex]!
+  const source = lesson.sources[language]
+  const sampleSlug = `${language}/agent-application`
+  return guideFixture(`${sampleSlug}/${lesson.id}`, language, order, {
+    guideKind: 'workshop-lesson',
+    family: 'agent-application',
+    title: lesson.title,
+    description: lesson.description,
+    workshopLesson: {
+      id: lesson.id,
+      order: lessonIndex,
+      run: source.run,
+      sourcePath: source.path,
+    },
+    sourceUrl: `https://github.com/strands-agents/samples/blob/commit/${sampleSlug}/${source.path}`,
+  })
+}
+
+function workshopFixtures(): SampleGuideEntry[] {
+  return SAMPLE_LANGUAGES.flatMap((language, languageIndex) => {
+    const offset = languageIndex * (workshopLessons.length + 1)
+    return [
+      workshopOverview(language, offset),
+      ...workshopLessons.map((_, lessonIndex) => workshopLesson(language, lessonIndex, offset + lessonIndex + 1)),
+    ]
+  })
 }
 
 beforeAll(async () => {
   guides = sortSampleGuides(await getCollection('sampleGuides'))
 })
 
-function builtPageHtml(guide?: SampleGuideEntry): string {
+function builtPage(guide?: SampleGuideEntry) {
   const relativePath = guide
     ? path.join('examples', guide.data.slug, 'index.html')
     : path.join('examples', 'index.html')
-  return readFileSync(new URL(`../dist/${relativePath}`, import.meta.url), 'utf8')
-}
-
-function builtPage(guide?: SampleGuideEntry) {
-  return parse(builtPageHtml(guide))
+  return parse(readFileSync(new URL(`../dist/${relativePath}`, import.meta.url), 'utf8'))
 }
 
 function builtMarkdownPage(guide: SampleGuideEntry): string {
@@ -83,295 +182,219 @@ function configuredPathWithBase(value: string): string {
   return `${base}${normalizedValue}`
 }
 
+function renderedPathWithBase(value: string): string {
+  return configuredPathWithBase(value)
+}
+
 function sampleGuideHref(guide: SampleGuideEntry): string {
-  return configuredPathWithBase(sampleGuidePath(guide))
+  return renderedPathWithBase(sampleGuidePath(guide))
 }
 
-function inlineScript(html: string, marker: string): string {
-  const document = new JSDOM(html).window.document
-  const script =
-    [...document.querySelectorAll<HTMLScriptElement>('script')].find((script) => script.textContent.includes(marker))
-      ?.textContent ?? ''
-  if (!script) throw new Error(`Missing inline script containing ${marker}`)
-  return script
+function normalizeText(value: string | undefined): string {
+  return value?.replace(/\s+/g, ' ').trim() ?? ''
 }
 
-function sourceInlineScript(marker: string): string {
-  const scripts = [...examplesPageSource.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
-  const script = scripts.find((match) => match[1]?.includes(marker))?.[1] ?? ''
-  if (!script) throw new Error(`Missing source inline script containing ${marker}`)
-  return script
-}
-
-function loadCatalogFixture(preference: string): JSDOM['window'] {
-  const dom = new JSDOM(
-    `
-      <language-toggle>
-        <button class="lang-option" data-lang="TypeScript"></button>
-        <button class="lang-option" data-lang="Python"></button>
-        <button class="lang-option" data-lang="Rust"></button>
-      </language-toggle>
-      <p data-sample-catalog-status></p>
-      <starlight-toc>
-        <ul>
-          <li><a href="#sample-category-learn">Learn</a></li>
-          <li><a href="#sample-category-build">Build</a></li>
-        </ul>
-      </starlight-toc>
-      <section data-sample-category="learn">
-        <h2 id="sample-category-learn">Learn</h2>
-        <article data-sample-language="typescript"></article>
-      </section>
-      <section data-sample-category="build">
-        <h2 id="sample-category-build">Build</h2>
-        <article data-sample-language="python"></article>
-      </section>
-    `,
-    {
-      runScripts: 'outside-only',
-      url: 'https://example.test/examples/',
-    }
-  )
-  dom.window.localStorage.setItem(LANGUAGE_STORAGE_KEY, preference)
-  dom.window.eval(inlineScript(builtPageHtml(), '__strandsLanguageToggleInit'))
-  dom.window.eval(
-    `
-      var STORAGE_KEY = ${JSON.stringify(LANGUAGE_STORAGE_KEY)}
-      var DEFAULT_LANGUAGE = ${JSON.stringify(DEFAULT_LANGUAGE_LABEL)}
-      var LANGUAGE_LABELS = ['Python', 'TypeScript', 'Rust']
-      ${sourceInlineScript('__strandsSampleCatalogInit')}
-    `
-  )
-  dom.window.document.dispatchEvent(new dom.window.Event('DOMContentLoaded'))
-  return dom.window
-}
-
-function loadLegacyRedirectFixture(preference: string): JSDOM['window'] {
-  const dom = new JSDOM(
-    `
-      <div
-        data-sample-guide-redirect
-        data-storage-key="${LANGUAGE_STORAGE_KEY}"
-        data-default-language="${DEFAULT_LANGUAGE_LABEL}"
-        data-default-target="#typescript"
-        data-python-target="#python"
-      >
-        <p data-sample-guide-status>Opening examples for your preferred language.</p>
-        <p data-sample-guide-link>
-          <a href="#typescript">Continue to examples</a>
-        </p>
-      </div>
-    `,
-    {
-      runScripts: 'outside-only',
-      url: 'https://example.test/examples/',
-    }
-  )
-  dom.window.localStorage.setItem(LANGUAGE_STORAGE_KEY, preference)
-  dom.window.eval(sourceInlineScript('data-sample-guide-redirect'))
-  return dom.window
-}
-
-function loadGuideLanguageToggle(guide: SampleGuideEntry, preference: string): JSDOM['window'] {
-  const html = builtPageHtml(guide)
-  const dom = new JSDOM(html, {
-    runScripts: 'outside-only',
-    url: `https://example.test${sampleGuidePath(guide)}`,
+function configuredLinks(items: unknown[]): string[] {
+  return items.flatMap((item) => {
+    const entry = item as { link?: string; items?: unknown[] }
+    if (entry.link) return [renderedPathWithBase(entry.link)]
+    return entry.items ? configuredLinks(entry.items) : []
   })
-  dom.window.localStorage.setItem(LANGUAGE_STORAGE_KEY, preference)
-  dom.window.eval(inlineScript(html, '__strandsLanguageToggleInit'))
-  dom.window.document.dispatchEvent(new dom.window.Event('DOMContentLoaded'))
-  return dom.window
 }
 
-function sidebarGuidesForLanguage(
-  guides: SampleGuideEntry[],
-  language: SampleGuideEntry['data']['language']
-): SampleGuideEntry[] {
-  return groupSampleGuideCategories(guides.filter((guide) => guide.data.language === language)).flatMap((category) =>
-    category.families.flatMap((family) => family.guides)
-  )
+function expectSidebarMatchesConfig(
+  page: ReturnType<typeof parse>,
+  sidebar: ReturnType<typeof buildSampleGuideSidebar>
+) {
+  const renderedGroups = page.querySelectorAll('.sidebar-content .top-level > li > .section-group')
+  expect(renderedGroups).toHaveLength(sidebar.length)
+
+  sidebar.forEach((group, index) => {
+    const rendered = renderedGroups[index]!
+    expect(normalizeText(rendered.querySelector(':scope > .section-label')?.textContent)).toBe(group.label)
+    expect(rendered.querySelectorAll('a').map((link) => link.getAttribute('href'))).toEqual(
+      configuredLinks(group.items)
+    )
+  })
+}
+
+function expectLanguageToggle(
+  page: ReturnType<typeof parse>,
+  allGuides: SampleGuideEntry[],
+  current: SampleGuideEntry
+) {
+  const toggle = page.querySelector('language-toggle')
+  expect(toggle).not.toBeNull()
+  expect(toggle?.querySelectorAll('[data-lang]').map((option) => option.getAttribute('data-lang'))).toEqual([
+    'TypeScript',
+    'Python',
+    'Rust',
+  ])
+
+  for (const language of SAMPLE_LANGUAGES) {
+    const label = languageLabel(language)
+    const switchTarget = sampleGuideSwitchPath(allGuides, current.data.slug, language)
+    const option = toggle?.querySelector(`[data-lang="${label}"]`)
+    expect(option, `${current.id}/${language}`).not.toBeNull()
+    expect(option?.hasAttribute('disabled')).toBe(current.data.language !== language && switchTarget === undefined)
+    expect(option?.getAttribute('data-switch-href')).toBe(switchTarget ? renderedPathWithBase(switchTarget) : undefined)
+  }
 }
 
 function expectPersistentSidebar(
   page: ReturnType<typeof parse>,
-  guides: SampleGuideEntry[],
+  allGuides: SampleGuideEntry[],
   currentGuide: SampleGuideEntry
 ): void {
   expect(page.querySelector('html[data-has-sidebar]')).not.toBeNull()
   expect(page.querySelector('.product-switcher__slug')?.textContent.trim()).toBe('/examples')
-  expect(page.querySelector('.sidebar-content a[aria-current="page"]')?.getAttribute('href')).toBe(
-    sampleGuideHref(currentGuide)
-  )
-  const sidebarGuides = sidebarGuidesForLanguage(guides, currentGuide.data.language)
-  const expectedHrefs = sidebarGuides.map(sampleGuideHref)
-  const expectedHrefSet = new Set(expectedHrefs)
-  const orderedHrefs = page
-    .querySelectorAll('.sidebar-content a')
-    .map((link) => link.getAttribute('href') ?? '')
-    .filter((href) => expectedHrefSet.has(href))
-  expect(orderedHrefs).toEqual(expectedHrefs)
 
-  const sidebarLanguages = page
-    .querySelectorAll('.section-group[data-sidebar-lang]')
-    .map((group) => group.getAttribute('data-sidebar-lang'))
-  expect(sidebarLanguages).toEqual([currentGuide.data.language])
-  expect(page.querySelectorAll('.section-group[data-sidebar-lang] details')).toHaveLength(0)
+  const sidebar = buildSampleGuideSidebar(allGuides, currentGuide)
+  expectSidebarMatchesConfig(page, sidebar)
+  expect(
+    page
+      .querySelectorAll('.sidebar-content a[aria-current="page"]')
+      .map((link) => link.getAttribute('href'))
+      .includes(sampleGuideHref(currentGuide))
+  ).toBe(true)
+  expectLanguageToggle(page, allGuides, currentGuide)
 
-  const currentLanguage = currentGuide.data.language
-  const currentLanguageLabel = currentLanguage === 'python' ? 'Python' : 'TypeScript'
-  const otherLanguage = currentLanguage === 'python' ? 'typescript' : 'python'
-  const otherLanguageLabel = otherLanguage === 'python' ? 'Python' : 'TypeScript'
-  const switchTarget = sampleGuideSwitchPath(guides, currentGuide.data.slug, otherLanguage)
-  for (const option of page.querySelectorAll(`language-toggle [data-lang="${currentLanguageLabel}"]`)) {
-    expect(option.hasAttribute('disabled')).toBe(false)
-    expect(option.getAttribute('data-switch-href')).toBeUndefined()
-  }
-  for (const option of page.querySelectorAll(`language-toggle [data-lang="${otherLanguageLabel}"]`)) {
-    expect(option.hasAttribute('disabled')).toBe(false)
-    expect(option.getAttribute('data-switch-href')).toBe(
-      switchTarget ? configuredPathWithBase(switchTarget) : undefined
-    )
-  }
-  for (const option of page.querySelectorAll('language-toggle [data-lang="Rust"]')) {
-    expect(option.hasAttribute('disabled')).toBe(false)
-    expect(option.getAttribute('data-switch-href')).toBeUndefined()
-  }
-
+  const expectedMobileHrefs = new Set(sidebar.flatMap((group) => configuredLinks(group.items)))
   const mobileHrefs = new Set(
     page.querySelectorAll('.mobile-menu__pages a').map((link) => link.getAttribute('href') ?? '')
   )
-  for (const guide of sidebarGuides) expect(mobileHrefs.has(sampleGuideHref(guide)), guide.id).toBe(true)
-  for (const guide of guides.filter((entry) => !sidebarGuides.includes(entry))) {
-    expect(mobileHrefs.has(sampleGuideHref(guide)), guide.id).toBe(false)
+  for (const href of expectedMobileHrefs) expect(mobileHrefs.has(href), href).toBe(true)
+
+  const workshop = sampleGuideWorkshopForGuide(allGuides, currentGuide)
+  if (workshop) {
+    const sequence = sampleWorkshopGuideSequence(allGuides, currentGuide)
+    const currentIndex = sequence.findIndex((guide) => guide.data.slug === currentGuide.data.slug)
+    const previous = currentIndex > 0 ? sampleGuideHref(sequence[currentIndex - 1]!) : undefined
+    const next = currentIndex < sequence.length - 1 ? sampleGuideHref(sequence[currentIndex + 1]!) : undefined
+    expect(page.querySelector('.pagination-links a[rel="prev"]')?.getAttribute('href')).toBe(previous)
+    expect(page.querySelector('.pagination-links a[rel="next"]')?.getAttribute('href')).toBe(next)
+
+    const context = page.querySelector('.sample-guide__workshop-context')
+    const trailText = normalizeText(context?.querySelector('.sample-guide__workshop-trail')?.textContent)
+    const lesson = sampleGuideWorkshopLesson(currentGuide, workshop)
+    if (lesson) {
+      expect(trailText).toContain(workshop.metadata.title)
+      if (lesson.section) expect(trailText).toContain(lesson.section)
+      expect(trailText).toContain(`${lesson.order + 1} / ${workshop.metadata.lessons.length}`)
+      expect(trailText).not.toContain(languageLabel(currentGuide.data.language))
+    } else {
+      expect(trailText).not.toContain(workshop.metadata.title)
+      expect(trailText).not.toContain(languageLabel(currentGuide.data.language))
+      expect(trailText).toContain(`${workshop.metadata.lessons.length} lessons`)
+    }
+    expect(context?.querySelector('.sample-guide__workshop-source')?.getAttribute('href')).toBe(
+      currentGuide.data.sourceUrl
+    )
+    return
   }
 
-  const paginationHrefs = [configuredPathWithBase('/examples/'), ...expectedHrefs]
-  const currentIndex = paginationHrefs.indexOf(sampleGuideHref(currentGuide))
-  const previous = paginationHrefs[currentIndex - 1]
-  const next = paginationHrefs[currentIndex + 1]
-  expect(page.querySelector('.pagination-links a[rel="prev"]')?.getAttribute('href')).toBe(previous)
-  expect(page.querySelector('.pagination-links a[rel="next"]')?.getAttribute('href')).toBe(next)
+  const flattenedSidebarHrefs = sidebar.flatMap((group) => configuredLinks(group.items))
+  const currentIndex = flattenedSidebarHrefs.indexOf(sampleGuideHref(currentGuide))
+  expect(page.querySelector('.pagination-links a[rel="prev"]')?.getAttribute('href')).toBe(
+    flattenedSidebarHrefs[currentIndex - 1]
+  )
+  expect(page.querySelector('.pagination-links a[rel="next"]')?.getAttribute('href')).toBe(
+    flattenedSidebarHrefs[currentIndex + 1]
+  )
+  expect(page.querySelector('.sample-guide__workshop-context')).toBeNull()
 }
 
 describe('generated sample guide pages', () => {
-  it('renders the expected /examples/ landing state for the available sample source', () => {
+  it('redirects /examples/ to the preferred workshop language without rendering a catalog', () => {
     const page = builtPage()
 
     expect(page.querySelector('#_top')?.textContent.trim()).toBe('Examples')
+    expect(page.querySelector('html[data-has-sidebar]')).toBeNull()
+    expect(page.querySelector('[data-pagefind-body]')).toBeNull()
 
     if (guides.length === 0) {
-      expect(page.querySelector('html[data-has-sidebar]')).toBeNull()
-      expect(page.querySelector('[data-pagefind-body]')).not.toBeNull()
+      expect(page.querySelector('[data-sample-guide-redirect]')).toBeNull()
       expect(page.textContent).toContain('Sample guides are not available in this local build.')
       expect(page.textContent).toContain('SAMPLES_SOURCE_DIR')
       return
     }
 
-    if (guides[0]?.data.catalogMode === 'legacy') {
-      expect(page.querySelector('html[data-has-sidebar]')).toBeNull()
-      const redirect = page.querySelector('[data-sample-guide-redirect]')
-      const defaultGuide =
-        guides.find((guide) => guide.data.language === DEFAULT_LANGUAGE_LABEL.toLowerCase()) ?? guides[0]!
-      const pythonGuide = guides.find((guide) => guide.data.language === 'python')
-      const defaultTarget = sampleGuideHref(defaultGuide)
-      const pythonTarget = pythonGuide ? sampleGuideHref(pythonGuide) : defaultTarget
-
-      expect(page.querySelector('[data-pagefind-body]')).toBeNull()
-      expect(redirect).not.toBeNull()
-      expect(redirect?.getAttribute('data-storage-key')).toBe(LANGUAGE_STORAGE_KEY)
-      expect(redirect?.getAttribute('data-default-language')).toBe(DEFAULT_LANGUAGE_LABEL)
-      expect(redirect?.getAttribute('data-default-target')).toBe(defaultTarget)
-      expect(redirect?.getAttribute('data-python-target')).toBe(pythonTarget)
-      expect(redirect?.querySelector('a')?.getAttribute('href')).toBe(defaultTarget)
-      expect(page.querySelectorAll('.sl-link-card')).toHaveLength(0)
-      return
+    const workshops = groupSampleGuideWorkshops(guides)
+    const entryGuides = workshops[0]?.guides ?? guides.filter((guide) => sampleGuideKind(guide) !== 'workshop-lesson')
+    const targetFor = (language: SampleLanguage) => {
+      const guide = entryGuides.find((entry) => entry.data.language === language)
+      return guide ? sampleGuideHref(guide) : undefined
     }
+    const defaultTarget =
+      targetFor(DEFAULT_LANGUAGE_LABEL.toLowerCase() as SampleLanguage) ?? SAMPLE_LANGUAGES.map(targetFor).find(Boolean)
+    const redirect = page.querySelector('[data-sample-guide-redirect]')
 
-    expect(page.querySelector('[data-pagefind-body]')).not.toBeNull()
-    expect(page.querySelector('html[data-has-sidebar]')).not.toBeNull()
-    expect(page.querySelector('.product-switcher__slug')?.textContent.trim()).toBe('/examples')
-    expect(page.querySelector('.sample-catalog__intro')?.textContent.trim()).toBe(
-      `Showing ${DEFAULT_LANGUAGE_LABEL} examples, organized by what you want to learn or build.`
-    )
-
-    const landingSidebar = buildSampleGuideSidebar(guides)
-    const sidebarLanguages = page
-      .querySelectorAll('.section-group[data-sidebar-lang]')
-      .map((group) => group.getAttribute('data-sidebar-lang'))
-    expect(sidebarLanguages).toEqual(landingSidebar.map((group) => group.label.toLowerCase()))
-    expect(page.querySelectorAll('.section-group[data-sidebar-lang] details')).toHaveLength(0)
-    for (const group of landingSidebar) {
-      const language = group.label.toLowerCase() as SampleGuideEntry['data']['language']
-      const sidebarGroup = page.querySelector(`.section-group[data-sidebar-lang="${language}"]`)
-      const expectedHrefs = [
-        configuredPathWithBase('/examples/'),
-        ...sidebarGuidesForLanguage(guides, language).map(sampleGuideHref),
-      ]
-      expect(sidebarGroup?.querySelectorAll('a').map((link) => link.getAttribute('href'))).toEqual(expectedHrefs)
+    expect(redirect).not.toBeNull()
+    expect(redirect?.getAttribute('data-storage-key')).toBe(LANGUAGE_STORAGE_KEY)
+    expect(redirect?.getAttribute('data-default-language')).toBe(DEFAULT_LANGUAGE_LABEL)
+    expect(redirect?.getAttribute('data-default-target')).toBe(defaultTarget)
+    for (const language of SAMPLE_LANGUAGES) {
+      expect(redirect?.getAttribute(`data-target-${language}`)).toBe(targetFor(language))
     }
-
-    const catalogSections = groupSampleGuideCategories(guides)
-    expect(
-      page
-        .querySelectorAll('section[data-sample-category]')
-        .map((section) => section.getAttribute('data-sample-category'))
-    ).toEqual(catalogSections.map((section) => section.key))
-
-    for (const section of catalogSections) {
-      const renderedSection = page.querySelector(`section[data-sample-category="${section.key}"]`)
-      expect(renderedSection?.hasAttribute('hidden'), section.key).toBe(false)
-      expect(renderedSection?.querySelector('h2')?.getAttribute('id'), section.key).toBe(
-        `sample-category-${section.key}`
-      )
-      expect(renderedSection?.querySelector('h2')?.textContent.trim(), section.key).toBe(section.label)
-      if (section.description) {
-        expect(renderedSection?.querySelector(':scope > p')?.textContent.trim(), section.key).toBe(section.description)
-      }
-
-      expect(
-        renderedSection
-          ?.querySelectorAll('.sl-link-card[data-sample-family]')
-          .map((card) => card.getAttribute('data-sample-family'))
-      ).toEqual(section.families.flatMap((family) => family.guides.map(() => family.key)))
-
-      for (const family of section.families) {
-        for (const guide of family.guides) {
-          const card = renderedSection?.querySelector(
-            `.sl-link-card[data-sample-family="${family.key}"][data-sample-language="${guide.data.language}"]`
-          )
-          expect(card?.querySelector('.sample-link-card__title')?.getAttribute('href'), guide.id).toBe(
-            sampleGuideHref(guide)
-          )
-          expect(card?.querySelector('.sample-link-card__title')?.textContent.trim(), guide.id).toBe(guide.data.title)
-          expect(card?.querySelector('.sample-link-card__description')?.textContent.trim(), guide.id).toBe(
-            guide.data.description
-          )
-          expect(card?.querySelector('.sample-link-card__language')?.textContent.trim(), guide.id).toBe(
-            languageLabel(guide.data.language)
-          )
-          expect(card?.hasAttribute('hidden'), guide.id).toBe(false)
-        }
-      }
-    }
+    expect(redirect?.querySelector('a')?.getAttribute('href')).toBe(defaultTarget)
+    expect(normalizeText(redirect?.textContent)).toContain('Opening the workshop in your preferred language.')
+    expect(page.querySelector('.sample-catalog__intro')).toBeNull()
+    expect(page.querySelector('[data-sample-workshop]')).toBeNull()
+    expect(page.querySelector('[data-sample-category]')).toBeNull()
+    expect(page.querySelectorAll('.sl-link-card')).toHaveLength(0)
   })
 
-  it('renders every guide at a stable route with language-scoped sample navigation', () => {
+  it('renders every overview, lesson, and standalone guide with the right workshop context', () => {
     for (const guide of guides) {
       const page = builtPage(guide)
 
       expect(page.querySelector('#_top')?.textContent.trim()).toBe(guide.data.title)
       expect(page.querySelectorAll('h1'), guide.id).toHaveLength(1)
-      expect(page.querySelector('.sample-guide__source a')?.getAttribute('href')).toBe(guide.data.sourceUrl)
-      expect(page.querySelector('.sample-guide__source code')).toBeNull()
-      expect(
-        page
-          .querySelector('.sl-markdown-content > [data-language-page-content] > p')
-          ?.classList.contains('sample-guide__source')
-      ).toBe(true)
+      const workshop = sampleGuideWorkshopForGuide(guides, guide)
+      const lesson = sampleGuideWorkshopLesson(guide, workshop)
+      const sourceLinks = workshop
+        ? page.querySelectorAll('.sample-guide__workshop-source')
+        : page.querySelectorAll('.sample-guide__source a')
+      expect(sourceLinks[0]?.getAttribute('href')).toBe(guide.data.sourceUrl)
       expectPersistentSidebar(page, guides, guide)
       expect(page.querySelector('[data-pagefind-body]')).not.toBeNull()
       expect(page.querySelector('.sample-guide__metadata')).toBeNull()
+
+      const workshopContext = page.querySelector('.sample-guide__workshop-context')
+      expect(workshopContext?.classList.contains('sample-guide__workshop-context--overview') ?? false, guide.id).toBe(
+        sampleGuideKind(guide) === 'workshop-overview'
+      )
+      if (sampleGuideKind(guide) === 'workshop-lesson') {
+        expect(sourceLinks).toHaveLength(1)
+        expect(page.querySelector('.sample-guide__workshop-header')).not.toBeNull()
+        expect(page.querySelector('.sample-guide__setup')).toBeNull()
+        expect(page.querySelector('.sample-guide__source')).toBeNull()
+        expect(page.querySelector('.sample-guide__docs')).toBeNull()
+        if (lesson?.story) {
+          expect(page.querySelector('#build-it')).not.toBeNull()
+          expect(page.querySelector('#run-and-verify')).not.toBeNull()
+          expect(page.querySelector('#where-you-are')).toBeNull()
+          expect(page.querySelector('#what-you-will-learn')).toBeNull()
+          expect(page.querySelector('#study-the-implementation')).toBeNull()
+        } else {
+          expect(page.querySelector('#run')).not.toBeNull()
+          expect(page.querySelector('#source')).not.toBeNull()
+          expect(page.querySelector('#checkpoint')).not.toBeNull()
+        }
+      } else {
+        expect(sourceLinks).toHaveLength(1)
+        expect(page.querySelector('.sample-guide__source code')).toBeNull()
+        if (workshop) {
+          const summary = sampleGuideWorkshopSummary(workshop, guide.data.language)
+          expect(normalizeText(workshopContext?.textContent)).toContain(summary.lessonLabel)
+          expect(normalizeText(workshopContext?.textContent)).toContain(summary.levelLabel)
+          expect(page.querySelectorAll('.sample-guide__workshop-doc')).toHaveLength(guide.data.docs.length)
+          expect(page.querySelector('.sample-guide__source')).toBeNull()
+          expect(page.querySelector('.sample-guide__docs')).toBeNull()
+        } else {
+          expect(page.querySelector('.sample-guide__workshop-header')).toBeNull()
+        }
+      }
 
       const markdownHref = page.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href')
       expect(markdownHref).toBe(configuredPathWithBase(`${sampleGuidePath(guide)}index.md`))
@@ -404,7 +427,7 @@ describe('generated sample guide pages', () => {
       expect(llms, guide.id).toContain(sourcePath)
       expect(llmsFull, guide.id).toContain(`## ${label}`)
       expect(llmsFull, guide.id).toContain(guide.data.sourceUrl)
-      expect(llmsFull, guide.id).toContain(`Markdown: `)
+      expect(llmsFull, guide.id).toContain('Markdown: ')
       expect(llmsFull, guide.id).toContain(sourcePath)
     }
   })
@@ -417,7 +440,7 @@ describe('generated sample guide pages', () => {
       .filter((pathname) => pathname.startsWith(exampleRoot) && pathname !== exampleRoot)
       .sort()
 
-    expect(sitemapGuidePaths).toEqual(guides.map(sampleGuideHref).sort())
+    expect(sitemapGuidePaths).toEqual(guides.map((guide) => configuredPathWithBase(sampleGuidePath(guide))).sort())
   })
 
   it('renders fenced code with Expressive Code', () => {
@@ -430,76 +453,65 @@ describe('generated sample guide pages', () => {
 
     expect(builtPage(guide).querySelector('.expressive-code')).not.toBeNull()
   })
-})
 
-describe('sample catalog language interactions', () => {
-  it('keeps an unavailable stored language selected and explains the empty state', () => {
-    const window = loadCatalogFixture('Rust')
-    const cards = [...window.document.querySelectorAll<HTMLElement>('[data-sample-language]')]
-    const sections = [...window.document.querySelectorAll<HTMLElement>('[data-sample-category]')]
+  it('compares real assembly variants without duplicating shared lesson code', () => {
+    const guideForImplementation = (implementation: 'assembly' | 'sdk-extension' | 'application') =>
+      guides.find((guide) => {
+        if (guide.data.language !== 'python' || sampleGuideKind(guide) !== 'workshop-lesson') return false
+        const workshop = sampleGuideWorkshopForGuide(guides, guide)
+        return sampleGuideWorkshopLesson(guide, workshop)?.implementation === implementation
+      })
 
-    expect(window.document.documentElement.dataset.sdkLanguage).toBe('rust')
-    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('Rust')
-    expect(cards.find((card) => card.dataset.sampleLanguage === 'typescript')?.hidden).toBe(true)
-    expect(cards.find((card) => card.dataset.sampleLanguage === 'python')?.hidden).toBe(true)
-    expect(sections.find((section) => section.dataset.sampleCategory === 'learn')?.hidden).toBe(true)
-    expect(sections.find((section) => section.dataset.sampleCategory === 'build')?.hidden).toBe(true)
-    expect(window.document.querySelector('[data-sample-catalog-status]')?.textContent).toBe(
-      'No Rust examples are available yet.'
+    const assemblyGuide = guideForImplementation('assembly')
+    const extensionGuide = guideForImplementation('sdk-extension')
+    const applicationGuide = guideForImplementation('application')
+    if (!assemblyGuide && !extensionGuide && !applicationGuide) return
+
+    if (!assemblyGuide || !extensionGuide || !applicationGuide) {
+      throw new Error(
+        'Expected either no generated implementation variants or a complete assembly, SDK extension, and application set.'
+      )
+    }
+
+    const assemblyPage = builtPage(assemblyGuide)
+    const implementationTabs = assemblyPage.querySelectorAll(
+      'starlight-tabs[data-sync-key="workshop-agent-implementation"]'
     )
+    expect(implementationTabs).toHaveLength(2)
 
-    window.document.querySelector<HTMLButtonElement>('[data-lang="Python"]')?.click()
+    for (const tabs of implementationTabs) {
+      expect(tabs.getAttribute('data-sync-key')).toBe('workshop-agent-implementation')
+      expect(tabs.querySelectorAll('[role="tab"]').map((tab) => normalizeText(tab.textContent))).toEqual([
+        'Harness (recommended)',
+        'Harness SDK (direct)',
+      ])
+    }
 
-    expect(window.document.documentElement.dataset.sdkLanguage).toBe('python')
-    expect(cards.find((card) => card.dataset.sampleLanguage === 'typescript')?.hidden).toBe(true)
-    expect(cards.find((card) => card.dataset.sampleLanguage === 'python')?.hidden).toBe(false)
-    expect(sections.find((section) => section.dataset.sampleCategory === 'learn')?.hidden).toBe(true)
-    expect(sections.find((section) => section.dataset.sampleCategory === 'build')?.hidden).toBe(false)
-    expect(window.document.querySelector('[data-sample-catalog-status]')?.textContent).toBe(
-      'Showing Python examples, organized by what you want to learn or build.'
-    )
-  })
+    const [codeTabs, runTabs] = implementationTabs
+    const implementationCode = codeTabs!
+      .querySelectorAll('button[data-code]')
+      .map((button) => button.getAttribute('data-code'))
+    expect(implementationCode).toHaveLength(2)
+    expect(new Set(implementationCode).size).toBe(2)
 
-  it('recovers an unavailable legacy preference when the effective language resolves', () => {
-    const window = loadLegacyRedirectFixture('Rust')
-    const redirect = window.document.querySelector<HTMLElement>('[data-sample-guide-redirect]')
-    const link = redirect?.querySelector<HTMLElement>('[data-sample-guide-link]')
+    const implementationSources = codeTabs!
+      .querySelectorAll('[role="tabpanel"] a')
+      .map((link) => link.getAttribute('href'))
+      .filter((href): href is string => href?.startsWith('https://github.com/strands-agents/samples/blob/') ?? false)
+    expect(implementationSources).toHaveLength(2)
+    expect(new Set(implementationSources).size).toBe(2)
 
-    expect(redirect?.querySelector('[data-sample-guide-status]')?.textContent).toBe(
-      'No Rust examples are available yet.'
-    )
-    expect(link?.hidden).toBe(true)
-    expect(window.location.hash).toBe('')
+    const runCommands = runTabs!.querySelectorAll('button[data-code]').map((button) => button.getAttribute('data-code'))
+    expect(runCommands).toHaveLength(2)
+    expect(new Set(runCommands).size).toBe(2)
 
-    window.dispatchEvent(new window.CustomEvent('lang-effective-change', { detail: 'TypeScript' }))
+    const extensionPage = builtPage(extensionGuide)
+    expect(extensionPage.querySelector('#strands-harness-sdk-capability')).not.toBeNull()
+    expect(extensionPage.querySelector('[data-sync-key="workshop-agent-implementation"]')).toBeNull()
 
-    expect(redirect?.querySelector('[data-sample-guide-status]')?.textContent).toBe(
-      'Opening examples for your preferred language.'
-    )
-    expect(link?.hidden).toBe(false)
-    expect(link?.querySelector('a')?.getAttribute('href')).toBe('#typescript')
-    expect(window.location.hash).toBe('#typescript')
-  })
-})
-
-describe('sample guide language preference', () => {
-  it('preserves the stored language until the selector is used', ({ skip }) => {
-    const guide = guides.find((entry) => entry.data.language === 'typescript')
-    if (!guide) skip('requires a TypeScript sample guide')
-
-    const window = loadGuideLanguageToggle(guide, 'Python')
-    const typeScriptOptions = [
-      ...window.document.querySelectorAll<HTMLButtonElement>('language-toggle [data-lang="TypeScript"]'),
-    ]
-
-    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('Python')
-    expect(window.document.documentElement.dataset.sdkLanguage).toBe('python')
-    expect(window.document.documentElement.dataset.sdkLanguageAvailability).toBe('mismatch')
-    expect(typeScriptOptions.every((option) => option.getAttribute('aria-checked') === 'false')).toBe(true)
-
-    typeScriptOptions[0]?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
-
-    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('TypeScript')
+    const applicationPage = builtPage(applicationGuide)
+    expect(applicationPage.querySelector('#application-code')).not.toBeNull()
+    expect(applicationPage.querySelector('[data-sync-key="workshop-agent-implementation"]')).toBeNull()
   })
 })
 
@@ -507,24 +519,26 @@ describe('isSampleGuidePath', () => {
   it('matches only the examples root and its descendants', () => {
     expect(isSampleGuidePath('/examples')).toBe(true)
     expect(isSampleGuidePath('/examples/')).toBe(true)
-    expect(isSampleGuidePath('/examples/typescript/first-agent/')).toBe(true)
+    expect(isSampleGuidePath('/examples/typescript/agent-application/first-agent/')).toBe(true)
     expect(isSampleGuidePath('/docs/examples/')).toBe(false)
     expect(isSampleGuidePath('/examples-archive/')).toBe(false)
   })
 })
 
 describe('sampleGuideLanguageFromPath', () => {
-  it('returns the route language only for generated sample guide paths', () => {
-    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/python/first-agent/'))).toBe('python')
-    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/typescript/first-agent/'))).toBe('typescript')
-    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/rust/first-agent/'))).toBe('rust')
+  it('returns the route language for overview and lesson pages', () => {
+    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/python/agent-application/'))).toBe('python')
+    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/typescript/agent-application/add-a-tool/'))).toBe(
+      'typescript'
+    )
+    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/rust/agent-application/first-agent/'))).toBe('rust')
     expect(sampleGuideLanguageFromPath(pathWithBase('/examples/'))).toBeUndefined()
     expect(sampleGuideLanguageFromPath(pathWithBase('/docs/examples/python/first-agent/'))).toBeUndefined()
   })
 })
 
 describe('sampleGuideSwitchPath', () => {
-  it('switches only between guides with the same explicit family', () => {
+  it('switches only between standalone guides with the same explicit family', () => {
     const entries = [
       guideFixture('python/first-agent', 'python', 0, { family: 'first-agent' }),
       guideFixture('typescript/fallback', 'typescript', 1),
@@ -534,6 +548,17 @@ describe('sampleGuideSwitchPath', () => {
     expect(sampleGuideSwitchPath(entries, 'python/first-agent', 'typescript')).toBe(
       '/examples/typescript/renamed-agent/'
     )
+  })
+
+  it('preserves the workshop lesson ID when switching languages', () => {
+    const entries = workshopFixtures()
+    expect(sampleGuideSwitchPath(entries, 'python/agent-application/add-a-tool', 'rust')).toBe(
+      '/examples/rust/agent-application/add-a-tool/'
+    )
+    expect(sampleGuideSwitchPath(entries, 'rust/agent-application/first-agent', 'typescript')).toBe(
+      '/examples/typescript/agent-application/first-agent/'
+    )
+    expect(sampleGuideSwitchPath(entries, 'python/agent-application', 'rust')).toBe('/examples/rust/agent-application/')
   })
 
   it('does not guess a counterpart by slug or fall back to another guide', () => {
@@ -568,17 +593,15 @@ describe('sampleGuideSwitchPath', () => {
 })
 
 describe('groupSampleGuideFamilies', () => {
-  it('groups language variants into one editorial family', () => {
+  it('groups standalone language variants into one editorial family', () => {
     const entries = [
       guideFixture('python/dynamic-ui', 'python', 0, { family: 'dynamic-ui' }),
       guideFixture('typescript/dynamic-ui', 'typescript', 1, { family: 'dynamic-ui' }),
       guideFixture('python/standalone', 'python', 2),
     ]
 
-    const families = groupSampleGuideFamilies(entries)
-
     expect(
-      families.map((family) => ({
+      groupSampleGuideFamilies(entries).map((family) => ({
         key: family.key,
         primary: family.primary.data.slug,
         guides: family.guides.map((guide) => guide.data.slug),
@@ -598,8 +621,80 @@ describe('groupSampleGuideFamilies', () => {
   })
 })
 
+describe('groupSampleGuideWorkshops', () => {
+  it('separates language overviews from their real lesson routes', () => {
+    const entries = workshopFixtures()
+    const workshop = groupSampleGuideWorkshops(entries)[0]!
+
+    expect(workshop.guides.map((guide) => guide.data.language)).toEqual([...SAMPLE_LANGUAGES])
+    expect(
+      workshop.lessonGuides.map((guide) => `${guide.data.language}/${guide.data.workshopLesson?.id ?? 'missing'}`)
+    ).toEqual([
+      'python/first-agent',
+      'python/add-a-tool',
+      'typescript/first-agent',
+      'typescript/add-a-tool',
+      'rust/first-agent',
+      'rust/add-a-tool',
+    ])
+    expect(standaloneSampleGuides(entries)).toEqual([])
+  })
+
+  it('summarizes published levels and singular lesson counts for workshop headers', () => {
+    const workshop = groupSampleGuideWorkshops(workshopFixtures())[0]!
+    const pythonLesson = workshop.lessonGuides.find(
+      (guide) => guide.data.language === 'python' && guide.data.workshopLesson?.order === 0
+    )!
+    const summary = sampleGuideWorkshopSummary(
+      {
+        ...workshop,
+        metadata: {
+          ...workshop.metadata,
+          sections: [
+            {
+              id: 'integrate',
+              title: 'Integrate',
+              description: 'Connect the application to external systems.',
+              outcome: 'The application uses an integration.',
+              level: 'intermediate',
+              durationMinutes: 30,
+              status: 'available',
+            },
+            {
+              id: 'extend',
+              title: 'Extend',
+              description: 'Explore advanced application patterns.',
+              outcome: 'The application supports an advanced pattern.',
+              level: 'advanced',
+              durationMinutes: 30,
+              status: 'planned',
+            },
+            {
+              id: 'learn',
+              title: 'Learn',
+              description: 'Build the application fundamentals.',
+              outcome: 'The application handles a support request.',
+              level: 'beginner',
+              durationMinutes: 30,
+              status: 'available',
+            },
+          ],
+        },
+        lessonGuides: [pythonLesson],
+      },
+      'python'
+    )
+
+    expect(summary).toEqual({
+      lessonCount: 1,
+      lessonLabel: '1 lesson',
+      levelLabel: 'Beginner → Intermediate',
+    })
+  })
+})
+
 describe('groupSampleGuideCategories', () => {
-  it('groups editorial families by their manifest category and preserves manifest ordering and copy', () => {
+  it('groups editorial families by manifest collection and preserves ordering and copy', () => {
     const userExperiences = {
       id: 'user-experiences',
       label: 'User experiences',
@@ -613,14 +708,8 @@ describe('groupSampleGuideCategories', () => {
       order: 1,
     }
     const entries = [
-      guideFixture('python/langgraph', 'python', 0, {
-        family: 'langgraph',
-        collection: migrate,
-      }),
-      guideFixture('python/dynamic-ui', 'python', 1, {
-        family: 'dynamic-ui',
-        collection: userExperiences,
-      }),
+      guideFixture('python/langgraph', 'python', 0, { family: 'langgraph', collection: migrate }),
+      guideFixture('python/dynamic-ui', 'python', 1, { family: 'dynamic-ui', collection: userExperiences }),
       guideFixture('typescript/dynamic-ui', 'typescript', 2, {
         family: 'dynamic-ui',
         collection: userExperiences,
@@ -646,81 +735,209 @@ describe('groupSampleGuideCategories', () => {
         key: 'user-experiences',
         label: 'User experiences',
         description: 'Build interactive agent interfaces and human approval flows.',
-        families: [
-          {
-            key: 'dynamic-ui',
-            guides: ['python/dynamic-ui', 'typescript/dynamic-ui'],
-          },
-        ],
+        families: [{ key: 'dynamic-ui', guides: ['python/dynamic-ui', 'typescript/dynamic-ui'] }],
       },
       {
         key: 'migrate',
         label: 'Migrate',
         description: 'Move an existing agent application to Strands.',
-        families: [
-          {
-            key: 'langgraph',
-            guides: ['python/langgraph'],
-          },
-        ],
+        families: [{ key: 'langgraph', guides: ['python/langgraph'] }],
       },
       {
         key: 'technical-use-cases',
         label: 'Technical use cases',
         description: undefined,
-        families: [
-          {
-            key: 'python/ungrouped',
-            guides: ['python/ungrouped'],
-          },
-        ],
+        families: [{ key: 'python/ungrouped', guides: ['python/ungrouped'] }],
       },
     ])
   })
 })
 
 describe('buildSampleGuideSidebar', () => {
-  const learn = { id: 'learn', label: 'Learn', order: 0 }
-  const migrate = { id: 'migrate', label: 'Migrate', order: 1 }
-  const entries = [
-    guideFixture('typescript/learn', 'typescript', 0, { collection: learn }),
-    guideFixture('python/learn', 'python', 1, { collection: learn }),
-    guideFixture('typescript/migrate', 'typescript', 2, { collection: migrate }),
-    guideFixture('python/migrate', 'python', 3, { collection: migrate }),
-  ]
-  const expectedTypeScript = {
-    label: 'TypeScript',
-    collapsed: false,
-    items: [
-      { label: 'Overview', link: '/examples/' },
-      { label: 'typescript/learn', link: '/examples/typescript/learn/' },
-      { label: 'typescript/migrate', link: '/examples/typescript/migrate/' },
-    ],
-  }
-  const expectedPython = {
-    label: 'Python',
-    collapsed: false,
-    items: [
-      { label: 'Overview', link: '/examples/' },
-      { label: 'python/learn', link: '/examples/python/learn/' },
-      { label: 'python/migrate', link: '/examples/python/migrate/' },
-    ],
-  }
-  const expectedRust = {
-    label: 'Rust',
-    collapsed: false,
-    items: [{ label: 'Overview', link: '/examples/' }],
-  }
-
-  it('builds the landing sidebar in preferred language order with every published guide', () => {
-    expect(buildSampleGuideSidebar(entries)).toEqual([expectedTypeScript, expectedPython, expectedRust])
+  it('does not build a sidebar for the redirect-only examples root', () => {
+    expect(buildSampleGuideSidebar(workshopFixtures())).toEqual([])
   })
 
-  it('scopes a guide sidebar to its language', () => {
-    expect(buildSampleGuideSidebar(entries, entries[3])).toEqual([expectedPython])
+  it('renders the workshop plus standalone examples for only the selected language', () => {
+    const learn = { id: 'learn', label: 'Learn', order: 0 }
+    const entries = [
+      ...workshopFixtures(),
+      guideFixture('python/observe', 'python', 99, {
+        family: 'observe',
+        collection: learn,
+        title: 'Observe an agent',
+      }),
+      guideFixture('rust/observe', 'rust', 100, {
+        family: 'observe',
+        collection: learn,
+        title: 'Observe an agent',
+      }),
+      guideFixture('typescript/dynamic-ui', 'typescript', 101, {
+        family: 'dynamic-ui',
+        collection: learn,
+        title: 'Build a dynamic UI',
+      }),
+    ]
+    const current = entries.find((guide) => guide.data.slug === 'python/agent-application/add-a-tool')!
+
+    expect(buildSampleGuideSidebar(entries, current)).toEqual([
+      {
+        label: 'Build an Agent Application',
+        collapsed: false,
+        items: [
+          { label: 'Overview', link: '/examples/python/agent-application/' },
+          {
+            label: 'Agent fundamentals',
+            collapsed: true,
+            items: [
+              {
+                label: '01 Create your first agent',
+                link: '/examples/python/agent-application/first-agent/',
+              },
+            ],
+          },
+          {
+            label: 'Build the application',
+            collapsed: false,
+            items: [
+              {
+                label: '02 Add a tool',
+                link: '/examples/python/agent-application/add-a-tool/',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'More examples',
+        collapsed: false,
+        items: [{ label: 'Observe an agent', link: '/examples/python/observe/' }],
+      },
+    ])
+
+    const overview = entries.find((guide) => guide.data.slug === 'python/agent-application')!
+    expect(buildSampleGuideSidebar(entries, overview)).toEqual([
+      {
+        label: 'Build an Agent Application',
+        collapsed: false,
+        items: [
+          { label: 'Overview', link: '/examples/python/agent-application/' },
+          {
+            label: 'Agent fundamentals',
+            collapsed: true,
+            items: [
+              {
+                label: '01 Create your first agent',
+                link: '/examples/python/agent-application/first-agent/',
+              },
+            ],
+          },
+          {
+            label: 'Build the application',
+            collapsed: true,
+            items: [
+              {
+                label: '02 Add a tool',
+                link: '/examples/python/agent-application/add-a-tool/',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'More examples',
+        collapsed: false,
+        items: [{ label: 'Observe an agent', link: '/examples/python/observe/' }],
+      },
+    ])
   })
 
-  it('preserves category groups and omits Overview for legacy guide sidebars', () => {
+  it('omits More examples when the selected language has no standalone guides', () => {
+    const entries = [
+      ...workshopFixtures(),
+      guideFixture('typescript/dynamic-ui', 'typescript', 99, {
+        family: 'dynamic-ui',
+        title: 'Build a dynamic UI',
+      }),
+    ]
+    const current = entries.find((guide) => guide.data.slug === 'python/agent-application')!
+
+    expect(buildSampleGuideSidebar(entries, current).map((group) => group.label)).toEqual([
+      'Build an Agent Application',
+    ])
+  })
+
+  it('preserves curated category navigation for a standalone guide', () => {
+    const entries = [
+      guideFixture('python/first-agent', 'python', 0, {
+        category: 'learn',
+        categoryLabel: 'Learn',
+        title: 'Create your first agent',
+      }),
+      guideFixture('python/lambda', 'python', 1, {
+        category: 'deploy',
+        categoryLabel: 'Deploy',
+        title: 'Deploy to Lambda',
+      }),
+      guideFixture('typescript/first-agent', 'typescript', 2, {
+        category: 'learn',
+        categoryLabel: 'Learn',
+        title: 'Create your first agent',
+      }),
+    ]
+
+    expect(buildSampleGuideSidebar(entries, entries[0])).toEqual([
+      {
+        label: 'Python',
+        collapsed: false,
+        items: [
+          {
+            label: 'Learn',
+            collapsed: false,
+            items: [{ label: 'Create your first agent', link: '/examples/python/first-agent/' }],
+          },
+          {
+            label: 'Deploy',
+            collapsed: false,
+            items: [{ label: 'Deploy to Lambda', link: '/examples/python/lambda/' }],
+          },
+        ],
+      },
+    ])
+  })
+
+  it('uses curated category navigation when the current guide is outside the available workshop', () => {
+    const entries = [
+      ...workshopFixtures(),
+      guideFixture('rust/observe', 'rust', 99, {
+        category: 'integrate',
+        categoryLabel: 'Integrate',
+        title: 'Observe an agent',
+      }),
+    ]
+    const current = entries.at(-1)!
+
+    expect(buildSampleGuideSidebar(entries, current)).toEqual([
+      {
+        label: 'Rust',
+        collapsed: false,
+        items: [
+          {
+            label: 'Learn',
+            collapsed: false,
+            items: [{ label: 'Build an Agent Application (Rust)', link: '/examples/rust/agent-application/' }],
+          },
+          {
+            label: 'Integrate',
+            collapsed: false,
+            items: [{ label: 'Observe an agent', link: '/examples/rust/observe/' }],
+          },
+        ],
+      },
+    ])
+  })
+
+  it('preserves category groups for legacy guide sidebars', () => {
     const legacyEntries = [
       guideFixture('python/first-agent', 'python', 0, {
         catalogMode: 'legacy',

@@ -94,7 +94,8 @@ impl AnthropicModel {
     ///
     /// Fails when `options` sets `api_key` or a `client_config` field other than `anthropic-beta`
     /// default headers, which the AWS SDK and `bedrock_config` replace, when `params` is not a JSON
-    /// object, or when `anthropic_tools` holds anything but server tool objects.
+    /// object, when `anthropic_tools` holds anything but server tool objects, or when
+    /// `cache_config` sets a longer TTL on a section after a shorter one.
     pub fn bedrock(options: impl Into<AnthropicModelOptions>, bedrock_config: AnthropicBedrockConfig) -> Result<Self> {
         Self::bedrock_with_env(options.into(), bedrock_config, &|name| std::env::var(name).ok())
     }
@@ -104,6 +105,11 @@ impl AnthropicModel {
         bedrock_config: AnthropicBedrockConfig,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self> {
+        if options.auth_token.as_ref().is_some_and(|token| !token.is_empty()) {
+            return Err(Error::other(
+                "auth_token is not used on Bedrock: set AnthropicBedrockConfig::api_key for an Amazon Bedrock API key",
+            ));
+        }
         let (config, api_key, client_config) = options.into_parts();
         validate_bedrock_client_options(api_key.as_deref(), &client_config)?;
         let config = prepare_config(config)?;
@@ -375,6 +381,10 @@ mod tests {
             let error = AnthropicModel::bedrock_with_env(options, AnthropicBedrockConfig::default(), &env).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
         };
+        reject(
+            AnthropicModel::builder().auth_token("token").build_options(),
+            "auth_token is not used on Bedrock",
+        );
         reject(
             AnthropicModel::builder().api_key("key").build_options(),
             "api_key is not used on Bedrock",

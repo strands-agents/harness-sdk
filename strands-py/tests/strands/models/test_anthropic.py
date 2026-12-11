@@ -50,11 +50,6 @@ def model(anthropic_client, model_id, max_tokens):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def thinking_messages():
     return [
         {"role": "user", "content": [{"text": "hi"}]},
@@ -1274,6 +1269,9 @@ async def test_stream_rate_limit_error(anthropic_client, model, alist):
         "...input is too long...",
         "...input length exceeds context window...",
         "...input and output tokens exceed your context limit...",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
     ],
 )
 @pytest.mark.asyncio
@@ -1450,6 +1448,15 @@ def _mid_stream_error(error_type, message="Too many requests"):
     [
         (_mid_stream_error("throttlingException"), ModelThrottledException),
         (_mid_stream_error("serviceUnavailableException"), ModelThrottledException),
+        (_mid_stream_error("overloaded_error", "Overloaded"), ModelThrottledException),
+        (
+            anthropic.InternalServerError(
+                "Overloaded",
+                response=httpx.Response(529, request=httpx.Request("POST", "https://api.anthropic.com")),
+                body=None,
+            ),
+            ModelThrottledException,
+        ),
         (
             _mid_stream_error("validationException", "Input is too long for requested model."),
             ContextWindowOverflowException,
@@ -1462,9 +1469,7 @@ def _mid_stream_error(error_type, message="Too many requests"):
     ],
 )
 @pytest.mark.asyncio
-async def test_stream_maps_a_mid_stream_bedrock_error_to_sdk_exception(
-    anthropic_client, alist, messages, error, exp_exception
-):
+async def test_stream_maps_a_status_error_to_sdk_exception(anthropic_client, alist, messages, error, exp_exception):
     anthropic_client.messages.stream.side_effect = error
     model = AnthropicModel(model_id="m1", max_tokens=1)
 
@@ -1688,6 +1693,28 @@ async def test_stream_structured_output_native_keeps_tools_and_output_config(
     assert tru_request["tool_choice"] == {"type": "none"}
     assert tru_request["output_config"] == exp_output_config
     assert [tool["name"] for tool in tru_request["tools"]] == ["TestOutputModel"]
+
+
+@pytest.mark.asyncio
+async def test_stream_structured_output_native_wraps_root_model(anthropic_client, model, alist, messages):
+    class Tags(pydantic.RootModel[list[str]]):
+        """Tags for the page."""
+
+    anthropic_client.messages.stream.return_value = _message_start_stream()
+    tool_spec = convert_pydantic_to_tool_spec(Tags)
+
+    await alist(model.stream(messages, [tool_spec], structured_output_model=Tags))
+
+    tru_schema = anthropic_client.messages.stream.call_args.kwargs["output_config"]["format"]["schema"]
+    exp_schema = {
+        "type": "object",
+        "description": "Tags for the page.",
+        "title": "Tags",
+        "properties": {"root": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+        "required": ["root"],
+    }
+    assert tru_schema == exp_schema
 
 
 @pytest.mark.asyncio
@@ -4039,6 +4066,7 @@ def _turn_scoped(*texts):
         ("claude-opus-5-5", True),
         ("claude-opus-5-5-20260401", True),
         ("claude-haiku-5-5", False),  # the API takes them, the model rarely uses their text (#6227)
+        ("claude-fable-5-1", False),  # the API takes them, the model often ignores their text (#6227)
         ("claude-sonnet-5", False),
         ("claude-sonnet-4-6", False),
     ],

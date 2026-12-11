@@ -178,7 +178,10 @@ export function makeRead(sandboxOrOptions?: Sandbox | MakeReadOptions, maybeOpti
         })
       }
 
-      const lines = content.split('\n')
+      const lines = content === '' ? [] : content.replace(/\n$/, '').split('\n')
+      if (lines.length === 0) {
+        return `[File ${input.path} is empty.]`
+      }
       const start = input.offset ? input.offset - 1 : 0
       const count = input.limit ?? READ_DEFAULT_LIMIT
       const window = lines.slice(start, start + count)

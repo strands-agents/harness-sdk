@@ -336,7 +336,7 @@ class OpenAIModel(Model):
         content: str | list[dict[str, Any]]
         if has_non_text:
             # Keep array format when images/documents are present so that
-            # _split_tool_message_images can extract them into a user message.
+            # _split_tool_message_media can extract them into a user message.
             content = merged
         else:
             # All text — the loop already merged adjacent blocks with "\n",
@@ -349,18 +349,35 @@ class OpenAIModel(Model):
             "content": content,
         }
 
-    @classmethod
-    def _split_tool_message_images(cls, tool_message: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """Split a tool message into text-only tool message and optional user message with images.
+    @staticmethod
+    def _belongs_in_user_message(item: dict[str, Any]) -> bool:
+        """Whether a tool-message part has to travel in a user message.
 
-        OpenAI API restricts images to user role messages only. This method extracts any image
-        content from a tool message and returns it separately as a user message.
+        Images always do: the Chat Completions tool role takes text only. A document does
+        only when that API can accept it there, which is a PDF; other document types stay
+        in the tool message, where LiteLLM turns them into a native tool-result document.
+        Moving those would not make an OpenAI request valid and would break that path.
+        """
+        if item.get("type") == "image_url":
+            return True
+        if item.get("type") != "file":
+            return False
+        file_data = item.get("file", {}).get("file_data", "")
+        return isinstance(file_data, str) and file_data.startswith("data:application/pdf")
+
+    @classmethod
+    def _split_tool_message_media(cls, tool_message: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Split a tool message into a text-only tool message and an optional user message with media.
+
+        The Chat Completions tool role accepts text only, so images and documents have to
+        travel in the user role. This method extracts both and returns them separately, in
+        the order they appeared.
 
         Args:
-            tool_message: A formatted tool message that may contain images.
+            tool_message: A formatted tool message that may contain images or documents.
 
         Returns:
-            A tuple of (tool_message_without_images, user_message_with_images_or_None).
+            A tuple of (tool_message_without_media, user_message_with_media_or_None).
         """
         if tool_message.get("role") != "tool":
             return tool_message, None
@@ -369,35 +386,48 @@ class OpenAIModel(Model):
         if not isinstance(content, list):
             return tool_message, None
 
-        # Separate image and non-image content
+        # Separate media and text content
         text_content = []
-        image_content = []
+        media_content = []
 
         for item in content:
-            if isinstance(item, dict) and item.get("type") == "image_url":
-                image_content.append(item)
+            if isinstance(item, dict) and cls._belongs_in_user_message(item):
+                media_content.append(item)
             else:
                 text_content.append(item)
 
-        # If no images found, return original message
-        if not image_content:
+        # If no media found, return original message
+        if not media_content:
             return tool_message, None
 
         # Let the user know that we are modifying the messages for OpenAI compatibility
         logger.warning(
-            "tool_call_id=<%s> | Moving image from tool message to a new user message for OpenAI compatibility",
+            "tool_call_id=<%s> | Moving %s from tool message to a new user message for OpenAI compatibility",
             tool_message["tool_call_id"],
+            " and ".join(sorted({"document" if item.get("type") == "file" else "image" for item in media_content})),
         )
 
-        # Append a message to the text content to inform the model about the upcoming image
-        text_content.append(
-            {
-                "type": "text",
-                "text": (
-                    "Tool successfully returned an image. The image is being provided in the following user message."
-                ),
-            }
-        )
+        # Append a message to the text content to inform the model about the upcoming media
+        if any(item.get("type") == "image_url" for item in media_content):
+            text_content.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "Tool successfully returned an image. The image is being provided in the following"
+                        " user message."
+                    ),
+                }
+            )
+        if any(item.get("type") == "file" for item in media_content):
+            text_content.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "Tool successfully returned a document. The document is being provided in the following"
+                        " user message."
+                    ),
+                }
+            )
 
         # Create the clean tool message with the updated text content
         tool_message_clean = {
@@ -406,10 +436,10 @@ class OpenAIModel(Model):
             "content": text_content,
         }
 
-        # Create user message with only images
-        user_message_with_images = {"role": "user", "content": image_content}
+        # Create user message with only the media
+        user_message_with_media = {"role": "user", "content": media_content}
 
-        return tool_message_clean, user_message_with_images
+        return tool_message_clean, user_message_with_media
 
     @classmethod
     def _format_request_tool_choice(cls, tool_choice: ToolChoice | None) -> dict[str, Any]:
@@ -514,7 +544,7 @@ class OpenAIModel(Model):
             # All tool messages must be grouped together before any user messages with images
             user_messages_with_images = []
             for tool_msg in formatted_tool_messages:
-                tool_msg_clean, user_msg_with_images = cls._split_tool_message_images(tool_msg)
+                tool_msg_clean, user_msg_with_images = cls._split_tool_message_media(tool_msg)
                 formatted_messages.append(tool_msg_clean)
                 if user_msg_with_images:
                     user_messages_with_images.append(user_msg_with_images)
@@ -829,9 +859,17 @@ class OpenAIModel(Model):
                 logger.debug("got response from model")
                 yield self.format_chunk({"chunk_type": "message_start"})
                 tool_calls: dict[int, list[Any]] = {}
-                data_type = None
+                data_type: str | None = None
                 finish_reason = None  # Store finish_reason for later use
                 event = None  # Initialize for scope safety
+
+                # Chat Completions interleaves fragments from parallel tool calls, distinguished only by index,
+                # while the event loop accumulates tool use deltas into a single slot. So only the first index
+                # streams its fragments inline; any other is buffered and replayed grouped once the turn ends.
+                inline_tool_index: int | None = None
+                inline_tool_blocked = False
+                # Text and reasoning held back while a tool block is open, flushed after that block closes.
+                deferred_content: list[tuple[str, str]] = []
 
                 async for event in response:
                     # Defensive: skip events with empty or missing choices
@@ -844,35 +882,44 @@ class OpenAIModel(Model):
                         reasoning_content = getattr(choice.delta, "reasoning", None)
 
                     if isinstance(reasoning_content, str) and reasoning_content:
-                        chunks, data_type = self._stream_switch_content("reasoning_content", data_type)
+                        chunks, data_type = self._stream_text_content(
+                            "reasoning_content", reasoning_content, data_type, deferred_content
+                        )
                         for chunk in chunks:
                             yield chunk
-                        yield self.format_chunk(
-                            {
-                                "chunk_type": "content_delta",
-                                "data_type": data_type,
-                                "data": reasoning_content,
-                            }
-                        )
 
                     if choice.delta.content:
-                        chunks, data_type = self._stream_switch_content("text", data_type)
+                        chunks, data_type = self._stream_text_content(
+                            "text", choice.delta.content, data_type, deferred_content
+                        )
                         for chunk in chunks:
                             yield chunk
-                        yield self.format_chunk(
-                            {"chunk_type": "content_delta", "data_type": data_type, "data": choice.delta.content}
-                        )
 
                     for tool_call in choice.delta.tool_calls or []:
+                        opens_tool_call = tool_call.index not in tool_calls
                         tool_calls.setdefault(tool_call.index, []).append(tool_call)
+
+                        chunks, data_type, inline_tool_index, inline_tool_blocked = self._stream_tool_fragment(
+                            tool_call, opens_tool_call, data_type, inline_tool_index, inline_tool_blocked
+                        )
+                        for chunk in chunks:
+                            yield chunk
 
                     if choice.finish_reason:
                         finish_reason = choice.finish_reason  # Store for use outside loop
-                        if data_type:
-                            yield self.format_chunk({"chunk_type": "content_stop", "data_type": data_type})
                         break
 
-                for tool_deltas in tool_calls.values():
+                if data_type:
+                    yield self.format_chunk({"chunk_type": "content_stop", "data_type": data_type})
+                    data_type = None
+
+                for chunk in self._stream_deferred_content(deferred_content):
+                    yield chunk
+
+                for tool_index, tool_deltas in tool_calls.items():
+                    if tool_index == inline_tool_index:
+                        continue  # Already streamed inline.
+
                     yield self.format_chunk(
                         {"chunk_type": "content_start", "data_type": "tool", "data": tool_deltas[0]}
                     )
@@ -929,6 +976,97 @@ class OpenAIModel(Model):
             chunks.append(self.format_chunk({"chunk_type": "content_start", "data_type": data_type}))
 
         return chunks, data_type
+
+    def _stream_text_content(
+        self, data_type: str, content: str, prev_data_type: str | None, deferred: list[tuple[str, str]]
+    ) -> tuple[list[StreamEvent], str | None]:
+        """Handle a text or reasoning delta, holding it back while a tool block is open.
+
+        Args:
+            data_type: The content data type, either "text" or "reasoning_content".
+            content: The streamed content.
+            prev_data_type: The currently open content data type.
+            deferred: Collector for content that cannot be emitted until the open tool block closes.
+
+        Returns:
+            Tuple containing:
+            - Events for this delta, empty when the content is deferred.
+            - The open content data type.
+        """
+        if prev_data_type == "tool":
+            deferred.append((data_type, content))
+            return [], prev_data_type
+
+        chunks, data_type = self._stream_switch_content(data_type, prev_data_type)
+        chunks.append(self.format_chunk({"chunk_type": "content_delta", "data_type": data_type, "data": content}))
+
+        return chunks, data_type
+
+    def _stream_deferred_content(self, deferred: list[tuple[str, str]]) -> list[StreamEvent]:
+        """Build the events for content that was held back while a tool block was open.
+
+        Args:
+            deferred: Text and reasoning collected while a tool block was open.
+
+        Returns:
+            Events for the deferred content, empty when nothing was held back.
+        """
+        chunks: list[StreamEvent] = []
+        data_type: str | None = None
+
+        for content_type, content in deferred:
+            switch_chunks, data_type = self._stream_switch_content(content_type, data_type)
+            chunks.extend(switch_chunks)
+            chunks.append(self.format_chunk({"chunk_type": "content_delta", "data_type": data_type, "data": content}))
+
+        if data_type:
+            chunks.append(self.format_chunk({"chunk_type": "content_stop", "data_type": data_type}))
+
+        return chunks
+
+    def _stream_tool_fragment(
+        self,
+        tool_call: Any,
+        opens_tool_call: bool,
+        prev_data_type: str | None,
+        inline_index: int | None,
+        blocked: bool,
+    ) -> tuple[list[StreamEvent], str | None, int | None, bool]:
+        """Handle one streamed tool call fragment.
+
+        Args:
+            tool_call: The streamed fragment.
+            opens_tool_call: Whether this is the first fragment for its index.
+            prev_data_type: The currently open content data type.
+            inline_index: Index of the tool call already streaming inline, if any.
+            blocked: Whether inline streaming is off for the rest of the turn.
+
+        Returns:
+            Tuple containing:
+            - Events for this fragment, empty when it is buffered for the grouped replay.
+            - The open content data type.
+            - Index of the tool call streaming inline.
+            - Whether inline streaming is off for the rest of the turn.
+        """
+        chunks: list[StreamEvent] = []
+
+        if opens_tool_call and inline_index is None and not blocked:
+            function = getattr(tool_call, "function", None)
+            if not tool_call.id or not getattr(function, "name", None):
+                # The opening fragment carries no tool identity, so no block can be started for it.
+                return chunks, prev_data_type, inline_index, True
+
+            if prev_data_type is not None:
+                chunks.append(self.format_chunk({"chunk_type": "content_stop", "data_type": prev_data_type}))
+
+            chunks.append(self.format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": tool_call}))
+            prev_data_type = "tool"
+            inline_index = tool_call.index
+
+        if inline_index == tool_call.index:
+            chunks.append(self.format_chunk({"chunk_type": "content_delta", "data_type": "tool", "data": tool_call}))
+
+        return chunks, prev_data_type, inline_index, blocked
 
     @override
     async def structured_output(
