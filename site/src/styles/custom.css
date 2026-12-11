@@ -268,8 +268,7 @@ html[data-embed] .page > nav.sidebar,
 html[data-embed] .right-sidebar-container,
 html[data-embed] .announcement,
 html[data-embed] .main-pane main > .content-panel footer,
-html[data-embed] .site-footer,
-html[data-embed] .integrations-back {
+html[data-embed] .site-footer {
 	display: none;
 }
 

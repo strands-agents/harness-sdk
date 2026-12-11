@@ -2,31 +2,27 @@
 import '@astrojs/starlight/style/markdown.css';
 import ImageZoom from 'starlight-image-zoom/components/ImageZoom.astro';
 import CommunityContributionAside from '../CommunityContributionAside.astro';
-import IntegrationsBackLink from '../IntegrationsBackLink.astro';
 import LanguageSupportAside from '../LanguageSupportAside.astro';
 import RouteLanguageAside from '../RouteLanguageAside.astro';
 import ExperimentalAside from '../ExperimentalAside.astro';
 import ExternalDocsPreviewAside from '../ExternalDocsPreviewAside.astro';
 import PageTags from '../PageTags.astro';
 import { sdkLanguageFromPath } from '../../config/languages';
+import { isCatalogPath } from '../../util/catalog-routes';
 
 const { starlightRoute } = Astro.locals;
 const { languages, unsupportedLanguages, community, experimental, externalDocs } =
   starlightRoute.entry.data;
 const pageLanguage = sdkLanguageFromPath(Astro.url.pathname);
-// Integration doc pages render without the docs sidebar (see route-middleware.ts);
-// the back strip is their route to the /integrations catalog. get-featured is
-// excepted — it renders inside the catalog rail, so the sidebar is its way back.
-const isIntegrationsPage =
-  starlightRoute.id !== 'docs/integrations/get-featured' &&
-  (starlightRoute.id === 'docs/integrations' || starlightRoute.id.startsWith('docs/integrations/'));
+// The integrations catalog lists every language's entries, so it stays shown
+// whichever language is selected, including behind a single-language docs dialog.
+const languageScoped = !isCatalogPath(Astro.url.pathname);
 
 ---
 
 {/* starlight-image-zoom only installs its own MarkdownContent when none is set, so render its dialog here. */}
 <ImageZoom />
 <div class="sl-markdown-content">
-  {isIntegrationsPage && <IntegrationsBackLink />}
   {experimental && <ExperimentalAside />}
   {
     externalDocs?.status === 'preview' && (
@@ -40,7 +36,7 @@ const isIntegrationsPage =
     )
   }
   {pageLanguage && <RouteLanguageAside {pageLanguage} />}
-  <div data-language-page-content>
+  <div data-language-page-content={languageScoped ? '' : undefined}>
     <slot />
     <PageTags />
   </div>
@@ -55,7 +51,10 @@ const isIntegrationsPage =
   html[data-sdk-language-availability='mismatch'] starlight-toc,
   html[data-sdk-language-availability='unsupported'] mobile-starlight-toc,
   html[data-sdk-language-availability='undocumented'] mobile-starlight-toc,
-  html[data-sdk-language-availability='mismatch'] mobile-starlight-toc {
+  html[data-sdk-language-availability='mismatch'] mobile-starlight-toc,
+  html[data-sdk-language-availability='unsupported'] .integ-modal-toc,
+  html[data-sdk-language-availability='undocumented'] .integ-modal-toc,
+  html[data-sdk-language-availability='mismatch'] .integ-modal-toc {
     display: none;
   }
 </style>
