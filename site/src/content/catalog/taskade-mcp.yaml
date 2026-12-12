@@ -1,0 +1,9 @@
+name: Taskade MCP
+description: Give Python Strands agents the projects, tasks, AI agents, and automations of a Taskade workspace through the hosted Taskade MCP server.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/taskade/mcp
+docsUrl: https://github.com/taskade/mcp/tree/main/examples/strands
+maintainedBy: partner
+addedDate: 2026-12-09
