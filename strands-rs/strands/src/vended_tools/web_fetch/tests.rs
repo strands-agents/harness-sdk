@@ -119,7 +119,59 @@ async fn content_is_truncated_at_max_content_chars() {
     let server = TestServer::start(|_| Reply::ok("text/plain", "x".repeat(200))).await;
     let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
     let result = ok_text(&tool, json!({"url": server.url}), &agent()).await;
-    assert_eq!(result, format!("{}\n\n[content truncated]", "x".repeat(50)));
+    assert_eq!(
+        result,
+        format!(
+            "{}\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]",
+            "x".repeat(50)
+        )
+    );
+}
+
+#[tokio::test]
+async fn offset_returns_the_next_window() {
+    let body = format!("{}{}{}", "a".repeat(50), "b".repeat(50), "c".repeat(20));
+    let server = TestServer::start(move |_| Reply::ok("text/plain", body.clone())).await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
+
+    let middle = ok_text(&tool, json!({"url": server.url, "offset": 50}), &agent()).await;
+    assert_eq!(
+        middle,
+        format!(
+            "{}\n\n[content truncated: showing characters 50-100 of 120; pass offset=100 to read the next window]",
+            "b".repeat(50)
+        )
+    );
+
+    let last = ok_text(&tool, json!({"url": server.url, "offset": 100}), &agent()).await;
+    assert_eq!(
+        last,
+        format!(
+            "{}\n\n[content truncated: showing characters 100-120 of 120; end of content]",
+            "c".repeat(20)
+        )
+    );
+}
+
+#[tokio::test]
+async fn no_marker_when_content_fits() {
+    let server = serve("text/plain", b"short").await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
+    assert_eq!(ok_text(&tool, json!({"url": server.url}), &agent()).await, "short");
+}
+
+#[tokio::test]
+async fn rejects_out_of_range_offset() {
+    let server = serve("text/plain", b"short").await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
+    for (offset, expected) in [
+        (-1, "offset must be non-negative, got -1"),
+        (5, "past the end of the content (5 characters)"),
+        (50, "past the end"),
+    ] {
+        let message = error_text(&tool, json!({"url": server.url, "offset": offset}), &agent()).await;
+        assert!(message.contains(expected), "{offset}: {message}");
+    }
 }
 
 #[tokio::test]
@@ -295,11 +347,44 @@ async fn truncates_content_before_passing_to_analyst() {
         Some(model.clone()),
         MakeWebFetchOptions::builder().max_content_chars(50).build(),
     );
-    ok_text(&tool, json!({"url": server.url, "prompt": "Summarize"}), &agent()).await;
+    let result = ok_text(&tool, json!({"url": server.url, "prompt": "Summarize"}), &agent()).await;
+    let prompt = last_prompt(&model);
+    // The analyst sees the bounds only; the paging hint is for the calling agent.
+    assert!(
+        prompt.ends_with(&format!(
+            "--- Content ---\n{}\n\n[content truncated: showing characters 0-50 of 200]",
+            "x".repeat(50)
+        )),
+        "{prompt}"
+    );
+    assert_eq!(
+        result,
+        "answer\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
+    );
+}
+
+#[tokio::test]
+async fn offset_selects_the_window_passed_to_the_analyst() {
+    let body = format!("{}{}", "a".repeat(50), "b".repeat(50));
+    let server = TestServer::start(move |_| Reply::ok("text/plain", body.clone())).await;
+    let model = MockModel::new().with_turn("answer");
+    let tool = agentic_tool(
+        Some(model.clone()),
+        MakeWebFetchOptions::builder().max_content_chars(50).build(),
+    );
+    let input = json!({"url": server.url, "prompt": "Summarize", "offset": 50});
+    let result = ok_text(&tool, input, &agent()).await;
     let prompt = last_prompt(&model);
     assert!(
-        prompt.ends_with(&format!("{}\n\n[content truncated]", "x".repeat(50))),
+        prompt.ends_with(&format!(
+            "--- Content ---\n{}\n\n[content truncated: showing characters 50-100 of 100]",
+            "b".repeat(50)
+        )),
         "{prompt}"
+    );
+    assert_eq!(
+        result,
+        "answer\n\n[content truncated: showing characters 50-100 of 100; end of content]"
     );
 }
 
@@ -384,7 +469,15 @@ fn decodes_windows_1252_and_utf_16() {
 }
 
 #[test]
-fn truncates_at_utf_16_code_units_without_splitting_characters() {
-    assert_eq!(truncate("ab\u{1F600}c".to_owned(), 3), "ab\n\n[content truncated]");
-    assert_eq!(truncate("abc".to_owned(), 3), "abc");
+fn windows_count_utf_16_code_units_without_splitting_characters() {
+    let window = |content: &str, offset: i64, max_chars: usize| {
+        let window = select_window(content, offset, max_chars).unwrap();
+        (window.text, window.offset, window.end, window.total)
+    };
+    assert_eq!(window("ab\u{1F600}c", 0, 3), ("ab".to_owned(), 0, 2, 5));
+    assert_eq!(window("ab\u{1F600}c", 2, 3), ("\u{1F600}c".to_owned(), 2, 5, 5));
+    assert_eq!(window("ab\u{1F600}c", 3, 3), ("c".to_owned(), 4, 5, 5));
+    assert_eq!(window("\u{1F600}a", 0, 1), ("\u{1F600}".to_owned(), 0, 2, 3));
+    assert_eq!(window("abc", 0, 3), ("abc".to_owned(), 0, 3, 3));
+    assert_eq!(window("", 0, 3), (String::new(), 0, 0, 0));
 }
