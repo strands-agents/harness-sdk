@@ -85,6 +85,12 @@ agent (a sandbox, microVM, or network policy) where it can be enforced
 consistently across all tools, including `shell`. By default web fetch does
 not go through the agent's sandbox. With the `sandbox` option the request
 leaves from the sandbox and is confined only as far as that sandbox is.
+
+Web fetch can reach loopback, link-local, and private addresses by default, so
+it works with local development servers and internal services. For an agent
+that handles untrusted input or runs in production, run web fetch through a
+sandbox whose network blocks those ranges, as shown in
+[Blocking private network ranges](../../sandbox/available-sandboxes.mdx#blocking-private-network-ranges).
 :::
 
 **Example:**

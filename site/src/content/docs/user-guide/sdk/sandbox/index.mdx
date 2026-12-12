@@ -109,6 +109,8 @@ environment, which provides no isolation:
 The default backend runs sandbox operations directly on the host with the full
 permissions of the agent process. Treat it as convenience for trusted, local
 development only. For untrusted input or production runs, pass an explicit sandbox.
+It also cannot restrict network access: see
+[Blocking private network ranges](./available-sandboxes.mdx#blocking-private-network-ranges).
 :::
 
 See [Available Sandboxes](./available-sandboxes.mdx) for Docker and SSH configuration options, programmatic access, and streaming output.
