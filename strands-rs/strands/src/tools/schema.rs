@@ -255,6 +255,7 @@ fn clean(schema: &mut JsonValue) {
 /// Validates tool input against a JSON Schema.
 #[derive(Debug)]
 pub struct SchemaValidator {
+    schema: JsonSchema,
     validator: jsonschema::Validator,
 }
 
@@ -267,7 +268,34 @@ impl SchemaValidator {
     pub fn new(schema: &JsonSchema) -> Result<Self> {
         let validator = jsonschema::validator_for(schema)
             .map_err(|error| Error::other(format!("invalid input schema: {error}")))?;
-        Ok(Self { validator })
+        Ok(Self {
+            schema: schema.clone(),
+            validator,
+        })
+    }
+
+    /// Coerces stringified JSON primitives (`"37.5"`, `"42"`, `"true"`, `"false"`) into their
+    /// schema-declared JSON types (`number`, `integer`, `boolean`) when `"string"` is not also an
+    /// accepted type at that schema position.
+    ///
+    /// Small models sometimes emit numeric or boolean tool arguments as JSON strings. Values that
+    /// cannot be parsed cleanly (such as `"thirty"`, `"NaN"`, `"inf"`, or `"3.5"` for an integer)
+    /// are left untouched so [`validate`](Self::validate) reports the normal validation error.
+    #[must_use]
+    pub fn coerce(&self, input: JsonValue) -> JsonValue {
+        coerce_value(input, &self.schema)
+    }
+
+    /// Coerces stringified primitives according to the schema and validates the resulting value.
+    ///
+    /// # Errors
+    ///
+    /// A [`ToolValidationError`] listing every violation if the coerced value still fails schema
+    /// validation.
+    pub fn coerce_and_validate(&self, input: JsonValue) -> Result<JsonValue, ToolValidationError> {
+        let coerced = self.coerce(input);
+        self.validate(&coerced)?;
+        Ok(coerced)
     }
 
     /// Validates `input`.
@@ -297,6 +325,130 @@ impl SchemaValidator {
             "Validation failed:\n{}",
             issues.join("\n")
         )))
+    }
+}
+
+/// Recursively coerces stringified primitives according to `schema`.
+fn coerce_value(value: JsonValue, schema: &JsonValue) -> JsonValue {
+    let Some(schema_obj) = schema.as_object() else {
+        return value;
+    };
+    match value {
+        JsonValue::Object(mut map) => {
+            let properties = schema_obj.get("properties").and_then(JsonValue::as_object);
+            let additional = schema_obj.get("additionalProperties").filter(|v| v.is_object());
+            for (key, val) in &mut map {
+                let prop_schema = properties.and_then(|props| props.get(key)).or(additional);
+                if let Some(prop_schema) = prop_schema {
+                    let taken = std::mem::take(val);
+                    *val = coerce_value(taken, prop_schema);
+                }
+            }
+            JsonValue::Object(map)
+        }
+        JsonValue::Array(items) => match schema_obj.get("items").filter(|v| v.is_object()) {
+            Some(item_schema) => {
+                JsonValue::Array(items.into_iter().map(|item| coerce_value(item, item_schema)).collect())
+            }
+            None => JsonValue::Array(items),
+        },
+        JsonValue::String(ref text) => coerce_string(text, schema).unwrap_or(value),
+        other => other,
+    }
+}
+
+/// Coerces a JSON string into a number, integer, or boolean when `schema` declares that type
+/// and does not accept `"string"`.
+fn coerce_string(text: &str, schema: &JsonValue) -> Option<JsonValue> {
+    let mut accepts_string = false;
+    let mut accepts_number = false;
+    let mut accepts_integer = false;
+    let mut accepts_boolean = false;
+    collect_declared_types(
+        schema,
+        &mut accepts_string,
+        &mut accepts_number,
+        &mut accepts_integer,
+        &mut accepts_boolean,
+    );
+    if accepts_string {
+        return None;
+    }
+    let trimmed = text.trim();
+    if accepts_integer && !accepts_number {
+        if let Ok(int) = trimmed.parse::<i64>() {
+            return Some(JsonValue::Number(int.into()));
+        }
+        if let Ok(uint) = trimmed.parse::<u64>() {
+            return Some(JsonValue::Number(uint.into()));
+        }
+        return None;
+    }
+    if accepts_number {
+        if let Ok(int) = trimmed.parse::<i64>() {
+            return Some(JsonValue::Number(int.into()));
+        }
+        if let Ok(uint) = trimmed.parse::<u64>() {
+            return Some(JsonValue::Number(uint.into()));
+        }
+        if let Ok(float) = trimmed.parse::<f64>()
+            && float.is_finite()
+            && let Some(number) = serde_json::Number::from_f64(float)
+        {
+            return Some(JsonValue::Number(number));
+        }
+        return None;
+    }
+    if accepts_boolean {
+        return match trimmed {
+            "true" => Some(JsonValue::Bool(true)),
+            "false" => Some(JsonValue::Bool(false)),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn collect_declared_types(
+    schema: &JsonValue,
+    accepts_string: &mut bool,
+    accepts_number: &mut bool,
+    accepts_integer: &mut bool,
+    accepts_boolean: &mut bool,
+) {
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+    let mut record = |name: &str| match name {
+        "string" => *accepts_string = true,
+        "number" => *accepts_number = true,
+        "integer" => *accepts_integer = true,
+        "boolean" => *accepts_boolean = true,
+        _ => {}
+    };
+    if let Some(kind) = obj.get("type") {
+        match kind {
+            JsonValue::String(name) => record(name),
+            JsonValue::Array(names) => {
+                for name in names.iter().filter_map(JsonValue::as_str) {
+                    record(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    for combinator in ["anyOf", "oneOf"] {
+        if let Some(variants) = obj.get(combinator).and_then(JsonValue::as_array) {
+            for variant in variants {
+                collect_declared_types(
+                    variant,
+                    accepts_string,
+                    accepts_number,
+                    accepts_integer,
+                    accepts_boolean,
+                );
+            }
+        }
     }
 }
 
@@ -429,5 +581,73 @@ mod tests {
     #[test]
     fn rejects_an_invalid_schema() {
         assert!(SchemaValidator::new(&json!({"type": 12})).is_err());
+    }
+
+    #[test]
+    fn coerces_stringified_numbers_integers_and_booleans() {
+        let validator = SchemaValidator::new(&json!({
+            "type": "object",
+            "properties": {
+                "celsius": {"type": "number"},
+                "count": {"type": "integer"},
+                "enabled": {"type": "boolean"},
+                "optional_temp": {"type": ["number", "null"]},
+                "label": {"type": "string"},
+                "either": {"anyOf": [{"type": "string"}, {"type": "number"}]},
+                "scores": {"type": "array", "items": {"type": "number"}},
+                "nested": {
+                    "type": "object",
+                    "properties": {"x": {"type": "number"}}
+                }
+            },
+            "required": ["celsius", "count", "enabled"]
+        }))
+        .unwrap();
+
+        let coerced = validator
+            .coerce_and_validate(json!({
+                "celsius": "37.5",
+                "count": "42",
+                "enabled": "true",
+                "optional_temp": " -12.25 ",
+                "label": "37.5",
+                "either": "37.5",
+                "scores": ["1.5", "2"],
+                "nested": {"x": "9.5"}
+            }))
+            .unwrap();
+
+        assert_eq!(
+            coerced,
+            json!({
+                "celsius": 37.5,
+                "count": 42,
+                "enabled": true,
+                "optional_temp": -12.25,
+                "label": "37.5",
+                "either": "37.5",
+                "scores": [1.5, 2],
+                "nested": {"x": 9.5}
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_non_numeric_and_non_finite_strings_after_coercion() {
+        let validator = SchemaValidator::new(&json!({
+            "type": "object",
+            "properties": {
+                "celsius": {"type": "number"},
+                "count": {"type": "integer"},
+                "enabled": {"type": "boolean"}
+            }
+        }))
+        .unwrap();
+
+        assert!(validator.coerce_and_validate(json!({"celsius": "thirty"})).is_err());
+        assert!(validator.coerce_and_validate(json!({"celsius": "NaN"})).is_err());
+        assert!(validator.coerce_and_validate(json!({"celsius": "inf"})).is_err());
+        assert!(validator.coerce_and_validate(json!({"count": "3.5"})).is_err());
+        assert!(validator.coerce_and_validate(json!({"enabled": "yes"})).is_err());
     }
 }
