@@ -82,6 +82,48 @@ def test_json_serializable_values():
         state.set("object", object())
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        {"metrics": {"accuracy": float("nan")}},
+        [float("inf")],
+    ],
+)
+def test_non_finite_floats_are_rejected(value):
+    """NaN and Infinity have no JSON representation, so they must not enter agent state."""
+    state = JSONSerializableDict()
+
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        state.set("value", value)
+
+    # Assert the whole store instead of probing the one key that was written: a partial
+    # write under a different key would still satisfy a per-key check.
+    assert state.get() == {}
+    assert state._get_version() == 0
+
+
+def test_rejected_non_finite_float_leaves_existing_state_untouched():
+    """A rejected set() must not disturb the values that were already accepted."""
+    state = JSONSerializableDict()
+    state.set("value", 1)
+    assert state.get() == {"value": 1}
+
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        state.set("metrics", {"accuracy": float("nan")})
+
+    assert state.get() == {"value": 1}
+    assert state._get_version() == 1
+
+
+def test_initial_state_rejects_non_finite_floats():
+    """An initial state is validated exactly like a value passed to set()."""
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        JSONSerializableDict({"metrics": {"accuracy": float("nan")}})
+
+
 def test_key_validation():
     """Test key validation for set and delete operations."""
     state = JSONSerializableDict()
