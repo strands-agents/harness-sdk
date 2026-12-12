@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=pydantic.BaseModel)
 
+_RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
 # mimetypes lacks flv and three_gp and varies by host.
 _VIDEO_MIME_TYPES = {
     "flv": "video/x-flv",
@@ -77,7 +79,7 @@ def _map_client_errors() -> Iterator[None]:
     except (genai.errors.ClientError, genai.errors.ServerError) as error:
         # When the response body is not JSON, google-genai sets status to the HTTP reason
         # phrase ("Too Many Requests"), so the HTTP code is the reliable throttling signal.
-        if error.code in (429, 503) or error.status in ("RESOURCE_EXHAUSTED", "UNAVAILABLE"):
+        if error.code in _RETRYABLE_HTTP_CODES or error.status in ("RESOURCE_EXHAUSTED", "UNAVAILABLE"):
             raise ModelThrottledException(error.message or str(error)) from error
         if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
             raise ContextWindowOverflowException(error.message) from error
@@ -760,7 +762,7 @@ class GeminiModel(Model):
             Formatted message chunks from the model.
 
         Raises:
-            ModelThrottledException: If the request is throttled by Gemini.
+            ModelThrottledException: If Gemini throttles the request or returns a transient error.
         """
         request = self._format_request(
             messages, tool_specs, system_prompt, self.config.get("params"), tool_choice=tool_choice
@@ -866,7 +868,7 @@ class GeminiModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
-            ModelThrottledException: If the request is throttled by Gemini.
+            ModelThrottledException: If Gemini throttles the request or returns a transient error.
         """
         params = {
             **(self.config.get("params") or {}),
