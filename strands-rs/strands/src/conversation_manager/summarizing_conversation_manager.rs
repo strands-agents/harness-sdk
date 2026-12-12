@@ -93,6 +93,25 @@ impl std::error::Error for SummarizationFailed {
 impl SummarizingConversationManager {
     /// Creates the manager.
     ///
+    /// Returns a [`Result`] because `proactive_compression` thresholds are validated; unwrap with
+    /// `?` before wrapping in `Arc` or passing to `.conversation_manager(...)`:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use strands::conversation_manager::{
+    ///     ConversationManager, SummarizingConversationManager,
+    ///     SummarizingConversationManagerConfig,
+    /// };
+    ///
+    /// # fn example() -> strands::Result<()> {
+    /// let manager: Arc<dyn ConversationManager> = Arc::new(
+    ///     SummarizingConversationManager::new(SummarizingConversationManagerConfig::default())?,
+    /// );
+    /// # let _ = manager;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     ///
     /// A proactive compression threshold outside `(0, 1]`.

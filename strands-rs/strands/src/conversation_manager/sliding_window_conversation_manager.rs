@@ -76,6 +76,27 @@ impl std::fmt::Debug for SlidingWindowConversationManager {
 impl SlidingWindowConversationManager {
     /// Creates the manager.
     ///
+    /// Returns a [`Result`] because `proactive_compression` thresholds are validated; unwrap with
+    /// `?` before wrapping in `Arc` or passing to `.conversation_manager(...)`:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use strands::conversation_manager::{
+    ///     ConversationManager, SlidingWindowConversationManager,
+    ///     SlidingWindowConversationManagerConfig,
+    /// };
+    ///
+    /// # fn example() -> strands::Result<()> {
+    /// let manager: Arc<dyn ConversationManager> = Arc::new(
+    ///     SlidingWindowConversationManager::new(
+    ///         SlidingWindowConversationManagerConfig::builder().window_size(4).build(),
+    ///     )?,
+    /// );
+    /// # let _ = manager;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     ///
     /// A proactive compression threshold outside `(0, 1]`.
