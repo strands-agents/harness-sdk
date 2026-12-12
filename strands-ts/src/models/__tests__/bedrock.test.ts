@@ -1404,6 +1404,23 @@ describe('BedrockModel', () => {
       expect(call?.messages?.[1]?.content).toEqual([...expReasoning, { text: 'Response' }])
     })
 
+    it('drops redacted reasoning another vendor produced when replaying to Claude', async () => {
+      const gptRedacted = new ReasoningBlock({
+        redactedContent: new Uint8Array([1, 2, 3]),
+        providerData: { provider: 'bedrock', modelId: 'global.openai.gpt-5.5', data: {} },
+      })
+      const provider = new BedrockModel({ modelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0' })
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('Hello')] }),
+        new Message({ role: 'assistant', content: [gptRedacted, new TextBlock('Response')] }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      const call = mockConverseStreamCommand.mock.lastCall?.[0]
+      expect(call?.messages?.[1]?.content).toEqual([{ text: 'Response' }])
+    })
+
     it('formats cache point blocks in messages', async () => {
       const provider = new BedrockModel()
       const messages = [
