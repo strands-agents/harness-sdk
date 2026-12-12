@@ -1,3 +1,5 @@
+import json
+
 from strands.models._strict_schema import ensure_strict_json_schema
 
 
@@ -301,23 +303,32 @@ def test_recursive_ref_with_sibling_keys_terminates(caplog):
     with caplog.at_level("WARNING", logger="strands.models._strict_schema"):
         result = ensure_strict_json_schema(schema)
 
-    inlined_child = {
-        "type": "object",
-        "properties": {"child": {"$ref": "#/$defs/Node", "description": "c"}},
-        "additionalProperties": False,
-        "description": "c",
-    }
+    # The $ref is resolved against the untouched input, so inlining stops at the first
+    # cycle point instead of copying the already-expanded definition again.
     assert result == {
         "type": "object",
         "properties": {
             "n": {
                 "type": "object",
-                "properties": {"child": inlined_child},
+                "properties": {"child": {"$ref": "#/$defs/Node", "description": "c"}},
                 "additionalProperties": False,
                 "description": "d",
             }
         },
-        "$defs": {"Node": {"type": "object", "properties": {"child": inlined_child}, "additionalProperties": False}},
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {
+                    "child": {
+                        "type": "object",
+                        "properties": {"child": {"$ref": "#/$defs/Node", "description": "c"}},
+                        "additionalProperties": False,
+                        "description": "c",
+                    }
+                },
+                "additionalProperties": False,
+            }
+        },
         "additionalProperties": False,
     }
     assert "recursive $ref cannot be inlined" in caplog.text
@@ -386,3 +397,32 @@ def test_ref_with_missing_path_is_ignored():
     assert result["additionalProperties"] is False
     # $ref stays because resolution failed
     assert "$ref" in result["properties"]["item"]
+
+
+def test_mutually_recursive_defs_with_sibling_keys_stay_small():
+    """Inlining must resolve $refs against the input, not against the output being expanded (#7012).
+
+    Every definition below references every definition with a sibling key. Resolving those
+    references against the partially expanded copy made each inlining step copy definitions
+    that had already grown, so the output size exploded with the number of definitions.
+    """
+    names = ["A", "B", "C"]
+
+    def ref(name: str) -> dict:
+        return {"$ref": f"#/$defs/{name}", "description": "d"}
+
+    def obj() -> dict:
+        return {"type": "object", "properties": {name.lower(): ref(name) for name in names}}
+
+    schema = {"$defs": {name: obj() for name in names}, **obj()}
+
+    result = ensure_strict_json_schema(schema)
+
+    # Before the fix this needed gigabytes and still did not finish.
+    assert len(json.dumps(result)) < 100_000
+    # The top-level $ref is inlined, but cycles stay as $ref pointers instead of being expanded.
+    assert result["properties"]["a"]["type"] == "object"
+    assert result["properties"]["a"]["description"] == "d"
+    assert "$ref" in json.dumps(result)
+    # The caller's schema is not mutated.
+    assert schema["properties"]["a"] == {"$ref": "#/$defs/A", "description": "d"}
