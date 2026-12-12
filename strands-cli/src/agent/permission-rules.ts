@@ -164,14 +164,17 @@ function exactUrlMatches(
   }
 }
 
-// One spelling per place: no trailing dot on the host, unreserved characters decoded, no repeated slashes.
+// One spelling per place: no trailing dot on the host, unreserved characters decoded, other escapes in
+// uppercase, no repeated slashes.
 function urlKey(hostAndPath: string): string {
   const slash = hostAndPath.indexOf('/')
   const host = slash < 0 ? hostAndPath : hostAndPath.slice(0, slash)
   const path = slash < 0 ? '' : hostAndPath.slice(slash)
-  const decoded = path.replace(/%[\da-f]{2}/giu, (code) => {
+  // A stray `%` becomes `%25`, so decoding never forms a new escape such as `%2%65` -> `%2e`.
+  const decoded = path.replace(/%(?:[\da-f]{2})?/giu, (code) => {
+    if (code === '%') return '%25'
     const character = String.fromCharCode(Number.parseInt(code.slice(1), 16))
-    return /^[\w.~-]$/u.test(character) ? character : code
+    return /^[\w.~-]$/u.test(character) ? character : code.toUpperCase()
   })
   return host.replace(/\.(?=$|:\d*$)/u, '') + decoded.replace(/\/{2,}/gu, '/')
 }

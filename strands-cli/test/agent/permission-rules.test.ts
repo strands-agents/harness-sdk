@@ -181,24 +181,31 @@ describe('permission rule decisions', () => {
   })
 
   it('matches a URL prefix rule against any spelling of the same path', () => {
-    for (const url of [
+    const spellings = [
       'https://example.com/%61dmin/x',
+      'https://example.com/ad%6Din/x',
       'https://example.com./admin/x',
+      'https://example.com.:443/admin/x',
       'https://example.com//admin/x',
-    ]) {
+      'https://example.com/admin///x',
+    ]
+    for (const url of spellings) {
       expect(decide('web_fetch', { url }, ['web_fetch(example.com/admin/*)'])).toBe('allow')
       expect(decide('web_fetch', { url }, [], ['web_fetch(example.com/admin/*)'])).toBe('deny')
     }
-    for (const rule of [
-      'web_fetch(example.com/%61dmin/*)',
-      'web_fetch(example.com./admin/*)',
-      'web_fetch(example.com//admin/*)',
-    ]) {
-      expect(decide('web_fetch', { url: 'https://example.com/admin/x' }, [], [rule])).toBe('deny')
+    for (const pattern of ['example.com/%61dmin/*', 'example.com./admin/*', 'example.com//admin/*']) {
+      expect(decide('web_fetch', { url: 'https://example.com/admin/x' }, [`web_fetch(${pattern})`])).toBe('allow')
+      expect(decide('web_fetch', { url: 'https://example.com/admin/x' }, [], [`web_fetch(${pattern})`])).toBe('deny')
     }
-    expect(decide('web_fetch', { url: 'https://example.com/admin%2Fx' }, [], ['web_fetch(example.com/admin/*)'])).toBe(
-      undefined
-    )
+    const deny = (url: string, pattern: string) => decide('web_fetch', { url }, [], [`web_fetch(${pattern})`])
+    expect(deny('https://example.com/a-b_c.d~e/x', 'example.com/a%2Db%5Fc%2Ed%7Ee/*')).toBe('deny')
+    expect(deny('https://example.com/a%2fb/x', 'example.com/a%2Fb/*')).toBe('deny')
+    expect(deny('https://example.com/admin%2Fx', 'example.com/admin/*')).toBeUndefined()
+    expect(deny('https://example.com/%2561dmin/x', 'example.com/admin/*')).toBeUndefined()
+    expect(deny('https://example.com/%%361dmin/x', 'example.com/admin/*')).toBeUndefined()
+    expect(
+      decide('web_fetch', { url: 'https://example.com/u/%2%65%2%65/b' }, ['web_fetch(https://example.com/b)'])
+    ).toBe(undefined)
     expect(permissionScopes('web_fetch', { url: 'https://example.com.//%61dmin/x' }, '/w')[1]).toEqual({
       rule: 'web_fetch(example.com/admin/*)',
       label: 'example.com/admin/*',
