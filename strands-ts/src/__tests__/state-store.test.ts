@@ -54,6 +54,13 @@ describe('StateStore', () => {
       )
     })
 
+    it('throws error for a non-finite number in initial state', () => {
+      const invalidState = { metric: Number.NaN, value: 'keep' }
+      expect(() => new StateStore(invalidState as never)).toThrow(
+        'initialState.metric is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
+    })
+
     it('throws error for nested function in initial state', () => {
       const invalidState = { nested: { func: () => 'test' } }
       expect(() => new StateStore(invalidState as never)).toThrow(
@@ -234,6 +241,24 @@ describe('StateStore', () => {
     it('throws error for top-level undefined values', () => {
       const state = new StateStore()
       expect(() => state.set('key1', undefined)).toThrow('value for key "key1" is undefined which cannot be serialized')
+    })
+
+    it('throws error for a non-finite number in value', () => {
+      const state = new StateStore({ existing: 'value' })
+      expect(() => state.set('key1', { metric: Number.NaN })).toThrow(
+        'value for key "key1".metric is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
+
+      // A rejected value must leave the store untouched.
+      expect(state.get('key1')).toBeUndefined()
+      expect(state.get('existing')).toBe('value')
+    })
+
+    it('throws error for a top-level non-finite number', () => {
+      const state = new StateStore()
+      expect(() => state.set('key1', Number.POSITIVE_INFINITY)).toThrow(
+        'value for key "key1" is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
     })
 
     it('accepts typed value with generic state interface', () => {
