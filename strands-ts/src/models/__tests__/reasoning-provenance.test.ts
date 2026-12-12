@@ -58,6 +58,18 @@ describe('BedrockModel tagging', () => {
     expect(delta.providerData !== undefined).toBe(tagged)
   })
 
+  it.each([
+    ['us.anthropic.claude-x', 'anthropic'],
+    ['global.openai.gpt-5.5', 'bedrock'],
+    ['arn:aws:bedrock:us-west-2:1:x', undefined],
+  ])('tags redacted reasoning from %s as %s', (modelId, provider) => {
+    const model = new BedrockModel({ modelId }) as unknown as {
+      _tagReasoning(delta: object): { providerData?: { provider: string } }
+    }
+    const delta = model._tagReasoning({ type: 'reasoningContentDelta', redactedContent: new Uint8Array([1]) })
+    expect(delta.providerData?.provider).toBe(provider)
+  })
+
   it('leaves text-only reasoning untagged', () => {
     const model = new BedrockModel({ modelId: 'us.anthropic.claude-x' }) as unknown as {
       _tagReasoning(delta: object): object

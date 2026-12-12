@@ -1588,11 +1588,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     return modelId.includes('anthropic') || modelId.includes('claude')
   }
 
-  /** Tags a Claude model's signed or redacted reasoning; a model ID that names no vendor stays untagged. */
+  /** Tags signed or redacted reasoning with its producer; a model ID that names no vendor stays untagged. */
   private _tagReasoning(delta: ReasoningContentDelta): ReasoningContentDelta {
-    if (!this._namesAnthropic() || (!delta.signature && !delta.redactedContent)) return delta
+    if (!delta.signature && !delta.redactedContent) return delta
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId
-    return { ...delta, providerData: { provider: 'anthropic', modelId, data: {} } }
+    if (this._namesAnthropic()) return { ...delta, providerData: { provider: 'anthropic', modelId, data: {} } }
+    const lowered = modelId.toLowerCase()
+    if (delta.signature || lowered.startsWith('arn:') || !lowered.includes('.')) return delta
+    return { ...delta, providerData: { provider: 'bedrock', modelId, data: {} } }
   }
 
   /**
@@ -1601,8 +1604,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Only blocks that are certain to fail are dropped. `signature` is Anthropic-only: Anthropic models reject
    * reasoning text without one and every other model rejects reasoning text with one. Models in
    * `MODELS_REJECT_REASONING_TEXT` reject reasoning text outright and DeepSeek rejects any reasoning block.
-   * `redactedContent` is otherwise opaque and kept, as is every block when the model ID is an ARN or bare
-   * inference profile ID that names no vendor.
+   * `redactedContent` is otherwise opaque and kept, except that a Claude model drops it when another vendor
+   * produced it. Every block is kept when the model ID is an ARN or bare inference profile ID that names
+   * no vendor.
    *
    * @param block - Reasoning block replayed from message history
    * @returns True if the block must be dropped from the request
@@ -1610,10 +1614,12 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   private _rejectsReasoningBlock(block: ReasoningBlock): boolean {
     const modelId = (this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId).toLowerCase()
     if (modelId.includes('deepseek')) return true
+    const namesClaude = modelId.includes('anthropic') || modelId.includes('claude')
+    if (namesClaude && block.providerData && block.providerData.provider !== 'anthropic') return true
     if (block.text === undefined && block.signature === undefined) return false
 
     const signed = Boolean(block.signature)
-    if (modelId.includes('anthropic') || modelId.includes('claude')) return !signed
+    if (namesClaude) return !signed
     if (modelId.startsWith('arn:') || !modelId.includes('.')) return false
     if (MODELS_REJECT_REASONING_TEXT.some((model) => modelId.includes(model))) return true
     return signed
