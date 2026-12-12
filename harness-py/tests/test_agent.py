@@ -21,12 +21,12 @@ from strands.vended_plugins.skills import AgentSkills
 from strands.vended_tools.file_editor import make_file_editor
 from strands.vended_tools.shell import make_shell
 
-from strands_harness import BUILTIN_TOOL_NAMES, HARNESS_CONTRACT, create_harness
+from strands_harness import BUILTIN_TOOL_NAMES, HARNESS_CONTRACT, create_harness, resolve_memory
 from strands_harness import agent as agent_module
 from strands_harness.defaults import DEFAULT_BUILTIN_TOOLS, DEFAULT_SUBAGENT_MAX_DEPTH
-from strands_harness.models import resolve_web_fetch_model
 from strands_harness.options import _memory_config, _normalize_builtin_tools
 from strands_harness.tools.subagent import build_default_subagent
+from strands_harness.tools.web_fetch import make_web_fetch
 
 
 def _context_managed(agent: Agent) -> bool:
@@ -177,6 +177,155 @@ def test_model_router_is_attached_through_the_model_parameter():
 
     assert agent._model_router is router
     assert agent.model is default
+
+
+def test_aux_model_defaults_to_the_small_model_of_the_main_provider():
+    agent = create_harness()
+    assert agent.aux_model.get_config()["model_id"] == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    assert agent.aux_model is not agent.model
+
+
+class _RecordingModel(Model):
+    """Answers every call with one text block and counts the calls."""
+
+    def __init__(self, context_window_limit: int) -> None:
+        self.calls = 0
+        self._config = {"model_id": "recording", "context_window_limit": context_window_limit}
+
+    def update_config(self, **model_config):
+        self._config.update(model_config)
+
+    def get_config(self):
+        return self._config
+
+    async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):
+        raise NotImplementedError
+        yield
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        self.calls += 1
+        yield {"contentBlockStart": {"start": {}}}
+        yield {"contentBlockDelta": {"delta": {"text": "summary"}}}
+        yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": "end_turn"}}
+
+
+@pytest.mark.parametrize("context_manager", ["auto", "agentic"])
+def test_context_summarization_runs_on_the_main_model_not_the_aux_model(context_manager):
+    # A small main window so "auto" compacts on the next turn; "agentic" summarizes when the model calls the tool.
+    main, aux = _RecordingModel(4_000), _RecordingModel(200_000)
+    agent = create_harness(
+        model=main,
+        aux_model=aux,
+        context_manager=context_manager,
+        builtin_tools=[],
+        memory=False,
+        session=False,
+        callback_handler=None,
+    )
+    agent.messages.extend(
+        {"role": "user" if i % 2 == 0 else "assistant", "content": [{"text": f"turn {i} " + "word " * 200}]}
+        for i in range(16)
+    )
+    if context_manager == "agentic":
+        result = agent.tool.summarize_context(keep_recent=2, record_direct_tool_call=False)
+        assert result["content"][0]["text"].startswith("Summarized")
+    else:
+        agent("next")
+    assert len(agent.messages) < 16
+    assert main.calls > 0
+    assert aux.calls == 0
+
+
+def test_agentic_mode_gives_the_aux_model_only_to_the_harness_side_calls(monkeypatch, tmp_path):
+    aux = BedrockModel(model_id="us.amazon.nova-lite-v1:0")
+    seen: dict = {}
+
+    def web_fetch_spy(**kwargs):
+        seen["web_fetch"] = kwargs["model"]
+        return make_web_fetch(**kwargs)
+
+    def memory_spy(**kwargs):
+        seen["memory"] = kwargs["extractor_model"]
+        return resolve_memory(**kwargs)
+
+    monkeypatch.setattr(agent_module, "make_web_fetch", web_fetch_spy)
+    monkeypatch.setattr(agent_module, "resolve_memory", memory_spy)
+    agent = create_harness(aux_model=aux, context_manager="agentic", memory={"dir": str(tmp_path)})
+    assert agent.aux_model is agent.model
+    assert seen == {"web_fetch": aux, "memory": aux}
+    create_harness(aux_model=aux, memory={"dir": str(tmp_path)})
+    assert seen == {"web_fetch": None, "memory": None}
+
+
+def test_agentic_mode_still_rejects_a_router_aux_model():
+    router = ModelRouter([BedrockModel(model_id="fast"), BedrockModel(model_id="deep")])
+    with pytest.raises(TypeError, match="ModelRouter"):
+        create_harness(aux_model=router, context_manager="agentic")
+
+
+def test_aux_model_follows_the_main_models_provider():
+    agent = create_harness(model="anthropic/claude-opus-4-5-20251101")
+    assert agent.aux_model.get_config()["model_id"] == "claude-haiku-4-5-20251001"
+
+
+def test_aux_model_none_leaves_side_calls_on_the_main_model():
+    agent = create_harness(aux_model=None)
+    assert agent.aux_model is agent.model
+
+
+def test_aux_model_auto_is_the_default():
+    assert create_harness(aux_model="auto").aux_model.get_config() == create_harness().aux_model.get_config()
+
+
+def test_aux_model_accepts_a_provider_string():
+    agent = create_harness(aux_model="openai/gpt-5-mini")
+    assert agent.aux_model.get_config()["model_id"] == "gpt-5-mini"
+
+
+def test_aux_model_instance_is_used_verbatim():
+    aux = BedrockModel(model_id="us.amazon.nova-lite-v1:0")
+    agent = create_harness(aux_model=aux)
+    assert agent.aux_model is aux
+
+
+def test_aux_model_rejects_a_router_like_the_sdk():
+    router = ModelRouter([BedrockModel(model_id="fast"), BedrockModel(model_id="deep")])
+    with pytest.raises(TypeError, match="ModelRouter"):
+        create_harness(aux_model=router)
+
+
+def test_memory_extractor_pins_no_model_so_it_follows_aux_model(tmp_path):
+    aux = BedrockModel(model_id="us.amazon.nova-lite-v1:0")
+    agent = create_harness(aux_model=aux, memory={"dir": str(tmp_path)})
+    assert agent.memory_manager._extraction_stores[0].config.extractor._model is None
+    assert agent.aux_model is aux
+
+
+def test_aux_model_is_forwarded_to_subagent_children(monkeypatch):
+    aux = BedrockModel(model_id="us.amazon.nova-lite-v1:0")
+    seen: dict = {}
+
+    def spy(build_agent, parent_config, **config):
+        seen.update(parent_config)
+        return build_default_subagent(build_agent, parent_config, **config)
+
+    monkeypatch.setattr(agent_module, "build_default_subagent", spy)
+    create_harness(aux_model=aux)
+    assert seen["aux_model"] is aux
+
+
+def test_subagent_child_with_its_own_model_resolves_aux_model_for_that_provider(monkeypatch):
+    seen: dict = {}
+
+    def spy(build_agent, parent_config, **config):
+        seen["parent_config"] = parent_config
+        return build_default_subagent(build_agent, parent_config, **config)
+
+    monkeypatch.setattr(agent_module, "build_default_subagent", spy)
+    create_harness()
+    child = create_harness(**{**seen["parent_config"], "model": "openai/gpt-5.6-sol"})
+    assert child.aux_model.get_config()["model_id"] == "gpt-5.6-luna"
 
 
 def test_instructions_appended():
@@ -330,13 +479,14 @@ class TestBuiltinToolsUnion:
     def test_web_fetch_model_config_reaches_the_summarizer(self, monkeypatch):
         seen: list = []
 
-        def spy(main_model, web_fetch_model):
-            seen.append(web_fetch_model)
-            return resolve_web_fetch_model(main_model, web_fetch_model)
+        def spy(**kwargs):
+            seen.append(kwargs["model"])
+            return make_web_fetch(**kwargs)
 
-        monkeypatch.setattr(agent_module, "resolve_web_fetch_model", spy)
-        create_harness(builtin_tools={"web_fetch": {"model": "openai/gpt-5-mini"}})
-        assert seen == ["openai/gpt-5-mini"]
+        monkeypatch.setattr(agent_module, "make_web_fetch", spy)
+        agent = create_harness(builtin_tools={"web_fetch": {"model": "openai/gpt-5-mini"}})
+        assert [m.get_config()["model_id"] for m in seen] == ["gpt-5-mini"]
+        assert agent.aux_model.get_config()["model_id"] == "global.anthropic.claude-haiku-4-5-20251001-v1:0"
         seen.clear()
         create_harness(builtin_tools=["web_fetch"])
         assert seen == [None]
