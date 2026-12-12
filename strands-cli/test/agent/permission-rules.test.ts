@@ -149,7 +149,13 @@ describe('permission rule decisions', () => {
 
   it('matches an exact URL rule against any spelling of the same URL', () => {
     const rule = 'web_fetch(https://example.com/a)'
-    for (const url of ['https://EXAMPLE.com/a', 'https://example.com:443/a', 'https://example.com/a#section']) {
+    for (const url of [
+      'https://EXAMPLE.com/a',
+      'https://example.com:443/a',
+      'https://example.com/a#section',
+      'https://example.com/%61',
+      'https://example.com./a',
+    ]) {
       expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
       expect(decide('web_fetch', { url }, [rule])).toBe('allow')
     }
@@ -171,6 +177,12 @@ describe('permission rule decisions', () => {
     expect(
       decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://example.com/a?x=1)'])
     ).toBeUndefined()
+  })
+
+  it('matches a URL prefix rule against another spelling of the same path', () => {
+    const url = 'https://example.com//%61dmin/x'
+    expect(decide('web_fetch', { url }, ['web_fetch(example.com/admin/*)'])).toBe('allow')
+    expect(decide('web_fetch', { url }, [], ['web_fetch(example.com/admin/*)'])).toBe('deny')
   })
 
   it('resolves relative path patterns, and follows symlinks only for deny', async () => {
