@@ -377,6 +377,43 @@ describe('deepCopyWithValidation', () => {
       )
     })
 
+    it('throws JsonValidationError for non-finite numbers in objects', () => {
+      const withNaN = {
+        normalProp: 'value',
+        brokenProp: Number.NaN,
+      }
+
+      expect(() => deepCopyWithValidation(withNaN, 'testValue')).toThrow(JsonValidationError)
+      expect(() => deepCopyWithValidation(withNaN, 'testValue')).toThrow(
+        'testValue.brokenProp is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
+    })
+
+    it('throws JsonValidationError for non-finite numbers in arrays', () => {
+      const withInfinity = [1, 2, Number.POSITIVE_INFINITY]
+
+      expect(() => deepCopyWithValidation(withInfinity, 'items')).toThrow(JsonValidationError)
+      expect(() => deepCopyWithValidation(withInfinity, 'items')).toThrow(
+        'items[2] is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
+    })
+
+    it('throws JsonValidationError for nested non-finite numbers', () => {
+      const nested = { metrics: { accuracy: Number.NEGATIVE_INFINITY } }
+
+      expect(() => deepCopyWithValidation(nested, 'config')).toThrow(JsonValidationError)
+      expect(() => deepCopyWithValidation(nested, 'config')).toThrow(
+        'config.metrics.accuracy is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
+    })
+
+    it('throws JsonValidationError for a non-finite number at the root', () => {
+      expect(() => deepCopyWithValidation(Number.NaN)).toThrow(JsonValidationError)
+      expect(() => deepCopyWithValidation(Number.NaN)).toThrow(
+        'value is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized'
+      )
+    })
+
     it('throws JsonValidationError for circular references', () => {
       const circular: { self?: unknown } = {}
       circular.self = circular
