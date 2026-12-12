@@ -850,6 +850,178 @@ describe('Graph', () => {
       expect(result.results.map((r) => r.nodeId)).toStrictEqual(['a', 'a'])
       expect(visits).toBe(2)
     })
+
+    it('executes merge node after an either/or conditional branch', async () => {
+      const mergeAgent = makeAgent('m', 'm-reply')
+      const streamSpy = vi.spyOn(mergeAgent, 'stream')
+
+      const graph = new Graph({
+        nodes: [makeAgent('r', 'r-reply'), makeAgent('a', 'a-reply'), makeAgent('b', 'b-reply'), mergeAgent],
+        edges: [
+          { source: 'r', target: 'a', handler: () => true },
+          { source: 'r', target: 'b', handler: () => false },
+          ['a', 'm'],
+          ['b', 'm'],
+        ],
+      })
+
+      const result = await graph.invoke('go')
+
+      expect(result.status).toBe(Status.COMPLETED)
+      expect(result.results.map((r) => r.nodeId)).toStrictEqual(['r', 'a', 'm'])
+      expect(result.content).toStrictEqual([new TextBlock('m-reply')])
+      const input = streamSpy.mock.calls[0]![0] as TextBlock[]
+      expect(input.map((block) => block.text)).toStrictEqual(['go', '[node: a]', 'a-reply'])
+    })
+
+    it('executes loop node with both a forward entry edge and a conditional back edge', async () => {
+      let visits = 0
+
+      const graph = new Graph({
+        nodes: [makeAgent('s', 's-reply'), makeAgent('d', 'd-reply'), makeAgent('rv', 'rv-reply')],
+        edges: [['s', 'd'], ['d', 'rv'], { source: 'rv', target: 'd', handler: () => ++visits < 2 }],
+      })
+
+      const result = await graph.invoke('go')
+
+      expect(result.status).toBe(Status.COMPLETED)
+      expect(result.results.map((r) => r.nodeId)).toStrictEqual(['s', 'd', 'rv', 'd', 'rv'])
+      expect(visits).toBe(2)
+    })
+
+    it('unblocks a waiting merge node once a multi-hop alternate branch terminates', async () => {
+      let releaseB1!: () => void
+      const b1Gate = new Promise<void>((resolve) => {
+        releaseB1 = resolve
+      })
+
+      const agentB1 = makeAgent('b1', 'b1-reply')
+      const originalStream = agentB1.stream.bind(agentB1)
+      vi.spyOn(agentB1, 'stream').mockImplementation(async function* (args, options) {
+        await b1Gate
+        return yield* originalStream(args, options)
+      })
+
+      const graph = new Graph({
+        nodes: [
+          makeAgent('r', 'r-reply'),
+          makeAgent('a', 'a-reply'),
+          agentB1,
+          makeAgent('b2', 'b2-reply'),
+          makeAgent('m', 'm-reply'),
+        ],
+        edges: [['r', 'a'], ['r', 'b1'], ['a', 'm'], { source: 'b1', target: 'b2', handler: () => false }, ['b2', 'm']],
+      })
+
+      // Ensure `a` finishes while `b1` is still running in-flight.
+      graph.addHook(AfterNodeCallEvent, (event: AfterNodeCallEvent) => {
+        if (event.nodeId === 'a') releaseB1()
+      })
+
+      const result = await graph.invoke('go')
+
+      expect(result.status).toBe(Status.COMPLETED)
+      expect(result.results.map((r) => r.nodeId)).toStrictEqual(['r', 'a', 'b1', 'm'])
+    })
+
+    it('waits for all reachable branches in an uneven diamond before executing merge node', async () => {
+      const mergeAgent = makeAgent('m', 'm-reply')
+      const streamSpy = vi.spyOn(mergeAgent, 'stream')
+
+      const graph = new Graph({
+        nodes: [
+          makeAgent('r', 'r-reply'),
+          makeAgent('a', 'a-reply'),
+          makeAgent('b1', 'b1-reply'),
+          makeAgent('b2', 'b2-reply'),
+          mergeAgent,
+        ],
+        edges: [
+          ['r', 'a'],
+          ['r', 'b1'],
+          ['a', 'm'],
+          ['b1', 'b2'],
+          ['b2', 'm'],
+        ],
+        maxConcurrency: 1,
+      })
+
+      const result = await graph.invoke('go')
+
+      expect(result.status).toBe(Status.COMPLETED)
+      expect(result.results.map((r) => r.nodeId)).toStrictEqual(['r', 'a', 'b1', 'b2', 'm'])
+      expect(streamSpy).toHaveBeenCalledTimes(1)
+      const input = streamSpy.mock.calls[0]![0] as TextBlock[]
+      expect(input.map((block) => block.text)).toStrictEqual(['go', '[node: a]', 'a-reply', '[node: b2]', 'b2-reply'])
+    })
+
+    it('does not waive a join dependency when an upstream node on the alternate branch fails', async () => {
+      const failingModel = new MockMessageModel().addTurn(new Error('branch failed'))
+      const failingAgent = new Agent({ model: failingModel, printer: false, id: 'a' })
+
+      const graph = new Graph({
+        nodes: [failingAgent, makeAgent('b', 'b-reply'), makeAgent('x', 'x-reply'), makeAgent('m', 'm-reply')],
+        edges: [
+          ['a', 'b'],
+          ['b', 'm'],
+          ['x', 'm'],
+        ],
+      })
+
+      const result = await graph.invoke('go')
+
+      expect(result.status).toBe(Status.FAILED)
+      expect(result.results.map((r) => r.nodeId).sort()).toStrictEqual(['a', 'x'])
+    })
+
+    it('re-enters an inner loop cleanly on subsequent outer loop iterations', async () => {
+      let innerRuns = 0
+      let outerRuns = 0
+
+      const graph = new Graph({
+        nodes: [makeAgent('outer', 'o-reply'), makeAgent('d', 'd-reply'), makeAgent('rv', 'rv-reply')],
+        edges: [
+          ['outer', 'd'],
+          ['d', 'rv'],
+          {
+            source: 'rv',
+            target: 'd',
+            handler: () => {
+              innerRuns++
+              return innerRuns % 2 === 1
+            },
+          },
+          {
+            source: 'rv',
+            target: 'outer',
+            handler: () => {
+              if (innerRuns % 2 === 0 && outerRuns < 1) {
+                outerRuns++
+                return true
+              }
+              return false
+            },
+          },
+        ],
+        sources: ['outer'],
+      })
+
+      const result = await graph.invoke('go')
+
+      expect(result.status).toBe(Status.COMPLETED)
+      expect(result.results.map((r) => r.nodeId)).toStrictEqual([
+        'outer',
+        'd',
+        'rv',
+        'd',
+        'rv',
+        'outer',
+        'd',
+        'rv',
+        'd',
+        'rv',
+      ])
+    })
   })
 
   describe('stream', () => {
@@ -1212,6 +1384,37 @@ describe('Graph', () => {
       // C should not appear — condition still blocks it
       const completedIds = result2.results.filter((r) => r.status === Status.COMPLETED).map((r) => r.nodeId)
       expect(completedIds).not.toContain('c')
+    })
+
+    it('resumes at a merge node after an either/or conditional branch', async () => {
+      const storage = new MockSnapshotStorage()
+
+      const makeGraph = (maxSteps?: number): Graph =>
+        new Graph({
+          id: 'branch-merge-graph',
+          nodes: [
+            makeAgent('r', 'r-reply'),
+            makeAgent('a', 'a-reply'),
+            makeAgent('b', 'b-reply'),
+            makeAgent('m', 'm-reply'),
+          ],
+          edges: [
+            { source: 'r', target: 'a', handler: () => true },
+            { source: 'r', target: 'b', handler: () => false },
+            ['a', 'm'],
+            ['b', 'm'],
+          ],
+          plugins: [makeSessionManager(storage)],
+          ...(maxSteps !== undefined ? { maxSteps } : {}),
+        })
+
+      await expect(makeGraph(2).invoke('start')).rejects.toThrow('max steps reached')
+
+      const result = await makeGraph().invoke('start')
+
+      expect(result.status).toBe(Status.COMPLETED)
+      const completedIds = result.results.filter((r) => r.status === Status.COMPLETED).map((r) => r.nodeId)
+      expect(completedIds).toStrictEqual(['r', 'a', 'm'])
     })
   })
 })
