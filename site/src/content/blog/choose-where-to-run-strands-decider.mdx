@@ -14,13 +14,22 @@ tags:
 draft: true
 ---
 
-{/* [Placeholder: strengthen the title with a bigger claim per fnp comment #1.] */}
+# From One-Click to Self Managed: Decide the best way to host Strands Decider Models
 
-System one models continue to prove an effective tool for improving agentic systems. They make decisions faster than an LLM can, because they only need to generate a single token, which reduces both model-server cost and the latency of the service calling it. We saw a great example of this in a recent post where [a team at Amazon saved millions by replacing Claude Sonnet with Strands Decider](/blog/amazon-saves-millions-replacing-sonnet-with-strands-decider/) for ticket labeling, cutting cost by 98% and making each call 78% faster. The use cases for this new type of model are clear, but the next question customers face is where to actually run one. Cost per request and end-to-end latency are the two knobs you turn, and both depend on the compute you pick.
+Authors:
 
-In this post, we walk through running [Strands Decider v2](/blog/introducing-strands-decider-v2/) on different types of compute — Amazon SageMaker AI endpoints, AWS Lambda on CPU and on GPU through Lambda Managed Instances, your own containers, and your laptop. Each option is a recipe with its own cost and latency profile, and we say which workloads each suits. We also compare AWS instance types, because in a market where modern GPUs are a scarce and expensive resource, a more available or less costly instance is often good enough.
+- Spencer Romo
+- Joshua Samuel
+- Nicholas Clegg
+- Jonathan Buck
+
+System one models continue to prove an effective tool for improving agentic systems. They make decisions faster than an LLM can, because they only need to generate a single token, which reduces both model-server cost and the latency of the service calling it. We saw a great example of this in a recent post where [a team at Amazon saved millions by replacing Claude Sonnet with Strands Decider](https://strandsagents.com/blog/amazon-saves-millions-replacing-sonnet-with-strands-decider/) for ticket labeling, cutting cost by 98% and making each call 78% faster. The use cases for this new type of model are clear, but the next question customers face is where to actually run one. Cost per request and end-to-end latency are the two knobs you turn, and both depend on the compute you pick.
+
+In this post we walk through hosting [Strands Decider v2](https://strandsagents.com/blog/introducing-strands-decider-v2/) and the different complexities that come with effectively utilizing it. We start by covering how to create a request that best takes advantage of the underlying inference architecture. Then, since there are no fully managed solutions (yet), we walk through how to host the model yourself — covering the benefits and drawbacks of different AWS managed solutions (Sagemaker, Lambda, EKS, or Self-Managed), as well as how the model performs on different underlying compute options. From there, you can make an informed decision on how to host and have Strands Decider V2 start making decisions for you!
 
 ## What drives cost and latency
+
+Hosting any model requires some server that will perform the inference computations to produce some outcome; In the case of system one models - that would be making a decision. For a fully-managed solution, like AWS Bedrock, the underlying compute is abstracted away from the customer and instead you care about an analog to compute, which in the case of LLM's would be tokens. If you want to host the model on your own compute, you pay over time instead of per token, so you want to get as much throughput out of that server as you can, this get you a better cost profile. Many factors play into this, but ultimately you want your server to process each request as quickly as it can, so its important to understand how the server's code so you can best optimize for it.
 
 Strands Decider models work by reading through a request — a state, questions, and the choices for each question — judging each choice along the way, then picking the best option. The model's choice is encoded in a single output token. More specifically, a final hidden state of the model that we then map into a choice.
 
@@ -32,15 +41,13 @@ Three things drive what each decision costs and how fast it comes back: how the 
 
 Input length has the largest effect on latency, and because the function bills on time, on cost too. On AWS Lambda with Graviton3 CPUs, one question to the E2B model took 1.5 seconds at 250 input tokens, 7.8 seconds at 1,100 input tokens, and 48 seconds at 4,100 input tokens. A GPU answers much faster, and a longer input still takes longer. Images add to the input as well: Gemma 4 reads an image as 280 tokens at its lowest resolution and 1,120 at its highest, and the image encoder takes time of its own.
 
-After length, how the request itself is structured is the next thing to change. With the latest design of our inference engine, the model encodes the state once, images included, and then runs each question over it. A second, third, or thirtieth question about the same state adds only its own tokens. On one NVIDIA H100 GPU, the E2B model's median request {/* [Placeholder: median token count for the H100 figure, from the v2 Hugging Face card or Jon.] */} took 62 ms with one question and 92 ms with 30 questions about the same state. The efficient shape is to put all the relevant information in the state and ask every question you need in one request.
-
-An internal team we spoke with was sending large extracts of security logs and wanted answers faster than the 4 seconds they were getting. We suggested two changes. The first was to trim each log down to the parts the decision depends on before sending it. The second was to revisit the model. {/* [Placeholder: close with the measured gain they saw after these changes — token reduction, latency drop, cost delta. Per fnp comment #8.] */}
+After length, how the request itself is structured is the next thing to change. With the latest design of our inference engine, the model encodes the state once, images included, and then runs each question over it. A second, third, or thirtieth question about the same state adds only its own tokens. On one NVIDIA H100 GPU, the E2B model's median request {/\* [Placeholder: median token count for the H100 figure, from the v2 Hugging Face card or Jon.] \*/} took 62 ms with one question and 92 ms with 30 questions about the same state. The efficient shape is to put all the relevant information in the state and ask every question you need in one request.
 
 ### Models
 
-Model choice is the next knob. Smaller models respond faster; larger models generally make better decisions. v2 ships five models, from an effective 2 billion to 31 billion parameters. On a `g6` instance, the figure below compares warm latency for the same request across the five sizes; the gap between sizes widens as inputs get longer.
+Model choice is the next knob. Smaller models respond faster; larger models generally make better decisions. v2 ships five models, from an effective 2 billion to 31 billion parameters. On a `g6` instance, the figure below compares warm throughput for the same request across the five sizes; The lower parameter models have higher throughput because there is less compute necessary to serve them and hence the server can answer more questions in the same unit of time.
 
-{/* [Placeholder: figure of latency across the five v2 model sizes on a g6 instance, from Jon.] */}
+![image.png](/api/docs/shdc2GeaBEpg/media/4bacaafa394dae8781782148dbf390148bf8ec626f7d60e78c8c48501940970f)
 
 Two other considerations come with model choice: fine-tuning and quantization. Because v2 is open — not just the weights, but the training recipes — you can keep the speed of a smaller model and still get higher quality on your own problem by fine-tuning on your own data. [See the Strands Decider training docs to get started](https://strandsagents.com/docs/labs/strands-decider/training/).
 
@@ -50,199 +57,17 @@ Quantization is the other lever. A quantized model represents weights with fewer
 
 Picking hardware starts simple: a modern GPU answers decisions faster than a CPU, so if you have access to one, use it. The real constraints are capacity and memory. Modern GPUs are scarce and expensive, and whichever instance you land on — CPU or GPU — needs enough memory to hold the model, or you pay back the gains in weights being swapped in from disk. The 31B model needs about 80 GB at its default precision, so a 48 GB-per-GPU instance won't run it.
 
-Another dimension is how much of the hosting AWS manages for you. AWS has many compute options, from fully managed to fully self-owned, and the one that fits depends as much on your operational preference as it does on the numbers.
+Another dimension is how much of the hosting AWS manages for you. AWS has many compute options, from the [one-click Sagemaker Jumpstart](https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/#jumpstart) option fully managed to fully self-owned, and the one that fits depends as much on your operational preference as it does on the numbers.
 
 #### AWS deployment targets
 
-- **Amazon SageMaker AI** — The most straightforward way to host a Decider model. You can deploy with one click from SageMaker JumpStart, or deploy a SageMaker real-time endpoint using our CDK example. SageMaker uses instances from its own capacity pool (prefixed with `ml`, see [available instance types](https://docs.aws.amazon.com/sagemaker/latest/dg/notebooks-available-instance-types.html)), so which instance type you end up on depends on what's available to your account.
+- **Amazon SageMaker AI** — The most straightforward way to host a Decider model. You can deploy with [one click from SageMaker JumpStart](https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/#jumpstart), or deploy a SageMaker real-time endpoint using our CDK example. SageMaker uses instances from its own capacity pool (prefixed with `ml`, see [available instance types](https://docs.aws.amazon.com/sagemaker/latest/dg/notebooks-available-instance-types.html)), so which instance type you end up on depends on what's available to your account.
 - **AWS Lambda** — Hosting on Lambda has an interesting cost profile: you pay only per request, at the cost of response speed. Lambda uses [Graviton-based instances](https://aws.amazon.com/ec2/graviton/). You don't manage compute capacity — Lambda does — so when traffic is low or uneven and latency isn't critical, a Lambda recipe is compelling.
-  - **Lambda Managed Instances (LMI)** — LMI gives you a performance profile similar to SageMaker — you own and pay for the underlying compute — but pulls from a different capacity pool. If you can't use SageMaker in your environment, for any reason, LMI is a good alternative.
+
+  - **Lambda Managed Instances (LMI)** — LMI gives you a performance profile similar to SageMaker — you own and pay for the underlying compute — but pulls from a different capacity pool. If you cannot use SageMaker in your environment, for any reason, LMI is a good alternative.
 - **Amazon EKS** — If you already run an application on EKS, deploying the model as a pod in your cluster is a natural way to start using a Decider model from your application. You choose the target compute for the pod, so you know what the performance profile will look like.
 - **Self-hosted (Amazon EC2)** — If none of the managed options fit, you can deploy and serve the model from an EC2 instance using the example Terraform in our docs. You're free to use any compute you can get your hands on, at the cost of managing it yourself.
 
-In this post, a decision is one answered question, and a request is one API call that holds the state and one or more questions.
+## Start hosting Strands Decider
 
-## Deploy a SageMaker AI endpoint
-
-A SageMaker AI real-time endpoint is the managed way to serve Strands Decider to other people and services. It runs the Strands Decider server behind an AWS-managed HTTPS endpoint. The model stays loaded, and you can pick a GPU for low latency, long prompts, or a larger model. The endpoint bills per instance-hour while it runs, even when it's idle.
-
-Running `npx cdk deploy -c model=StrandsAgents/strands-decider-E2B-gemma4-v2-2611` in `deploy/sagemaker` copies the model to a private S3 bucket and creates an endpoint named after the model. Each model runs on a single GPU, so pick an instance whose GPU holds the whole model. Once loaded, the E2B model uses about 11 GB of GPU memory and the E4B model about 16 GB, and both fit the default `ml.g6.xlarge`, which has one 24 GB NVIDIA L4 GPU. The 12B model uses about 25 GB and needs a 48 GB GPU such as `ml.g6e.xlarge`. The 26B-A4B and 31B models use about 53 GB and 64 GB and need an 80 GB GPU such as `ml.p5.4xlarge`. Long states with many questions need more memory than these figures, so leave headroom. On these GPU instances, the endpoint runs the published `strands-decider` AWS Deep Learning Container, which comes with PyTorch, CUDA, and the Strands Decider server installed. When an instance starts, SageMaker AI copies the model weights from the S3 bucket onto it, and the container loads them. The stack also deploys to CPU instances, where it builds the image in AWS CodeBuild.
-
-Call the endpoint with a state and the questions you want answered:
-
-```python
-import json
-
-import boto3
-
-runtime = boto3.client("sagemaker-runtime")
-response = runtime.invoke_endpoint(
-    EndpointName="strands-decider-e2b-gemma4-v2-2611",
-    ContentType="application/json",
-    Body=json.dumps({
-        "state": "Help! My payouts have been failing for 3 days!",
-        "questions": {
-            "is_urgent": {"type": "noul", "instructions": "Does this convey urgency?"},
-            "team": {"type": "choice", "instructions": "Which team should handle this?",
-                     "criteria": {"billing": None, "technical": None, "sales": None}},
-            "frustration": {"type": "score", "instructions": "How frustrated is the customer?",
-                            "criteria": ["Calm", "Frustrated", "Very angry"]},
-        },
-    }),
-)
-print(json.loads(response["Body"].read())["answers"])
-```
-
-The state is a support ticket, and the questions are what an agent asks before it drafts a reply. To ask about a screenshot or a photo, add an `images` list of up to four base64-encoded PNG, JPEG, WebP, or GIF files. The v2 models are trained on text and pass images through Gemma 4's own vision encoder, so check the answers on a sample of your own images. Every option in this post takes the same request body, which the server also accepts at its `/v1/systemone` path.
-
-Callers need AWS Identity and Access Management (IAM) permission for `sagemaker:InvokeEndpoint` on the endpoint. To call the endpoint from a Strands agent, use `SageMakerDecisionModel` in the Strands Harness SDK. The `ask-the-endpoint.ipynb` notebook walks through each question type, several questions about one state, and turning an answer's confidence into an action.
-
-You can also deploy Strands Decider from Amazon SageMaker JumpStart. In Amazon SageMaker Studio, open JumpStart, search for Strands Decider, pick a model and instance type, and choose **Deploy**. JumpStart creates the same kind of real-time endpoint as the CDK stack, with default settings. Use the CDK stack when you want settings such as `max_concurrency`, or want the endpoint in your infrastructure-as-code.
-
-{/* [Placeholder: v2 JumpStart model IDs. The v1 models are listed today, as huggingface-decider-strands-decider-e2b-gemma4-v1-2610 and four more.] */}
-
-{/* [Placeholder: DLC on ml.g6.xlarge in US East (Ohio) with the v2 E2B model: warm p50 and p90 for the ticket request, requests per second at saturation, endpoint create time.] */}
-
-The stack also accepts a list of fallback instance types, which gives you flexibility in the instances that SageMaker AI uses. It tries them in order, so list types that you have quota for and that have enough memory for the model:
-
-```bash
-npx cdk deploy -c fallback_instance_types=ml.g6e.xlarge,ml.g5.xlarge
-```
-
-### Serve many callers with vLLM
-
-When many callers share one endpoint, you want their requests batched together on the GPU. The `strands-decider-vllm` plugin does that. It serves all five v2 models on stock vLLM 0.34, with text and images, and its server answers the same `/v1/systemone` request, plus the `/invocations` and `/ping` paths that SageMaker AI uses:
-
-```bash
-pip install './vllm-plugin[serve]'  # from a clone of the repository
-strands-decider-vllm serve StrandsAgents/strands-decider-E2B-gemma4-v2-2611 --port 8000
-```
-
-vLLM's prefix cache keeps each state it has seen, so a later question about that state skips the state's tokens. On one NVIDIA H100 with the E2B model, a text request of about 330 tokens took 27 ms at the median, and a further question about a cached state took 29 ms. Requests with a cached image reached about 150 per second at 16 concurrent callers. On Ampere and Ada GPUs, such as the A10G, L4, and L40S, vLLM picks Triton attention for Gemma 4, which the plugin doesn't support, so the plugin needs an H100-class GPU, such as an `ml.p5` instance. On the other GPUs, use `strands-decider serve`.
-
-## Run on AWS Lambda
-
-AWS Lambda is serverless compute: you don't manage servers, and you pay only for what you use. Strands Decider runs on Lambda in two ways. On CPU, you pay per request, which suits low or uneven traffic. On GPU, through Lambda Managed Instances, you pay for GPU instances that Lambda runs for you, which suits steady traffic that needs GPU latency.
-
-### On CPU
-
-The `deploy/lambda` stack runs Strands Decider on Lambda's Arm CPUs. It builds a llama.cpp conversion of the model into a container image and runs it on `arm64` with 10 GB of memory and six vCPUs. That's enough for the E2B model, with text and images. The E4B model with its vision tower needs more memory than a Lambda function has, so the CPU stack runs E2B. Callers send the `/v1/systemone` body to an IAM-authenticated function URL, or pass it as the event payload of a direct `Invoke`, for example with `boto3` from an agent that already runs on AWS. While the function waits for requests, you pay only to store its image.
-
-Deploy it with the following command:
-
-```bash
-npx cdk deploy -c decision=true -c checkpoint=StrandsAgents/strands-decider-E2B-gemma4-v2-2611
-```
-
-Lambda on CPU is at its best with small requests. One question about a 250-token state took 1.5 seconds warm on Graviton3 and Graviton4, and 2.3 seconds on Graviton2. Lambda picks the generation, so plan for a mix. Longer inputs take longer: a 1,100-token state took 7.8 seconds on Graviton3. By default, one request can carry up to 16,384 tokens, counting the state once and each question.
-
-{/* [Placeholder: the input length that keeps a warm request under one second on Lambda, with the context window, KV cache, and memory settings that the shorter input allows.] */}
-
-Images take most of the time on CPU, because the image encoder runs before the decoder reads the state. Higher resolution can help accuracy on some tasks, so the resolution is your choice, and it helps to know what it costs. The following table shows warm requests to the E2B model at both ends of the range.
-
-| Request | 280 tokens per image | 1,120 tokens per image |
-| --- | --- | --- |
-| Text only | 3.5 s, 387 input tokens | 3.6 s, 387 input tokens |
-| 1 image, 1 question | 12.1 s, 364 input tokens | 80.3 s, 1,162 input tokens |
-| 2 images, 1 question | 23.8 s, 640 input tokens | 167.3 s, 2,257 input tokens |
-| 4 images, 3 questions | 49 s, 1,338 input tokens | 345.6 s, 4,567 input tokens |
-
-{/* [Placeholder: the exact model ID and Lambda configuration for this table (memory, architecture, Graviton generation), from Jonathan Buck.] */}
-
-Four times the tokens per image makes a request about seven times as long, and nearly all of the extra time is in the image encoder. At 1,120 tokens per image, seven images are estimated to take about 850 seconds, which is close to Lambda's 15-minute limit. So on Lambda's CPUs, our recipe is text, or one or two images at the lower resolution. When your task needs more images or more detail, run it on one of the GPU options.
-
-{/* [Placeholder: how to set the token budget for each image (token_budget on an image, or image_token_budget for the whole request, at 70, 140, 280, 560, or 1,120 tokens), the Lambda stack's max_image_token_budget limit, and the limit on images per request, once they ship.] */}
-
-A new execution environment reads about 5 GB of model files before it answers. Once Lambda has cached the image, a new environment answers its first request in 30 to 80 seconds. Right after a deploy, the first request can take 10 minutes or more, so call `GET /health` until it answers, and then send traffic.
-
-The stack's original recipe, the v1 2B model, adds Lambda SnapStart to cut cold starts. SnapStart loads the model once per published version and starts new environments from a snapshot, which brought a new environment's first answer from as long as 30 seconds down to between 5.6 and 7.5 seconds. Turn it on with `npx cdk deploy -c snapstart=true`.
-
-{/* [Placeholder: figure of warm latency by input length on Lambda, and first-request latency for a new environment.] */}
-
-On CPU, Lambda suits short text decisions at a few a minute, agent prototypes, and bursty traffic. You choose it to have no servers to run, and it answers small requests in a second or two.
-
-### On GPU with Lambda Managed Instances
-
-Use Lambda Managed Instances when your agent loop needs decisions faster than a second or two. It runs Lambda Event Functions on Amazon EC2 G-series GPU instances, and Lambda provisions the instances, manages the GPU drivers, and scales them. The `deploy/lambda-gpu` stack runs the same PyTorch server as the SageMaker AI endpoint, on one GPU per execution environment. One copy of the model serves every concurrent invocation in that environment, four by default and up to 48. With the E2B model on an L4 GPU, the server answered the ticket request in 49 ms with one question and 91 ms with three. A state of about 1,000 tokens took 115 ms, and a request with one image took 124 ms. Lambda had a new execution environment ready, with the model on the GPU, in about 10 seconds.
-
-GPU functions are Event Functions, so you call them with `Invoke` or from an event source such as Amazon SQS or Amazon EventBridge, with the same `/v1/systemone` body. Before you deploy, request an EC2 quota for running G-series instances, because new accounts can start at zero. The stack's defaults suit the v1 2B model: G4dn instances with a 16 GB T4 GPU, the family with the widest availability, and 4 GB of memory. The E2B model needs a 24 GB L4 GPU and more memory to load, so pass both when you deploy:
-
-```bash
-cd deploy/lambda-gpu
-npx cdk deploy -c model=StrandsAgents/strands-decider-E2B-gemma4-v2-2611 \
-  -c instance_types=g6.xlarge,g6.2xlarge -c accelerator_memory_gb=24 -c memory_size_mb=12288
-```
-
-Lambda gives a function one vCPU for every 2 GB of memory by default, so 12 GB asks for six vCPUs, which a `g6.2xlarge` supplies. The E2B model also loads with 6 GB, but in our test Lambda still placed the function on a `g6.2xlarge`. The larger v2 models are a better fit for a SageMaker AI endpoint or your own containers, where GPU memory and image size have more room.
-
-One execution environment kept up with four invocations at once without slowing down. The server's median stayed at about 50 ms for the ticket request, and the function answered about 14 requests a second from a client in another Region, where the network round trip set the pace. At eight at once, the median rose to about 180 ms and a few invocations were throttled, because each environment takes four by default. Raise `per_env_max_concurrency` when one environment should take more, or let Lambda add environments as traffic grows.
-
-On GPU, Lambda bills for instances. You pay for the GPU instances while they run, at the EC2 price plus a 9.75% management fee, and the standard Lambda request fee. Lambda adds no charge for each second a request runs. The stack keeps one execution environment running, so one instance is always on and the instance cost stays the same whether it answers one request a month or a million. The busier the function gets, the less each decision costs, and your Savings Plans and Reserved Instances apply to the instance price. We put numbers on this in the cost section that follows.
-
-{/* [Placeholder: whether the E2B model runs on a g6.xlarge (about $0.88 an hour) with -c instance_types=g6.xlarge -c memory_size_mb=6144. Untested: on November 22, 2026, no Availability Zone in US East (N. Virginia) or US East (Ohio) had g6.xlarge capacity.] */}
-
-## Host it on your own containers
-
-Run Strands Decider in a container when you want it next to its callers on Amazon EC2, Amazon ECS, Amazon EKS, or your own hardware. Give it its own server process, even on the same host as your agents, so the harness calls it over HTTP the way it would call a remote endpoint. A container that runs `pip install strands-decider` and `strands-decider serve` is enough, and the documentation shows that container as an Amazon ECS on AWS Fargate service in Terraform, with notes on running the same image on managed Kubernetes such as Amazon EKS. Besides `POST /v1/systemone` and `GET /health`, the server answers the `/ping` and `/invocations` paths that SageMaker AI uses, so one image serves both. Put an authenticated proxy in front of it.
-
-Every v2 runtime, from the default PyTorch server to MLX, llama.cpp, and the vLLM plugin, shares one library, `strands_decider.core`. The library renders each request into token ids and turns the model's output into a `/v1/systemone` response, so whichever runtime your container uses, callers send the same request and read the same answers.
-
-## Try it on your laptop
-
-You can also run the server on your own machine, which is a quick way to try your own questions before you deploy anything — and, for client-side applications like a coding agent, a way to keep decisions on-device without anything leaving the machine. The published package needs Python 3.11 or later. The E2B model is the one to run on a laptop. Its weights take about 10 GB of memory on Apple silicon or an NVIDIA GPU, and about twice that on a CPU, where the server loads them at full precision. The following commands install the package and start a server with it:
-
-```bash
-pip install "strands-decider[vision]"
-strands-decider serve StrandsAgents/strands-decider-E2B-gemma4-v2-2611 --port 8000
-```
-
-The server runs on a CPU, one NVIDIA GPU, or Apple silicon, and `--device cpu`, `cuda`, or `mps` picks one. On an Apple silicon Mac, install `"strands-decider[mlx]"` as well, and the server runs the model through MLX by default. On an Apple M4 Pro running with MLX, one question to the E2B model took 78 ms at about 270 tokens. The vision extra adds image input. The Strands Decider documentation covers each device, and the quickstart shows the `strands-decider ask` command for trying questions without a server.
-
-Send the local server the same request body:
-
-```bash
-curl -s localhost:8000/v1/systemone -H 'content-type: application/json' -d '{
-  "state": "Help! My payouts have been failing for 3 days!",
-  "questions": {
-    "is_urgent": {"type": "noul", "instructions": "Does this convey urgency?"}
-  }
-}'
-```
-
-The server binds to `127.0.0.1` and has no authentication, so shared use needs a host with access control. It runs one request on the model at a time by default, so a burst of long or image requests can't hold several states in GPU memory at once. You can raise this limit with `--max-concurrency`.
-
-## Compare the options on cost
-
-Two questions decide the cheapest place to run Strands Decider: how much traffic you have at a steady state, and which model you need. With those answered, compare two kinds of bill. Lambda on CPU charges for each request. A SageMaker AI endpoint and Lambda on GPU charge for instances that stay on. Requests cost less at low volume and instances cost less at high volume, so you need the volume where they meet.
-
-To find it, work out two numbers for your own prompt. The first is the cost of one request on Lambda on CPU. Take a warm request's Billed Duration from the function's REPORT log line, multiply it by the function's memory in GB and the price per GB-second, and add the request fee. The second is the monthly cost of the instances you need at your peak, which is the hourly price times about 730 hours. For Lambda on GPU, the hourly price is the EC2 price plus the 9.75% management fee, and each request adds $0.20 per million.
-
-Divide the monthly instance cost by the cost of one request. The result is the number of requests a month where the instances become the cheaper option. If you use SnapStart on the v1 2B recipe, add its cache charge of $39.54 a month for each published version to the Lambda side.
-
-As an example, take the E2B model at US East (Ohio) prices. One question about a 250-token state costs about $0.0002 on Lambda on CPU with Graviton3. Under Lambda Managed Instances, one `g6.2xlarge` with a 24 GB L4 GPU costs about $1.0729 an hour, or $783.23 a month, so it becomes the cheaper option at about 3.9 million requests a month, an average of 1.5 per second. One `ml.g6.xlarge` SageMaker AI endpoint, with the same GPU, costs $822.49 a month and takes over at about 4.1 million.
-
-Low traffic is the clearest case. Ten text decisions an hour is about 7,300 requests a month. At that price per request, Lambda on CPU costs under $2 a month, and any instance that stays on costs hundreds.
-
-{/* [Placeholder: break-even tables by steady-state traffic and model size, from Jonathan Buck and Spencer Romo. This section should show readers how to run the comparison themselves, so that it holds as prices change and across Regions.] */}
-
-The instance cost is fixed, so each request gets cheaper as volume grows. On one `g6.2xlarge`, a request costs about $0.0078 at 100,000 requests a month and about $0.000078 at 10 million. Savings Plans lower both sides, so use the prices you pay.
-
-The following table summarizes the figures in this post. Rows differ in engine, hardware, Region, and prompt shape, so treat them as starting points.
-
-| Option | Request shape | Cost | Warm latency | Startup |
-| --- | --- | --- | --- | --- |
-| SageMaker AI, E2B, DLC on `ml.g6.xlarge` | [Placeholder] | $1.1267 an hour per instance, $822.49 a month | [Placeholder] | Model stays loaded while the endpoint runs |
-| vLLM plugin, E2B, on one H100 | Text, about 330 tokens | Your H100 instance | 27 ms at the median | Model loads when the server starts |
-| Lambda on CPU, E2B, `arm64` with 10 GB | 1 question, 250 tokens | About $0.0002 per request on Graviton3, $0.0003 on Graviton2 | 1.5 s on Graviton3, 2.3 s on Graviton2 | 30 to 80 s for a new environment |
-| Lambda on GPU, E2B, one `g6.2xlarge` (L4) | 1 question, 100 tokens | About $1.0729 an hour, $783.23 a month, plus $0.20 per 1M requests | 49 ms | About 10 s for a new environment |
-| Your own containers or laptop, E2B | 1 question, about 270 tokens | Your hardware or instances | 78 ms on an Apple M4 Pro with MLX | Model loads when the server starts |
-
-## Clean up
-
-Run `npx cdk destroy` in each folder you deployed from, with the same `-c model=` or `-c checkpoint=` value you deployed with. In `deploy/sagemaker`, it deletes the endpoint, the model, the S3 bucket, and any image repository the stack built. In `deploy/lambda`, it deletes the function and its image. In `deploy/lambda-gpu`, it deletes the GPU function and its capacity provider, which stops the GPU instances. Both Lambda stacks leave their build log groups, and the GPU stack keeps its function's log group so that you can read startup errors. Delete those by hand when you're done.
-
-## Conclusion
-
-In this post, we showed where you can run Strands Decider v2, from a SageMaker AI endpoint to your own laptop, and how request shape, model choice, hardware, and the shape of your traffic decide which option costs least.
-
-To get started, deploy an endpoint or the Lambda function with the deployment guides, or try your questions locally with the quickstart. Then measure your cost per request and compare it with the monthly cost of an instance. Then tell us what you found in the Strands Decider repository.
+In this post, we showed where you can run Strands Decider v2, from a SageMaker AI endpoint to your own laptop, and how request shape, model choice, hardware, and the shape of your traffic decide which option costs least. Now that you know all that goes into hosting a Strands Decider model, try hosting the model yourself today! [Check out our deployment docs](https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/) for information on how to deploy the model to all of the different AWS services mentioned above. If you run into any issues, or have any questions, please [cut us an issue](https://github.com/strands-labs/strands-decider/issues/new/choose) or join our [Discord](https://discord.com/invite/strands) where you can chat with the maintainers of this project!
