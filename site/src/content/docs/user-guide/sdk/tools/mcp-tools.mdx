@@ -332,6 +332,15 @@ other_client = MCPClient(
 agent = Agent(tools=[aws_docs_client, other_client])
 ```
 
+Characters that model providers reject in tool names (anything other than letters,
+digits, `_` and `-`, such as the `.` in `files.read`) are replaced with `_` in MCP tool
+names, so `files.read` becomes `files_read`. Calls still send the original server tool
+name. String and regex `tool_filters` match the server-side name (`files.read`). Callable
+filters receive the tool and see the agent-facing `tool_name` (`files_read`), so check
+`t.mcp_tool.name` in a callable to match the server-side name. If two tools from one
+server map to the same name, loading the tools (for example `Agent(tools=[client])`)
+raises a `ValueError`; exclude one of them with `tool_filters`.
+
 **Reconnecting Dropped Sessions**
 
 Long-running agents talking to remote servers over streamable HTTP routinely lose the session between tool calls (idle timeouts, server restarts). By default a dropped session makes every later tool call fail until the client is restarted. Set `auto_reconnect=True` to have a tool call that hits a dropped session open a fresh connection and retry once:

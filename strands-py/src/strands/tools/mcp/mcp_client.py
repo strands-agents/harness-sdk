@@ -56,6 +56,7 @@ from mcp.types import CallToolResult as MCPCallToolResult
 from mcp.types import EmbeddedResource as MCPEmbeddedResource
 from mcp.types import ImageContent as MCPImageContent
 from mcp.types import TextContent as MCPTextContent
+from mcp.types import Tool as MCPTool
 from pydantic import AnyUrl
 from typing_extensions import Protocol, TypedDict
 
@@ -679,8 +680,15 @@ class MCPClient(ToolProvider):
         return self._loaded_tools
 
     def _list_all_tools_sync(self) -> list[MCPAgentTool]:
-        """List every tool page with the constructor's prefix and filters applied."""
+        """List every tool page with the constructor's prefix and filters applied.
+
+        Raises:
+            ValueError: If two listed tools, on the same page or on different pages, map to the same agent-facing
+                name once characters that model providers reject are replaced with ``_``.
+        """
         all_tools: list[MCPAgentTool] = []
+        # Server-side name of each agent-facing name, across all pages
+        server_names: dict[str, str] = {}
         pagination_token = None
         page_count = 0
 
@@ -691,6 +699,8 @@ class MCPClient(ToolProvider):
             )
 
             # Tools are already filtered by list_tools_sync, so add them all
+            for tool in paginated_tools:
+                _record_agent_tool_name(server_names, tool.tool_name, tool.mcp_tool.name)
             all_tools.extend(paginated_tools)
 
             logger.debug(
@@ -884,13 +894,7 @@ class MCPClient(ToolProvider):
                 # Cache taskSupport for task-augmented execution decisions
                 self._tool_task_support_cache[tool.name] = task_support(tool) or "forbidden"
 
-            # Apply prefix if specified
-            if effective_prefix:
-                prefixed_name = f"{effective_prefix}_{tool.name}"
-                mcp_tool = MCPAgentTool(tool, self, name_override=prefixed_name)
-                logger.debug("tool_rename=<%s->%s> | renamed tool", tool.name, prefixed_name)
-            else:
-                mcp_tool = MCPAgentTool(tool, self)
+            mcp_tool = self._adapt_tool(tool, effective_prefix)
 
             # Apply filters if specified
             if self._should_include_tool_with_filters(mcp_tool, effective_filters):
@@ -2283,6 +2287,21 @@ class MCPClient(ToolProvider):
             _fail_pending_call(invoke_future)
         return invoke_future
 
+    def _adapt_tool(self, tool: MCPTool, prefix: str | None) -> MCPAgentTool:
+        """Wrap an MCP tool under an agent-facing name that model providers accept.
+
+        MCP allows characters such as ``.`` in tool names that model providers reject, so they are replaced with
+        ``_``. Calls still use the server-side name.
+        """
+        agent_name = _sanitize_name(tool.name)
+        if prefix:
+            agent_name = f"{prefix}_{agent_name}"
+        if agent_name == tool.name:
+            return MCPAgentTool(tool, self)
+
+        logger.debug("tool_rename=<%s->%s> | renamed tool", tool.name, agent_name)
+        return MCPAgentTool(tool, self, name_override=agent_name)
+
     def _should_include_tool_with_filters(self, tool: MCPAgentTool, filters: ToolFilters | None) -> bool:
         """Check if a tool should be included based on provided filters."""
         if not filters:
@@ -3022,7 +3041,7 @@ def _build_client_from_config(
         transport_callable,
         startup_timeout=server.get("startup_timeout", 30),
         tool_filters=_parse_config_tool_filters(name, server.get("tool_filters")),
-        prefix=server.get("prefix", _sanitize_prefix(name) if prefix_with_server_name else None),
+        prefix=server.get("prefix", _sanitize_name(name) if prefix_with_server_name else None),
         application_name=server.get("application_name", name),
         application_version=server.get("application_version"),
         continue_on_error=server.get("continue_on_error", continue_on_error),
@@ -3030,7 +3049,18 @@ def _build_client_from_config(
     )
 
 
-def _sanitize_prefix(name: str) -> str:
+def _record_agent_tool_name(server_names: dict[str, str], agent_name: str, server_name: str) -> None:
+    """Record a tool's agent-facing name, raising if another listed tool already maps to it."""
+    existing = server_names.get(agent_name)
+    if existing is not None:
+        raise ValueError(
+            f"MCP tools '{existing}' and '{server_name}' both map to the tool name '{agent_name}'. "
+            "Use tool_filters to exclude one of them."
+        )
+    server_names[agent_name] = server_name
+
+
+def _sanitize_name(name: str) -> str:
     """Replace characters that model providers reject in tool names (e.g. the dot in ``awslabs.foo``) with ``_``."""
     return re.sub(r"[^A-Za-z0-9_-]", "_", name)
 

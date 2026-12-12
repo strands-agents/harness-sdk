@@ -104,6 +104,102 @@ def test_list_tools_sync(mock_transport, mock_session):
         assert tools.pagination_token is None
 
 
+def _mcp_tool(name):
+    return MCPTool(name=name, description="A test tool", inputSchema={"type": "object", "properties": {}})
+
+
+@pytest.mark.parametrize(
+    ("server_name", "prefix", "exp_tool_name"),
+    [
+        ("files.read", None, "files_read"),
+        ("notes/search", None, "notes_search"),
+        ("files.read", "fs", "fs_files_read"),
+        ("read_file-v2", None, "read_file-v2"),
+        ("read_file", "fs", "fs_read_file"),
+    ],
+)
+def test_list_tools_sync_replaces_characters_model_providers_reject(
+    mock_transport, mock_session, server_name, prefix, exp_tool_name
+):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool(server_name)])
+
+    with MCPClient(mock_transport["transport_callable"], prefix=prefix) as client:
+        tool = client.list_tools_sync()[0]
+
+    assert tool.tool_name == exp_tool_name
+    assert tool.tool_spec["name"] == exp_tool_name
+    assert tool.mcp_tool.name == server_name
+
+
+def test_list_tools_sync_renamed_tool_calls_the_server_side_name(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read")])
+    mock_session.call_tool.return_value = MCPCallToolResult(content=[MCPTextContent(type="text", text="ok")])
+
+    async def run_tool(tool):
+        return [event async for event in tool.stream({"toolUseId": "1", "name": tool.tool_name, "input": {}}, {})]
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        tool = client.list_tools_sync()[0]
+        tru_events = asyncio.run(run_tool(tool))
+
+    assert tool.tool_name == "files_read"
+    assert tru_events[-1].tool_result["status"] == "success"
+    assert mock_session.call_tool.call_args.args[0] == "files.read"
+
+
+def test_list_tools_sync_keys_task_support_by_the_server_side_name(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read")])
+
+    with MCPClient(mock_transport["transport_callable"], tasks_config={}) as client:
+        client.list_tools_sync()
+
+        assert list(client._tool_task_support_cache) == ["files.read"]
+
+
+def _load_tools(client):
+    try:
+        return asyncio.run(client.load_tools())
+    finally:
+        client.stop(None, None, None)
+
+
+def test_load_tools_raises_when_two_tools_map_to_the_same_name(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
+    client = MCPClient(mock_transport["transport_callable"])
+
+    with pytest.raises(ValueError, match="'files.read' and 'files_read' both map to the tool name 'files_read'"):
+        _load_tools(client)
+
+
+def test_load_tools_raises_when_two_tools_on_different_pages_map_to_the_same_name(mock_transport, mock_session):
+    mock_session.list_tools.side_effect = [
+        ListToolsResult(tools=[_mcp_tool("a.b")], nextCursor="page-2"),
+        ListToolsResult(tools=[_mcp_tool("a_b")]),
+    ]
+    client = MCPClient(mock_transport["transport_callable"])
+
+    with pytest.raises(ValueError, match="'a.b' and 'a_b' both map to the tool name 'a_b'"):
+        _load_tools(client)
+
+
+def test_load_tools_allows_a_colliding_name_that_is_filtered_out(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
+    client = MCPClient(mock_transport["transport_callable"], tool_filters={"rejected": ["files_read"]})
+
+    tru_names = [(tool.tool_name, tool.mcp_tool.name) for tool in _load_tools(client)]
+
+    assert tru_names == [("files_read", "files.read")]
+
+
+def test_list_tools_sync_lists_tools_that_map_to_the_same_name(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        tru_names = [(tool.tool_name, tool.mcp_tool.name) for tool in client.list_tools_sync()]
+
+    assert tru_names == [("files_read", "files.read"), ("files_read", "files_read")]
+
+
 def test_list_tools_sync_session_not_active():
     """Test that list_tools_sync raises an error when session is not active."""
     client = MCPClient(MagicMock())
