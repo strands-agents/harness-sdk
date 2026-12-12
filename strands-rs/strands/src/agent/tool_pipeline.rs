@@ -397,6 +397,7 @@ impl ToolCallPipeline {
         let meter = self.meter.clone();
         let tracer = self.tracer.clone();
         let invocation_state = context.invocation_state.clone();
+        let cancel_signal = context.cancel_signal().clone();
         StageStream::new(async_stream::stream! {
             let tool_use = context.tool_use;
             let mut metric = ToolCallMetric::start(meter, &tracer, &tool_use);
@@ -419,29 +420,40 @@ impl ToolCallPipeline {
                         Ok(stream) => {
                             let mut stream = InSpan::new(stream, span);
                             loop {
-                            let item = match AssertUnwindSafe(stream.next()).catch_unwind().await {
-                                Ok(Some(item)) => item,
-                                Ok(None) => break,
-                                Err(payload) => {
-                                    let result = tool_panicked(&tool_use, payload.as_ref());
-                                    metric.error = Some(SpanError { name: "Error", message: first_text(&result) });
-                                    outcome = Some(Ok(ExecuteToolResult::new(result)));
-                                    break;
+                                let item = tokio::select! {
+                                    biased;
+                                    polled = AssertUnwindSafe(stream.next()).catch_unwind() => match polled {
+                                        Ok(Some(item)) => item,
+                                        Ok(None) => break,
+                                        Err(payload) => {
+                                            let result = tool_panicked(&tool_use, payload.as_ref());
+                                            metric.error = Some(SpanError { name: "Error", message: first_text(&result) });
+                                            outcome = Some(Ok(ExecuteToolResult::new(result)));
+                                            break;
+                                        }
+                                    },
+                                    () = cancel_signal.cancelled() => {
+                                        metric.error = Some(SpanError {
+                                            name: "Cancelled",
+                                            message: "Tool execution cancelled".to_owned(),
+                                        });
+                                        outcome = Some(Err(MiddlewareError::Cancelled));
+                                        break;
+                                    }
+                                };
+                                match item {
+                                    ToolStreamItem::Event(event) => {
+                                        yield StageItem::Event(AgentStreamEvent::ToolStreamUpdate(ToolStreamUpdateEventData::new(event)));
+                                    }
+                                    ToolStreamItem::Outcome(ToolOutcome::Result(result)) => {
+                                        outcome = Some(Ok(ExecuteToolResult::new(result)));
+                                        break;
+                                    }
+                                    ToolStreamItem::Outcome(ToolOutcome::Interrupt(interrupts)) => {
+                                        outcome = Some(Err(MiddlewareError::from(interrupts)));
+                                        break;
+                                    }
                                 }
-                            };
-                            match item {
-                                ToolStreamItem::Event(event) => {
-                                    yield StageItem::Event(AgentStreamEvent::ToolStreamUpdate(ToolStreamUpdateEventData::new(event)));
-                                }
-                                ToolStreamItem::Outcome(ToolOutcome::Result(result)) => {
-                                    outcome = Some(Ok(ExecuteToolResult::new(result)));
-                                    break;
-                                }
-                                ToolStreamItem::Outcome(ToolOutcome::Interrupt(interrupts)) => {
-                                    outcome = Some(Err(MiddlewareError::from(interrupts)));
-                                    break;
-                                }
-                            }
                             }
                         }
                     }

@@ -1050,3 +1050,150 @@ async fn is_invoking_is_false_in_hooks_deferred_by_a_dropped_stream() {
 
     assert_eq!(*seen.lock().unwrap(), vec![false, true]);
 }
+
+#[tokio::test]
+async fn aborts_an_in_flight_tool_and_returns_cancelled_promptly() {
+    let started = Arc::new(Notify::new());
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+    let drop_guard = Arc::new(Mutex::new(Some(dropped_tx)));
+
+    let started_in_tool = started.clone();
+    let slow_tool = async_tool("slowTool", move |_input, _context| {
+        let started_in_tool = started_in_tool.clone();
+        let held = drop_guard.lock().unwrap().take();
+        async move {
+            let _held = held;
+            started_in_tool.notify_one();
+            std::future::pending::<()>().await;
+            Ok(json!("never reached"))
+        }
+    });
+
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("slowTool", "t1", json!({})))
+        .with_turn("Recovered");
+    let mut agent = agent_with(model, vec![slow_tool.into()], None);
+
+    let handle = agent.cancel_handle();
+    let canceller = tokio::spawn(async move {
+        started.notified().await;
+        handle.cancel(CancelOptions::default());
+    });
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), agent.invoke("Go"))
+        .await
+        .expect("cancel must not wait for the sleeping tool to finish")
+        .unwrap();
+    canceller.await.unwrap();
+
+    assert_eq!(result.stop_reason(), StopReason::Cancelled);
+    assert_eq!(first_text(result.last_message()), "Cancelled by user");
+    assert_eq!(
+        tool_result(&agent.messages()[2], 0),
+        &error("t1", "Tool execution cancelled")
+    );
+    assert_no_orphaned_tool_uses(&agent);
+    assert!(dropped_rx.await.is_err(), "in-flight tool future should be dropped");
+
+    // Agent remains usable for subsequent invocations.
+    let next = agent.invoke("Next").await.unwrap();
+    assert_eq!(next.stop_reason(), StopReason::EndTurn);
+    assert_eq!(first_text(next.last_message()), "Recovered");
+}
+
+#[tokio::test]
+async fn aborts_multiple_in_flight_concurrent_tools_on_cancel() {
+    let started_count = Arc::new(AtomicUsize::new(0));
+    let both_started = Arc::new(Notify::new());
+    let (drop1_tx, drop1_rx) = tokio::sync::oneshot::channel::<()>();
+    let (drop2_tx, drop2_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let make_hanging_tool = |name: &str, tx: tokio::sync::oneshot::Sender<()>| {
+        let started_count = started_count.clone();
+        let both_started = both_started.clone();
+        let guard = Arc::new(Mutex::new(Some(tx)));
+        async_tool(name, move |_input, _context| {
+            let started_count = started_count.clone();
+            let both_started = both_started.clone();
+            let held = guard.lock().unwrap().take();
+            async move {
+                let _held = held;
+                if started_count.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                    both_started.notify_one();
+                }
+                std::future::pending::<()>().await;
+                Ok(json!("never reached"))
+            }
+        })
+    };
+
+    let tools = vec![
+        make_hanging_tool("slow1", drop1_tx).into(),
+        make_hanging_tool("slow2", drop2_tx).into(),
+    ];
+    let model = MockModel::new()
+        .with_turn(tool_uses_turn(&[("slow1", "t1"), ("slow2", "t2")]))
+        .with_turn("Should not reach");
+    let mut agent = agent_with(model, tools, Some(ToolExecutorStrategy::Concurrent));
+
+    let handle = agent.cancel_handle();
+    let canceller = tokio::spawn(async move {
+        both_started.notified().await;
+        handle.cancel(CancelOptions::default());
+    });
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), agent.invoke("Go"))
+        .await
+        .expect("cancel must abort all in-flight concurrent tools promptly")
+        .unwrap();
+    canceller.await.unwrap();
+
+    assert_eq!(result.stop_reason(), StopReason::Cancelled);
+    let results = &agent.messages()[2];
+    assert_eq!(tool_result(results, 0), &error("t1", "Tool execution cancelled"));
+    assert_eq!(tool_result(results, 1), &error("t2", "Tool execution cancelled"));
+    assert_no_orphaned_tool_uses(&agent);
+    assert!(drop1_rx.await.is_err());
+    assert!(drop2_rx.await.is_err());
+}
+
+#[tokio::test]
+async fn deferred_cancel_lets_an_in_flight_async_tool_finish_before_stopping() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+
+    let started_in_tool = started.clone();
+    let release_in_tool = release.clone();
+    let slow_tool = async_tool("gatedTool", move |_input, _context| {
+        let started_in_tool = started_in_tool.clone();
+        let release_in_tool = release_in_tool.clone();
+        async move {
+            started_in_tool.notify_one();
+            release_in_tool.notified().await;
+            Ok(json!("finished"))
+        }
+    });
+
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("gatedTool", "t1", json!({})))
+        .with_turn("Should not reach");
+    let mut agent = agent_with(model, vec![slow_tool.into()], None);
+
+    let handle = agent.cancel_handle();
+    let driver = tokio::spawn(async move {
+        started.notified().await;
+        handle.cancel(deferred(Some("Done after tool")));
+        tokio::task::yield_now().await;
+        release.notify_one();
+    });
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), agent.invoke("Go"))
+        .await
+        .expect("deferred cancel should complete once tool finishes")
+        .unwrap();
+    driver.await.unwrap();
+
+    assert_eq!(result.stop_reason(), StopReason::Cancelled);
+    assert_eq!(first_text(result.last_message()), "Done after tool");
+    assert_eq!(tool_result(&agent.messages()[2], 0), &success("t1", "finished"));
+}
