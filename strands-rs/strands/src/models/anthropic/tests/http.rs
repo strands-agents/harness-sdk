@@ -216,7 +216,10 @@ async fn maps_a_dropped_connection_to_model_network_error() {
     let error = collect(&retrying_model(&server, &sleeper), hi()).await.unwrap_err();
 
     assert!(matches!(error, Error::ModelNetwork(_)), "{error:?}");
-    assert_eq!(error.to_string(), "Connection error.");
+    assert_eq!(
+        error.to_string(),
+        format!("Connection error ({}/v1/messages).", server.url())
+    );
     assert_eq!(server.requests().len(), 3);
 }
 
