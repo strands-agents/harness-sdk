@@ -311,6 +311,27 @@ The SDK does not provide an S3 storage backend.
 </Tab>
 </Tabs>
 
+## Default session ID and storage location
+
+If you don't pass a session ID, the session manager uses `default-session`. In Python, when neither the session
+manager nor the agent has storage, `SnapshotSessionManager` falls back to `LocalFileStorage("./.strands/")`. That path
+is relative to the process working directory, so the session is stored under `./.strands/session/default-session/` in
+whatever directory the agent starts in. TypeScript and Rust use the same default session ID but have no default
+storage: set storage on the session manager or the agent, or initialization fails.
+
+When the agent initializes, the session manager restores any snapshot it finds at that location. A restored session
+brings back:
+
+- The system prompt, replacing the one passed to the agent constructor
+- The conversation history
+- Agent state, including tools a user chose to trust through
+  [human-in-the-loop approval](./approve-before-acting.md#ask-before-risky-tool-calls)
+
+When the agent runs in a directory it doesn't own, such as a cloned repository or a shared working directory, set
+both values yourself: storage in a location only your application writes to, and a session ID unique to the user or
+conversation. Otherwise, a `.strands/` directory that someone else created there is loaded as this agent's session.
+See [Trusted Message History](../safety-security/trusted-message-history.md).
+
 ## How session management works
 
 ### Snapshot-based session managers
@@ -866,7 +887,9 @@ When implementing session persistence in your applications, consider these best 
   [Sessions, Agents, and Concurrency](#sessions-agents-and-concurrency).
 - **Secure Storage Directories**: Treat the session storage directory as a trusted
   data store. Session state is trusted input, so do not load session files from
-  untrusted sources, such as a cloned repository. Restrict filesystem permissions
+  untrusted sources, such as a cloned repository. Don't rely on the
+  [default storage location](#default-session-id-and-storage-location) in a
+  directory you don't own. Restrict filesystem permissions
   to the agent process. In shared or multi-tenant environments, do not allow
   untrusted users to create files or symlinks in the directory. A malicious link
   could load sensitive file contents into the conversation history.
