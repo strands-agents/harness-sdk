@@ -724,6 +724,36 @@ describe('optimization session', () => {
     expect(state.plan).not.toHaveProperty('objectiveProblem')
   })
 
+  it('shouldStartARunWhoseObjectiveNamesADerivedMetricOnceTheDerivedFlagIsPassed', async () => {
+    const { optimizing } = recordingOptimizer()
+    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains'] })
+
+    sessions.optimize.setObjective({ expression: 'Minimize(cost)', constraints: 'Contains >= 0.8' })
+    expect(sessions.optimize.snapshot()).toHaveProperty('plan.objectiveProblem')
+    sessions.optimize.setPassed(['--derived', 'hooks.py:DERIVED'])
+    expect(sessions.optimize.snapshot()).not.toHaveProperty('plan.objectiveProblem')
+
+    expect(sessions.optimize.start()).toBeDefined()
+    await vi.waitFor(() => expect(optimizing).toHaveBeenCalled())
+    const { args } = optimizing.mock.calls[0]![0]
+    expect(flagValue(args, '--derived')).toBe('hooks.py:DERIVED')
+    expect(flagValue(args, '--objective')).toBe('minimize:cost')
+  })
+
+  it('shouldNameTheProblemAgainWhenTheDerivedFlagIsTakenBack', async () => {
+    const { sessions } = await plannedSessions({}, { evaluators: ['Contains'] })
+
+    sessions.optimize.setPassed(['--derived', 'hooks.py:DERIVED'])
+    sessions.optimize.setObjective({ expression: 'Minimize(cost)', constraints: 'Contains >= 0.8' })
+    sessions.optimize.setPassed([])
+
+    expect(sessions.optimize.snapshot()).toMatchObject({
+      plan: { objectiveProblem: expect.stringContaining('cost is not an evaluator') },
+    })
+    expect(sessions.optimize.snapshot()).not.toHaveProperty('plan.passed')
+    expect(sessions.optimize.start()).toBeUndefined()
+  })
+
   it('shouldNameTheProblemAndNotStartWhenTheObjectiveDoesNotFitTheExperiment', async () => {
     const optimizing = optimizingProcess()
     const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains', 'Equals'] })

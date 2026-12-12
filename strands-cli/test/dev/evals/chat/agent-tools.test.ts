@@ -945,6 +945,33 @@ describe('background strands-evals runs', () => {
     expect(sessions.optimize.setObjective).toHaveBeenCalledWith({ expression, constraints })
   })
 
+  it('shouldTakeADerivedMetricInTheObjectiveWhenTheSkillPassesDerived', async () => {
+    const { call, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+    const args = ['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:cost', '--constraint', 'Helpfulness>=0.8']
+
+    const result = await call('strands_dev_run_background', optimizeRun(args))
+
+    expect(sessions.optimize.setObjective).toHaveBeenCalledWith({
+      expression: 'Minimize(cost)',
+      constraints: 'Helpfulness >= 0.8',
+    })
+    expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--derived', 'hooks.py:DERIVED'])
+    expect(result).toMatchObject({ status: 'started', derived: ['cost'] })
+  })
+
+  it('shouldRefuseDerivedMetricsThatNoGoalOfTheSkillNames', async () => {
+    const { tool, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+
+    await expect(
+      tool('strands_dev_run_background').run(
+        optimizeRun(['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:tokens'])
+      )
+    ).rejects.toThrow('--derived is passed, but no goal or constraint names a derived metric.')
+    expect(sessions.optimize.start).not.toHaveBeenCalled()
+  })
+
   it('shouldRefuseAnObjectiveThatIsNotAnEvaluatorOfTheExperiment', async () => {
     const { tool, sessions, experiments } = setup()
     await saveExperimentFile(experiments, ['OutputEvaluator'])

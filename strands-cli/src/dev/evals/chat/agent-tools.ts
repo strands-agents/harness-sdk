@@ -36,7 +36,12 @@ import {
   type BackgroundCommand,
   type OptimizeFlagSettings,
 } from './background-flags.js'
-import { checkEvalsObjective, EVALS_USAGE_METRICS, evalsObjectiveFromRequest } from '../tuning/objective.js'
+import {
+  checkEvalsObjective,
+  EVALS_USAGE_METRICS,
+  evalsObjectiveFromRequest,
+  evalsTakesDerived,
+} from '../tuning/objective.js'
 import {
   isEvalsBudgetValue,
   EVALS_BUDGET_MINIMUMS,
@@ -549,7 +554,8 @@ const planTool = (sessions: Sessions): DevChatTool => ({
           usageMetrics: EVALS_USAGE_METRICS,
           notation:
             'Maximize(X), Minimize(X), WeightedSum(Maximize(X), Minimize(Y, scale=1000)), or ' +
-            'Pareto(Maximize(X), Minimize(Y, scale=1000)). X is an evaluator of the experiment or a usage metric. ' +
+            'Pareto(Maximize(X), Minimize(Y, scale=1000)). X is an evaluator of the experiment, a usage metric, ' +
+            'or, when the run passes --derived, the name of one of its Derived metrics. ' +
             'An empty objective maximizes the mean of every evaluator.',
         }),
         cases: { split: plan.split, choices: plan.splitChoices, testShare: plan.testShare },
@@ -593,15 +599,21 @@ const budgetValue = (name: string, setting: EvalsBudgetSetting, value: number | 
 
 const objectiveFor = async (
   experiment: ExperimentSummary,
-  { objective, constraints }: OptimizeFlagSettings
-): Promise<OptimizeObjective | undefined> => {
-  if (objective === undefined && constraints === undefined) return undefined
+  { objective, constraints, passed }: OptimizeFlagSettings
+): Promise<{ picked?: OptimizeObjective; derived?: readonly string[] }> => {
+  if (objective === undefined && constraints === undefined) return {}
   const { experiment: loaded } = await readEvalsExperimentFile(experiment.path)
   const picked = evalsObjectiveFromRequest(objective, constraints, loaded.evaluators)
-  const { problem } = checkEvalsObjective(picked, loaded.evaluators)
+  const { problem, derived } = checkEvalsObjective(picked, loaded.evaluators, evalsTakesDerived(passed))
   if (problem)
     throw new Error(`${problem} The evaluators of ${experiment.name}: ${loaded.evaluators.join(', ') || 'none'}.`)
-  return picked
+  return { picked, ...(derived ? { derived } : {}) }
+}
+
+interface StartedOptimization {
+  readonly run: string
+  readonly derived?: readonly string[]
+  readonly warning?: string
 }
 
 // Plans a fresh run, applies the flags of the skill, and starts it without waiting.
@@ -610,7 +622,7 @@ const startOptimization = async (
   experiment: ExperimentSummary,
   settings: OptimizeFlagSettings,
   fromAutoOptimize = false
-): Promise<string> => {
+): Promise<StartedOptimization> => {
   const { optimize } = sessions()
   const iterations = budgetValue('--max-iterations', 'iterations', settings.iterations)
   const width = budgetValue('--proposals-per-iteration', 'width', settings.width)
@@ -625,7 +637,7 @@ const startOptimization = async (
   )
   const maxRollouts = budgetValue('--max-rollouts', 'maxRollouts', settings.maxRollouts)
   const rerunPasses = budgetValue('--rerun-passes', 'rerunPasses', settings.rerunPasses)
-  const objective = await objectiveFor(experiment, settings)
+  const { picked: objective, derived } = await objectiveFor(experiment, settings)
   const plan = await plannedSetup(sessions, experiment)
   tunedKnobs(plan.knobs, settings.tune)
   if (settings.tune.includes('model')) for (const model of settings.models) optimize.pickModel(model, true)
@@ -646,11 +658,15 @@ const startOptimization = async (
   if (settings.split !== undefined) optimize.setSplit(settings.split)
   optimize.setPassed(settings.passed)
   const ready = optimize.snapshot()
-  const problem = ready.step === 'setup' ? (ready.plan.splitProblem ?? ready.plan.budgetProblem) : undefined
+  const problem =
+    ready.step === 'setup'
+      ? (ready.plan.objectiveProblem ?? ready.plan.splitProblem ?? ready.plan.budgetProblem)
+      : undefined
   if (problem) throw new Error(problem)
-  const started = optimize.start({ fromAutoOptimize })
-  if (started === undefined) throw new Error('The optimization did not start.')
-  return started
+  const warning = ready.step === 'setup' ? ready.plan.objectiveWarning : undefined
+  const run = optimize.start({ fromAutoOptimize })
+  if (run === undefined) throw new Error('The optimization did not start.')
+  return { run, ...(derived ? { derived } : {}), ...(warning ? { warning } : {}) }
 }
 
 /**
@@ -658,7 +674,7 @@ const startOptimization = async (
  * defaults of its plan.
  */
 export const startEvalsOptimizationWithDefaults = async (sessions: Sessions, experiment: string): Promise<string> =>
-  startOptimization(sessions, await findExperiment(sessions, experiment), optimizeFlagSettings([]), true)
+  (await startOptimization(sessions, await findExperiment(sessions, experiment), optimizeFlagSettings([]), true)).run
 
 const caseNames = async (experiment: ExperimentSummary, names: readonly string[]): Promise<void> => {
   const { raw } = await readEvalsExperimentFile(experiment.path)
@@ -685,11 +701,13 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     '(--tune, --no-tune-instructions, --objective, --pareto, --constraint, --max-rollouts, --max-iterations, ' +
     '--proposals-per-iteration, --runs-per-candidate, --n-finalists, --max-workers, --feasibility-threshold, ' +
     '--agent-failure-score, --split as TRAIN,VALIDATION,TEST shares, --seed, --rerun-passes, ' +
-    '--reflection-model), and generate takes --task-description, --context, and --num-cases of ' +
+    '--reflection-model, --derived MODULE:ATTR or FILE.py:ATTR naming Derived metrics that --objective and --constraint can use), ' +
+    'and generate takes --task-description, --context, and --num-cases of ' +
     'strands-evals generate and saves experiments/<experiment>/<experiment>.json. strands dev runs it in its ' +
     'prepared evals environment with ' +
     'this agent, writes run.log and the records under strands-dev/experiments/<experiment>/, and continues ' +
-    'a run that stopped when strands dev closed. Flags that strands dev sets itself come back as ignored.',
+    'a run that stopped when strands dev closed. Flags that strands dev sets itself come back as ignored, and the ' +
+    'names it takes as Derived metrics come back as derived: check each is in DERIVED.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -734,8 +752,8 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     const experiment = await findExperiment(sessions, name)
     if (command === 'optimize run') {
       const settings = optimizeFlagSettings(args)
-      const run = await startOptimization(sessions, experiment, settings)
-      return started({ run, file: experiment.path }, settings.ignored)
+      const { run, derived, warning } = await startOptimization(sessions, experiment, settings)
+      return started({ run, file: experiment.path, derived, warning }, settings.ignored)
     }
     const { cases, ignored } = runFlagCases(args)
     const { evaluate } = sessions()

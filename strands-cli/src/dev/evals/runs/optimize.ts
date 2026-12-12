@@ -80,6 +80,22 @@ const NEXT_STEPS: readonly (readonly [marker: string, nextStep: string])[] = [
     'have no bounded range',
     'Give each usage metric of the WeightedSum or Pareto a scale=, such as Minimize(tokens, scale=1000).',
   ],
+  [
+    'no --objective or --constraint names --derived',
+    'Name each Derived metric of --derived in an --objective or --constraint, or remove it from DERIVED.',
+  ],
+  [
+    'unknown metric',
+    'Name only the evaluators, usage metrics, and Derived metrics of --derived that the error lists, then try again.',
+  ],
+  [
+    'which is not an evaluator or usage metric',
+    'Fix the name that the Derived metric reads in DERIVED, from the names the error lists.',
+  ],
+  [
+    'have no value on any train case',
+    'A goal reads a usage metric that no run reports: drop it, or read it in DERIVED with m.get(name, 0).',
+  ],
   ["can't cover the baseline", 'Pass a larger --max-rollouts, or use an experiment with fewer cases.'],
   ['unmeasured for the baseline', BASELINE_NEXT_STEP],
   ['trial of the baseline failed', BASELINE_NEXT_STEP],
