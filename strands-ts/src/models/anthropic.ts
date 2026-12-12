@@ -35,8 +35,8 @@ import { withToolReferenceText } from './tool-references.js'
 import { Message, SummaryBlock } from '../types/messages.js'
 import type { ContentBlock, SystemPrompt, ToolResultContent } from '../types/messages.js'
 import type { ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
-import { accumulateUsage, createEmptyUsage } from '../models/streaming.js'
-import type { SummarizeResult } from './summarize.js'
+import { createEmptyUsage } from '../models/streaming.js'
+import { sumUsage, type SummarizeResult } from './summarize.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
 import type { Citation } from '../types/citations.js'
 import type { ImageBlock, DocumentBlock } from '../types/media.js'
@@ -339,14 +339,6 @@ function formatCompactionUsage(usage: CompactionUsage): Usage {
     totals[key] = iterations.reduce((sum, iteration) => sum + (iteration[key] ?? 0), 0)
   }
   return formatUsage(totals)
-}
-
-/** Returns the combined usage of two calls, or whichever one reported usage. */
-function sumUsage(first: Usage | undefined, second: Usage | undefined): Usage | undefined {
-  if (first === undefined || second === undefined) return first ?? second
-  const total = { ...first }
-  accumulateUsage(total, second)
-  return total
 }
 
 /** Whether `block` holds a compaction block Anthropic returned. */

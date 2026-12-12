@@ -1419,6 +1419,38 @@ class RecordingModel extends TestModelProvider {
   }
 }
 
+/** Answers with a tool call for the first `_toolCallingAttempts` streams and with text after that. */
+class ToolCallingModel extends RecordingModel {
+  private _attempt = 0
+
+  constructor(
+    private readonly _toolCallingAttempts = 1,
+    private readonly _retryError?: Error
+  ) {
+    super()
+  }
+
+  override async *stream(messages: Message[], options?: StreamOptions): AsyncGenerator<ModelStreamEvent> {
+    this.calls.push({ messages, options })
+    this._attempt += 1
+    if (this._attempt > 1 && this._retryError) throw this._retryError
+    yield { type: 'modelMessageStartEvent', role: 'assistant' }
+    if (this._attempt <= this._toolCallingAttempts) {
+      yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', toolUseId: 't1', name: 'lookup' } }
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"q": "x"}' } }
+      yield { type: 'modelContentBlockStopEvent' }
+      yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+      yield { type: 'modelMetadataEvent', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } }
+    } else {
+      yield { type: 'modelContentBlockStartEvent' }
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'the summary' } }
+      yield { type: 'modelContentBlockStopEvent' }
+      yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+      yield { type: 'modelMetadataEvent', usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 } }
+    }
+  }
+}
+
 describe('summarize', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -1525,6 +1557,59 @@ describe('summarize', () => {
       )
     }
   )
+
+  describe('when the reply calls a tool', () => {
+    const toolSpecs = [{ name: 'lookup', description: 'Look up', inputSchema: { type: 'object' as const } }]
+
+    it('asks again without the tool specs and never runs the tool', async () => {
+      const model = new ToolCallingModel()
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const result = await model.summarize(history(), { toolSpecs })
+
+      expect(result).toEqual({
+        content: [new SummaryBlock({ text: 'the summary' })],
+        usage: { inputTokens: 22, outputTokens: 5, totalTokens: 27 },
+      })
+      expect(model.calls).toHaveLength(2)
+      expect(model.calls[0]!.options?.toolSpecs).toEqual(toolSpecs)
+      expect(model.calls[1]!.options?.toolSpecs).toBeUndefined()
+    })
+
+    it('drops the deferred tools from the retry', async () => {
+      const model = new ToolCallingModel()
+      const deferredTools = new Set(['lookup'])
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      await model.summarize(history(), { toolSpecs, deferredTools })
+
+      expect(model.calls[0]!.options?.deferredTools).toBe(deferredTools)
+      expect(model.calls[1]!.options?.deferredTools).toBeUndefined()
+    })
+
+    it('keeps the first reply when the retry fails', async () => {
+      const model = new ToolCallingModel(1, new Error('provider is down'))
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const result = await model.summarize(history(), { toolSpecs })
+
+      expect(result).toEqual({ content: [], usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } })
+      expect(model.calls).toHaveLength(2)
+      expect(model.calls[0]!.options?.toolSpecs).toEqual(toolSpecs)
+      expect(model.calls[1]!.options?.toolSpecs).toBeUndefined()
+    })
+
+    it('returns an empty summary when the retry calls a tool too', async () => {
+      const model = new ToolCallingModel(2)
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const result = await model.summarize(history(), { toolSpecs })
+
+      expect(result).toEqual({ content: [], usage: { inputTokens: 20, outputTokens: 2, totalTokens: 22 } })
+      expect(model.calls).toHaveLength(2)
+      expect(model.calls[1]!.options?.toolSpecs).toBeUndefined()
+    })
+  })
 
   it('returns an empty summary when cancelled mid-stream', async () => {
     const controller = new AbortController()
