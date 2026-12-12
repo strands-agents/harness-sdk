@@ -326,6 +326,30 @@ async fn persists_notebooks_across_operations() {
 }
 
 #[tokio::test]
+async fn accepts_snake_case_parameter_aliases() {
+    let agent = with_notebooks(json!({}));
+    ok(
+        &agent,
+        json!({"mode": "create", "name": "notes", "new_str": "Line 1\nLine 2"}),
+    )
+    .await;
+    ok(
+        &agent,
+        json!({"mode": "write", "name": "notes", "old_str": "Line 2", "new_str": "Line Two"}),
+    )
+    .await;
+    ok(
+        &agent,
+        json!({"mode": "write", "name": "notes", "insert_line": 1, "new_str": "Inserted"}),
+    )
+    .await;
+    assert_eq!(
+        ok(&agent, json!({"mode": "read", "name": "notes", "read_range": [1, 2]})).await,
+        "1: Line 1\n2: Inserted"
+    );
+}
+
+#[tokio::test]
 async fn rejects_invalid_write_parameters() {
     let agent = with_notebooks(json!({"default": "Line 1\nLine 2"}));
     let expected = format!("Validation failed:\n- {WRITE_REQUIREMENTS}");
