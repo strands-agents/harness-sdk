@@ -13,6 +13,7 @@ from .plugin import Plugin
 
 if TYPE_CHECKING:
     from ..agent import Agent
+    from ..types.tools import AgentTool
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +123,14 @@ class _PluginRegistry:
 
         Args:
             plugin: The plugin whose tools should be registered.
+
+        Raises:
+            ValueError: If a tool name is already registered.
         """
         # A plugin may match Plugin structurally without subclassing it, so it need not carry the per-agent hook.
         tools = plugin._tools_for(self._agent) if isinstance(plugin, Plugin) else list(plugin.tools)
         if tools:
+            self._check_tool_name_conflicts(plugin, tools)
             self._agent.tool_registry.process_tools(tools)
             for tool in tools:
                 logger.debug(
@@ -133,3 +138,23 @@ class _PluginRegistry:
                     plugin.name,
                     tool.tool_name,
                 )
+
+    def _check_tool_name_conflicts(self, plugin: Plugin, tools: list["AgentTool"]) -> None:
+        """Reject plugin tools whose names are already taken by another tool.
+
+        The tool registry skips its duplicate-name check for hot-reloadable tools, and
+        every @tool decorated function is hot-reloadable. Without this check a second
+        plugin that exposes a tool with the same name silently replaces the first
+        plugin's tool, so the first plugin's tool is lost without any error.
+
+        Args:
+            plugin: The plugin whose tools are about to be registered.
+            tools: The tools this plugin is registering with the agent.
+
+        Raises:
+            ValueError: If a tool name is already registered.
+        """
+        registry = self._agent.tool_registry.registry
+        for tool in tools:
+            if tool.tool_name in registry:
+                raise ValueError(f"tool_name=<{tool.tool_name}>, plugin_name=<{plugin.name}> | tool already registered")
