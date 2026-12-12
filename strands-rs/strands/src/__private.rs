@@ -67,11 +67,12 @@ impl ToolSchema {
     /// The validation error, or the deserialization error for input the schema allows but serde
     /// rejects.
     pub fn parse<I: DeserializeOwned>(&self, context: &ToolContext) -> Result<I, ToolError> {
-        let input = &context.tool_use().input;
-        if let Some(validator) = &self.validator {
-            validator.validate(input).map_err(ToolError::new)?;
-        }
-        serde_json::from_value(input.clone()).map_err(ToolError::new)
+        let input = context.tool_use().input.clone();
+        let input = match &self.validator {
+            Some(validator) => validator.coerce_and_validate(input).map_err(ToolError::new)?,
+            None => input,
+        };
+        serde_json::from_value(input).map_err(ToolError::new)
     }
 }
 
