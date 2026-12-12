@@ -27,6 +27,7 @@ SteeringAction handling for steer_before_tool:
     Proceed: Tool executes immediately
     Guide: Tool cancelled, agent receives contextual feedback to explore alternatives
     Interrupt: Tool execution paused for human input via interrupt system
+        (`reason` includes `message`, `tool_name`, `tool_use_id`, and `input`)
 
 SteeringAction handling for steer_after_model:
     Proceed: Model response accepted without modification
@@ -123,7 +124,15 @@ class SteeringHandler(Plugin):
             event.cancel_tool = f"Tool call cancelled. {action.reason} You MUST follow this guidance immediately."
         elif isinstance(action, Interrupt):
             logger.debug("tool_name=<%s> | tool call requires human input: %s", tool_name, action.reason)
-            can_proceed: bool = event.interrupt(name=f"steering_input_{tool_name}", reason={"message": action.reason})
+            can_proceed: bool = event.interrupt(
+                name=f"steering_input_{tool_name}",
+                reason={
+                    "message": action.reason,
+                    "tool_name": tool_name,
+                    "tool_use_id": event.tool_use.get("toolUseId"),
+                    "input": event.tool_use.get("input"),
+                },
+            )
             logger.debug("tool_name=<%s> | received human input for tool call", tool_name)
 
             if not can_proceed:
