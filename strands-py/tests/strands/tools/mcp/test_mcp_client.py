@@ -147,21 +147,57 @@ def test_list_tools_sync_renamed_tool_calls_the_server_side_name(mock_transport,
     assert mock_session.call_tool.call_args.args[0] == "files.read"
 
 
-def test_list_tools_sync_raises_when_two_tools_map_to_the_same_name(mock_transport, mock_session):
+def test_list_tools_sync_keys_task_support_by_the_server_side_name(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read")])
+
+    with MCPClient(mock_transport["transport_callable"], tasks_config={}) as client:
+        client.list_tools_sync()
+
+        assert list(client._tool_task_support_cache) == ["files.read"]
+
+
+def _load_tools(client):
+    try:
+        return asyncio.run(client.load_tools())
+    finally:
+        client.stop(None, None, None)
+
+
+def test_load_tools_raises_when_two_tools_map_to_the_same_name(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
+    client = MCPClient(mock_transport["transport_callable"])
+
+    with pytest.raises(ValueError, match="'files.read' and 'files_read' both map to the tool name 'files_read'"):
+        _load_tools(client)
+
+
+def test_load_tools_raises_when_two_tools_on_different_pages_map_to_the_same_name(mock_transport, mock_session):
+    mock_session.list_tools.side_effect = [
+        ListToolsResult(tools=[_mcp_tool("a.b")], nextCursor="page-2"),
+        ListToolsResult(tools=[_mcp_tool("a_b")]),
+    ]
+    client = MCPClient(mock_transport["transport_callable"])
+
+    with pytest.raises(ValueError, match="'a.b' and 'a_b' both map to the tool name 'a_b'"):
+        _load_tools(client)
+
+
+def test_load_tools_allows_a_colliding_name_that_is_filtered_out(mock_transport, mock_session):
+    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
+    client = MCPClient(mock_transport["transport_callable"], tool_filters={"rejected": ["files_read"]})
+
+    tru_names = [(tool.tool_name, tool.mcp_tool.name) for tool in _load_tools(client)]
+
+    assert tru_names == [("files_read", "files.read")]
+
+
+def test_list_tools_sync_lists_tools_that_map_to_the_same_name(mock_transport, mock_session):
     mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
 
     with MCPClient(mock_transport["transport_callable"]) as client:
-        with pytest.raises(ValueError, match="'files.read' and 'files_read' both map to the tool name 'files_read'"):
-            client.list_tools_sync()
-
-
-def test_list_tools_sync_allows_a_colliding_name_that_is_filtered_out(mock_transport, mock_session):
-    mock_session.list_tools.return_value = ListToolsResult(tools=[_mcp_tool("files.read"), _mcp_tool("files_read")])
-
-    with MCPClient(mock_transport["transport_callable"], tool_filters={"rejected": ["files_read"]}) as client:
         tru_names = [(tool.tool_name, tool.mcp_tool.name) for tool in client.list_tools_sync()]
 
-    assert tru_names == [("files_read", "files.read")]
+    assert tru_names == [("files_read", "files.read"), ("files_read", "files_read")]
 
 
 def test_list_tools_sync_session_not_active():

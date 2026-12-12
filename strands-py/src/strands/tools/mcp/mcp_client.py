@@ -651,8 +651,15 @@ class MCPClient(ToolProvider):
         return self._loaded_tools
 
     def _list_all_tools_sync(self) -> list[MCPAgentTool]:
-        """List every tool page with the constructor's prefix and filters applied."""
+        """List every tool page with the constructor's prefix and filters applied.
+
+        Raises:
+            ValueError: If two listed tools, on the same page or on different pages, map to the same agent-facing
+                name once characters that model providers reject are replaced with ``_``.
+        """
         all_tools: list[MCPAgentTool] = []
+        # Server-side name of each agent-facing name, across all pages
+        server_names: dict[str, str] = {}
         pagination_token = None
         page_count = 0
 
@@ -663,6 +670,8 @@ class MCPClient(ToolProvider):
             )
 
             # Tools are already filtered by list_tools_sync, so add them all
+            for tool in paginated_tools:
+                _record_agent_tool_name(server_names, tool.tool_name, tool.mcp_tool.name)
             all_tools.extend(paginated_tools)
 
             logger.debug(
@@ -834,10 +843,6 @@ class MCPClient(ToolProvider):
 
         Returns:
             List[AgentTool]: A list of available tools adapted to the AgentTool interface
-
-        Raises:
-            ValueError: If two listed tools map to the same agent-facing name once characters that model providers
-                reject are replaced with ``_``.
         """
         self._log_debug_with_thread("listing MCP tools synchronously")
         if not self._is_session_active():
@@ -855,7 +860,6 @@ class MCPClient(ToolProvider):
         self._log_debug_with_thread("received %d tools from MCP server", len(list_tools_response.tools))
 
         mcp_tools = []
-        server_names: dict[str, str] = {}
         for tool in list_tools_response.tools:
             if self._is_tasks_enabled():
                 # Cache taskSupport for task-augmented execution decisions
@@ -865,7 +869,6 @@ class MCPClient(ToolProvider):
 
             # Apply filters if specified
             if self._should_include_tool_with_filters(mcp_tool, effective_filters):
-                _record_agent_tool_name(server_names, mcp_tool.tool_name, tool.name)
                 mcp_tools.append(mcp_tool)
 
         self._log_debug_with_thread("successfully adapted %d MCP tools", len(mcp_tools))
