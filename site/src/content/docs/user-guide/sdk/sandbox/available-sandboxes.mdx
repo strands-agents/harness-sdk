@@ -88,7 +88,7 @@ Neither backend sets environment variables at construction time. Pass them per-c
 
 To stop an agent from reaching loopback, link-local, and private addresses, such as the cloud metadata endpoint at `169.254.169.254`, services on the host, or the rest of your internal network, block them in the sandbox's network. A network rule covers every request made inside the sandbox, including each redirect hop and a hostname that resolves to a different address the second time it is looked up. It applies to `sandbox_shell`, to code the agent runs, and to [web fetch](../tools/vended-tools/web-fetch.mdx) when that tool runs through the sandbox.
 
-The following example does this for `DockerSandbox` on a Linux host that uses iptables. Create a bridge network for agent containers with a fixed interface name, and start the container on it. The image must provide `curl`, `head`, and `base64` for web fetch:
+The following example does this for `DockerSandbox` on a Linux host with Docker's default iptables firewall backend (the nftables backend has no `DOCKER-USER` chain). Create a bridge network for agent containers with a fixed interface name, and start the container on it. The image must provide `curl`, `head`, and `base64` for web fetch:
 
 ```bash
 docker network create --subnet 172.30.0.0/24 \
@@ -109,10 +109,11 @@ for cidr in 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10
 done
 ```
 
-Loopback inside the container is the container's own; the host's loopback is not reachable from a bridge network. Check the rules from inside the container:
+Add any other addresses internal to your provider, such as Azure's `168.63.129.16`. Loopback inside the container is the container's own; the host's loopback is not reachable from a bridge network. Check the rules from inside the container:
 
 ```bash
-docker exec agent-sandbox curl -sS -m 5 http://169.254.169.254/   # fails at once
+docker exec agent-sandbox curl -sS -m 5 http://172.30.0.1:22/   # host: connection refused
+docker exec agent-sandbox curl -sS -m 5 http://169.254.169.254/   # metadata: connection refused
 docker exec agent-sandbox curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/   # 200
 ```
 
@@ -140,16 +141,16 @@ Use the container as the agent's sandbox and run web fetch through it. A request
 A few things to keep in mind with this setup:
 
 - **Keep the rules on the host.** Do not give the container `NET_ADMIN` or `--network host`. Rules set inside the container can be removed by code the agent runs there.
-- **DNS.** If names stop resolving inside the container, the upstream resolver is probably on a private or link-local address (for example, the Amazon VPC resolver). Allow only that address on port 53, after the reject rules so that it is matched first: `iptables -I DOCKER-USER -i agent0 -d <resolver> -p udp --dport 53 -j ACCEPT`, and the same for `tcp`.
+- **DNS.** If names stop resolving inside the container, the upstream resolver is probably on a private or link-local address (for example, the Amazon VPC resolver). Allow only that address on port 53. Run this after the reject rules; `-I` inserts it above them, so it is matched first: `iptables -I DOCKER-USER -i agent0 -d <resolver> -p udp --dport 53 -j ACCEPT`, and the same for `tcp`.
 - **Allowing one internal service.** Add an `ACCEPT` rule for that address and port the same way.
-- **IPv6.** Docker networks are IPv4-only unless created with `--ipv6`. If you enable it, add matching `ip6tables` rules for `fe80::/10` and `fc00::/7`.
+- **IPv6.** Docker networks are IPv4-only unless created with `--ipv6`. If you enable it, add `ip6tables -I INPUT -i agent0 -j REJECT` and `ip6tables -I DOCKER-USER -i agent0 -d <cidr> -j REJECT` for `fe80::/10` and `fc00::/7`. `fc00::/7` also covers the EC2 IPv6 metadata endpoint `fd00:ec2::254`.
 - **Persistence.** These rules do not survive a reboot. Save them with your host's firewall tooling (iptables-persistent, firewalld, or ufw).
 
-For `SshSandbox`, apply equivalent egress rules on the remote host, for example iptables `OUTPUT` rules matched on the SSH user with `-m owner --uid-owner`, and include `127.0.0.0/8` there because the remote host's loopback is reachable.
+For `SshSandbox`, apply equivalent egress rules on the remote host, for example iptables `OUTPUT` rules matched on the SSH user with `-m owner --uid-owner`, and include `127.0.0.0/8` there because the remote host's loopback is reachable. Allow the host's resolver on port 53 first, as in the DNS note above.
 
-### The default host environment
+### The default local environment
 
-Without an explicit sandbox, the agent uses a default environment that runs commands on the host as the agent process. It has no network of its own, so it cannot block these ranges for the agent's tools alone. A host firewall rule that blocks them applies to the agent process too, which often needs them for AWS credentials from the instance metadata service, VPC endpoints, or a private DNS resolver. Web fetch without its `sandbox` option sends requests from the agent process in the same way. To block private ranges, give the agent a sandbox with its own network, such as the Docker setup above.
+Without an explicit sandbox, the agent uses the default local environment, which runs commands on the host as the agent process. It has no network of its own, so it cannot block these ranges for the agent's tools alone. A host firewall rule that blocks them applies to the agent process too, which often needs them for AWS credentials from the instance metadata service, VPC endpoints, or a private DNS resolver. Web fetch without its `sandbox` option sends requests from the agent process in the same way. To block private ranges, give the agent a sandbox with its own network, such as the Docker setup above.
 
 ## Working with a sandbox directly
 
