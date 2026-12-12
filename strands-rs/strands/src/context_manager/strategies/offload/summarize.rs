@@ -400,13 +400,15 @@ impl SummarizeBehavior {
         record_summary_usage(context.invocation_context.as_ref(), &result);
         let Some(summary) = provider_summary(&result) else {
             return self
-                .place_text_summary(core, context, model, end, &summary_text(&result))
+                .place_text_summary(context, model, end, &summary_text(&result))
                 .await;
         };
         // Message 0 stays in the array, but a provider sending the summary as a compaction block
         // stops sending anything before it, so the summary stands for message 0 too and a retrieval
         // has to be able to return it.
-        let reference = self.removed_reference(core, &request, model).await?;
+        let reference = self
+            .removed_reference(core, context.archive.as_ref(), &request, model)
+            .await?;
         let mut content = vec![ContentBlock::Summary(summary)];
         content.extend(reference.map(ContentBlock::Text));
         context
@@ -423,11 +425,11 @@ impl SummarizeBehavior {
     async fn removed_reference(
         &self,
         core: &OffloadCore,
+        archive: Option<&Archive>,
         removed: &[Message],
         model: &Arc<dyn Model>,
     ) -> Result<Option<TextBlock>> {
-        let archive = core.archive();
-        let Some(archive_ref) = archive_removed(archive.as_ref(), removed, core.method).await else {
+        let Some(archive_ref) = archive_removed(archive, removed, core.method).await else {
             return Ok(None);
         };
         let tokens = removed_tokens(removed, model.as_ref()).await?;
@@ -442,7 +444,6 @@ impl SummarizeBehavior {
     /// the server-side summary covered, so the summary already paid for is the one used.
     async fn place_text_summary(
         &self,
-        core: &OffloadCore,
         context: &mut ContextState<'_>,
         model: &Arc<dyn Model>,
         end: usize,
@@ -461,7 +462,7 @@ impl SummarizeBehavior {
             FormattedPlaceholder::new(move |tokens| format_summarized(REMOVED_MESSAGES, tokens, Some(&summary)))
                 .counted_with(model.clone());
         let covered: Vec<usize> = (1..end).collect();
-        let archive = core.archive();
+        let archive = context.archive.clone();
         remove_messages(
             context.agent,
             &covered,
@@ -552,7 +553,7 @@ impl OffloadBehavior for SummarizeBehavior {
             invocation_context: context.invocation_context.clone(),
             keep: opener.map(|index| context.agent.messages()[index].tracking_id().to_owned()),
         };
-        let archive = core.archive();
+        let archive = context.archive.clone();
         remove_messages_keeping(
             context.agent,
             &removable,
@@ -588,8 +589,7 @@ impl SummarizeStrategy {
         })
     }
 
-    /// A copy of this strategy, with the same target and config, under `conditions` (`when`). A
-    /// strategy keeps per-agent state, so give each agent its own.
+    /// A copy of this strategy, with the same target and config, under `conditions` (`when`).
     ///
     /// # Errors
     ///

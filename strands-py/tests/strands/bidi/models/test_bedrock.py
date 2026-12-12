@@ -1637,27 +1637,110 @@ async def test_bidi_nova_sonic_model_receive_timeout_validation(nova_model, mock
 
 
 @pytest.mark.asyncio
-async def test_receive_ends_when_stream_closed(nova_model, mock_stream, alist):
-    """A None from the event receiver marks end-of-stream; the receive loop must terminate.
-
-    Per the smithy EventReceiver contract, receive() returns None only at end-of-stream (e.g.
-    the connection closed on restart), and a closed receiver returns it without suspending.
-    Treating that as a transient empty event and continuing busy-loops the reader, starving the
-    event loop and hanging the restart swap. The generator must instead finish.
-    """
+async def test_receive_ends_when_stream_closed_during_stop(nova_model, mock_stream, alist):
+    """A None from the event receiver during stop() terminates cleanly before connection_id clears."""
+    waiting_for_event = asyncio.Event()
+    stream_closing = asyncio.Event()
+    receive_done = asyncio.Event()
     mock_output = AsyncMock()
-    mock_output.receive = AsyncMock(return_value=None)
+
+    async def receive_during_stop():
+        waiting_for_event.set()
+        await stream_closing.wait()
+        return None
+
+    async def close_stream():
+        assert nova_model._connection_id is not None
+        stream_closing.set()
+        await receive_done.wait()
+
+    mock_output.receive = AsyncMock(side_effect=receive_during_stop)
     mock_stream.await_output.return_value = (None, mock_output)
+    mock_stream.close = AsyncMock(side_effect=close_stream)
 
     nova_model.update_config(model_id="updated-model")
     await nova_model.start()
 
-    # Bounded so a regression (busy-loop) fails fast instead of hanging the suite.
-    events = await asyncio.wait_for(alist(nova_model.receive()), timeout=5.0)
+    async def consume():
+        try:
+            return await alist(nova_model.receive())
+        finally:
+            receive_done.set()
 
-    # Only the initial connection-start event precedes the end-of-stream.
+    receive_task = asyncio.create_task(consume())
+    await asyncio.wait_for(waiting_for_event.wait(), timeout=5.0)
+
+    stop_task = asyncio.create_task(nova_model.stop())
+    events, _ = await asyncio.wait_for(asyncio.gather(receive_task, stop_task), timeout=5.0)
+
     assert [type(event).__name__ for event in events] == ["BidiConnectionStartEvent"]
     assert events[0].model == "updated-model"
+
+
+@pytest.mark.asyncio
+async def test_receive_ends_when_old_stream_closes_after_restart(nova_model, mock_stream, alist):
+    """A None on a stale receive() generator after restart() terminates cleanly via connection_id."""
+    waiting_for_event = asyncio.Event()
+    release_stale_eof = asyncio.Event()
+    mock_output = AsyncMock()
+
+    async def receive_after_restart():
+        waiting_for_event.set()
+        await release_stale_eof.wait()
+        return None
+
+    mock_output.receive = AsyncMock(side_effect=receive_after_restart)
+    mock_stream.await_output.return_value = (None, mock_output)
+
+    await nova_model.start()
+    receive_task = asyncio.create_task(alist(nova_model.receive()))
+    await asyncio.wait_for(waiting_for_event.wait(), timeout=5.0)
+
+    await nova_model.restart()
+    assert nova_model._stopping is False
+
+    release_stale_eof.set()
+    events = await asyncio.wait_for(receive_task, timeout=5.0)
+
+    assert [type(event).__name__ for event in events] == ["BidiConnectionStartEvent"]
+    await nova_model.stop()
+
+
+@pytest.mark.asyncio
+async def test_receive_raises_on_unexpected_close_after_stop_and_start(nova_model, mock_stream):
+    """Unexpected stream close after stop() followed by start() still raises ConnectionError."""
+    mock_output = AsyncMock()
+    mock_output.receive = AsyncMock(return_value=None)
+    mock_stream.await_output.return_value = (None, mock_output)
+
+    await nova_model.start()
+    await nova_model.stop()
+    await nova_model.start()
+
+    events = []
+    with pytest.raises(ConnectionError, match="nova sonic stream closed by service"):
+        async for event in nova_model.receive():
+            events.append(event)
+
+    assert [type(event).__name__ for event in events] == ["BidiConnectionStartEvent"]
+    await nova_model.stop()
+
+
+@pytest.mark.asyncio
+async def test_receive_raises_when_stream_closed_unexpectedly(nova_model, mock_stream):
+    """An unexpected None from the event receiver on an active connection raises ConnectionError."""
+    mock_output = AsyncMock()
+    mock_output.receive = AsyncMock(return_value=None)
+    mock_stream.await_output.return_value = (None, mock_output)
+
+    await nova_model.start()
+
+    events = []
+    with pytest.raises(ConnectionError, match="nova sonic stream closed by service"):
+        async for event in nova_model.receive():
+            events.append(event)
+
+    assert [type(event).__name__ for event in events] == ["BidiConnectionStartEvent"]
     await nova_model.stop()
 
 
@@ -2019,7 +2102,8 @@ async def test_receive_tracks_idle_on_current_connection(nova_model, mock_stream
     await nova_model.start()
     idle = nova_model._response_idle
 
-    await alist(nova_model.receive())
+    with pytest.raises(ConnectionError):
+        await alist(nova_model.receive())
 
     assert nova_model._response_idle is idle
     assert not idle.is_set()

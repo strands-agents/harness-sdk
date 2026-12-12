@@ -245,23 +245,28 @@ describe('resolveModel', () => {
     await expect(resolve('bedrock/amazon.nova-pro-v1:0', 'high')).rejects.toThrow('not supported by Bedrock model')
   })
 
-  it.each(['openai.gpt-6-astra', 'global.openai.gpt-6-astra', 'us.openai.gpt-6-astra', 'us.openai.gpt-6.1-sol'])(
-    'resolves Astra and 6.1 Sol effort without none for %s',
-    async (modelId) => {
-      for (const [thinking, effort] of [
-        ['auto', 'low'],
-        ['low', 'low'],
-        ['max', 'max'],
-      ] as const) {
-        const model = await resolve(`bedrock/${modelId}`, thinking)
-        expect(model.getConfig().additionalRequestFields).toEqual({ reasoning: { effort } })
-      }
-      expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
-      await expect(resolve(`bedrock/${modelId}`, 'minimal')).rejects.toThrow(
-        "Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."
-      )
+  it.each([
+    'openai.gpt-6-astra',
+    'global.openai.gpt-6-astra',
+    'us.openai.gpt-6-astra',
+    'us.openai.gpt-6.1-sol',
+    // Bedrock Converse rejects effort 'none' for GPT-6.2 Astra and Sol (#6259).
+    'us.openai.gpt-6.2-astra',
+    'global.openai.gpt-6.2-sol',
+  ])('resolves Bedrock GPT effort without none for %s', async (modelId) => {
+    for (const [thinking, effort] of [
+      ['auto', 'low'],
+      ['low', 'low'],
+      ['max', 'max'],
+    ] as const) {
+      const model = await resolve(`bedrock/${modelId}`, thinking)
+      expect(model.getConfig().additionalRequestFields).toEqual({ reasoning: { effort } })
     }
-  )
+    expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
+    await expect(resolve(`bedrock/${modelId}`, 'minimal')).rejects.toThrow(
+      "Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."
+    )
+  })
 
   // https://github.com/strands-agents/harness-sdk/issues/5191
   it.each(['openai.gpt-5.4', 'us.openai.gpt-5.4', 'openai.gpt-5.5', 'us.openai.gpt-5.5', 'global.openai.gpt-5.5'])(
@@ -424,6 +429,42 @@ describe('resolveModel', () => {
     expect(model).toBeInstanceOf(Model)
     const params = model.getConfig().params as { reasoning: { effort: string } }
     expect(params.reasoning.effort).toBe('high')
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/6557
+  const gpt6OpenAIIds = [
+    'gpt-6.3-astra',
+    'gpt-6.2-sol-healthcare',
+    'gpt-6.2-sol',
+    'gpt-6.1-sol-healthcare',
+    'gpt-6-astra-healthcare',
+  ]
+  it.each(gpt6OpenAIIds)('resolves GPT-6 effort without none or minimal on OpenAI for %s', async (modelId) => {
+    for (const [thinking, effort] of [
+      ['low', 'low'],
+      ['max', 'max'],
+    ] as const) {
+      const model = await resolve(`openai/${modelId}`, thinking)
+      const params = model.getConfig().params as { reasoning: { effort: string } }
+      expect(params.reasoning.effort).toBe(effort)
+    }
+    const offParams = (await resolve(`openai/${modelId}`, 'off')).getConfig().params as
+      { reasoning?: { effort: string } } | undefined
+    expect(offParams?.reasoning).toBeUndefined()
+    await expect(resolve(`openai/${modelId}`, 'minimal')).rejects.toThrow(
+      "Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."
+    )
+  })
+
+  it('keeps none and minimal for default OpenAI models', async () => {
+    const offParams = (await resolve('openai/gpt-5.6-sol', 'off')).getConfig().params as {
+      reasoning: { effort: string }
+    }
+    expect(offParams.reasoning.effort).toBe('none')
+    const minimalParams = (await resolve('openai/gpt-5.6-sol', 'minimal')).getConfig().params as {
+      reasoning: { effort: string }
+    }
+    expect(minimalParams.reasoning.effort).toBe('minimal')
   })
 
   it('maps anthropic to thinking and max tokens', async () => {

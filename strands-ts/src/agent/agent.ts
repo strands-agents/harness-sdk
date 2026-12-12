@@ -27,7 +27,7 @@ import { deepCopy } from '../types/json.js'
 import type { JSONValue } from '../types/json.js'
 import { McpClient } from '../mcp/index.js'
 import type { McpTool } from '../tools/mcp-tool.js'
-import { isValidToolName, type Tool } from '../tools/tool.js'
+import { isValidToolName, type Tool, type ToolContext } from '../tools/tool.js'
 import type { ToolChoice, ToolSpec } from '../tools/types.js'
 import { cloneSystemPrompt, systemPromptFromData } from '../types/messages.js'
 import { normalizeError, ConcurrentInvocationError } from '../errors.js'
@@ -80,6 +80,7 @@ import {
   AfterToolsEvent,
   BeforeInvocationEvent,
   BeforeModelCallEvent,
+  BeforeToolCallEvent,
   BeforeToolsEvent,
   HookableEvent,
   MessageAddedEvent,
@@ -87,9 +88,11 @@ import {
   ContentBlockEvent,
   ModelMessageEvent,
   ToolResultEvent,
+  ToolStreamUpdateEvent,
   AgentResultEvent,
   InterruptEvent,
   type ModelStopData,
+  type ToolUseData,
 } from '../hooks/events.js'
 import { StructuredOutputTool, STRUCTURED_OUTPUT_TOOL_NAME } from '../tools/structured-output-tool.js'
 import { ConcurrentToolExecutor } from '../tools/executors/concurrent.js'
@@ -110,11 +113,12 @@ import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
+import { CancelledError, CheckpointError, MaxTokensError, StructuredOutputError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
-import { InterruptError, InterruptState } from '../interrupt.js'
+import { InterruptError, InterruptState, type Interrupt } from '../interrupt.js'
+import { discardInterruptedTurn } from '../multiagent/agent-tool-streamer.js'
 import { Checkpoint, type CheckpointPosition, type CheckpointResumeContent } from '../experimental/checkpoint.js'
 import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
 import { takeSnapshot as takeSnapshotInternal, loadSnapshot as loadSnapshotInternal } from './snapshot.js'
@@ -439,6 +443,18 @@ function resolveAuxModel(auxModel: Model | string | undefined): Model | undefine
 }
 
 /**
+ * Replaces a tool use from a maxTokens-truncated response with text explaining it was cut off.
+ */
+function replaceTruncatedToolUse(block: ContentBlock): ContentBlock {
+  if (!(block instanceof ToolUseBlock)) return block
+  const displayName = block.name || '<unknown>'
+  logger.warn(`tool_name=<${displayName}> | replacing with error message due to maxTokens truncation`)
+  return new TextBlock(
+    `The selected tool ${displayName}'s tool use was incomplete due to maximum token limits being reached.`
+  )
+}
+
+/**
  * Orchestrates the interaction between a model, a set of tools, and MCP clients.
  * The Agent is responsible for managing the lifecycle of tools and clients
  * and invoking the core decision-making loop.
@@ -585,6 +601,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _structuredOutputSchema?: z.ZodSchema | undefined
   /** Tracer instance for creating and managing OpenTelemetry spans. */
   private _tracer: Tracer
+  private readonly _traceAttributes: Record<string, AttributeValue> | undefined
   /** Meter instance for accumulating loop metrics during invocation. */
   private _meter: Meter
   /** Interrupt state for human-in-the-loop workflows. */
@@ -746,6 +763,7 @@ export class Agent implements LocalAgent, InvokableAgent {
 
     // Initialize tracer - OTEL returns no-op tracer if not configured
     this._tracer = new Tracer(config?.traceAttributes)
+    this._traceAttributes = config?.traceAttributes
 
     // Initialize meter for local metrics accumulation
     this._meter = new Meter()
@@ -1393,6 +1411,12 @@ export class Agent implements LocalAgent, InvokableAgent {
         // Process interrupt responses before middleware runs so context.interrupt() can find them
         const interruptResponses = this._extractInterruptResponses(currentArgs)
         if (interruptResponses.length > 0) {
+          // Mirror of _stream()'s guard: responses to an answered or cleared interrupt must not be silently dropped.
+          if (!this._interruptState.activated) {
+            throw new TypeError(
+              'Agent is not in an interrupted state. The interrupt being answered is no longer active (it was already answered or the interrupt state was cleared). Invoke with a regular prompt to continue.'
+            )
+          }
           this._interruptState.resume(interruptResponses)
         }
 
@@ -1522,7 +1546,10 @@ export class Agent implements LocalAgent, InvokableAgent {
     continuationEvent?: AfterInvocationEvent
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
     // Snapshot so a gate that re-reads its response after next() still resolves even if a tool cycle called deactivate().
-    const interruptsSnapshot = { ...this._interruptState.interrupts }
+    const interruptsSnapshot: Record<string, Interrupt> = Object.assign(
+      Object.create(null),
+      this._interruptState.interrupts
+    )
     const context: AgentStreamContext = {
       agent: this,
       args,
@@ -1533,6 +1560,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     // async function* doesn't bind lexical `this`; capture for the terminal callback.
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this
+    let completed = false
     try {
       const { result } = yield* this._middlewareRegistry.invoke(
         AgentStreamStage,
@@ -1560,13 +1588,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           return { result }
         }
       )
-      if (
-        this._interruptState.activated &&
-        result.stopReason !== 'interrupt' &&
-        !this._interruptState.pendingToolExecution
-      ) {
-        this._interruptState.deactivate()
-      }
+      completed = result.stopReason !== 'interrupt'
       return result
     } catch (error) {
       if (error instanceof InterruptError) {
@@ -1591,6 +1613,15 @@ export class Agent implements LocalAgent, InvokableAgent {
         })
       }
       throw error
+    } finally {
+      // Keep unfinished tool calls and approvals the agent is still waiting for, even if the caller stops reading.
+      // Otherwise, discard old approvals so the next request cannot reuse them.
+      if (
+        !this._interruptState.pendingToolExecution &&
+        (completed || !this._interruptState.activated || !this._interruptState.getUnansweredInterrupt())
+      ) {
+        this._interruptState.deactivate()
+      }
     }
   }
 
@@ -1748,6 +1779,90 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
+   * Runs one tool call outside a model turn the way the executor runs a model-issued one: hooks,
+   * middleware, the tool, and retry. Such a call cannot pause for a response, so `context.interrupt`
+   * answers every interrupt it raises (hook, middleware, or tool): it returns the response, or throws to
+   * refuse the call with the error's message.
+   *
+   * @param toolUse - Tool call to execute
+   * @param context - Invocation state, cancel signal, request, and interrupt handler for the call
+   * @returns The tool result
+   * @throws The error of a hook or middleware that fails, which includes an interrupt that middleware
+   *   raises and `context.interrupt` refuses
+   * @throws InterruptError if the tool registers an interrupt on the agent itself, as a child agent that
+   *   pauses does; the interrupt and the child's stored turn are removed from the agent first
+   * @internal
+   */
+  async _executeToolCall(
+    toolUse: ToolUseData,
+    context: Pick<ToolContext, 'invocationState' | 'cancelSignal' | 'invocationContext' | 'interrupt'>
+  ): Promise<ToolResultBlock> {
+    // What `context.interrupt` last threw, so a refusal that a hook swallows still cancels the call.
+    const refused: { error?: unknown } = {}
+    const interrupt: ToolContext['interrupt'] = (params) => {
+      try {
+        return context.interrupt(params)
+      } catch (error) {
+        refused.error = error
+        throw error
+      }
+    }
+    try {
+      return await this._toolExecutor.executeDirect(
+        {
+          agent: this,
+          middlewareRegistry: this._middlewareRegistry,
+          // As for background tasks: keep local trace state apart from the tool call this one runs inside.
+          tracer: new Tracer(this._traceAttributes),
+          meter: this._meter,
+          cancelSignal: context.cancelSignal,
+          hookInterrupt: interrupt,
+          toolInterrupt: interrupt,
+          middlewareInterrupt: (params) => ({ response: interrupt(params) }),
+          invocationContext: context.invocationContext,
+        },
+        toolUse,
+        context.invocationState,
+        (event) => this._invokeDirectCallHooks(event, refused)
+      )
+    } catch (error) {
+      // A tool can register interrupts on the agent itself, as a child agent that pauses does; nothing
+      // resumes them from here.
+      if (error instanceof InterruptError) {
+        for (const pending of error.interrupts) {
+          delete this._interruptState.interrupts[pending.id]
+        }
+        discardInterruptedTurn(this._interruptState, toolUse.toolUseId)
+      }
+      throw error
+    }
+  }
+
+  /** Invokes the hooks of one event of a direct tool call; a refused interrupt cancels the call. */
+  private async _invokeDirectCallHooks(event: AgentStreamEvent, refused: { error?: unknown }): Promise<void> {
+    // The tool's own stream events stay inside the call, so hooks do not see them either.
+    if (!(event instanceof HookableEvent) || event instanceof ToolStreamUpdateEvent) {
+      return
+    }
+    if (!(event instanceof BeforeToolCallEvent)) {
+      await this._hooksRegistry.invokeCallbacks(event)
+      return
+    }
+    refused.error = undefined
+    try {
+      await this._hooksRegistry.invokeCallbacks(event)
+    } catch (error) {
+      if (refused.error === undefined || error !== refused.error) {
+        throw error
+      }
+    }
+    // Applied here rather than by the throw alone, which a hook's error handling may swallow.
+    if (refused.error !== undefined) {
+      event.cancel = normalizeError(refused.error).message
+    }
+  }
+
+  /**
    * Invokes hook callbacks and printer for a stream event.
    *
    * @param event - The event to process
@@ -1843,10 +1958,13 @@ export class Agent implements LocalAgent, InvokableAgent {
     const agentSpan = this._tracer.startAgentSpan(agentSpanOptions)
 
     let caughtError: Error | undefined
+    let structuredOutputRegistered = false
+    let interrupted = false
     try {
       // Register structured output tool if schema provided
       if (structuredOutputTool) {
         this._toolRegistry.add(structuredOutputTool)
+        structuredOutputRegistered = true
       }
 
       // Main agent loop - continues until model stops without requesting tools
@@ -2066,14 +2184,9 @@ export class Agent implements LocalAgent, InvokableAgent {
           yield this._appendMessage(assistantMessage, invocationState, invocationContext)
           yield this._appendMessage(toolResultMessage, invocationState, invocationContext)
 
-          // Both messages are in history, so any stored pending execution is now stale.
-          this._interruptState.clearPendingToolExecution()
-
           // Deactivate interrupt state after successful tool execution so the next
           // cycle starts with a clean slate (new interrupts can be raised again).
-          if (this._interruptState.activated) {
-            this._interruptState.deactivate()
-          }
+          this._interruptState.deactivate()
 
           closeCycle()
 
@@ -2190,6 +2303,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       if (error instanceof InterruptError) {
         // Handles interrupts from tools/hooks that propagated up through the agent loop.
         // AgentStreamStage middleware interrupts are caught separately in _streamWithMiddleware().
+        interrupted = true
         for (const interrupt of error.interrupts) {
           this._interruptState.registerInterrupt(interrupt)
         }
@@ -2207,6 +2321,9 @@ export class Agent implements LocalAgent, InvokableAgent {
       caughtError = error as Error
       throw error
     } finally {
+      if (!interrupted && !this._interruptState.pendingToolExecution) {
+        this._interruptState.deactivate()
+      }
       // If cancelled but the catch block was bypassed (generator terminated
       // via .return() when the consumer breaks out of for-await), close an
       // existing user turn so the agent can be reinvoked.
@@ -2218,15 +2335,17 @@ export class Agent implements LocalAgent, InvokableAgent {
         }
       }
 
+      const metrics = this._meter.metrics
       this._tracer.endAgentSpan(agentSpan, {
         ...(caughtError && { error: caughtError }),
         ...(result?.lastMessage && { response: result.lastMessage }),
-        accumulatedUsage: this._meter.metrics.accumulatedUsage,
+        accumulatedUsage: metrics.accumulatedUsage,
+        ...(metrics.latestAgentInvocation && { latestInvocationUsage: metrics.latestAgentInvocation.usage }),
         ...(result?.stopReason && { stopReason: result.stopReason }),
       })
 
       // Cleanup structured output tool
-      if (structuredOutputTool) {
+      if (structuredOutputRegistered) {
         this._toolRegistry.remove(STRUCTURED_OUTPUT_TOOL_NAME)
       }
     }
@@ -2442,6 +2561,11 @@ export class Agent implements LocalAgent, InvokableAgent {
         throw new TypeError('Input prompt is blank. Provide non-blank text or at least one non-text content block.')
       }
     }
+    for (const message of messages) {
+      if (message.role === 'user' && message.content.some((block) => block.type === 'toolUseBlock')) {
+        throw new TypeError("User messages cannot contain 'toolUse' content blocks.")
+      }
+    }
     return messages
   }
 
@@ -2616,7 +2740,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         })
 
         if (result.redaction?.userMessage) {
-          this._redactLastUserMessage(result.redaction.userMessage)
+          await this._redactLastUserMessage(result.redaction.userMessage)
         }
 
         const stopData: ModelStopData = {
@@ -2668,6 +2792,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           continue
         }
 
+        yield* this._recoverMaxTokensMessage(error, invocationState, invocationContext)
         throw error
       }
     }
@@ -2739,6 +2864,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           ...(ctx.systemPrompt !== undefined && { systemPrompt: ctx.systemPrompt }),
         })
 
+        let gen: AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> | undefined
         let modelSpanEnded = false
         try {
           // Wrap the snapshot into a StateStore for the model provider, which expects
@@ -2756,17 +2882,18 @@ export class Agent implements LocalAgent, InvokableAgent {
             ...(ctx.structuredOutputSchema && { structuredOutputSchema: ctx.structuredOutputSchema }),
             ...(ctx.deferredTools?.size ? { deferredTools: ctx.deferredTools } : {}),
           }
-          const gen = self._streamFromModel(
+          const modelGen = self._streamFromModel(
             ctx.model,
             ctx.messages as Message[],
             streamOptions,
             ctx.invocationState,
             invocationContext
           )
-          let iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
+          gen = modelGen
+          let iterResult = await self._tracer.withSpanContext(modelSpan, () => modelGen.next())
           while (!iterResult.done) {
             yield iterResult.value
-            iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
+            iterResult = await self._tracer.withSpanContext(modelSpan, () => modelGen.next())
           }
 
           invokedModelRef.finished = iterResult.value.metadata
@@ -2786,6 +2913,9 @@ export class Agent implements LocalAgent, InvokableAgent {
           modelSpanEnded = true
           throw error
         } finally {
+          // A consumer break arrives as .return() mid-yield; without closing the model
+          // generator here its HTTP stream keeps running to completion.
+          await Promise.allSettled([gen?.return(undefined as never)])
           // A consumer break closes this generator via .return(): finally runs but catch does not,
           // so neither end call above fires and the span would stay open.
           if (!modelSpanEnded) {
@@ -2867,6 +2997,10 @@ export class Agent implements LocalAgent, InvokableAgent {
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()
       throw error
+    } finally {
+      // A consumer break arrives as .return() mid-yield; without closing the model
+      // generator here its HTTP stream keeps running to completion.
+      await Promise.allSettled([streamGenerator.return(undefined as never)])
     }
   }
 
@@ -2997,7 +3131,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Redacts the last user message in the conversation history.
+   * Redacts the last user message in the conversation history and the context-manager archive.
    * Called when guardrails block user input and redaction is enabled.
    *
    * Follows the redaction strategy:
@@ -3008,7 +3142,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param redactMessage - The redaction message to replace the content with
    */
-  private _redactLastUserMessage(redactMessage: string): void {
+  private async _redactLastUserMessage(redactMessage: string): Promise<void> {
     // Session managers and hooks may append non-user messages after the user turn.
     let lastUserIndex = this.messages.length - 1
     while (lastUserIndex >= 0 && this.messages[lastUserIndex]!.role !== 'user') {
@@ -3019,6 +3153,8 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
     const lastUserMessage = this.messages[lastUserIndex]!
+    const archive = this.contextManager?._archiveFor(this)
+    const ownerIds = archive?.ownerIdsOf(lastUserMessage) ?? []
 
     // Collect only tool result blocks with redacted content
     const redactedContent: ContentBlock[] = []
@@ -3040,12 +3176,14 @@ export class Agent implements LocalAgent, InvokableAgent {
       redactedContent.push(new TextBlock(redactMessage))
     }
 
-    this.messages[lastUserIndex] = new Message({
+    const redactedMessage = new Message({
       role: 'user',
       content: redactedContent,
       // Redaction rewrites content but it's the same logical message, so keep its tracking id.
       trackingId: lastUserMessage.trackingId,
     })
+    this.messages[lastUserIndex] = redactedMessage
+    await archive?.redactMessage(redactedMessage, ownerIds)
   }
 
   /**
@@ -3096,6 +3234,28 @@ export class Agent implements LocalAgent, InvokableAgent {
   private async _appendMessageAndFireHooks(message: Message, invocationState: InvocationState = {}): Promise<void> {
     this.messages.push(message)
     await this._hooksRegistry.invokeCallbacks(new MessageAddedEvent({ agent: this, message, invocationState }))
+  }
+
+  /**
+   * Keeps a truncated response in history so the agent can be invoked again to continue.
+   * Its tool uses cannot be trusted, so each is replaced with explanatory text rather than
+   * leaving an unmatched tool use in history. An empty partial message is not appended.
+   */
+  private *_recoverMaxTokensMessage(
+    error: unknown,
+    invocationState: InvocationState,
+    invocationContext: InvocationContextImpl
+  ): Generator<MessageAddedEvent> {
+    if (!(error instanceof MaxTokensError) || error.partialMessage.content.length === 0) return
+    logger.info('handling maxTokens stop reason - replacing all tool uses with error messages')
+    const { partialMessage } = error
+    const recovered = new Message({
+      role: partialMessage.role,
+      content: partialMessage.content.map(replaceTruncatedToolUse),
+      trackingId: partialMessage.trackingId,
+      ...(partialMessage.metadata !== undefined && { metadata: partialMessage.metadata }),
+    })
+    yield this._appendMessage(recovered, invocationState, invocationContext)
   }
 
   /**

@@ -340,6 +340,11 @@ model invocation spans, so each call is counted once; for agent-level totals, su
 invocation spans. With this set, `gen_ai_use_latest_invocation_tokens` has no effect.
 :::
 
+:::note[Errors]
+When an operation fails, its span gets an `ERROR` status, the recorded exception, and `error.type` set to the
+exception's class name.
+:::
+
 ### Agent-Level Attributes
 
 | Attribute                                  | Description                                                                                                                                                              |
@@ -386,6 +391,7 @@ invocation spans. With this set, `gen_ai_use_latest_invocation_tokens` has no ef
 | `gen_ai.event.start_time`                  | When model invocation began                                                                                                                                              |
 | `gen_ai.event.end_time`                    | When model invocation completed                                                                                                                                          |
 | `gen_ai.choice`                            | Response from the model (may include tool calls)                                                                                                                         |
+| `gen_ai.response.finish_reasons`           | Why the model stopped generating, as a one-item array (e.g. `["end_turn"]`)                                                                                              |
 | `gen_ai.usage.prompt_tokens`               | Total prompt tokens the model processed. For providers that report cache tokens separately (such as Amazon Bedrock and Anthropic), this count includes the cached tokens |
 | `gen_ai.usage.input_tokens`                | Same value as `gen_ai.usage.prompt_tokens`, under the semantic-convention name                                                                                           |
 | `gen_ai.usage.completion_tokens`           | Total tokens used for completions                                                                                                                                        |
@@ -422,6 +428,7 @@ Common visualization options include:
 4. **Zipkin**: Lightweight distributed tracing
 5. **Opik**: For evaluating and optimizing multi-agent systems
 6. **Confident AI**: For tracing, online evals, and annotation queues
+7. **cetra**: Open-source LLM observability and evaluation platform that ingests OTLP traces
 
 ## Local Development Setup
 

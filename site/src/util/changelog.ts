@@ -1,6 +1,6 @@
 import { getCollection, type CollectionEntry } from 'astro:content'
 import type { ChangelogEntry } from '../content.config'
-import { SDK_META, type Sdk } from '../config/changelog'
+import { SDK_META, type ChangelogStream, type Sdk } from '../config/changelog'
 import { compareVersionDesc } from './semver'
 export { compareVersionDesc } from './semver'
 
@@ -114,6 +114,11 @@ function streamKey(r: ChangelogRelease): string {
   return `${r.data.sdk}:${r.data.language ?? ''}`
 }
 
+/** Whether a release belongs to `stream`: the one rule the stream pages and their feeds share. */
+export function inStream(r: ChangelogRelease, stream: ChangelogStream): boolean {
+  return streamKey(r) === `${stream.sdk}:${stream.language ?? ''}`
+}
+
 /**
  * Newer/older neighbours of `release` within its own stream (same sdk+language),
  * for prev/next links on the detail page. `newer`/`older` are relative to date;
@@ -174,6 +179,20 @@ export function getAreaCounts(entries: ChangelogEntry[]): AreaCount[] {
       if (HIDDEN_AREAS.has(area)) continue
       map.set(area, (map.get(area) ?? 0) + 1)
     }
+  }
+  return [...map.entries()]
+    .map(([area, count]) => ({ area, count }))
+    .sort((a, b) => b.count - a.count || a.area.localeCompare(b.area))
+}
+
+/**
+ * Count releases per area: how many releases have at least one entry in it.
+ * This is the number of releases selecting the area leaves on the page.
+ */
+export function getAreaReleaseCounts(releases: ChangelogRelease[]): AreaCount[] {
+  const map = new Map<string, number>()
+  for (const release of releases) {
+    for (const { area } of getAreaCounts(release.data.entries)) map.set(area, (map.get(area) ?? 0) + 1)
   }
   return [...map.entries()]
     .map(([area, count]) => ({ area, count }))

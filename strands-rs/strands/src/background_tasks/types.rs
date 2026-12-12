@@ -92,6 +92,10 @@ pub(crate) struct BackgroundTask {
 #[error("Background task '{0}' was not found")]
 pub(crate) struct BackgroundTaskNotFoundError(pub(crate) String);
 
+impl BackgroundTaskNotFoundError {
+    pub(crate) const NAME: &'static str = "BackgroundTaskNotFoundError";
+}
+
 /// A wait that exceeded its timeout (`BackgroundTaskTimeoutError`).
 #[derive(Debug, thiserror::Error)]
 #[error("Timed out waiting for background tasks after {0}ms")]

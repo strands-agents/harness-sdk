@@ -47,7 +47,7 @@ impl OffloadBehavior for DropBehavior {
     async fn apply_per_message(&self, core: &OffloadCore, context: &mut ContextState<'_>) -> Result<bool> {
         let removable = core.removable_messages(context.agent).await?;
         let text = FormattedPlaceholder::new(format_dropped_messages);
-        let archive = core.archive();
+        let archive = context.archive.clone();
         remove_messages(context.agent, &removable, &text, OffloadMethod::Drop, archive.as_ref()).await
     }
 }
@@ -67,8 +67,7 @@ impl DropStrategy {
         })
     }
 
-    /// A copy of this strategy, with the same target, under `conditions` (`when`). A strategy keeps
-    /// per-agent state, so give each agent its own.
+    /// A copy of this strategy, with the same target, under `conditions` (`when`).
     ///
     /// # Errors
     ///

@@ -218,6 +218,12 @@ MIME_TO_FORMAT: dict[str, ImageFormat] = {
     "image/webp": "webp",
 }
 
+
+def _media_type(mime: str | None) -> str | None:
+    """Return the bare, lowercased media type, dropping parameters such as `; charset=utf-8`."""
+    return mime.split(";", 1)[0].strip().lower() if mime else None
+
+
 CLIENT_SESSION_NOT_RUNNING_ERROR_MESSAGE = (
     "the client session is not running. Ensure the agent is used within "
     "the MCP client context manager. For more information see: "
@@ -315,6 +321,29 @@ class MCPClient(ToolProvider):
                 it is skipped.
             Warning: If a warnings filter turns a warning raised while building a server into an
                 error, regardless of ``continue_on_error``.
+
+        Example:
+            ```python
+            from strands import Agent
+            from strands.tools.mcp import MCPClient
+
+            clients = MCPClient.load_servers(
+                {
+                    "mcpServers": {
+                        "documentation": {
+                            "command": "uvx",
+                            "args": ["awslabs.aws-documentation-mcp-server@latest"],
+                        },
+                        "remote-api": {"url": "https://api.example.com/mcp/"},
+                    }
+                },
+                prefix_with_server_name=True,
+            )
+
+            agent = Agent(tools=clients)
+            ```
+
+            The same config can be read from a JSON file: ``MCPClient.load_servers("mcp.json")``.
         """
         servers = _load_servers_mapping(config)
 
@@ -1945,7 +1974,7 @@ class MCPClient(ToolProvider):
             self._log_debug_with_thread("mapping MCP image content with mime type: %s", image_mime)
             return {
                 "image": {
-                    "format": MIME_TO_FORMAT[image_mime],
+                    "format": MIME_TO_FORMAT[cast(str, _media_type(image_mime))],
                     "source": {"bytes": base64.b64decode(content.data)},
                 }
             }
@@ -1973,9 +2002,11 @@ class MCPClient(ToolProvider):
                     return None
 
                 resource_mime = mime_type(resource)
-                if resource_mime and (
-                    resource_mime.startswith("text/")
-                    or resource_mime
+                # Classify on the bare media type: parameters and case do not change it.
+                resource_media_type = _media_type(resource_mime)
+                if resource_media_type and (
+                    resource_media_type.startswith("text/")
+                    or resource_media_type
                     in (
                         "application/json",
                         "application/xml",
@@ -1983,17 +2014,17 @@ class MCPClient(ToolProvider):
                         "application/yaml",
                         "application/x-yaml",
                     )
-                    or resource_mime.endswith(("+json", "+xml"))
+                    or resource_media_type.endswith(("+json", "+xml"))
                 ):
                     try:
                         return {"text": raw_bytes.decode("utf-8", errors="replace")}
                     except Exception:
                         pass
 
-                if resource_mime in MIME_TO_FORMAT:
+                if resource_media_type in MIME_TO_FORMAT:
                     return {
                         "image": {
-                            "format": MIME_TO_FORMAT[resource_mime],
+                            "format": MIME_TO_FORMAT[resource_media_type],
                             "source": {"bytes": raw_bytes},
                         }
                     }

@@ -28,7 +28,6 @@ mod strategies;
 mod types;
 
 pub use archive::Archive;
-pub(crate) use context_manager::AgentArchive;
 pub use context_manager::{ContextManager, ContextManagerStrategy};
 pub use methods::truncate::{PreviewMode, TruncateConfig, TruncateConfigBuilder};
 pub use presets::{StrategyEntry, StrategyPresetName};

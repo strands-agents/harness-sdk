@@ -31,6 +31,7 @@ import { MemoryManager } from '../../index.js'
 import { AgentPrinter } from '../printer.js'
 import {
   AfterInvocationEvent,
+  AfterModelCallEvent,
   AfterToolCallEvent,
   AfterToolsEvent,
   BeforeInvocationEvent,
@@ -464,6 +465,220 @@ describe('Agent', () => {
         const result = await agent.invoke(prompt)
 
         expect(result.toString()).toBe('Hello')
+      })
+
+      it.each([
+        ['content block data', [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }]],
+        [
+          'user message data',
+          [{ role: 'user' as const, content: [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }] }],
+        ],
+      ])('rejects a toolUse block in a user prompt (%s) without breaking later calls', async (_, prompt) => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'world!' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({
+          model,
+          tools: [probe],
+          messages: [
+            { role: 'user', content: [{ text: 'earlier' }] },
+            { role: 'assistant', content: [{ toolUse: { toolUseId: 'a1', name: 'probe', input: {} } }] },
+          ],
+        })
+        const history = [...agent.messages]
+
+        await expect(agent.invoke(prompt)).rejects.toStrictEqual(
+          new TypeError("User messages cannot contain 'toolUse' content blocks.")
+        )
+
+        expect(calls).toEqual([])
+        expect(streamSpy).not.toHaveBeenCalled()
+        expect(agent.messages).toEqual(history)
+        const result = await agent.invoke('hello')
+        expect(result.toString()).toBe('world!')
+      })
+
+      it.each([
+        ['no prompt', []],
+        ['text prompt', 'hello'],
+      ])('does not run or repair a preseeded user toolUse (%s)', async (_, prompt) => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'from-model' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({
+          model,
+          tools: [probe],
+          messages: [{ role: 'user', content: [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }] }],
+        })
+
+        const result = await agent.invoke(prompt)
+
+        expect(result.toString()).toBe('from-model')
+        expect(streamSpy).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual([])
+        expect(
+          agent.messages.flatMap((message) => message.content).some((block) => block.type === 'toolResultBlock')
+        ).toBe(false)
+      })
+
+      it('accepts assistant toolUse paired with a user toolResult in prompt history', async () => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'continued' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, tools: [probe] })
+
+        const result = await agent.invoke([
+          { role: 'user', content: [{ text: 'earlier' }] },
+          { role: 'assistant', content: [{ toolUse: { toolUseId: 'h1', name: 'probe', input: {} } }] },
+          {
+            role: 'user',
+            content: [{ toolResult: { toolUseId: 'h1', status: 'success', content: [{ text: '1' }] } }],
+          },
+          { role: 'user', content: [{ text: 'now summarize' }] },
+        ])
+
+        expect(result.toString()).toBe('continued')
+        expect(streamSpy).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual([])
+      })
+    })
+
+    describe('max tokens recovery', () => {
+      it('adds the recovered partial message to history and continues on the next invocation', async () => {
+        const tool = createMockTool('story_tool', () => 'unexpected')
+        const toolSpy = vi.spyOn(tool, 'stream')
+        const model = new MockMessageModel()
+          .addTurn(
+            [
+              { type: 'textBlock', text: 'Here is a story' },
+              { type: 'toolUseBlock', name: 'story_tool', toolUseId: 'tool-1', input: { story: 'Once' } },
+            ],
+            { stopReason: 'maxTokens' }
+          )
+          .addTurn({ type: 'textBlock', text: '6' })
+        const agent = new Agent({ model, tools: [tool] })
+        const addedMessages: Message[] = []
+        agent.addHook(MessageAddedEvent, (event) => {
+          addedMessages.push(event.message)
+        })
+
+        await expect(agent.invoke('Tell me a story!')).rejects.toThrow(MaxTokensError)
+
+        const recovered = new Message({
+          role: 'assistant',
+          content: [
+            new TextBlock('Here is a story'),
+            new TextBlock(
+              "The selected tool story_tool's tool use was incomplete due to maximum token limits being reached."
+            ),
+          ],
+          trackingId: anyTrackingId,
+        })
+        expect(agent.messages).toStrictEqual([
+          new Message({ role: 'user', content: [new TextBlock('Tell me a story!')], trackingId: anyTrackingId }),
+          recovered,
+        ])
+        expect(addedMessages.at(-1)).toBe(agent.messages[1])
+        expect(toolSpy).not.toHaveBeenCalled()
+
+        const result = await agent.invoke('What is 3+3')
+
+        expect(result.stopReason).toBe('endTurn')
+        expect(agent.messages).toStrictEqual([
+          new Message({ role: 'user', content: [new TextBlock('Tell me a story!')], trackingId: anyTrackingId }),
+          recovered,
+          new Message({ role: 'user', content: [new TextBlock('What is 3+3')], trackingId: anyTrackingId }),
+          new Message({ role: 'assistant', content: [new TextBlock('6')], trackingId: anyTrackingId }),
+        ])
+      })
+
+      it('replaces every tool use, keeps metadata, and leaves partialMessage unmodified', async () => {
+        const usage = { inputTokens: 10, outputTokens: 100, totalTokens: 110 }
+        const model = new MockMessageModel().addTurn(
+          [
+            { type: 'toolUseBlock', name: 'story_tool', toolUseId: 'tool-1', input: {} },
+            { type: 'toolUseBlock', name: '', toolUseId: 'tool-2', input: {} },
+          ],
+          { stopReason: 'maxTokens', usage }
+        )
+        const agent = new Agent({ model })
+
+        const error = await agent.invoke('Tell me a story!').catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(MaxTokensError)
+        expect(agent.messages[1]).toStrictEqual(
+          new Message({
+            role: 'assistant',
+            content: [
+              new TextBlock(
+                "The selected tool story_tool's tool use was incomplete due to maximum token limits being reached."
+              ),
+              new TextBlock(
+                "The selected tool <unknown>'s tool use was incomplete due to maximum token limits being reached."
+              ),
+            ],
+            trackingId: anyTrackingId,
+            metadata: { usage },
+          })
+        )
+        expect((error as MaxTokensError).partialMessage.content).toStrictEqual([
+          new ToolUseBlock({ name: 'story_tool', toolUseId: 'tool-1', input: {} }),
+          new ToolUseBlock({ name: '', toolUseId: 'tool-2', input: {} }),
+        ])
+      })
+
+      it('does not add an empty partial message to history', async () => {
+        const model = new MockMessageModel().addTurn([], { stopReason: 'maxTokens' })
+        const agent = new Agent({ model })
+
+        await expect(agent.invoke('Test')).rejects.toThrow(MaxTokensError)
+
+        expect(agent.messages).toStrictEqual([
+          new Message({ role: 'user', content: [new TextBlock('Test')], trackingId: anyTrackingId }),
+        ])
+      })
+
+      it('does not add the partial message when a hook retries the model call', async () => {
+        const model = new MockMessageModel()
+          .addTurn({ type: 'textBlock', text: 'Partial' }, { stopReason: 'maxTokens' })
+          .addTurn({ type: 'textBlock', text: 'Complete' })
+        const agent = new Agent({ model })
+        agent.addHook(AfterModelCallEvent, (event) => {
+          if (event.error instanceof MaxTokensError) {
+            event.retry = true
+          }
+        })
+
+        const result = await agent.invoke('Test')
+
+        expect(result.stopReason).toBe('endTurn')
+        expect(agent.messages).toStrictEqual([
+          new Message({ role: 'user', content: [new TextBlock('Test')], trackingId: anyTrackingId }),
+          new Message({ role: 'assistant', content: [new TextBlock('Complete')], trackingId: anyTrackingId }),
+        ])
+      })
+
+      it('does not add a message for other model errors', async () => {
+        const model = new MockMessageModel().addTurn(new Error('boom'))
+        const agent = new Agent({ model })
+
+        await expect(agent.invoke('Test')).rejects.toThrow('boom')
+
+        expect(agent.messages).toStrictEqual([
+          new Message({ role: 'user', content: [new TextBlock('Test')], trackingId: anyTrackingId }),
+        ])
       })
     })
 
@@ -1233,7 +1448,6 @@ describe('Agent', () => {
 
         const contentBlocks = [
           new TextBlock('Text content'),
-          new ToolUseBlock({ name: 'tool1', toolUseId: 'id-1', input: { key: 'value' } }),
           new ToolResultBlock({
             toolUseId: 'id-1',
             status: 'success',
@@ -1289,13 +1503,6 @@ describe('Agent', () => {
         await agent.invoke([
           { text: 'Hello from data format' },
           {
-            toolUse: {
-              name: 'testTool',
-              toolUseId: 'id-1',
-              input: { key: 'value' },
-            },
-          },
-          {
             toolResult: {
               toolUseId: 'id-1',
               status: 'success' as const,
@@ -1335,10 +1542,14 @@ describe('Agent', () => {
         expect(agent.messages).toHaveLength(2)
         const userMessage = agent.messages[0]!
         expect(userMessage.role).toBe('user')
-        expect(userMessage.content).toHaveLength(10)
+        expect(userMessage.content).toHaveLength(9)
         expect(userMessage.content[0]).toEqual(new TextBlock('Hello from data format'))
         expect(userMessage.content[1]).toEqual(
-          new ToolUseBlock({ name: 'testTool', toolUseId: 'id-1', input: { key: 'value' } })
+          new ToolResultBlock({
+            toolUseId: 'id-1',
+            status: 'success',
+            content: [new TextBlock('Tool result'), new JsonBlock({ json: { result: 42 } })],
+          })
         )
       })
     })
@@ -1970,6 +2181,21 @@ describe('Agent', () => {
       expect(model.callCount).toBe(1)
     })
 
+    it('throws and keeps an agent tool named like the structured output tool', async () => {
+      const tool = createMockTool(
+        STRUCTURED_OUTPUT_TOOL_NAME,
+        () => new ToolResultBlock({ toolUseId: 'tool-1', status: 'success', content: [] })
+      )
+      const model = new MockMessageModel()
+      const agent = new Agent({ model, tools: [tool], structuredOutputSchema: z.object({ value: z.number() }) })
+
+      await expect(agent.invoke('Test')).rejects.toThrow(
+        "Tool with name 'strands_structured_output' already registered"
+      )
+      expect(agent.toolRegistry.get(STRUCTURED_OUTPUT_TOOL_NAME)).toBe(tool)
+      expect(model.callCount).toBe(0)
+    })
+
     it('forces structured output tool when model does not use it', async () => {
       const schema = z.object({ value: z.number() })
 
@@ -2254,7 +2480,7 @@ describe('Agent', () => {
 describe('Agent._redactLastUserMessage', () => {
   const redactMessage = '[REDACTED]'
 
-  it('redacts last user message with only text blocks', () => {
+  it('redacts last user message with only text blocks', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
@@ -2266,7 +2492,7 @@ describe('Agent._redactLastUserMessage', () => {
       })
     )
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     const lastMessage = agent['messages'][agent['messages'].length - 1]!
     expect(lastMessage.role).toBe('user')
@@ -2275,7 +2501,7 @@ describe('Agent._redactLastUserMessage', () => {
     expect((lastMessage.content[0] as TextBlock).text).toBe(redactMessage)
   })
 
-  it('preserves the durable tracking id when redacting', () => {
+  it('preserves the durable tracking id when redacting', async () => {
     // Redaction rebuilds the message as a new Message that stays in history, so its tracking id
     // must survive.
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
@@ -2289,12 +2515,12 @@ describe('Agent._redactLastUserMessage', () => {
       })
     )
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     expect(agent['messages'][agent['messages'].length - 1]!.trackingId).toBe('durable-1')
   })
 
-  it('preserves tool result blocks with redacted content', () => {
+  it('preserves tool result blocks with redacted content', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
@@ -2319,7 +2545,7 @@ describe('Agent._redactLastUserMessage', () => {
       })
     )
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     const lastMessage = agent['messages'][agent['messages'].length - 1]!
     expect(lastMessage.role).toBe('user')
@@ -2343,7 +2569,7 @@ describe('Agent._redactLastUserMessage', () => {
     expect((toolResult2.content[0] as TextBlock).text).toBe(redactMessage)
   })
 
-  it('does not redact when there is no user message', () => {
+  it('does not redact when there is no user message', async () => {
     using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
@@ -2353,7 +2579,7 @@ describe('Agent._redactLastUserMessage', () => {
     })
     agent['messages'].push(assistantMessage)
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     expect(agent.messages).toEqual([assistantMessage])
     expect(warnSpy).toHaveBeenCalledWith('received input redaction but no user message found | redaction skipped')
@@ -2388,12 +2614,12 @@ describe('Agent._redactLastUserMessage', () => {
     ])
   })
 
-  it('handles empty messages array gracefully', () => {
+  it('handles empty messages array gracefully', async () => {
     using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
-    expect(() => agent['_redactLastUserMessage'](redactMessage)).not.toThrow()
+    await expect(agent['_redactLastUserMessage'](redactMessage)).resolves.toBeUndefined()
     expect(agent['messages']).toHaveLength(0)
     expect(warnSpy).toHaveBeenCalledWith('received input redaction but no user message found | redaction skipped')
   })

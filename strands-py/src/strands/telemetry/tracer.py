@@ -341,6 +341,7 @@ class Tracer:
 
             # Handle error if present
             if error:
+                span.set_attribute("error.type", type(error).__qualname__)
                 status_description = error_message or str(error) or type(error).__name__
                 span.set_status(StatusCode.ERROR, status_description)
                 span.record_exception(error)
@@ -506,6 +507,7 @@ class Tracer:
             "gen_ai.usage.completion_tokens": usage["outputTokens"],
             "gen_ai.usage.output_tokens": usage["outputTokens"],
             "gen_ai.usage.total_tokens": usage["totalTokens"],
+            "gen_ai.response.finish_reasons": [str(stop_reason)],
         }
 
         # Add optional attributes if they have values
@@ -533,7 +535,10 @@ class Tracer:
                 "gen_ai.choice",
                 event_attributes={
                     "finish_reason": str(stop_reason),
-                    "message": self._redact("gen_ai.output.messages", serialize(message["content"])),
+                    "message": self._redact(
+                        "gen_ai.output.messages",
+                        serialize(self._map_content_blocks_to_stable_format(message["content"])),
+                    ),
                 },
             )
 
@@ -736,7 +741,9 @@ class Tracer:
             return
 
         event_attributes: dict[str, AttributeValue] = {
-            "message": self._redact("gen_ai.output.messages", serialize(message["content"])),
+            "message": self._redact(
+                "gen_ai.output.messages", serialize(self._map_content_blocks_to_stable_format(message["content"]))
+            ),
         }
 
         if tool_result_message:
@@ -1424,6 +1431,24 @@ class Tracer:
                     {"content": self._redact(redact_key, serialize(message["content"]))},
                 )
 
+    @staticmethod
+    def _reasoning_text(block: dict[str, Any]) -> str | None:
+        """Return a reasoning block's text; its signature and redacted content are never exported."""
+        return (block["reasoningContent"].get("reasoningText") or {}).get("text")
+
+    def _map_content_blocks_to_stable_format(self, content_blocks: list[ContentBlock]) -> list[dict[str, Any]]:
+        """Map reasoning blocks to their text for the stable conventions; other blocks are exported as is."""
+        blocks: list[dict[str, Any]] = []
+
+        for block in cast(list[dict[str, Any]], content_blocks):
+            if "reasoningContent" in block:
+                text = self._reasoning_text(block)
+                if text:
+                    blocks.append({"type": "reasoning", "text": text})
+            else:
+                blocks.append(block)
+        return blocks
+
     def _map_content_blocks_to_otel_parts(
         self, content_blocks: list[ContentBlock] | list[InterruptResponseContent]
     ) -> list[dict[str, Any]]:
@@ -1446,8 +1471,8 @@ class Tracer:
             elif "injected" in block:
                 parts.append({"type": "text", "content": block["injected"]["text"]})
             elif "reasoningContent" in block:
-                # Standard ReasoningPart; the signature and redacted content are not exported
-                text = (block["reasoningContent"].get("reasoningText") or {}).get("text")
+                # Standard ReasoningPart
+                text = self._reasoning_text(block)
                 parts.append({"type": "reasoning", "content": text} if text else {"type": "reasoningContent"})
             elif "toolUse" in block:
                 # Standard ToolCallRequestPart

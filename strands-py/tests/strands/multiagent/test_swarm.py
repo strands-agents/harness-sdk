@@ -30,6 +30,7 @@ def create_mock_agent(name, response_text="Default response", metrics=None, agen
     agent.state = AgentState()  # Add state attribute
     agent._interrupt_state = _InterruptState()  # Add interrupt state
     agent._model_state = {}  # Add model state
+    agent.system_prompt_content = None
     agent.tool_registry = Mock()
     agent.tool_registry.registry = {}
     agent.tool_registry.process_tools = Mock()
@@ -2517,3 +2518,13 @@ async def test_swarm_rejects_content_block_tool_use_task():
     assert calls == []
     assert model.index == 0
     assert entry.messages == []
+
+
+def test_swarm_node_reset_executor_state_restores_system_prompt():
+    agent = Agent(system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}], callback_handler=None)
+    node = SwarmNode("test_node", agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    node.reset_executor_state()
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]

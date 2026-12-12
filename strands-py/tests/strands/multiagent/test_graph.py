@@ -30,6 +30,8 @@ def _make_graph(
     graph = Graph.__new__(Graph)
     graph.nodes = nodes
     graph.edges = edges if edges is not None else set()
+    graph._node_positions = {node_id: i for i, node_id in enumerate(nodes)}
+    graph._sorted_edges = list(graph.edges)
     graph.state = state or GraphState()
     graph._current_invocation_state = invocation_state or {}
     graph._interrupt_state = interrupt_state or _InterruptState()
@@ -50,6 +52,7 @@ def create_mock_agent(name, response_text="Default response", metrics=None, agen
     agent.messages = []
     agent._interrupt_state = _InterruptState()
     agent._model_state = {}
+    agent.system_prompt_content = None
 
     if metrics is None:
         metrics = Mock(
@@ -767,6 +770,16 @@ async def test_backward_compatibility_no_limits():
     result = await graph.invoke_async("Test backward compatibility")
     assert result.status == Status.COMPLETED
     assert len(result.execution_order) == 2  # Both nodes should execute
+
+
+def test_node_reset_executor_state_restores_system_prompt():
+    agent = Agent(system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}], callback_handler=None)
+    node = GraphNode("test_node", agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    node.reset_executor_state()
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
 
 
 @pytest.mark.asyncio
@@ -1701,6 +1714,66 @@ async def test_graph_streaming_with_failures(mock_strands_tracer, mock_use_span)
     # Should have some forwarded events before failure
     node_stream_events = [e for e in events if e.get("type") == "multiagent_node_stream"]
     assert len(node_stream_events) >= 1
+
+
+@pytest.mark.asyncio
+async def test_graph_propagates_cancelled_error_from_child_stream(mock_strands_tracer, mock_use_span):
+    """A child stream cancellation must not be reported as successful graph completion (#4419)."""
+    cancelled_agent = create_mock_agent("cancelled_agent")
+
+    async def cancelled_stream(*args, **kwargs):
+        if False:
+            yield None
+        raise asyncio.CancelledError("child cancelled itself")
+
+    cancelled_agent.stream_async = Mock(side_effect=cancelled_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(cancelled_agent, "cancelled")
+    builder.set_entry_point("cancelled")
+    graph = builder.build()
+
+    with pytest.raises(asyncio.CancelledError, match="child cancelled itself"):
+        await graph.invoke_async("Test child cancellation")
+
+
+@pytest.mark.asyncio
+async def test_graph_child_cancellation_cancels_parallel_sibling(mock_strands_tracer, mock_use_span):
+    """A child cancellation cancels other nodes in the same parallel batch (#4419)."""
+    cancelled_agent = create_mock_agent("cancelled_agent")
+    blocking_agent = create_mock_agent("blocking_agent")
+    sibling_started = asyncio.Event()
+    sibling_cancelled = asyncio.Event()
+
+    async def cancelled_stream(*args, **kwargs):
+        await sibling_started.wait()
+        if False:
+            yield None
+        raise asyncio.CancelledError("child cancelled itself")
+
+    async def blocking_stream(*args, **kwargs):
+        sibling_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sibling_cancelled.set()
+        if False:
+            yield None
+
+    cancelled_agent.stream_async = Mock(side_effect=cancelled_stream)
+    blocking_agent.stream_async = Mock(side_effect=blocking_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(cancelled_agent, "cancelled")
+    builder.add_node(blocking_agent, "blocking")
+    builder.set_entry_point("cancelled")
+    builder.set_entry_point("blocking")
+    graph = builder.build()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(graph.invoke_async("Test parallel child cancellation"), timeout=1)
+
+    assert sibling_cancelled.is_set()
 
 
 @pytest.mark.asyncio
@@ -3161,6 +3234,35 @@ class TestInvocationStatePropagation:
         node_input = graph._build_node_input(node_b)
         input_text = " ".join(str(block) for block in node_input)
         assert "result from A" in input_text
+
+
+class TestGraphFanInOrder:
+    @pytest.mark.asyncio
+    async def test_execution_follows_node_insertion_order(self):
+        """Scheduling, saved state and fan-in input follow node insertion order, not set iteration order."""
+        sources = ["alpha", "bravo", "charlie", "delta", "echo"]
+        sinks = ["fox", "golf", "hotel", "india", "juliet"]
+        builder = GraphBuilder()
+        builder.set_execution_timeout(10)
+        for node_id in [*sources, "hub", *sinks]:
+            builder.add_node(create_mock_agent(node_id), node_id)
+        for node_id in sources:
+            builder.add_edge(node_id, "hub")
+        for node_id in sinks:
+            builder.add_edge("hub", node_id)
+        graph = builder.build()
+
+        await graph.invoke_async("Investigate the incident.")
+
+        assert [node.node_id for node in graph.state.entry_points] == sources
+        assert [node.node_id for node in graph.state.execution_order] == [*sources, "hub", *sinks]
+        assert [(a.node_id, b.node_id) for a, b in graph.state.edges] == [(s, "hub") for s in sources] + [
+            ("hub", s) for s in sinks
+        ]
+        assert graph.serialize_state()["completed_nodes"] == [*sources, "hub", *sinks]
+        input_text = "\n".join(str(block) for block in graph._build_node_input(graph.nodes["hub"]))
+        positions = [input_text.index(f"From {node_id}:") for node_id in sources]
+        assert positions == sorted(positions)
 
 
 class TestResumeDeadlockFix:
