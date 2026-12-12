@@ -1,3 +1,5 @@
+import json
+
 from strands.models._strict_schema import ensure_strict_json_schema
 
 
@@ -301,9 +303,13 @@ def test_recursive_ref_with_sibling_keys_terminates(caplog):
     with caplog.at_level("WARNING", logger="strands.models._strict_schema"):
         result = ensure_strict_json_schema(schema)
 
+    # The cycle point keeps its $ref unresolved, and the $defs entry keeps the child that was
+    # inlined before the cycle was detected. Each level now inlines the original definition
+    # rather than an already-expanded copy of it, so the nesting depth stays bounded (#7012).
+    unresolved_child = {"$ref": "#/$defs/Node", "description": "c"}
     inlined_child = {
         "type": "object",
-        "properties": {"child": {"$ref": "#/$defs/Node", "description": "c"}},
+        "properties": {"child": unresolved_child},
         "additionalProperties": False,
         "description": "c",
     }
@@ -312,15 +318,43 @@ def test_recursive_ref_with_sibling_keys_terminates(caplog):
         "properties": {
             "n": {
                 "type": "object",
-                "properties": {"child": inlined_child},
+                "properties": {"child": unresolved_child},
                 "additionalProperties": False,
                 "description": "d",
             }
         },
-        "$defs": {"Node": {"type": "object", "properties": {"child": inlined_child}, "additionalProperties": False}},
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {"child": inlined_child},
+                "additionalProperties": False,
+            }
+        },
         "additionalProperties": False,
     }
     assert "recursive $ref cannot be inlined" in caplog.text
+
+
+def test_mutually_recursive_defs_do_not_grow_exponentially():
+    """Mutually recursive $defs whose $refs carry sibling keys must not expand exponentially (#7012)."""
+    names = ["A", "B", "C"]
+
+    def definition() -> dict:
+        return {
+            "type": "object",
+            "properties": {name.lower(): {"$ref": f"#/$defs/{name}", "description": "d"} for name in names},
+        }
+
+    schema = {
+        "$defs": {name: definition() for name in names},
+        **definition(),
+    }
+
+    result = ensure_strict_json_schema(schema)
+
+    # Before the fix, two definitions expanded to over a megabyte and three exhausted memory.
+    # The output now stays proportional to the input.
+    assert len(json.dumps(result)) < 100_000
 
 
 def test_union_type_including_object_is_closed():
