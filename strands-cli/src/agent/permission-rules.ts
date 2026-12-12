@@ -136,12 +136,8 @@ function urlSubject(value: string): PermissionSubject | undefined {
   try {
     const url = new URL(value.trim())
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
-    return {
-      kind: 'url',
-      url: value.trim(),
-      key: `${url.host}${url.pathname}`,
-      segments: [url.host, ...url.pathname.split('/').filter(Boolean)],
-    }
+    const key = urlKey(`${url.host}${url.pathname}`)
+    return { kind: 'url', url: value.trim(), key, segments: key.split('/').filter(Boolean) }
   } catch {
     return undefined
   }
@@ -155,13 +151,29 @@ function exactUrlMatches(
 ): boolean {
   try {
     const rule = new URL(pattern.trim())
-    if (deny) return `${rule.host}${rule.pathname}` === subject.key
+    if (deny) return urlKey(`${rule.host}${rule.pathname}`) === subject.key
     const call = new URL(subject.url)
-    call.hash = rule.hash = ''
+    for (const url of [call, rule]) {
+      url.hash = ''
+      url.host = urlKey(url.host)
+      url.pathname = urlKey(url.pathname)
+    }
     return call.href === rule.href
   } catch {
     return false
   }
+}
+
+// One spelling per place: no trailing dot on the host, unreserved characters decoded, no repeated slashes.
+function urlKey(hostAndPath: string): string {
+  const slash = hostAndPath.indexOf('/')
+  const host = slash < 0 ? hostAndPath : hostAndPath.slice(0, slash)
+  const path = slash < 0 ? '' : hostAndPath.slice(slash)
+  const decoded = path.replace(/%[\da-f]{2}/giu, (code) => {
+    const character = String.fromCharCode(Number.parseInt(code.slice(1), 16))
+    return /^[\w.~-]$/u.test(character) ? character : code
+  })
+  return host.replace(/\.(?=$|:\d*$)/u, '') + decoded.replace(/\/{2,}/gu, '/')
 }
 
 function toolPatterns(rules: readonly string[], toolName: string): { whole: boolean; patterns: string[] } {
@@ -245,7 +257,7 @@ function subjectMatches(
 ): boolean {
   if (subject.kind === 'action') return subject.action === pattern
   if (pattern.includes('://')) return exactUrlMatches(subject, pattern, deny)
-  return prefixMatches(subject.key, pattern, '/')
+  return prefixMatches(subject.key, urlKey(pattern), '/')
 }
 
 function canonicalPattern(pattern: string): string {

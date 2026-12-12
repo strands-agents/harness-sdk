@@ -149,7 +149,14 @@ describe('permission rule decisions', () => {
 
   it('matches an exact URL rule against any spelling of the same URL', () => {
     const rule = 'web_fetch(https://example.com/a)'
-    for (const url of ['https://EXAMPLE.com/a', 'https://example.com:443/a', 'https://example.com/a#section']) {
+    for (const url of [
+      'https://EXAMPLE.com/a',
+      'https://example.com:443/a',
+      'https://example.com/a#section',
+      'https://example.com/%61',
+      'https://example.com./a',
+      'https://example.com//a',
+    ]) {
       expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
       expect(decide('web_fetch', { url }, [rule])).toBe('allow')
     }
@@ -171,6 +178,31 @@ describe('permission rule decisions', () => {
     expect(
       decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://example.com/a?x=1)'])
     ).toBeUndefined()
+  })
+
+  it('matches a URL prefix rule against any spelling of the same path', () => {
+    for (const url of [
+      'https://example.com/%61dmin/x',
+      'https://example.com./admin/x',
+      'https://example.com//admin/x',
+    ]) {
+      expect(decide('web_fetch', { url }, ['web_fetch(example.com/admin/*)'])).toBe('allow')
+      expect(decide('web_fetch', { url }, [], ['web_fetch(example.com/admin/*)'])).toBe('deny')
+    }
+    for (const rule of [
+      'web_fetch(example.com/%61dmin/*)',
+      'web_fetch(example.com./admin/*)',
+      'web_fetch(example.com//admin/*)',
+    ]) {
+      expect(decide('web_fetch', { url: 'https://example.com/admin/x' }, [], [rule])).toBe('deny')
+    }
+    expect(decide('web_fetch', { url: 'https://example.com/admin%2Fx' }, [], ['web_fetch(example.com/admin/*)'])).toBe(
+      undefined
+    )
+    expect(permissionScopes('web_fetch', { url: 'https://example.com.//%61dmin/x' }, '/w')[1]).toEqual({
+      rule: 'web_fetch(example.com/admin/*)',
+      label: 'example.com/admin/*',
+    })
   })
 
   it('resolves relative path patterns, and follows symlinks only for deny', async () => {
