@@ -515,18 +515,20 @@ async for event in a2a_agent.stream_async("Generate the report"):
 
 `invoke` and `invoke_async` return the final result alone, so they never carry progress.
 
-`data` holds whatever the tool yielded. A yield the transport cannot encode as JSON
+`data` holds whatever the tool yielded. A value the transport cannot encode as JSON
 degrades to its string form, so one bad yield never fails the task.
 
-The whole yield degrades together, not the one field at fault. A dict that holds a single
-unencodable value arrives as one string, not as a dict with one string field. Read `data`
-defensively, and expect a string wherever you expect an object.
+Only the value at fault degrades. A dict that holds a single unencodable value, such as a
+`datetime`, arrives as the same dict with that one field as a string, and a list keeps its
+other items. A yield that is itself unencodable arrives as one string.
 
 #### Agents Used as Tools
 
 An [agent used as a tool](agents-as-tools.md) does not choose what it yields — the SDK forwards
 the sub-agent's whole stream: a per-token delta for every token generated, the lifecycle events
-around each cycle, and one completed message at the end of each turn.
+around each cycle, and one completed message at the end of each turn. The vended
+[`subagent`](../tools/vended-tools/subagent.md), [`graph`](../tools/vended-tools/graph.md) and
+[`swarm`](../tools/vended-tools/swarm.md) tools relay the agents they run the same way.
 
 The server reduces those to tool activity: which tool the sub-agent ran and how it ended, one
 update per completed message and none for a sub-agent that runs no tools. `data` holds a
@@ -545,6 +547,25 @@ update per completed message and none for a sub-agent that runs no tools. `data`
 A `toolResult` block reports `toolUseId` and `status` the same way. The `toolUseId` is the
 sub-agent's own, forwarded so a client can pair a tool starting with the update that reports how
 it ended, which matters when a sub-agent runs several tools at once.
+
+For the `graph` and `swarm` tools, `data` also holds a `nodeId` that names the node whose agent
+ran the tool:
+
+```json
+{
+  "toolStream": {
+    "toolUseId": "c7d1...",
+    "name": "graph",
+    "data": {
+      "subAgent": [{"toolUse": {"toolUseId": "t1", "name": "customer_lookup"}}],
+      "nodeId": "researcher"
+    }
+  }
+}
+```
+
+The server forwards no other graph or swarm event: node starts, node stops and handoffs stay
+server-side, and so does the tool's last yield, which holds the full result of the run.
 
 Nothing else about the message travels: tool inputs and results, the sub-agent's text and
 reasoning, token usage and message tracking ids all stay server-side. The parent agent's own

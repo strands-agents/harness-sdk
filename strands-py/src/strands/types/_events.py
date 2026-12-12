@@ -230,14 +230,20 @@ class EventLoopThrottleEvent(TypedEvent):
 class ToolStreamEvent(TypedEvent):
     """Event emitted when a tool yields sub-events as part of tool execution."""
 
-    def __init__(self, tool_use: ToolUse, tool_stream_data: Any) -> None:
+    def __init__(self, tool_use: ToolUse, tool_stream_data: Any, *, sub_agent: bool = False) -> None:
         """Initialize with tool streaming data.
 
         Args:
             tool_use: The tool invocation producing the stream
             tool_stream_data: The yielded event from the tool execution
+            sub_agent: Whether the SDK relayed this event from a child agent or multi-agent run,
+                rather than the tool yielding it itself.
         """
         super().__init__({"type": "tool_stream", "tool_stream_event": {"tool_use": tool_use, "data": tool_stream_data}})
+        if sub_agent:
+            # A consumer of the emitted dict has no other way to tell a relayed child event from a
+            # chunk the tool yielded itself: without this key the two payloads are identical.
+            self["tool_stream_event"]["sub_agent"] = True
 
     @property
     def tool_use_id(self) -> str:
@@ -262,10 +268,7 @@ class AgentAsToolStreamEvent(ToolStreamEvent):
             tool_stream_data: The yielded event from the sub-agent execution.
             agent_as_tool: The _AgentAsTool instance that produced this event.
         """
-        super().__init__(tool_use, tool_stream_data)
-        # A consumer of the emitted dict has no other way to tell a sub-agent's forwarded event
-        # from a chunk the tool yielded itself: without this key the two payloads are identical.
-        self["tool_stream_event"]["sub_agent"] = True
+        super().__init__(tool_use, tool_stream_data, sub_agent=True)
         self._agent_as_tool = agent_as_tool
 
     @property

@@ -332,7 +332,7 @@ class _SubagentTool(AgentTool):
                 invocation_context=invocation_context,
             )
             async for event in tool_streamer.stream(self._adapter, child, source):
-                yield ToolStreamEvent(tool_use, event)
+                yield ToolStreamEvent(tool_use, event, sub_agent=True)
             yield tool_streamer.terminal_event(tool_use)
         except Exception as exc:
             logger.warning(

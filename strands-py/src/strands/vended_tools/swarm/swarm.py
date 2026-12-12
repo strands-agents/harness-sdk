@@ -222,6 +222,7 @@ def make_swarm(
             yield event
         yield str(tool_streamer.result)
 
+    swarm_tool._relays_child_stream = True
     _SWARM_TOOLS.add(swarm_tool)
     return swarm_tool
 

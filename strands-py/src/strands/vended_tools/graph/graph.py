@@ -247,6 +247,7 @@ def make_graph(
             ) from error
         yield str(tool_streamer.result)
 
+    graph_tool._relays_child_stream = True
     _GRAPH_TOOLS.add(graph_tool)
     return graph_tool
 

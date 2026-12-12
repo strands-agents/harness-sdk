@@ -508,6 +508,8 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
     _tool_spec: ToolSpec
     _tool_func: Callable[P, R]
     _metadata: FunctionToolMetadata
+    # Set by SDK tools whose yields are a child agent or multi-agent stream, not values they chose.
+    _relays_child_stream: bool = False
 
     def __init__(
         self,
@@ -685,7 +687,7 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
             # Async generators stream events; the last event is the result
             if inspect.isasyncgen(result):
                 async for sub_event in result:
-                    yield ToolStreamEvent(tool_use, sub_event)
+                    yield ToolStreamEvent(tool_use, sub_event, sub_agent=self._relays_child_stream)
                 result = sub_event
 
             yield self._wrap_tool_result(tool_use_id, result)

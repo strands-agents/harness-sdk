@@ -9,10 +9,13 @@ import pytest
 from a2a.types import DataPart, FilePart, InternalError, InvalidParamsError, TextPart, UnsupportedOperationError
 from a2a.utils.errors import ServerError
 
+from strands import Agent, tool
 from strands.agent.agent_result import AgentResult as SAAgentResult
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
 from strands.types._events import AgentAsToolStreamEvent
 from strands.types.content import ContentBlock
+from strands.vended_tools import make_graph, make_subagent
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Suppress A2A compliance warnings for legacy streaming mode tests, and the single-agent
 # deprecation warning for tests that intentionally exercise the deprecated template path.
@@ -2807,6 +2810,8 @@ class _UnserializableReason:
         (float("inf"), "inf"),
         # Only the non-finite scalar degrades; a structured reason keeps its shape.
         ({"limit": float("inf"), "note": "cap"}, {"limit": float("inf"), "note": "cap"}),
+        # Only the unencodable value degrades; the fields around it stay readable.
+        ({"detail": _UnserializableReason(), "note": "cap"}, {"detail": "<custom reason>", "note": "cap"}),
     ],
 )
 async def test_interrupt_reason_that_is_not_json_falls_back_to_text(
@@ -3014,6 +3019,62 @@ async def test_tool_stream_chunk_that_is_not_json_falls_back_to_text(
 
 
 @pytest.mark.asyncio
+async def test_tool_stream_chunk_degrades_only_the_values_that_are_not_json(
+    mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """One unencodable value becomes a string where it sits, and the rest of the yield keeps its shape."""
+    executor = StrandsA2AExecutor(mock_strands_agent)
+    await _run_with_stream_events(
+        executor,
+        mock_strands_agent,
+        mock_request_context,
+        mock_event_queue,
+        [
+            _tool_stream_chunk(
+                {"progress": 25, "detail": {"source": _Unserializable()}, "steps": ["fetch", _Unserializable()]}
+            )
+        ],
+    )
+
+    tru_payloads = _tool_stream_payloads(mock_event_queue)
+    exp_payloads = [
+        {
+            "toolUseId": "tu-1",
+            "name": "fetch_report",
+            "data": {"progress": 25, "detail": {"source": "<custom chunk>"}, "steps": ["fetch", "<custom chunk>"]},
+        }
+    ]
+    assert tru_payloads == exp_payloads
+
+
+@pytest.mark.asyncio
+async def test_tool_stream_chunk_that_holds_itself_falls_back_to_text(
+    mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """A container that holds itself has no JSON form, so the whole yield degrades to its string form."""
+    chunk: dict[str, Any] = {"progress": 25}
+    chunk["self"] = chunk
+
+    executor = StrandsA2AExecutor(mock_strands_agent)
+    await _run_with_stream_events(
+        executor,
+        mock_strands_agent,
+        mock_request_context,
+        mock_event_queue,
+        [
+            {
+                "type": "tool_stream",
+                "tool_stream_event": {"tool_use": {"toolUseId": "tu-1", "name": "fetch_report"}, "data": chunk},
+            }
+        ],
+    )
+
+    tru_payloads = _tool_stream_payloads(mock_event_queue)
+    exp_payloads = [{"toolUseId": "tu-1", "name": "fetch_report", "data": "{'progress': 25, 'self': {...}}"}]
+    assert tru_payloads == exp_payloads
+
+
+@pytest.mark.asyncio
 async def test_sub_agent_stream_is_reduced_to_tool_activity(mock_strands_agent, mock_request_context, mock_event_queue):
     """An agent used as a tool reports which tool ran and how it ended, and nothing else.
 
@@ -3071,3 +3132,143 @@ async def test_sub_agent_stream_is_reduced_to_tool_activity(mock_strands_agent, 
         {"toolUseId": "tu-1", "name": "fetch_report", "data": {"progress": 0.5}},
     ]
     assert tru_payloads == exp_payloads
+
+
+def _relayed_chunk(data, tool_use_id="tu-3", name="graph"):
+    """The event dict an SDK tool emits when it relays a child agent or multi-agent event."""
+    from strands.types._events import ToolStreamEvent
+
+    return ToolStreamEvent({"toolUseId": tool_use_id, "name": name, "input": {}}, data, sub_agent=True).as_dict()
+
+
+@pytest.mark.asyncio
+async def test_relayed_multi_agent_stream_is_reduced_to_tool_activity_per_node(
+    mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """A graph or swarm tool reports which tool each node ran and how it ended, and nothing else.
+
+    Node lifecycle events, per-token events and the tool's final result string all stay server-side.
+    """
+    tool_use_message = {
+        "role": "assistant",
+        "content": [{"toolUse": {"toolUseId": "t1", "name": "lookup", "input": {"q": "secret"}}}],
+    }
+    tool_result_message = {
+        "role": "user",
+        "content": [{"toolResult": {"toolUseId": "t1", "status": "error", "content": [{"text": "secret"}]}}],
+    }
+    executor = StrandsA2AExecutor(mock_strands_agent)
+    await _run_with_stream_events(
+        executor,
+        mock_strands_agent,
+        mock_request_context,
+        mock_event_queue,
+        [
+            _relayed_chunk({"type": "multiagent_node_start", "node_id": "research", "node_type": "agent"}),
+            _relayed_chunk({"type": "multiagent_node_stream", "node_id": "research", "event": {"data": "Paris"}}),
+            _relayed_chunk(
+                {"type": "multiagent_node_stream", "node_id": "research", "event": {"message": tool_use_message}}
+            ),
+            _relayed_chunk(
+                {"type": "multiagent_node_stream", "node_id": "research", "event": {"message": tool_result_message}}
+            ),
+            _relayed_chunk({"type": "multiagent_node_stream", "node_id": "research", "event": "not an agent event"}),
+            _relayed_chunk({"type": "multiagent_node_stop", "node_id": "research", "node_result": MagicMock()}),
+            _relayed_chunk(
+                {"type": "multiagent_handoff", "from_node_ids": ["research"], "to_node_ids": ["write"], "message": "go"}
+            ),
+            _relayed_chunk("Paris is sunny."),
+        ],
+    )
+
+    tru_payloads = _tool_stream_payloads(mock_event_queue)
+    exp_payloads = [
+        {
+            "toolUseId": "tu-3",
+            "name": "graph",
+            "data": {"subAgent": [{"toolUse": {"toolUseId": "t1", "name": "lookup"}}], "nodeId": "research"},
+        },
+        {
+            "toolUseId": "tu-3",
+            "name": "graph",
+            "data": {"subAgent": [{"toolResult": {"toolUseId": "t1", "status": "error"}}], "nodeId": "research"},
+        },
+    ]
+    assert tru_payloads == exp_payloads
+
+
+_CHILD_ONLY_TEXT = "child-only payload"
+
+
+@tool(name="lookup")
+def _child_lookup(query: str) -> str:
+    """Look something up."""
+    return f"{_CHILD_ONLY_TEXT} for {query}"
+
+
+def _build_child(spec):
+    """A child agent that runs one tool and answers, with the child-only text in every payload."""
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "c1", "name": "lookup", "input": {"query": _CHILD_ONLY_TEXT}}}],
+            },
+            {"role": "assistant", "content": [{"text": f"answer: {_CHILD_ONLY_TEXT}"}]},
+        ]
+    )
+    return Agent(model=model, tools=[_child_lookup], callback_handler=None)
+
+
+_CHILD_ACTIVITY = [
+    [{"toolUse": {"toolUseId": "c1", "name": "lookup"}}],
+    [{"toolResult": {"toolUseId": "c1", "status": "success"}}],
+]
+_GRAPH_INPUT = {
+    "task": "research",
+    "nodes": [{"name": "first", "instructions": "Research."}, {"name": "second", "instructions": "Review."}],
+    "edges": [{"from_node": "first", "to_node": "second"}],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("relay_tool", "tool_input", "exp_data"),
+    [
+        (make_subagent(builder=_build_child), {"task": "research"}, [{"subAgent": block} for block in _CHILD_ACTIVITY]),
+        (
+            make_graph(builder=_build_child),
+            _GRAPH_INPUT,
+            [{"subAgent": block, "nodeId": node_id} for node_id in ("first", "second") for block in _CHILD_ACTIVITY],
+        ),
+    ],
+    ids=["subagent", "graph"],
+)
+async def test_vended_relay_tool_discloses_only_tool_activity(
+    relay_tool, tool_input, exp_data, mock_request_context, mock_event_queue
+):
+    """A vended tool that runs child agents reports their tool activity and none of their content."""
+    parent_model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "p1", "name": relay_tool.tool_name, "input": tool_input}}],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    parent = Agent(model=parent_model, tools=[relay_tool], callback_handler=None)
+    _request_with_parts(mock_request_context, [_text_part("go")], task_id="task-relay")
+
+    await StrandsA2AExecutor(parent).execute(mock_request_context, mock_event_queue)
+
+    # The parent's own text also streams as working updates; only the data parts carry tool progress.
+    tru_payloads = [
+        part.root.data["toolStream"]
+        for message in _working_status_messages(mock_event_queue)
+        for part in message.parts
+        if isinstance(part.root, DataPart)
+    ]
+    exp_payloads = [{"toolUseId": "p1", "name": relay_tool.tool_name, "data": data} for data in exp_data]
+    assert tru_payloads == exp_payloads
+    assert _CHILD_ONLY_TEXT not in json.dumps(tru_payloads)

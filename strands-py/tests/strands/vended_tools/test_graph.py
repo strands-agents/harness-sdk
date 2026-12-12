@@ -256,6 +256,9 @@ async def test_graph_tool_streams_events_and_returns_result():
     graph_builder.add_edge.assert_called_once_with("a", "b")
     tru_streamed = [event["tool_stream_event"]["data"] for event in tru_events if isinstance(event, ToolStreamEvent)]
     assert tru_streamed == [*events, "b: Done!"]
+    # Every chunk is a relayed child stream, the final result included, so a consumer can curate it.
+    tru_marked = [event["tool_stream_event"].get("sub_agent") for event in tru_events[:-1]]
+    assert tru_marked == [True, True]
     assert isinstance(tru_events[-1], ToolResultEvent)
     assert tru_events[-1].tool_result["content"] == [{"text": "b: Done!"}]
 

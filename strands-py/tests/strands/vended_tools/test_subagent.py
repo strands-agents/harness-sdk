@@ -680,3 +680,27 @@ async def test_run_reports_a_child_stopped_by_a_limit_as_an_error():
 
     assert result["status"] == "error"
     assert result["content"][0]["text"] == _limit_stop_message("subagent", "limit_turns")
+
+
+@pytest.mark.asyncio
+async def test_run_marks_the_child_stream_as_relayed():
+    """A consumer of the emitted dict can tell the child's events from a chunk a tool chose to yield."""
+
+    class _StreamingChild(_FakeChild):
+        async def stream_async(self, prompt, **kwargs):
+            yield {"data": "token"}
+            yield {"result": self._results.pop(0)}
+
+    child = _StreamingChild(_FakeResult())
+
+    events = await _events(make_subagent(builder=lambda spec: child), {"task": "x"})
+
+    tru_stream_events = [event["tool_stream_event"] for event in events[:-1]]
+    exp_stream_events = [
+        {
+            "tool_use": {"toolUseId": "t1", "name": "subagent", "input": {"task": "x"}},
+            "data": {"data": "token"},
+            "sub_agent": True,
+        }
+    ]
+    assert tru_stream_events == exp_stream_events

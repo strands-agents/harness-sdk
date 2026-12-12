@@ -421,7 +421,10 @@ class TestAgentAsToolStreamEvent:
         sub_agent_event = AgentAsToolStreamEvent(tool_use, {"data": "token"}, MagicMock()).as_dict()
         tool_event = ToolStreamEvent(tool_use, {"progress": 1}).as_dict()
 
+        relayed_event = ToolStreamEvent(tool_use, {"data": "token"}, sub_agent=True).as_dict()
+
         assert sub_agent_event["tool_stream_event"]["sub_agent"] is True
+        assert relayed_event["tool_stream_event"]["sub_agent"] is True
         assert "sub_agent" not in tool_event["tool_stream_event"]
 
     def test_is_tool_stream_event_subclass(self):

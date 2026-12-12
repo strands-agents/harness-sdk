@@ -171,6 +171,9 @@ class TestSwarmToolExecution:
         # The decorator also streams the final yield before wrapping it as the result.
         streamed = [e["tool_stream_event"]["data"] for e in out if isinstance(e, ToolStreamEvent)]
         assert streamed == [*events, "writer: Done!"]
+        # Every chunk is a relayed child stream, the final result included, so a consumer can curate it.
+        tru_marked = [e["tool_stream_event"].get("sub_agent") for e in out[:-1]]
+        assert tru_marked == [True, True]
         assert isinstance(out[-1], ToolResultEvent)
         assert out[-1].tool_result["status"] == "success"
         assert out[-1].tool_result["content"] == [{"text": "writer: Done!"}]
