@@ -1246,7 +1246,7 @@ blog post visible.
 
 **`BlogLayout.astro`** — Base layout for all blog pages. Uses Starlight's `<StarlightPage>` component to get the full page shell (head, styles, theme, header) for free. Passes `hasSidebar={false}` and `template: 'splash'` to suppress sidebar and doc-page chrome. Passes `hero: { actions: [] }` to collapse Starlight's two-panel layout into a single content panel (suppressing the auto-generated `PageTitle`). Extra head tags (canonical URL, OG/Twitter meta, RSS autodiscovery) are injected via the `frontmatter.head` array. A named `<slot name="head" />` is forwarded for page-specific head content (e.g. JSON-LD). The `Hero` component override (`src/components/overrides/Hero.astro`) suppresses the hero on `/blog/` paths so the dummy hero value has no visual effect.
 
-**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: product labels that link to the blog index filtered by that product, title, date, reading time, description, author byline, and the cover image or, without one, a dot band in the lead product's color. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
+**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: product labels that link to the blog index filtered by that product, title, date, reading time, description, author byline, and the cover image or, without one, the generated cover art for the lead product. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
 
 ### Components (`src/components/blog/`)
 
@@ -1255,6 +1255,7 @@ blog post visible.
 | `BlogCard.astro` | Card for listing pages (product slugs, title, description, date and first author). |
 | `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, followed by an "Also new" row of cards for up to three other posts from the 30 days before it. |
 | `BlogProductSlugs.astro` | Colored `/product` slugs for a post, resolved from its `product` frontmatter. |
+| `BlogCover.astro` | Generated cover art for a post without a cover image: the lead product's slug over a dot pattern in its color. Used by the featured panel and the post page. |
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |
 | `BlogPostGrid.astro` | Reusable card grid (auto-fill, 320px min, 1200px max). Resolves authors for all posts. |

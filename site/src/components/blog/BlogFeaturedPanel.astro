@@ -1,5 +1,6 @@
 ---
 import BlogCard from './BlogCard.astro'
+import BlogCover from './BlogCover.astro'
 import BlogProductSlugs from './BlogProductSlugs.astro'
 import type { BlogPost, Author } from '../../util/blog'
 import { formatDate, postProducts } from '../../util/blog'
@@ -26,12 +27,7 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
     {coverImage ? (
       <img src={coverImage} alt="" class="blog-featured-cover" />
     ) : (
-      <div
-        class="blog-featured-cover blog-featured-cover--generated blog-dots"
-        aria-hidden={showSlugs ? 'true' : undefined}
-      >
-        <span>{lead?.slug}</span>
-      </div>
+      <BlogCover slug={lead?.slug} class="blog-featured-cover" aria-hidden={showSlugs ? 'true' : undefined} />
     )}
     <div class="blog-featured-body">
       {showSlugs && <BlogProductSlugs products={products} />}
@@ -75,21 +71,6 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
     height: 100%;
     min-height: 250px;
     object-fit: cover;
-  }
-
-  .blog-featured-cover--generated {
-    display: flex;
-    align-items: flex-end;
-    padding: 1.5rem 1.75rem;
-  }
-
-  .blog-featured-cover--generated span {
-    position: relative;
-    font-family: 'Pixelify Sans', var(--sl-font-mono);
-    font-size: clamp(2rem, 4vw, 3rem);
-    font-weight: 700;
-    line-height: 1;
-    color: var(--post-accent, var(--accent-green));
   }
 
   .blog-featured-body {
@@ -153,7 +134,7 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
       min-height: 120px;
     }
 
-    .blog-featured-cover--generated {
+    .blog-featured .blog-cover {
       padding: 1rem 1.1rem;
     }
 

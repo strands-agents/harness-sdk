@@ -1,0 +1,33 @@
+---
+import '../../styles/blog.css'
+
+interface Props {
+  /** Product slug drawn on the cover, e.g. "/harness". */
+  slug: string | undefined
+  class?: string
+  'aria-hidden'?: 'true' | undefined
+}
+
+const { slug, class: className, ...attrs } = Astro.props
+---
+
+<div class:list={['blog-cover', 'blog-dots', className]} {...attrs}>
+  <span>{slug}</span>
+</div>
+
+<style>
+  .blog-cover {
+    display: flex;
+    align-items: flex-end;
+    padding: 1.5rem 1.75rem;
+  }
+
+  .blog-cover span {
+    position: relative;
+    font-family: 'Pixelify Sans', var(--sl-font-mono);
+    font-size: clamp(2rem, 4vw, 3rem);
+    font-weight: 700;
+    line-height: 1;
+    color: var(--post-accent, var(--accent-green));
+  }
+</style>
