@@ -87,7 +87,7 @@ def _is_interrupt_resume(prompt: _AgentPrompt) -> bool:
 
 
 def _jsonable(value: Any) -> Any:
-    """Return a value unchanged when it can cross the JSON-RPC boundary, else its string form.
+    """Return a value the JSON-RPC boundary can carry, with each unencodable part as its string form.
 
     An interrupt reason and a tool yield are both arbitrary user data. A value the transport cannot
     encode would otherwise surface only while serializing the response, long after it is assembled.
@@ -98,23 +98,43 @@ def _jsonable(value: Any) -> Any:
         # leave a structured reason's shape intact.
         return str(value)
     try:
+        return _stringify_unencodable(value)
+    except RecursionError:
+        # A container that holds itself has no finite JSON form.
+        return str(value)
+
+
+def _stringify_unencodable(value: Any) -> Any:
+    """Return a value unchanged when JSON can encode it, else with only the parts at fault as strings.
+
+    Dicts and lists keep their shape, so a client reading one field is unaffected by another.
+    """
+    try:
         json.dumps(value)
     except (TypeError, ValueError):
-        return str(value)
-    return value
+        pass
+    else:
+        return value
+    if isinstance(value, dict):
+        return {str(key): _stringify_unencodable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_stringify_unencodable(item) for item in value]
+    return str(value)
 
 
-def _sub_agent_progress(data: Any) -> list[dict[str, Any]] | None:
-    """A sub-agent's tool activity for one completed message, with every payload removed.
+def _sub_agent_progress(data: Any) -> dict[str, Any] | None:
+    """A child agent's tool activity for one completed message, with every payload removed.
 
-    Returns None when the message carries no tool activity to report.
+    Returns None when the event carries no tool activity to report. A multi-agent run's node
+    events report the node the activity came from under `nodeId`.
 
-    A sub-agent's messages are the SDK's to forward rather than the tool author's, so they are
+    A child's messages are the SDK's to forward rather than the tool author's, so they are
     reduced to which tool ran and how it ended. Tool inputs and results, text, reasoning, usage
-    metrics and tracking ids stay server-side: the parent agent decides what of a sub-agent's work
+    metrics and tracking ids stay server-side: the parent agent decides what of a child's work
     reaches the client, and its own answer is the vehicle for that.
     """
-    message = data.get("message") if isinstance(data, dict) else None
+    node_id, event = _unwrap_node_event(data)
+    message = event.get("message") if isinstance(event, dict) else None
     if not isinstance(message, dict):
         return None
 
@@ -126,7 +146,16 @@ def _sub_agent_progress(data: Any) -> list[dict[str, Any]] | None:
             activity.append(
                 {"toolResult": {"toolUseId": tool_result.get("toolUseId"), "status": tool_result.get("status")}}
             )
-    return activity or None
+    if not activity:
+        return None
+    return {"subAgent": activity} if node_id is None else {"subAgent": activity, "nodeId": node_id}
+
+
+def _unwrap_node_event(data: Any) -> tuple[str | None, Any]:
+    """Split a multi-agent node's stream event into its node id and the agent event it wraps."""
+    if isinstance(data, dict) and data.get("type") == "multiagent_node_stream":
+        return data.get("node_id"), data.get("event")
+    return None, data
 
 
 @dataclass
@@ -574,10 +603,11 @@ class StrandsA2AExecutor(AgentExecutor):
         TextPart, which keeps clients that read only prose unaffected. Both streaming modes share
         this path, since a status update needs no artifact bookkeeping.
 
-        A tool's own yields are forwarded whole, since the tool chose them. An ``Agent.as_tool()``
-        sub-agent yields nothing deliberately — the SDK forwards its entire stream, a delta per
-        generated token plus one completed message per turn — so those are reduced to the tool
-        activity of each completed message: which tool ran and how it ended, and no payload.
+        A tool's own yields are forwarded whole, since the tool chose them. An SDK tool that relays
+        a child agent or multi-agent run yields nothing deliberately — the SDK forwards the child's
+        entire stream, a delta per generated token plus one completed message per turn — so those
+        are reduced to the tool activity of each completed message: which tool ran and how it
+        ended, and no payload.
 
         Args:
             tool_stream_event: The agent's `tool_stream_event` payload, holding the `tool_use` that
@@ -586,9 +616,8 @@ class StrandsA2AExecutor(AgentExecutor):
         """
         data = tool_stream_event["data"]
         if tool_stream_event.get("sub_agent"):
-            if (activity := _sub_agent_progress(data)) is None:
+            if (data := _sub_agent_progress(data)) is None:
                 return
-            data = {"subAgent": activity}
 
         tool_use = tool_stream_event["tool_use"]
         payload = {
