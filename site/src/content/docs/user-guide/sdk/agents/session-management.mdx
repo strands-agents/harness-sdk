@@ -5,13 +5,19 @@ tags: [session-management, snapshots, state]
 sourceLinks:
   - path: strands-py/src/strands/session/session_manager.py
   - path: strands-py/src/strands/session/snapshot_session_manager.py
+  - path: strands-py/src/strands/types/_snapshot.py
+  - path: strands-py/src/strands/vended_interventions/hitl/hitl.py
   - path: strands-py/src/strands/session/file_session_manager.py
   - path: strands-py/src/strands/session/s3_session_manager.py
   - path: strands-py/src/strands/session/repository_session_manager.py
   - path: strands-py/src/strands/session/session_repository.py
   - path: strands-py/src/strands/storage/storage.py
   - path: strands-ts/src/session/session-manager.ts
+  - path: strands-ts/src/agent/snapshot.ts
+  - path: strands-ts/src/vended-interventions/hitl/hitl.ts
   - path: strands-rs/strands/src/session/session_manager.rs
+  - path: strands-rs/strands/src/agent/snapshot.rs
+  - path: strands-rs/strands/src/vended_interventions/hitl/mod.rs
   - path: strands-rs/strands/src/storage/local_file_storage.rs
 ---
 
@@ -310,6 +316,47 @@ The SDK does not provide an S3 storage backend.
 
 </Tab>
 </Tabs>
+
+## Default session ID and storage location
+
+If you don't pass a session ID, `SnapshotSessionManager` (Python) and `SessionManager` (TypeScript, Rust) use
+`default-session`. The deprecated repository-based managers require an explicit session ID.
+
+<Tabs>
+<Tab label="Python">
+
+Without storage on the session manager or the agent, `SnapshotSessionManager` uses `LocalFileStorage("./.strands/")`.
+The path is relative to the process working directory, so the session is stored under
+`./.strands/session/default-session/` wherever the agent starts.
+
+</Tab>
+<Tab label="TypeScript">
+
+`SessionManager` has no default storage. Set storage on the session manager or the agent, or initialization fails.
+`LocalFileStorage` with no argument stores under `./.strands/`, relative to the process working directory.
+
+</Tab>
+<Tab label="Rust">
+
+`SessionManager` has no default storage. Set storage on the session manager or the agent, or initialization fails.
+`LocalFileStorage` with no argument stores under `./.strands/`, relative to the process working directory.
+
+</Tab>
+</Tabs>
+
+When the agent initializes, the session manager restores any snapshot it finds at that location. A restored session
+brings back:
+
+- The system prompt saved with the session, which replaces the one passed to the agent constructor
+- The conversation history
+- Agent state, including tools a user chose to trust when
+  [approving a tool call](./approve-before-acting.md#ask-before-risky-tool-calls)
+
+When the agent runs in a directory it doesn't own, such as a cloned repository or a shared working directory, set
+both values yourself: storage in a location only your application writes to, and a session ID unique to the user or
+conversation. [Storage backends](#storage-backends) shows how to pass both. Otherwise, a `.strands/` directory that
+someone else created there is loaded as this agent's session. See
+[Trusted Message History](../safety-security/trusted-message-history.md).
 
 ## How session management works
 
@@ -866,7 +913,9 @@ When implementing session persistence in your applications, consider these best 
   [Sessions, Agents, and Concurrency](#sessions-agents-and-concurrency).
 - **Secure Storage Directories**: Treat the session storage directory as a trusted
   data store. Session state is trusted input, so do not load session files from
-  untrusted sources, such as a cloned repository. Restrict filesystem permissions
+  untrusted sources, such as a cloned repository. Don't rely on the
+  [default storage location](#default-session-id-and-storage-location) in a
+  directory you don't own. Restrict filesystem permissions
   to the agent process. In shared or multi-tenant environments, do not allow
   untrusted users to create files or symlinks in the directory. A malicious link
   could load sensitive file contents into the conversation history.
