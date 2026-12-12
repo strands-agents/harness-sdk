@@ -37,7 +37,6 @@ from ..types.exceptions import ContextWindowOverflowException, ModelThrottledExc
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
 from ._cache_points import SectionTTLs, cache_control, check_section_ttls, section_ttls
-from ._cancel import CANCELLED, await_unless_cancelled
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -62,6 +61,7 @@ from ._validation import (
     _warn_on_deprecated_cache_tools,
     validate_config_keys,
 )
+from .bedrock import _CANCELLED, _await_unless_cancelled
 from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 if TYPE_CHECKING:
@@ -1352,16 +1352,16 @@ class AnthropicModel(Model):
         try:
             while True:
                 async with contextlib.AsyncExitStack() as stack:
-                    stream = await await_unless_cancelled(_open_stream(stack, self.client, request), cancel_signal)
-                    if stream is CANCELLED:
+                    stream = await _await_unless_cancelled(_open_stream(stack, self.client, request), cancel_signal)
+                    if stream is _CANCELLED:
                         return
                     logger.debug("got response from model")
                     server_tool_block_indexes: set[int] = set()
                     next_block_index = block_index_offset
                     stop_reason: str | None = None
                     events = aiter(stream)
-                    while (event := await await_unless_cancelled(anext(events, None), cancel_signal)) is not None:
-                        if event is CANCELLED:
+                    while (event := await _await_unless_cancelled(anext(events, None), cancel_signal)) is not None:
+                        if event is _CANCELLED:
                             return
                         if event.type not in AnthropicModel.EVENT_TYPES:
                             continue
