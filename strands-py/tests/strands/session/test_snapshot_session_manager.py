@@ -2160,3 +2160,64 @@ async def test_message_mode_saves_injected_text_with_the_next_added_message(stor
     assert with_reply
     for messages in with_reply:
         assert messages[0]["content"] == [{"text": "ask"}, injected]
+
+
+def test_serialize_rejects_non_finite_float_in_messages():
+    """A non-finite float reaching a message fails loudly instead of writing invalid JSON.
+
+    Agent state is guarded by ``JSONSerializableDict``, but messages are not: a tool result can
+    carry ``float("nan")`` verbatim. ``json.dumps`` would then write a bare ``NaN`` token, which
+    ``JSON.parse`` in the TypeScript SDK rejects, so the session could not be resumed there.
+    """
+    from strands.types._snapshot import SNAPSHOT_SCHEMA_VERSION
+
+    snapshot = Snapshot(
+        scope="agent",
+        schema_version=SNAPSHOT_SCHEMA_VERSION,
+        data={
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "toolResult": {
+                                "toolUseId": "t1",
+                                "status": "success",
+                                "content": [{"json": {"latency": float("nan")}}],
+                            }
+                        }
+                    ],
+                }
+            ],
+            "state": {},
+        },
+        app_data={},
+    )
+
+    with pytest.raises(SnapshotException, match="not JSON serializable"):
+        _serialize_snapshot(snapshot)
+
+
+def test_restore_rejects_a_persisted_snapshot_holding_nan_state(storage):
+    """A snapshot written before the strict check can no longer be resumed.
+
+    ``AgentState`` is built from the snapshot's ``state`` on restore, so rejecting non-finite
+    floats applies to data that is already on disk: a session that loaded fine before this
+    change now raises on load. Asserted here so the compatibility cost stays explicit.
+    """
+    from strands.types._snapshot import SNAPSHOT_SCHEMA_VERSION
+
+    snapshot = Snapshot(
+        scope="agent",
+        schema_version=SNAPSHOT_SCHEMA_VERSION,
+        data={"messages": [], "state": {"metrics": {"accuracy": float("nan")}}},
+        app_data={},
+    )
+    # Written with a plain json.dumps: _serialize_snapshot refuses this payload now, and the
+    # point is to reproduce what an older SDK left on disk.
+    asyncio.run(storage.write(_on_disk_key("s1", "a1"), json.dumps(snapshot.to_dict()).encode("utf-8")))
+
+    manager = SnapshotSessionManager("s1", storage=storage)
+
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        Agent(model=_model("x"), session_manager=manager, agent_id="a1")

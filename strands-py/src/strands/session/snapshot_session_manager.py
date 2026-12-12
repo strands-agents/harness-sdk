@@ -177,8 +177,20 @@ def _multi_agent_latest_key(session_id: str, orchestrator_id: str) -> str:
 
 
 def _serialize_snapshot(snapshot: Snapshot) -> bytes:
-    """Serialize a snapshot to JSON bytes, base64-encoding any bytes content."""
-    return json.dumps(encode_bytes_values(snapshot.to_dict()), ensure_ascii=False).encode("utf-8")
+    """Serialize a snapshot to JSON bytes, base64-encoding any bytes content.
+
+    Raises:
+        SnapshotException: If the snapshot holds a non-finite float. ``json.dumps`` would
+            otherwise write the bare ``NaN``/``Infinity`` tokens, which are not valid JSON:
+            ``JSON.parse`` in the TypeScript SDK refuses such a file, so the session could not
+            be resumed there. Agent state is already guarded by ``JSONSerializableDict``, but
+            messages are not, and a tool result can carry ``float("nan")`` verbatim.
+    """
+    try:
+        serialized = json.dumps(encode_bytes_values(snapshot.to_dict()), ensure_ascii=False, allow_nan=False)
+    except ValueError as e:
+        raise SnapshotException(f"Snapshot is not JSON serializable: {e}") from e
+    return serialized.encode("utf-8")
 
 
 def _deserialize_snapshot(data: bytes) -> Snapshot:
