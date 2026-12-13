@@ -1235,6 +1235,7 @@ class Graph(MultiAgentBase):
                 self.state.failed_nodes.add(node)
             else:
                 node.execution_status = Status.COMPLETED
+                self.state.failed_nodes.discard(node)
                 self.state.completed_nodes.add(node)
             self.state.results[node.node_id] = node_result
             self.state.execution_order.append(node)
