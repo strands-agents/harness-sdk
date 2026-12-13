@@ -10,6 +10,7 @@ The Agent interface supports two complementary interaction patterns:
 """
 
 import asyncio
+import contextlib
 import copy
 import logging
 import threading
@@ -1199,8 +1200,9 @@ class Agent(AgentBase, LocalAgent):
             invocation_context=invocation_context,
             **kwargs,
         )
-        async for event in events:
-            _ = event
+        async with contextlib.aclosing(events):
+            async for event in events:
+                _ = event
 
         return cast(AgentResult, event["result"])
 
@@ -1302,11 +1304,12 @@ class Agent(AgentBase, LocalAgent):
                 events = ModelProxy(self.model).structured_output(
                     output_model, temp_messages, system_prompt=self.system_prompt
                 )
-                async for event in events:
-                    if isinstance(event, TypedEvent):
-                        event.prepare(invocation_state={})
-                        if event.is_callback_event:
-                            self.callback_handler(**event.as_dict())
+                async with contextlib.aclosing(events):
+                    async for event in events:
+                        if isinstance(event, TypedEvent):
+                            event.prepare(invocation_state={})
+                            if event.is_callback_event:
+                                self.callback_handler(**event.as_dict())
 
                 structured_output_span.add_event(
                     "gen_ai.choice", attributes={"message": serialize(event["output"].model_dump())}
@@ -1860,7 +1863,7 @@ class Agent(AgentBase, LocalAgent):
                     _interrupts=dict(self._interrupt_state.interrupts) if self._interrupt_state.activated else {},
                 )
                 try:
-                    async for event in self._middleware_registry.invoke(
+                    middleware_events = self._middleware_registry.invoke(
                         AgentStreamStage,
                         middleware_context,
                         self._make_agent_stream_terminal(
@@ -1869,11 +1872,13 @@ class Agent(AgentBase, LocalAgent):
                             pass_progress,
                             continuation_event,
                         ),
-                    ):
-                        if isinstance(event, EventLoopStopEvent):
-                            agent_result = AgentResult(*event["stop"])
-                            agent_result.invocation_context = invocation_context
-                        yield event
+                    )
+                    async with contextlib.aclosing(middleware_events):
+                        async for event in middleware_events:
+                            if isinstance(event, EventLoopStopEvent):
+                                agent_result = AgentResult(*event["stop"])
+                                agent_result.invocation_context = invocation_context
+                            yield event
 
                 except InterruptException as interrupt_exception:
                     # Refuse a late interrupt — resuming would re-call the model
