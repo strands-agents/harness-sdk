@@ -1132,3 +1132,70 @@ def test_format_request_skips_reasoning_content(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<2> | reasoningContent is not supported" in messages_logged[0]
+
+
+@pytest.mark.asyncio
+async def test_stream_closes_the_client(ollama_client, model, agenerator, alist):
+    # Regression test for #7093: each request's client is closed.
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=agenerator([]))
+    ollama_client.close = unittest.mock.AsyncMock()
+
+    await alist(model.stream([{"role": "user", "content": [{"text": "Hello"}]}]))
+
+    ollama_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stream_closes_the_client_when_chat_raises(ollama_client, model, alist):
+    ollama_client.chat = unittest.mock.AsyncMock(side_effect=ollama.ResponseError("model 'm1' not found"))
+    ollama_client.close = unittest.mock.AsyncMock()
+
+    with pytest.raises(ollama.ResponseError):
+        await alist(model.stream([{"role": "user", "content": [{"text": "Hello"}]}]))
+
+    ollama_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_structured_output_closes_the_client(ollama_client, model, test_output_model_cls, alist):
+    mock_response = unittest.mock.Mock()
+    mock_response.message.content = '{"name": "John", "age": 30}'
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=mock_response)
+    ollama_client.close = unittest.mock.AsyncMock()
+
+    await alist(model.structured_output(test_output_model_cls, [{"role": "user", "content": [{"text": "hi"}]}]))
+
+    ollama_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stream_leaves_a_client_with_a_caller_supplied_transport_open(
+    ollama_client, host, model_id, agenerator, alist
+):
+    model = OllamaModel(host, model_id=model_id, ollama_client_args={"transport": unittest.mock.Mock()})
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=agenerator([]))
+    ollama_client.close = unittest.mock.AsyncMock()
+
+    await alist(model.stream([{"role": "user", "content": [{"text": "Hello"}]}]))
+
+    ollama_client.close.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_close", [True, False], ids=["ollama>=0.6.2", "ollama<0.6.2"])
+async def test_stream_closes_the_http_client_of_a_real_ollama_client(monkeypatch, model, agenerator, alist, has_close):
+    clients = []
+
+    async def chat(self, **kwargs):
+        clients.append(self)
+        return agenerator([])
+
+    monkeypatch.setattr(ollama.AsyncClient, "chat", chat)
+    if not has_close:
+        monkeypatch.delattr(ollama.AsyncClient, "close", raising=False)
+
+    await alist(model.stream([{"role": "user", "content": [{"text": "Hello"}]}]))
+
+    tru_closed = [client._client.is_closed for client in clients]
+    exp_closed = [True]
+    assert tru_closed == exp_closed
