@@ -412,6 +412,62 @@ def test_format_request_tool_message_document_mixed():
     assert content[2] == {"type": "text", "text": "Footer"}
 
 
+def test_format_request_skips_location_sources_in_tool_results(model, caplog):
+    # guards against a KeyError on a location-source block in a tool result (#4018)
+    caplog.set_level(logging.WARNING, logger="strands.models.openai")
+    s3_document = {
+        "document": {
+            "format": "pdf",
+            "name": "report",
+            "source": {"location": {"type": "s3", "uri": "s3://bucket/report.pdf"}},
+        }
+    }
+    s3_image = {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}}
+    messages = [
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "c4", "name": "fetch", "input": {}}}]},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "c4",
+                        "status": "success",
+                        "content": [{"text": "see attached"}, s3_document, s3_image],
+                    }
+                },
+                s3_image,
+            ],
+        },
+    ]
+
+    request = model.format_request(messages)
+
+    tru_tool_messages = [message for message in request["messages"] if message["role"] == "tool"]
+    assert tru_tool_messages == [{"role": "tool", "tool_call_id": "c4", "content": "see attached"}]
+    tru_logged = [record.getMessage() for record in caplog.records]
+    exp_logged = ["count=<3> | Location sources are not supported by OpenAI | skipping content block"]
+    assert tru_logged == exp_logged
+
+
+def test_format_request_tool_message_logs_skipped_location_source_without_counter(caplog):
+    # guards against a KeyError on a location-source block in a tool result (#4018)
+    caplog.set_level(logging.WARNING, logger="strands.models.openai")
+    tool_result = {
+        "content": [
+            {"text": "see attached"},
+            {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}},
+        ],
+        "status": "success",
+        "toolUseId": "c4",
+    }
+
+    tru_result = OpenAIModel.format_request_tool_message(tool_result)
+
+    exp_result = {"role": "tool", "tool_call_id": "c4", "content": "see attached"}
+    assert tru_result == exp_result
+    assert "count=<1> | Location sources are not supported by OpenAI" in caplog.text
+
+
 def test_format_request_moves_tool_document_into_user_message(model):
     """A PDF a tool returns travels in a user message; the tool message stays text-only."""
     messages = [

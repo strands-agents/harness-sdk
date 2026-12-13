@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
+_LOCATION_SOURCE_NOTICE = "Location sources are not supported by OpenAI | skipping content block"
+
 
 class Client(Protocol):
     """Protocol defining the OpenAI-compatible interface for the underlying provider client."""
@@ -297,23 +299,29 @@ class OpenAIModel(Model):
         }
 
     @classmethod
-    def format_request_tool_message(cls, tool_result: ToolResult, **kwargs: Any) -> dict[str, Any]:
+    def format_request_tool_message(
+        cls, tool_result: ToolResult, *, skipped_blocks: Counter[str] | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
         """Format an OpenAI compatible tool message.
 
         Args:
             tool_result: Tool result collected from a tool execution.
+            skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
+                the counts; otherwise they are logged before returning.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Returns:
             OpenAI compatible tool message.
         """
-        contents = cast(
-            list[ContentBlock],
-            [
-                {"text": json.dumps(content["json"], ensure_ascii=False)} if "json" in content else content
-                for content in tool_result["content"]
-            ],
-        )
+        skipped: Counter[str] = Counter() if skipped_blocks is None else skipped_blocks
+        contents: list[ContentBlock] = []
+        for tool_result_content in tool_result["content"]:
+            if _has_location_source(cast(ContentBlock, tool_result_content)):
+                skipped[_LOCATION_SOURCE_NOTICE] += 1
+            elif "json" in tool_result_content:
+                contents.append({"text": json.dumps(tool_result_content["json"], ensure_ascii=False)})
+            else:
+                contents.append(cast(ContentBlock, tool_result_content))
 
         # Merge adjacent text blocks while preserving the order of non-text
         # (image/document) content.  When all content is text, join into a
@@ -342,6 +350,9 @@ class OpenAIModel(Model):
             # All text — the loop already merged adjacent blocks with "\n",
             # so extract the single resulting entry.
             content = merged[0]["text"] if merged else ""
+
+        if skipped_blocks is None:
+            _log_skipped_blocks(logger, skipped)
 
         return {
             "role": "tool",
@@ -522,7 +533,7 @@ class OpenAIModel(Model):
                 if "toolResult" in content or "toolUse" in content:
                     continue
                 if _has_location_source(content):
-                    skipped["Location sources are not supported by OpenAI | skipping content block"] += 1
+                    skipped[_LOCATION_SOURCE_NOTICE] += 1
                     continue
                 if "cachePoint" in content:
                     skipped["cachePoint content block is not supported by OpenAI | skipping"] += 1
@@ -534,7 +545,7 @@ class OpenAIModel(Model):
                 cls.format_request_message_tool_call(content["toolUse"]) for content in contents if "toolUse" in content
             ]
             formatted_tool_messages = [
-                cls.format_request_tool_message(content["toolResult"])
+                cls.format_request_tool_message(content["toolResult"], skipped_blocks=skipped)
                 for content in contents
                 if "toolResult" in content
             ]
