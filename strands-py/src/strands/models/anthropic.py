@@ -36,7 +36,7 @@ from ..types.content import ContentBlock, Message, Messages, SummaryBlock, Syste
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
-from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
+from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolResultContent, ToolSpec
 from ._cache_points import SectionTTLs, cache_control, check_section_ttls, limit_cache_points, section_ttls
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
@@ -80,6 +80,33 @@ TURN_SCOPED_SYSTEM_BETA = "mid-conversation-system-clear-at-2026-08-21"
 
 See https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
 """
+
+_LOCATION_SOURCE_NOTICE = "Location sources are not supported by Anthropic | skipping content block"
+
+
+def _drop_location_sources(
+    tool_result_contents: list[ToolResultContent], skipped_blocks: Counter[str] | None
+) -> list[ToolResultContent]:
+    """Remove tool result blocks whose source is a location, which Anthropic cannot accept.
+
+    Args:
+        tool_result_contents: Content blocks of a tool result.
+        skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
+            the counts; otherwise they are logged before returning.
+
+    Returns:
+        The blocks that remain, in their original order.
+    """
+    skipped: Counter[str] = Counter() if skipped_blocks is None else skipped_blocks
+    supported_contents = []
+    for tool_result_content in tool_result_contents:
+        if _has_location_source(cast(ContentBlock, tool_result_content)):
+            skipped[_LOCATION_SOURCE_NOTICE] += 1
+        else:
+            supported_contents.append(tool_result_content)
+    if skipped_blocks is None:
+        _log_skipped_blocks(logger, skipped)
+    return supported_contents
 
 
 def _format_usage(usage: Mapping[str, Any]) -> Usage:
@@ -469,11 +496,15 @@ class AnthropicModel(Model):
             )
         return max_tokens
 
-    def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
+    def _format_request_message_content(
+        self, content: ContentBlock, skipped_blocks: Counter[str] | None = None
+    ) -> dict[str, Any] | None:
         """Format an Anthropic content block.
 
         Args:
             content: Message content.
+            skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
+                the counts; otherwise they are logged before returning.
 
         Returns:
             Anthropic formatted content block, or None if Anthropic cannot accept the block.
@@ -568,7 +599,7 @@ class AnthropicModel(Model):
                     if "json" in tool_result_content
                     else cast(ContentBlock, tool_result_content)
                 )
-                for tool_result_content in content["toolResult"]["content"]
+                for tool_result_content in _drop_location_sources(content["toolResult"]["content"], skipped_blocks)
             ]
             return {
                 "content": [block for block in formatted_results if block is not None],
@@ -628,7 +659,7 @@ class AnthropicModel(Model):
 
                 # Check for location sources in image, document, video, or audio content
                 if _has_location_source(content):
-                    skipped["Location sources are not supported by Anthropic | skipping content block"] += 1
+                    skipped[_LOCATION_SOURCE_NOTICE] += 1
                     continue
 
                 if drop_assistant_documents and message["role"] == "assistant" and "document" in content:
@@ -637,7 +668,7 @@ class AnthropicModel(Model):
                     ] += 1
                     continue
 
-                formatted_content = self._format_request_message_content(content)
+                formatted_content = self._format_request_message_content(content, skipped)
                 if formatted_content is None:
                     dropped_unsigned_reasoning = True
                     continue
