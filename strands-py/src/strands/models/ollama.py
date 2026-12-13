@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
 from ..types.content import ContentBlock, Messages
-from ..types.exceptions import ContextWindowOverflowException
+from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import StopReason, StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
@@ -341,6 +341,21 @@ class OllamaModel(Model):
             case _:
                 raise RuntimeError(f"chunk_type=<{event['chunk_type']} | unknown type")
 
+    def _raise_mapped_error(self, error: ollama.ResponseError) -> None:
+        """Raise the SDK exception that an Ollama response error maps to, if it maps to one.
+
+        Args:
+            error: The error raised by the Ollama client.
+
+        Raises:
+            ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: When the model service is throttling requests.
+        """
+        if any(message in str(error).lower() for message in self.OVERFLOW_MESSAGES):
+            raise ContextWindowOverflowException(str(error)) from error
+        if error.status_code == 429:
+            raise ModelThrottledException(str(error)) from error
+
     @override
     async def stream(
         self,
@@ -366,6 +381,7 @@ class OllamaModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: When the model service is throttling requests.
         """
         warn_on_tool_choice_not_supported(tool_choice)
 
@@ -418,8 +434,7 @@ class OllamaModel(Model):
             if is_thinking:
                 yield self.format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
         except ollama.ResponseError as error:
-            if any(message in str(error).lower() for message in self.OVERFLOW_MESSAGES):
-                raise ContextWindowOverflowException(str(error)) from error
+            self._raise_mapped_error(error)
             raise
 
         stop_reason = "tool_use" if tool_requested else (event.done_reason if event else None)
@@ -448,6 +463,7 @@ class OllamaModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: When the model service is throttling requests.
         """
         schema = output_model.model_json_schema()
         formatted_request = self.format_request(
@@ -460,8 +476,7 @@ class OllamaModel(Model):
         try:
             response = await client.chat(**formatted_request)
         except ollama.ResponseError as error:
-            if any(message in str(error).lower() for message in self.OVERFLOW_MESSAGES):
-                raise ContextWindowOverflowException(str(error)) from error
+            self._raise_mapped_error(error)
             raise
 
         try:

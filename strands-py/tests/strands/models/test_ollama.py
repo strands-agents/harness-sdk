@@ -11,7 +11,7 @@ import strands
 from strands.models.model import CacheConfig
 from strands.models.ollama import OllamaModel
 from strands.types.content import Messages
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
 
 @pytest.fixture
@@ -1015,6 +1015,18 @@ async def test_stream_non_overflow_response_error_propagates(ollama_client, mode
 
 
 @pytest.mark.asyncio
+async def test_stream_rate_limit_error(ollama_client, model, alist):
+    error = ollama.ResponseError("rate limit exceeded", 429)
+    ollama_client.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="rate limit exceeded") as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
 async def test_structured_output_context_overflow_error(ollama_client, model, test_output_model_cls, alist):
     error = ollama.ResponseError("request exceeds the available context size (2048 tokens), try increasing it")
     ollama_client.chat = unittest.mock.AsyncMock(side_effect=error)
@@ -1024,6 +1036,18 @@ async def test_structured_output_context_overflow_error(ollama_client, model, te
         await alist(model.structured_output(test_output_model_cls, messages))
 
     assert "exceeds the available context size" in str(exc_info.value)
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_rate_limit_error(ollama_client, model, test_output_model_cls, alist):
+    error = ollama.ResponseError("rate limit exceeded", 429)
+    ollama_client.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="rate limit exceeded") as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
     assert exc_info.value.__cause__ == error
 
 
