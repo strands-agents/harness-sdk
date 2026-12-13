@@ -605,14 +605,18 @@ class ToolRegistry:
         if missing_fields:
             raise ValueError(f"Missing required fields in tool spec: {', '.join(missing_fields)}")
 
-        if "json" not in tool_spec["inputSchema"]:
-            # Convert direct schema to proper format
-            json_schema = normalize_schema(tool_spec["inputSchema"])
-            tool_spec["inputSchema"] = {"json": json_schema}
-            return
+        input_schema = tool_spec["inputSchema"]
+        json_schema = input_schema["json"] if "json" in input_schema else input_schema
 
-        # Validate json schema fields
-        json_schema = tool_spec["inputSchema"]["json"]
+        # Model provider tool-calling APIs and MCP require an object schema at the root.
+        schema_type = json_schema.get("type", "object")
+        if schema_type != "object":
+            raise ValueError(f"Tool inputSchema type must be 'object', got {schema_type!r}")
+
+        if "json" not in input_schema:
+            # Convert direct schema to proper format
+            tool_spec["inputSchema"] = {"json": normalize_schema(input_schema)}
+            return
 
         # Ensure schema has required fields
         if "type" not in json_schema:
