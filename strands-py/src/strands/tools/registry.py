@@ -608,6 +608,11 @@ class ToolRegistry:
         if "json" not in tool_spec["inputSchema"]:
             # Convert direct schema to proper format
             json_schema = normalize_schema(tool_spec["inputSchema"])
+            if json_schema["type"] != "object":
+                raise ValueError(
+                    f"Tool '{tool_spec['name']}' inputSchema must have top-level type 'object', "
+                    f"got {json_schema['type']!r}"
+                )
             tool_spec["inputSchema"] = {"json": json_schema}
             return
 
@@ -617,6 +622,10 @@ class ToolRegistry:
         # Ensure schema has required fields
         if "type" not in json_schema:
             json_schema["type"] = "object"
+        elif json_schema["type"] != "object":
+            raise ValueError(
+                f"Tool '{tool_spec['name']}' inputSchema must have top-level type 'object', got {json_schema['type']!r}"
+            )
         if "properties" not in json_schema:
             json_schema["properties"] = {}
         if "required" not in json_schema:
