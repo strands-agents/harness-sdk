@@ -1588,6 +1588,39 @@ def test_refresh_loaded_tools_raising_callback_keeps_the_refreshed_cache(caplog)
     assert "failed to refresh tools" not in caplog.text
 
 
+def test_refresh_loaded_tools_notifies_consumer_listeners_until_removed():
+    """Test that each consumer's listener hears a refresh, and stops hearing it once the consumer is removed."""
+    client = MCPClient(MagicMock())
+    first_listener, second_listener = MagicMock(side_effect=RuntimeError("consumer broke")), MagicMock()
+    client.add_consumer("first")
+    client._add_tools_changed_listener("first", first_listener)
+    client.add_consumer("second")
+    client._add_tools_changed_listener("second", second_listener)
+    refreshed_tools = [MagicMock()]
+
+    with patch.object(client, "_list_all_tools_sync", return_value=refreshed_tools):
+        client._refresh_loaded_tools()
+        client.remove_consumer("first")
+        client._refresh_loaded_tools()
+
+    first_listener.assert_called_once_with([], refreshed_tools)
+    assert second_listener.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_handle_session_message_tools_changed_schedules_a_refresh_for_a_listener():
+    """Test that a consumer listener alone turns the refresh on."""
+    client = MCPClient(MagicMock())
+    client._add_tools_changed_listener("consumer", MagicMock())
+    notification = ToolListChangedNotification(method="notifications/tools/list_changed")
+
+    with patch.object(client, "_handle_tools_changed", new=AsyncMock()) as mock_refresh:
+        await client._handle_session_message(notification)
+        await asyncio.gather(*client._tools_refresh_tasks)
+
+    mock_refresh.assert_awaited_once()
+
+
 def test_on_tools_changed_is_settable_after_construction():
     """Test that the callback can be registered and removed through the property."""
     client = MCPClient(MagicMock())
@@ -1649,6 +1682,25 @@ def test_start_raises_when_the_subscription_never_acknowledges(mock_transport, m
             client.start()
 
     assert time.time() - started < 10
+
+
+def test_start_continues_when_a_listener_subscription_fails(mock_transport, mock_session, caplog):
+    """Test that a subscription failure only logs when the refresh was turned on by a consumer listener."""
+
+    @asynccontextmanager
+    async def failing_subscription(session):
+        raise RuntimeError("listen rejected")
+        yield None
+
+    with patch("strands.tools.mcp.mcp_client.tools_changed_subscription", new=failing_subscription):
+        client = MCPClient(mock_transport["transport_callable"])
+        client._add_tools_changed_listener("consumer", MagicMock())
+        with client:
+            pass
+        with pytest.raises(MCPClientInitializationError):
+            MCPClient(mock_transport["transport_callable"], on_tools_changed=MagicMock()).start()
+
+    assert "failed to open the tools list-changed subscription" in caplog.text
 
 
 def test_stop_resets_tools_refresh_state_for_restart(mock_transport, mock_session):

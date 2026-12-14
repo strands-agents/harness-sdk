@@ -7,6 +7,7 @@ invocation capabilities.
 import inspect
 import logging
 import os
+import threading
 import uuid
 import warnings
 from collections.abc import Iterable, Sequence
@@ -46,6 +47,10 @@ class ToolRegistry:
         self.tool_config: dict[str, Any] | None = None
         self._tool_providers: list[ToolProvider] = []
         self._registry_id = str(uuid.uuid4())
+        # Tools each provider owns here, keyed by id(provider), and refreshes waiting for the next model call.
+        self._provider_tools: dict[int, list[AgentTool]] = {}
+        self._pending_provider_tools: dict[int, list[AgentTool]] = {}
+        self._pending_lock = threading.Lock()
 
     def process_tools(self, tools: list[Any]) -> list[str]:
         """Process tools list.
@@ -135,8 +140,17 @@ class ToolRegistry:
 
                 # Case 5: ToolProvider
                 elif isinstance(tool, ToolProvider):
+                    from .mcp.mcp_client import MCPClient
+
                     self._tool_providers.append(tool)
                     tool.add_consumer(self._registry_id)
+                    provider_key = id(tool)
+                    if isinstance(tool, MCPClient):
+                        # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
+                        tool._add_tools_changed_listener(
+                            self._registry_id,
+                            lambda _previous, refreshed: self._queue_provider_refresh(provider_key, refreshed),
+                        )
 
                     async def get_tools() -> Sequence[AgentTool]:
                         return await tool.load_tools()
@@ -146,6 +160,7 @@ class ToolRegistry:
                     for provider_tool in provider_tools:
                         self.register_tool(provider_tool)
                         tool_names.append(provider_tool.tool_name)
+                    self._provider_tools[provider_key] = list(provider_tools)
                 # Agent instances - auto-wrap with .as_tool() for convenience
                 elif isinstance(tool, AgentBase) and hasattr(tool, "as_tool") and callable(tool.as_tool):
                     wrapped_tool = tool.as_tool()
@@ -328,6 +343,42 @@ class ToolRegistry:
         """
         self.registry.pop(tool_name, None)
         self.dynamic_tools.pop(tool_name, None)
+
+    def _queue_provider_refresh(self, provider_key: int, tools: Sequence[AgentTool]) -> None:
+        """Hold a provider's refreshed tools until the next model call applies them (any thread)."""
+        with self._pending_lock:
+            self._pending_provider_tools[provider_key] = list(tools)
+
+    def _apply_provider_refreshes(self) -> None:
+        """Swap in refreshed provider tools, keeping each provider's position in the tool order.
+
+        Called on the agent's thread before a model call, so the tools the model sees match the tools
+        its tool calls run against. A refreshed tool whose name another source already holds is skipped.
+        """
+        with self._pending_lock:
+            pending, self._pending_provider_tools = self._pending_provider_tools, {}
+
+        for provider_key, refreshed in pending.items():
+            owned = {id(tool) for tool in self._provider_tools.get(provider_key, [])}
+            entries = list(self.registry.items())
+            insert_at = next((i for i, (_, tool) in enumerate(entries) if id(tool) in owned), len(entries))
+            before = entries[:insert_at]
+            after = [entry for entry in entries[insert_at:] if id(entry[1]) not in owned]
+
+            taken = {name.replace("-", "_") for name, _ in before + after}
+            accepted: list[AgentTool] = []
+            for tool in refreshed:
+                normalized_name = tool.tool_name.replace("-", "_")
+                if normalized_name in taken:
+                    logger.warning("tool_name=<%s> | refreshed tool skipped, name already registered", tool.tool_name)
+                    continue
+                taken.add(normalized_name)
+                accepted.append(tool)
+
+            # Assign a new dict rather than mutating, so a reader iterating the old one is unaffected.
+            self.registry = dict(before + [(tool.tool_name, tool) for tool in accepted] + after)
+            self._provider_tools[provider_key] = accepted
+            logger.debug("tool_count=<%d> | applied provider tools refresh", len(accepted))
 
     def get_tools_dirs(self) -> list[Path]:
         """Get all tool directory paths.

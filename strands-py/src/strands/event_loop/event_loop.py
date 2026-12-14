@@ -732,6 +732,7 @@ async def _handle_model_execution(
                         error,
                     )
 
+            agent.tool_registry._apply_provider_refreshes()
             tool_specs = agent.tool_registry.get_all_tool_specs()
 
             # Build middleware context with defensive copies to prevent accidental mutation.

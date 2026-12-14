@@ -1,12 +1,15 @@
 """Unit tests for ToolRegistry ToolProvider functionality."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from strands import Agent, tool
 from strands.tools import ToolProvider
+from strands.tools.mcp import MCPClient
 from strands.tools.registry import ToolRegistry
 from tests.fixtures.mock_agent_tool import MockAgentTool
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 class MockToolProvider(ToolProvider):
@@ -326,3 +329,76 @@ class TestToolRegistryToolProvider:
         # Both providers should have had remove_consumer called
         assert provider1.remove_consumer_called
         assert provider2.remove_consumer_called
+
+
+def _mcp_client_with_tools(tools):
+    client = MCPClient(MagicMock())
+    client.load_tools = AsyncMock(return_value=tools)
+    return client
+
+
+def test_mcp_refresh_waits_for_apply_and_keeps_the_client_position():
+    """Test that an MCP refresh lands only when applied, in the client's slot, skipping names other sources hold."""
+    before, after = MockAgentTool("before"), MockAgentTool("after")
+    client = _mcp_client_with_tools([MockAgentTool("mcp_a"), MockAgentTool("mcp_b")])
+    registry = ToolRegistry()
+    registry.process_tools([before, client, after])
+
+    listener = client._tools_changed_listeners[registry._registry_id]
+    refreshed_c, refreshed_a = MockAgentTool("mcp_c"), MockAgentTool("mcp_a")
+    listener(["mcp_a", "mcp_b"], [refreshed_c, MockAgentTool("after"), refreshed_a])
+    assert list(registry.registry) == ["before", "mcp_a", "mcp_b", "after"]
+
+    registry._apply_provider_refreshes()
+
+    assert list(registry.registry) == ["before", "mcp_c", "mcp_a", "after"]
+    assert registry.registry["mcp_a"] is refreshed_a
+    assert registry.registry["after"] is after
+
+    listener([], [])
+    registry._apply_provider_refreshes()
+    assert list(registry.registry) == ["before", "after"]
+
+
+def test_mcp_refresh_listener_removed_on_cleanup():
+    """Test that registry cleanup stops the client from notifying it."""
+    client = _mcp_client_with_tools([MockAgentTool("mcp_a")])
+    registry = ToolRegistry()
+    registry.process_tools([client])
+
+    registry.cleanup()
+
+    assert registry._registry_id not in client._tools_changed_listeners
+
+
+def test_agent_sends_refreshed_mcp_tools_on_the_next_model_call():
+    """Test that the agent applies a pending MCP refresh before calling the model."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a"
+
+    @tool
+    def mcp_b() -> str:
+        """Tool B."""
+        return "b"
+
+    client = _mcp_client_with_tools([mcp_a])
+    model = MockedModelProvider(
+        [{"role": "assistant", "content": [{"text": "one"}]}, {"role": "assistant", "content": [{"text": "two"}]}]
+    )
+    sent_tool_names = []
+    original_stream = model.stream
+
+    def recording_stream(messages, tool_specs=None, *args, **kwargs):
+        sent_tool_names.append([spec["name"] for spec in tool_specs or []])
+        return original_stream(messages, tool_specs, *args, **kwargs)
+
+    model.stream = recording_stream
+    agent = Agent(model=model, tools=[client], callback_handler=None)
+    agent("first")
+    client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [mcp_b])
+    agent("second")
+
+    assert sent_tool_names == [["mcp_a"], ["mcp_b"]]
