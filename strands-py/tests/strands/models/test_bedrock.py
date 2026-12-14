@@ -8931,6 +8931,28 @@ def test_format_request_strict_tools_moves_bounds_into_the_description(bedrock_c
     assert schema["properties"]["n"] == {"type": "integer", "minimum": 1, "maximum": 50}
 
 
+def test_format_request_strict_tools_drops_zod_safe_integer_bounds(bedrock_client, model_id, messages):
+    # The schema an MCP server built on zod lists for `z.number().int().describe("Page")`.
+    schema = {
+        "type": "object",
+        "properties": {
+            "p": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Page"}
+        },
+        "required": ["p"],
+    }
+
+    strict_schema = _sent_schema(
+        BedrockModel(model_id=model_id, strict_tools=True), messages, _strict_tool_spec(schema)
+    )
+
+    assert strict_schema == {
+        "type": "object",
+        "properties": {"p": {"type": "integer", "description": "Page"}},
+        "required": ["p"],
+        "additionalProperties": False,
+    }
+
+
 # Written out here, not imported from the implementation, so the test checks the list too.
 _STRICT_BOUND_KEYWORDS = {
     "minimum",

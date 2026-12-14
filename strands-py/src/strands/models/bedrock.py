@@ -523,15 +523,16 @@ class BedrockModel(Model):
                 When True, adds strict: true to each tool spec and automatically injects
                 "additionalProperties": false into all object types in tool input schemas.
                 Numeric, length and array size bounds (minimum/maximum, exclusiveMinimum/exclusiveMaximum,
-                multipleOf, minLength/maxLength, maxItems, minItems above 1) are moved into the field's
-                description in that copy. A tool defined with @tool still enforces them when it validates its
-                input. A tool defined with a JSON schema, including an MCP tool, gets no input validation from
-                the SDK, so for it the bounds become a hint to the model.
+                multipleOf, minLength/maxLength, maxItems, minItems above 1) are moved into the
+                field's description in the copy sent to Bedrock. A @tool function still enforces the bounds
+                declared with Field(...), on a parameter or inside a Pydantic model it takes, when it validates
+                its input. Bounds that only a JSON schema carries, such as a tool's explicit inputSchema or an
+                MCP tool's schema, are not validated by the SDK, so for those they become a hint to the model.
                 Bedrock's strict mode compiles tool schemas into a constrained-decoding grammar and
                 restricts which other JSON Schema features tool input schemas may use (for example, "oneOf"
                 and tuples via "prefixItems" are unsupported and optional parameters are capped across all
                 tools in the request). A schema that uses an unsupported feature fails at request time with a
-                ValidationException; the SDK warns first for a tuple or an open additionalProperties.
+                ValidationException; the SDK warns first for "prefixItems" or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)

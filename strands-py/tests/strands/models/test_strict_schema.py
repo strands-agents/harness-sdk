@@ -1,3 +1,5 @@
+import pytest
+
 from strands.models._strict_schema import ensure_strict_json_schema, find_unsupported_strict_keywords
 
 
@@ -419,6 +421,31 @@ def test_bounds_are_appended_to_an_existing_description():
     assert result == {"type": "integer", "description": "First line to return (1-indexed).\n\n{minimum: 1}"}
 
 
+@pytest.mark.parametrize(
+    ("schema", "exp_schema"),
+    [
+        (
+            {"type": "integer", "minimum": -(2**53 - 1), "maximum": 2**53 - 1, "description": "Page"},
+            {"type": "integer", "description": "Page"},
+        ),
+        ({"type": "integer", "minimum": -(2**53 - 1), "maximum": 2**53 - 1}, {"type": "integer"}),
+        (
+            {"type": "integer", "minimum": -(2**53 - 1), "maximum": 50},
+            {"type": "integer", "description": "{maximum: 50}"},
+        ),
+        (
+            {"type": "integer", "minimum": 2**53 - 1, "maximum": -(2**53 - 1)},
+            {"type": "integer", "description": f"{{minimum: {2**53 - 1}, maximum: {-(2**53 - 1)}}}"},
+        ),
+    ],
+    ids=["defaults_with_description", "defaults_without_description", "default_beside_a_bound", "swapped_values"],
+)
+def test_safe_integer_defaults_are_dropped_and_other_bounds_moved(schema, exp_schema):
+    tru_schema = ensure_strict_json_schema(schema)
+
+    assert tru_schema == exp_schema
+
+
 def test_bounds_inside_nested_objects_array_items_any_of_and_defs():
     schema = {
         "type": "object",
@@ -470,6 +497,26 @@ def test_bounds_inside_tuple_prefix_items():
     }
 
 
+def test_a_moved_bound_is_written_as_json():
+    schema = {"type": "number", "minimum": 0, "exclusiveMinimum": True, "description": "Draft-4 exclusive bound"}
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "number",
+        "description": "Draft-4 exclusive bound\n\n{minimum: 0, exclusiveMinimum: true}",
+    }
+
+
+def test_object_inside_tuple_prefix_items_is_closed():
+    schema = {"type": "array", "prefixItems": [{"type": "object", "properties": {"a": {"type": "string"}}}]}
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "array",
+        "prefixItems": [{"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False}],
+    }
+
+
 def test_max_items_and_min_items_above_one_are_moved_while_zero_and_one_stay():
     schema = {
         "type": "object",
@@ -515,6 +562,17 @@ def test_find_unsupported_keywords_reports_open_additional_properties_and_prefix
         "additionalProperties",
         "prefixItems",
     ]
+
+
+@pytest.mark.parametrize(
+    "additional_properties",
+    [{"type": "string"}, True],
+    ids=["schema_valued", "true"],
+)
+def test_find_unsupported_keywords_reports_each_open_additional_properties(additional_properties):
+    schema = {"type": "object", "additionalProperties": additional_properties}
+
+    assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == ["additionalProperties"]
 
 
 def test_find_unsupported_keywords_ignores_bounds_and_closed_objects():

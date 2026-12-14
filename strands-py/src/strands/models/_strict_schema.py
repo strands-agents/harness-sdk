@@ -31,6 +31,9 @@ _BOUND_KEYWORDS = frozenset(
     }
 )
 
+# The bounds zod adds to every `.int()`, which MCP servers built on it send; they are dropped rather than moved.
+_SAFE_INTEGER_DEFAULTS = {"minimum": -(2**53 - 1), "maximum": 2**53 - 1}
+
 # Keywords whose value is a map of subschemas.
 _SCHEMA_MAP_KEYWORDS = ("$defs", "definitions", "properties")
 # Keywords whose value is a list of subschemas.
@@ -53,10 +56,12 @@ def ensure_strict_json_schema(
        schema-valued ``additionalProperties``, and ``$ref``
     4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
        ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
-       into each field's ``description``, where the model can still follow them. A tool validates
-       its input against its own schema, so a ``@tool`` function still enforces the bounds; a tool defined with a
-       JSON schema, including an MCP tool, is not validated by the SDK, so for it they are only a hint to the
-       model.
+       into each field's ``description``, where the model can still follow them. A ``minimum`` of
+       -(2**53 - 1) or a ``maximum`` of 2**53 - 1, which zod adds to every ``.int()``, is dropped. A ``@tool``
+       function still enforces the bounds declared with ``Field(...)``, on a parameter or inside a Pydantic model
+       it takes, when it validates its input. Bounds that only a JSON schema carries, such as a tool's explicit
+       ``inputSchema`` or an MCP tool's schema, are not validated by the SDK, so for those they are only a hint to
+       the model.
 
     Args:
         schema: The JSON schema to process. A deep copy is made internally so the original is not mutated.
@@ -123,13 +128,24 @@ def _move_bounds_to_description(schema: dict[str, Any]) -> None:
     }
     for key in bounds:
         del schema[key]
-    if bounds:
-        moved = "{" + ", ".join(f"{key}: {json.dumps(value)}" for key, value in bounds.items()) + "}"
-        description = schema.get("description")
-        schema["description"] = moved if description is None else f"{description}\n\n{moved}"
+    meaningful = [(key, value) for key, value in bounds.items() if not _is_safe_integer_default(key, value)]
+    if meaningful:
+        _append_to_description(schema, meaningful)
 
     for child in _child_schemas(schema):
         _move_bounds_to_description(child)
+
+
+def _is_safe_integer_default(keyword: str, value: Any) -> bool:
+    """Return whether ``keyword`` and ``value`` are one of the bounds zod adds to every ``.int()``."""
+    return keyword in _SAFE_INTEGER_DEFAULTS and value == _SAFE_INTEGER_DEFAULTS[keyword]
+
+
+def _append_to_description(schema: dict[str, Any], entries: list[tuple[str, Any]]) -> None:
+    """Append ``{key: value, ...}`` for each entry to the node's ``description``, after a blank line."""
+    moved = "{" + ", ".join(f"{key}: {json.dumps(value)}" for key, value in entries) + "}"
+    description = schema.get("description")
+    schema["description"] = moved if description is None else f"{description}\n\n{moved}"
 
 
 def _is_object_type(schema: dict[str, Any]) -> bool:
