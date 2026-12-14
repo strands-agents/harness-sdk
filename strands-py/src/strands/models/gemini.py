@@ -77,18 +77,20 @@ def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | Document
 
 
 # Connection failures of the transports google-genai can use (httpx, httpx2, aiohttp). google-genai does not retry
-# them unless the caller sets HttpRetryOptions. Timeouts are not network failures, matching the TypeScript SDK.
-_NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.NetworkError, httpx.RemoteProtocolError)
+# them unless the caller sets HttpRetryOptions. Connect timeouts count; read timeouts do not.
+_NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ConnectTimeout)
+_CONNECT_TIMEOUTS: tuple[type[Exception], ...] = ()
 try:
     import httpx2
 
-    _NETWORK_ERRORS += (httpx2.NetworkError, httpx2.RemoteProtocolError)
+    _NETWORK_ERRORS += (httpx2.NetworkError, httpx2.RemoteProtocolError, httpx2.ConnectTimeout)
 except ImportError:
     pass
 try:
     import aiohttp
 
     _NETWORK_ERRORS += (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+    _CONNECT_TIMEOUTS = (aiohttp.ConnectionTimeoutError,)
 except ImportError:
     pass
 
@@ -107,10 +109,10 @@ def _map_client_errors() -> Iterator[None]:
             raise ContextWindowOverflowException(error.message) from error
         raise
     except _NETWORK_ERRORS as error:
-        # aiohttp's timeout errors subclass ClientConnectionError.
-        if isinstance(error, asyncio.TimeoutError):
+        # aiohttp's read timeouts subclass ClientConnectionError.
+        if isinstance(error, asyncio.TimeoutError) and not isinstance(error, _CONNECT_TIMEOUTS):
             raise
-        raise ModelNetworkException(str(error)) from error
+        raise ModelNetworkException(str(error) or type(error).__name__) from error
 
 
 def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
@@ -897,6 +899,7 @@ class GeminiModel(Model):
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
             ModelThrottledException: If the request is throttled by Gemini.
+            ModelNetworkException: If the connection to Gemini fails before or while the response is received.
         """
         params = {
             **(self.config.get("params") or {}),

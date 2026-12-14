@@ -1459,6 +1459,7 @@ async def test_stream_response_empty_stream(gemini_client, model, messages, agen
         httpx.ConnectError("[Errno 111] Connection refused"),
         httpx.ReadError("connection reset"),
         httpx.RemoteProtocolError("peer closed connection without sending complete message body"),
+        httpx.ConnectTimeout("connect timed out"),
     ],
 )
 async def test_stream_network_error_raises_model_network_exception(gemini_client, model, messages, network_error):
@@ -1471,17 +1472,28 @@ async def test_stream_network_error_raises_model_network_exception(gemini_client
 
 
 @pytest.mark.asyncio
-async def test_stream_network_error_while_reading_raises_model_network_exception(gemini_client, model, messages, alist):
+async def test_stream_network_error_while_reading_raises_model_network_exception(gemini_client, model, messages):
+    network_error = httpx.ReadError("")
+
     async def dropped_stream():
         yield genai.types.GenerateContentResponse(
             candidates=[genai.types.Candidate(content=genai.types.Content(parts=[genai.types.Part(text="Hel")]))]
         )
-        raise httpx.ReadError("connection reset")
+        raise network_error
 
     gemini_client.aio.models.generate_content_stream.return_value = dropped_stream()
 
-    with pytest.raises(ModelNetworkException, match="connection reset"):
-        await alist(model.stream(messages))
+    events = []
+    with pytest.raises(ModelNetworkException, match="^ReadError$") as exc_info:
+        async for event in model.stream(messages):
+            events.append(event)
+
+    assert events == [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "Hel"}}},
+    ]
+    assert exc_info.value.__cause__ is network_error
 
 
 @pytest.mark.asyncio
@@ -1506,11 +1518,14 @@ async def test_stream_httpx2_network_error_raises_model_network_exception(gemini
 
 
 @pytest.mark.asyncio
-async def test_stream_aiohttp_timeout_propagates(gemini_client, model, messages):
+async def test_stream_aiohttp_timeouts(gemini_client, model, messages):
     aiohttp = pytest.importorskip("aiohttp")
-    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.ServerTimeoutError("Timeout on reading data")
+    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.ConnectionTimeoutError("Connection timeout")
+    with pytest.raises(ModelNetworkException, match="Connection timeout"):
+        await anext(model.stream(messages))
 
-    with pytest.raises(aiohttp.ServerTimeoutError):
+    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.SocketTimeoutError("Timeout on reading data")
+    with pytest.raises(aiohttp.SocketTimeoutError):
         await anext(model.stream(messages))
 
 
