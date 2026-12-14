@@ -6,6 +6,10 @@
  * `contextManager` parameter; the Agent registers it and it owns overflow recovery
  * and proactive compression.
  *
+ * Deferred tool loading is experimental and may change in future versions: `Offload.defer`, its types and its tool
+ * search, each tagged `@experimental`. Everything else here is stable. Preset names are stable too,
+ * `'deferredToolLoading'` included, though what that preset does follows `Offload.defer`.
+ *
  * @example
  * ```typescript
  * import { ContextManager, Offload } from '@strands-agents/sdk/context-manager'
@@ -28,7 +32,21 @@ export type {
   DeferConditions,
   /** @experimental Deferred tool loading may change in future versions. */
   DeferStrategy,
+  /** @experimental Deferred tool loading may change in future versions. */
+  DeferConfig,
+  /** @experimental Deferred tool loading may change in future versions. */
+  ToolSearch,
 } from './strategies/offload/index.js'
+export {
+  /** @experimental Deferred tool loading may change in future versions. */
+  KeywordToolSearcher,
+} from '../tools/search-tools.js'
+export type {
+  /** @experimental Deferred tool loading may change in future versions. */
+  ToolSearcher,
+  /** @experimental Deferred tool loading may change in future versions. */
+  ToolSearchContext,
+} from '../tools/search-tools.js'
 export type { TruncateConfig } from './methods/truncate.js'
 export type { SummarizeConfig } from './strategies/offload/summarize.js'
 export type { StrategyPresetName } from './presets.js'

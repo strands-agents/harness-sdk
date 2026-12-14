@@ -8,6 +8,7 @@ import {
   GuardContentBlock,
   InjectedBlock,
   SummaryBlock,
+  ServerToolBlock,
   CachePointBlock,
   type ContentBlock,
   type StopReason,
@@ -1065,6 +1066,39 @@ describe('Model', () => {
           new CitationsBlock({ citations: [citation], content: [{ text: 'cited' }] }),
         ])
       })
+    })
+
+    it('aggregates a server tool delta into a ServerToolBlock, and keeps the namespace of a tool use', async () => {
+      const providerData = {
+        provider: 'openai_responses',
+        modelId: 'gpt-5.4',
+        data: { type: 'tool_search_output', tools: [] },
+      }
+      const provider = new TestModelProvider(async function* () {
+        yield { type: 'modelMessageStartEvent', role: 'assistant' }
+        yield { type: 'modelContentBlockStartEvent' }
+        yield {
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'serverToolDelta', loadedTools: ['get_weather'], providerData },
+        }
+        yield { type: 'modelContentBlockStopEvent' }
+        yield {
+          type: 'modelContentBlockStartEvent',
+          start: { type: 'toolUseStart', name: 'get_weather', toolUseId: 'call_1', namespace: 'get_weather' },
+        }
+        yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } }
+        yield { type: 'modelContentBlockStopEvent' }
+        yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+      })
+
+      const { result } = await collectGenerator(
+        provider.streamAggregated([new Message({ role: 'user', content: [new TextBlock('Hi')] })])
+      )
+
+      expect(result.message.content).toEqual([
+        new ServerToolBlock({ loadedTools: ['get_weather'], providerData }),
+        new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: {}, namespace: 'get_weather' }),
+      ])
     })
 
     describe('when content blocks have no start events', () => {

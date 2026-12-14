@@ -224,7 +224,12 @@ export class MockMessageModel extends Model<BaseModelConfig> {
       case 'toolUseBlock':
         yield {
           type: 'modelContentBlockStartEvent',
-          start: { type: 'toolUseStart', name: block.name, toolUseId: block.toolUseId },
+          start: {
+            type: 'toolUseStart',
+            name: block.name,
+            toolUseId: block.toolUseId,
+            ...(block.namespace && { namespace: block.namespace }),
+          },
         }
         yield {
           type: 'modelContentBlockDeltaEvent',
@@ -290,6 +295,18 @@ export class MockMessageModel extends Model<BaseModelConfig> {
         yield { type: 'modelContentBlockStopEvent' }
         break
 
+      case 'serverToolBlock':
+        yield { type: 'modelContentBlockStartEvent' }
+        yield {
+          type: 'modelContentBlockDeltaEvent',
+          delta: {
+            type: 'serverToolDelta',
+            loadedTools: block.loadedTools,
+            providerData: block.providerData,
+          },
+        }
+        yield { type: 'modelContentBlockStopEvent' }
+        break
       case 'imageBlock':
       case 'videoBlock':
       case 'documentBlock':
