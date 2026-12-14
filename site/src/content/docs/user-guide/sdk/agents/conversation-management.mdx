@@ -173,8 +173,15 @@ Key features of the `SlidingWindowConversationManager`:
     rs="should_truncate_results: Some(true)"
   />), the oldest message with tool results is truncated first. Truncation
   depends on content type:
-    - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>` marker.
-    - Images, videos, binary documents, and oversized JSON are replaced by a typed placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
+    - Text payloads keep their head and tail, separated by a <Syntax
+        py="... [truncated: N chars removed] ..."
+        ts='<truncated chars="N"/>'
+        rs='<truncated chars="N"/>'
+      /> marker.
+    - In TypeScript and Rust, images, videos, binary documents, and oversized
+      JSON are replaced by a typed placeholder, for example
+      `[image: png, source: bytes, 12345 bytes]`. Python replaces only images,
+      for example `[image: png, 12345 bytes]`, and keeps other content as is.
     - The tool result's original `status` and `error` fields are preserved.
 
     When disabled, full results are preserved but more historical messages may
@@ -226,12 +233,16 @@ agent = Agent(
 <Tab label="TypeScript">
 
 Per-turn intervals are not configurable. The manager handles context-window
-overflow and optional proactive compression.
+overflow and optional proactive compression. To manage context during long tool
+loops, use the [context manager](../context-management), which checks its
+strategies before every model call.
 </Tab>
 <Tab label="Rust">
 
 Per-turn intervals are not configurable. The sliding-window manager trims after
-every invocation and handles context-window overflow automatically.
+every invocation and handles context-window overflow automatically. To manage
+context during long tool loops, use the [context manager](../context-management),
+which checks its strategies before every model call.
 
 </Tab>
 </Tabs>
