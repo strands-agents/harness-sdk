@@ -90,7 +90,8 @@ try:
     import aiohttp
 
     _NETWORK_ERRORS += (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
-    _CONNECT_TIMEOUTS = (aiohttp.ConnectionTimeoutError,)
+    # ConnectionTimeoutError is new in aiohttp 3.10; earlier versions raise ServerTimeoutError for connect timeouts.
+    _CONNECT_TIMEOUTS = tuple(t for t in (getattr(aiohttp, "ConnectionTimeoutError", None),) if t is not None)
 except ImportError:
     pass
 
