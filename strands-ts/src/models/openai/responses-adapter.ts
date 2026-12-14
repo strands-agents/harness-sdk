@@ -93,6 +93,8 @@ interface DeferredToolsRequest {
   readonly listing: string
   /** IDs of the loader calls in the messages that loaded tools, which go as client tool searches. */
   readonly searchCalls: ReadonlySet<string>
+  /** The tools those client tool searches loaded, which the API puts each in a namespace of its own name. */
+  readonly searchLoaded: ReadonlySet<string>
 }
 
 /**
@@ -266,7 +268,7 @@ function deferredToolsRequest(
       toolSpecs.filter((spec) => deferred.has(spec.name)),
       contextWindow
     ),
-    searchCalls: loadingSearchCalls(messages),
+    ...loadingSearchCalls(messages),
   }
 }
 
@@ -288,19 +290,21 @@ function withStubs(options: StreamOptions, modelInfo: ModelInfo): ToolSpec[] {
 }
 
 /**
- * IDs of the loader calls whose result loaded tools: it holds only tool references. Any other, such as a failed load,
- * goes as a function call with its text.
+ * IDs of the loader calls whose result loaded tools, since it holds only tool references, and the tools they loaded.
+ * Any other loader call, such as a failed load, goes as a function call with its text.
  */
-function loadingSearchCalls(messages: Message[]): Set<string> {
+function loadingSearchCalls(messages: Message[]): { searchCalls: Set<string>; searchLoaded: Set<string> } {
   const searches = new Set<string>()
-  const ids = new Set<string>()
+  const searchCalls = new Set<string>()
+  const searchLoaded = new Set<string>()
   for (const block of messages.flatMap((message) => message.content)) {
     if (block.type === 'toolUseBlock' && block.name === SEARCH_TOOLS_TOOL_NAME) searches.add(block.toolUseId)
     if (block.type === 'toolResultBlock' && searches.has(block.toolUseId) && onlyReferences(block)) {
-      ids.add(block.toolUseId)
+      searchCalls.add(block.toolUseId)
+      for (const content of block.content) if (content.type === 'toolReferenceBlock') searchLoaded.add(content.name)
     }
   }
-  return ids
+  return { searchCalls, searchLoaded }
 }
 
 function onlyReferences(block: ToolResultBlock): boolean {
@@ -550,7 +554,9 @@ function formatToolCall(block: ToolUseBlock, deferral: DeferredToolsRequest | un
     name: block.name,
     arguments: JSON.stringify(block.input),
   }
-  return block.namespace ? { ...call, namespace: block.namespace } : call
+  // A call another model made has no namespace, which the API wants for a tool a client tool search loaded.
+  const namespace = block.namespace ?? (deferral?.searchLoaded.has(block.name) ? block.name : undefined)
+  return namespace ? { ...call, namespace } : call
 }
 
 /** A tool result as a function call output, or as the client tool search output of a loader call that loaded tools. */

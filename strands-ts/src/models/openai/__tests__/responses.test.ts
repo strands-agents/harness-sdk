@@ -1865,6 +1865,40 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
     ])
   })
 
+  it("puts a call another model made to a tool a client tool search loaded in that tool's namespace", async () => {
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'search_tools', toolUseId: 'call_9', input: { names: ['get_weather'] } }),
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Paris' } }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({
+            toolUseId: 'call_9',
+            status: 'success',
+            content: [new ToolReferenceBlock({ name: 'get_weather' })],
+          }),
+          new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] }),
+        ],
+      }),
+    ]
+
+    const { request } = await run(deferring(true), { messages })
+
+    expect(request.input.find((item: { type: string }) => item.type === 'function_call')).toEqual({
+      type: 'function_call',
+      call_id: 'call_1',
+      name: 'get_weather',
+      arguments: '{"city":"Paris"}',
+      namespace: 'get_weather',
+    })
+  })
+
   it('sends a search_tools call that loaded nothing, and a reference beside text, as text a function call output holds', async () => {
     const messages = [
       userMessage('Hi'),
