@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from strands._async import run_async
 from strands.agent.invocation_context import _create_invocation_context, _reached_limit
 from strands.memory.extraction.coordinator import (
     BACKOFF_PROBE_INTERVAL,
@@ -618,6 +619,27 @@ async def test_background_save_does_not_block_scheduling_and_flush_awaits_it():
     assert completed["v"] is False
     release.set()
     await flushed
+    assert completed["v"] is True
+
+
+def test_background_save_finishes_before_a_sync_entry_point_returns():
+    completed = {"v": False}
+
+    async def add_messages_impl(messages: Any, context: Any = None) -> None:
+        await asyncio.sleep(0.01)
+        completed["v"] = True
+
+    store = _make_store("s", ExtractionConfig(trigger=_trigger()), sink="add_messages")
+    store.add_messages.side_effect = add_messages_impl
+    coordinator = _coordinator(store)
+    coordinator.record(_user_msg("hello"))
+
+    async def schedule() -> None:
+        coordinator.schedule(store)
+
+    # ``run_async`` is the temporary loop behind ``Agent(...)``, direct tool calls, and sync multi-agent calls.
+    run_async(schedule)
+
     assert completed["v"] is True
 
 

@@ -239,8 +239,9 @@ def test_unwrap_raises_runtime_error_for_error_results():
         ("import sys\nprint(sys.modules)", "AttributeError"),
         ("print(().__class__.__bases__)", "AttributeError"),
         ("print(__builtins__)", "NameError"),
-        ("print(eval('1 + 1'))", "NameError"),
-        ("exec('x = 1')", "NameError"),
+        ("print(eval(\"open('/etc/passwd').read()\"))", "PermissionError"),
+        ("exec('import subprocess')", "ModuleNotFoundError"),
+        ("print(eval('__builtins__'))", "NameError"),
         ("def f(): pass\nprint(f.__globals__)", "AttributeError"),
         ("from pathlib import Path\nprint(Path('/etc/passwd').read_text())", "PermissionError"),
     ],
@@ -267,7 +268,7 @@ _module = sys.modules["strands_harness.tools.programmatic_tool_caller"]
 
 
 def test_synchronous_busy_loop_is_bounded(monkeypatch):
-    monkeypatch.setattr(_module, "_LIMITS", {**_module._LIMITS, "max_duration_secs": 0.2})
+    monkeypatch.setattr(_module, "_LIMITS", {**_module._LIMITS, "max_feed_duration_secs": 0.2})
     start = time.monotonic()
     result = _run(_agent(calculator), "while True:\n    pass")
     assert result["status"] == "error"
@@ -520,7 +521,7 @@ def test_timeout_is_enforced():
 
 def test_cancellation_is_honored():
     agent = _agent(calculator)
-    agent.cancel()
+    agent.cancel_signal.set()
     result = _run(agent, "import asyncio\nawait asyncio.sleep(5)\nprint('late')")
     assert result["status"] == "error"
     assert _text(result) == "Execution cancelled."
@@ -542,7 +543,7 @@ def test_in_flight_cancellation_stops_promptly():
         invocation_state={},
         cancel_signal=agent.cancel_signal,
     )
-    threading.Timer(0.1, agent.cancel).start()
+    threading.Timer(0.1, agent.cancel_signal.set).start()
     start = time.monotonic()
     loop = asyncio.new_event_loop()
     result = loop.run_until_complete(programmatic_tool_caller._tool_func(code="await hang()", tool_context=context))

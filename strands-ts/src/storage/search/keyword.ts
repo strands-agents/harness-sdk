@@ -12,11 +12,52 @@ export function tokenize(text: string): Set<string> {
   )
 }
 
-/** Lexical relevance score: distinct query tokens that appear in the content. Returns 0 when there is no overlap. */
+const SIBILANT_PLURALS = ['sses', 'shes', 'tches', 'rches', 'nches', 'xes', 'zes']
+
+/**
+ * Reduce a lowercased ASCII word to a light inflectional stem, so common English word forms (plurals,
+ * third-person singular, `-ed`, `-ing`) match. Non-ASCII tokens, identifiers containing digits or
+ * underscores, and short words are returned unchanged.
+ */
+export function stem(token: string): string {
+  if (token.length < 4 || !/^[a-z]+$/i.test(token)) return token
+
+  for (const suffix of ['ies', 'ied']) {
+    if (token.endsWith(suffix) && token.length - 3 >= 2) return `${token.slice(0, -3)}y`
+  }
+  if (token.length >= 5 && SIBILANT_PLURALS.some((suffix) => token.endsWith(suffix))) return token.slice(0, -2)
+  if (token.endsWith('s') && !['ss', 'us', 'is', 'as'].some((suffix) => token.endsWith(suffix))) {
+    return token.slice(0, -1)
+  }
+
+  const ingBase = token.slice(0, -3)
+  if (token.endsWith('ing') && ingBase.length >= 3 && hasVowel(ingBase)) return dedupTrailingConsonant(ingBase)
+
+  const edBase = token.slice(0, -2)
+  if (token.endsWith('ed') && edBase.length >= 3 && !edBase.endsWith('e') && hasVowel(edBase)) {
+    return dedupTrailingConsonant(edBase)
+  }
+  return token
+}
+
+function hasVowel(text: string): boolean {
+  return /[aeiouy]/.test(text)
+}
+
+function dedupTrailingConsonant(text: string): string {
+  const last = text.at(-1)!
+  return text.length >= 4 && last === text.at(-2) && 'bdgmnprt'.includes(last) ? text.slice(0, -1) : text
+}
+
+/** Lexical relevance score: distinct stemmed query tokens that appear in the content. Returns 0 when there is no overlap. */
 export function tokenOverlapScore(queryTokens: Set<string>, content: string): number {
+  return stemmedOverlapScore(new Set([...queryTokens].map(stem)), content)
+}
+
+function stemmedOverlapScore(stemmedQuery: Set<string>, content: string): number {
   let score = 0
-  for (const token of tokenize(content)) {
-    if (queryTokens.has(token)) score++
+  for (const token of new Set([...tokenize(content)].map(stem))) {
+    if (stemmedQuery.has(token)) score++
   }
   return score
 }
@@ -182,8 +223,8 @@ export interface KeywordSearchConfig {
  * Keyword search strategy using token-overlap scoring.
  *
  * Tokenizes the query and each stored entry (key without its file extension + content),
- * then scores by the number of distinct query tokens that appear. Stop words in the query
- * (`the`, `is`, `what`, ...) are ignored. Works on any storage backend with `list()` and
+ * then scores by the number of distinct query tokens that appear, comparing light English stems
+ * so `models` matches `model`. Stop words in the query (`the`, `is`, `what`, ...) are ignored. Works on any storage backend with `list()` and
  * `read()` — no index or embedding model required. Entries are read in small concurrent
  * batches. Each result includes the bytes read during the scan, so callers do not need to
  * read hits again. Entries whose `read()` throws are skipped and logged at debug level.

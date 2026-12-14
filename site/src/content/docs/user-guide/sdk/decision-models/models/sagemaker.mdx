@@ -1,6 +1,7 @@
 ---
 title: Amazon SageMaker AI
 description: "Answer decision model questions with a model on your own SageMaker AI real-time endpoint: set up credentials and the client, read confidence, and handle errors."
+unsupportedLanguages: Rust
 tags: [decision-models, aws]
 sourceLinks:
   - path: strands-py/src/strands/decisions/sagemaker_decision_model.py
@@ -167,8 +168,7 @@ asyncio.run(main())
 </Tab>
 </Tabs>
 
-The request doesn't name a model. The endpoint runs one, and
-<Syntax py="metadata.model_id" ts="metadata.modelId" /> reports the name the endpoint
+The request doesn't name a model. The endpoint runs one, and <Syntax py="metadata.model_id" ts="metadata.modelId" /> reports the name the endpoint
 returns. The decision model doesn't cap the number of questions per call.
 
 ## Confidence and uncertainty
@@ -180,8 +180,7 @@ measured.
 
 The default minimum of 0.5 suits most routing and triage questions. For a question
 where a wrong answer costs more than asking a person, raise the minimum on that
-question alone: set its `uncertainty` to
-<Syntax py='{"min_confidence": 0.8}' ts="{ minConfidence: 0.8 }" />.
+question alone: set its `uncertainty` to <Syntax py='{"min_confidence": 0.8}' ts="{ minConfidence: 0.8 }" />.
 
 ## Timeouts and retries
 
@@ -236,8 +235,7 @@ Beyond the [validation errors](../questions.mdx#validation), `ask` raises:
 | <Syntax py="botocore.exceptions.BotoCoreError" ts="ModelError" /> | The call didn't complete, such as a read timeout, a network failure, or missing credentials. |
 | <Syntax py="StructuredOutputException" ts="ModelError" /> | The endpoint returned a response the decision model can't read, such as an answer outside the question's choices. |
 
-The throttling errors keep the SageMaker error as their cause.
-<Syntax
+The throttling errors keep the SageMaker error as their cause. <Syntax
   plain
   py="So do the context window errors. Read the error code from the cause's response."
   ts="So does the generic ModelError. Check for the two specific errors first."

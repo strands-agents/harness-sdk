@@ -8,13 +8,14 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import BaseModel, Field
 
 from .....agent.invocation_context import InvocationContext, _create_auxiliary_invocation_context
+from .....middleware.stages import InvokeModelContext, InvokeModelStage
 from .....models import Model
 from .....types.tools import ToolUse
 from ...context_providers.ledger_provider import LedgerProvider
 from ...core.action import Guide, Interrupt, Proceed, ToolSteeringAction
 from ...core.context import SteeringContextProvider
 from ...core.handler import SteeringHandler
-from .mappers import DefaultPromptMapper, LLMPromptMapper
+from .mappers import DefaultPromptMapper, LLMPromptMapper, _split_cacheable_instructions
 
 if TYPE_CHECKING:
     from .....agent import Agent
@@ -22,13 +23,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class _LLMSteering(BaseModel):
+# The class name is the provider-facing tool name. Nova strips a leading underscore, which breaks registry lookup.
+class LLMSteering(BaseModel):
     """Structured output model for LLM steering decisions."""
 
     decision: Literal["proceed", "guide", "interrupt"] = Field(
         description="Steering decision: 'proceed' to continue, 'guide' to provide feedback, 'interrupt' for human input"
     )
     reason: str = Field(description="Clear explanation of the steering decision and any guidance provided")
+
+
+def _cache_ahead_of_last_block(context: InvokeModelContext) -> InvokeModelContext:
+    """Mark the prompt's last block as rebuilt on every call, so a model that caches puts its cache point before it.
+
+    The model, not the prompt, decides whether to place one: a hand-placed ``cachePoint`` block would also reach
+    models that take none.
+    """
+    if len(context.messages) != 1:  # a structured-output retry: its last message is not the steering prompt
+        return context
+    return context.replace(dynamic_trailing_blocks=1)
 
 
 class LLMSteeringHandler(SteeringHandler):
@@ -85,7 +98,9 @@ class LLMSteeringHandler(SteeringHandler):
             SteeringAction indicating how to guide the tool execution
         """
         # Generate steering prompt
-        prompt = self.prompt_mapper.create_steering_prompt(self.steering_context, tool_use=tool_use)
+        prompt = _split_cacheable_instructions(
+            self.prompt_mapper.create_steering_prompt(self.steering_context, tool_use=tool_use)
+        )
 
         # Create isolated agent for steering evaluation (no shared conversation state)
         from .....agent import Agent
@@ -93,13 +108,15 @@ class LLMSteeringHandler(SteeringHandler):
         steering_agent = Agent(
             system_prompt=self.system_prompt, model=self.model or agent.aux_model, callback_handler=None
         )
+        if isinstance(prompt, list):
+            steering_agent.add_middleware(InvokeModelStage.Input, _cache_ahead_of_last_block)
 
         # Get LLM decision
-        llm_result: _LLMSteering = cast(
-            _LLMSteering,
+        llm_result: LLMSteering = cast(
+            LLMSteering,
             steering_agent(
                 prompt,
-                structured_output_model=_LLMSteering,
+                structured_output_model=LLMSteering,
                 invocation_context=_create_auxiliary_invocation_context(invocation_context),
             ).structured_output,
         )

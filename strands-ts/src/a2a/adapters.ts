@@ -1,21 +1,91 @@
 /**
  * Conversion utilities between Strands SDK content blocks and A2A protocol parts.
  *
- * Supports text, images, videos, documents, and structured data.
+ * Supports text, audio, images, videos, documents, and structured data.
  */
 
 import type { Part, FileWithBytes, FileWithUri } from '@a2a-js/sdk'
+import { A2AError } from '@a2a-js/sdk/server'
 import type { ContentBlock } from '../types/messages.js'
 import { TextBlock } from '../types/messages.js'
-import type { ImageFormat, DocumentFormat, VideoFormat } from '../mime.js'
-import { toMimeType, toMediaFormat } from '../mime.js'
-import { ImageBlock, VideoBlock, DocumentBlock, decodeBase64, encodeBase64 } from '../types/media.js'
+import type { ImageFormat, DocumentFormat, VideoFormat, AudioFormat } from '../mime.js'
+import { toMimeType, toMediaFormat, toAudioMimeType, toAudioMediaFormat } from '../mime.js'
+import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock, decodeBase64, encodeBase64 } from '../types/media.js'
+import { InterruptResponseContent } from '../types/interrupt.js'
+import type { JSONValue } from '../types/json.js'
 import { logger } from '../logging/logger.js'
+
+/**
+ * Key identifying a data part that carries a Strands interrupt response. The A2A payload mirrors
+ * the `InterruptResponseContent` type verbatim, so the wire contract and the SDK type cannot drift.
+ */
+const INTERRUPT_RESPONSE_KEY = 'interruptResponse'
+
+/**
+ * Key under which an `input-required` status message advertises the interrupts awaiting an answer.
+ * Each entry carries the `interruptId` that the matching interrupt response must echo back.
+ *
+ * @internal
+ */
+export const INTERRUPTS_KEY = 'interrupts'
+
+/**
+ * Extracts Strands interrupt responses from inbound A2A message parts.
+ *
+ * A client resumes a task parked in `input-required` by sending a data part shaped like the
+ * `InterruptResponseContent` type:
+ *
+ * ```json
+ * { "kind": "data", "data": { "interruptResponse": { "interruptId": "<id>", "response": <any> } } }
+ * ```
+ *
+ * Only a data part with its own `interruptResponse` key counts as an interrupt response.
+ *
+ * @param parts - Array of A2A protocol parts from the inbound message
+ * @returns The interrupt responses carried by `parts`, or undefined when none are present and the
+ *   caller should fall back to generic content-block conversion
+ * @throws A2AError when an interrupt response is malformed, carries a null response, repeats an
+ *   interrupt id, or is accompanied by unrelated content in the same message
+ * @internal
+ */
+export function extractInterruptResponses(parts: Part[]): InterruptResponseContent[] | undefined {
+  const responses: InterruptResponseContent[] = []
+  const seenIds = new Set<string>()
+  let unrelatedParts = 0
+
+  for (const part of parts) {
+    const response = parseInterruptResponse(part)
+    if (response === undefined) {
+      unrelatedParts += 1
+      continue
+    }
+
+    // Two answers for one interrupt are ambiguous.
+    const { interruptId } = response.interruptResponse
+    if (seenIds.has(interruptId)) {
+      throw A2AError.invalidParams(`Duplicate interrupt response for '${interruptId}'`)
+    }
+
+    seenIds.add(interruptId)
+    responses.push(response)
+  }
+
+  if (responses.length === 0) {
+    return undefined
+  }
+
+  // The agent resumes from interrupt responses alone and would silently drop any other content.
+  if (unrelatedParts > 0) {
+    throw A2AError.invalidParams('A message carrying interrupt responses must not contain other content parts')
+  }
+
+  return responses
+}
 
 /**
  * Converts A2A protocol parts to Strands SDK content blocks.
  *
- * Handles text, file (image/video/document), and structured data parts,
+ * Handles text, file (audio/image/video/document), and structured data parts,
  * @param parts - Array of A2A protocol parts
  * @returns Array of Strands content blocks
  */
@@ -46,7 +116,7 @@ export function partsToContentBlocks(parts: Part[]): ContentBlock[] {
 /**
  * Converts Strands SDK content blocks to A2A protocol parts.
  *
- * Supports text, image, video, and document blocks. Image and video blocks
+ * Supports text, audio, image, video, and document blocks. Media blocks
  * with byte sources are encoded as base64 file parts; URL-based sources
  * become URI file parts. Unsupported block types are silently skipped.
  *
@@ -67,6 +137,11 @@ export function contentBlocksToParts(blocks: ContentBlock[]): Part[] {
         if (filePart) parts.push(filePart)
         break
       }
+      case 'audioBlock': {
+        const filePart = _audioBlockToFilePart(block)
+        if (filePart) parts.push(filePart)
+        break
+      }
       case 'documentBlock': {
         const filePart = _documentBlockToFilePart(block)
         if (filePart) parts.push(filePart)
@@ -76,6 +151,42 @@ export function contentBlocksToParts(blocks: ContentBlock[]): Part[] {
   }
 
   return parts
+}
+
+/**
+ * Reads one inbound A2A part as an interrupt response.
+ *
+ * @param part - A part of the inbound message
+ * @returns The interrupt response the part carries, or undefined for any other part
+ * @throws A2AError when the part carries a malformed interrupt response or a null response
+ */
+function parseInterruptResponse(part: Part): InterruptResponseContent | undefined {
+  // `data` is unvalidated wire input and can arrive as null or a primitive.
+  if (
+    part.kind !== 'data' ||
+    typeof part.data !== 'object' ||
+    part.data === null ||
+    !Object.hasOwn(part.data, INTERRUPT_RESPONSE_KEY)
+  ) {
+    return undefined
+  }
+
+  const payload = part.data[INTERRUPT_RESPONSE_KEY]
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    throw A2AError.invalidParams(`'${INTERRUPT_RESPONSE_KEY}' must be an object with 'interruptId' and 'response'`)
+  }
+
+  const { interruptId, response } = payload as { interruptId?: unknown; response?: unknown }
+  if (typeof interruptId !== 'string' || interruptId.length === 0) {
+    throw A2AError.invalidParams("Interrupt response is missing a non-empty 'interruptId'")
+  }
+
+  // Null is refused for parity with the Python server, where a null response means "not answered yet".
+  if (response === undefined || response === null) {
+    throw A2AError.invalidParams(`Interrupt response for '${interruptId}' must provide a non-null 'response'`)
+  }
+
+  return new InterruptResponseContent({ interruptId, response: response as JSONValue })
 }
 
 /**
@@ -98,6 +209,10 @@ function _convertFilePart(file: FileWithBytes | FileWithUri): ContentBlock {
       return new VideoBlock({ format: format as VideoFormat, source: { bytes: decoded } })
     }
 
+    if (fileType === 'audio') {
+      return new AudioBlock({ format: format as AudioFormat, source: { bytes: decoded } })
+    }
+
     // Document or unknown — treat as document
     return new DocumentBlock({
       name: file.name ?? 'document',
@@ -116,12 +231,18 @@ function _convertFilePart(file: FileWithBytes | FileWithUri): ContentBlock {
  * @param mimeType - The MIME type string
  * @returns The file type category
  */
-function _getFileType(mimeType: string | undefined): 'image' | 'video' | 'document' | 'unknown' {
+function _getFileType(mimeType: string | undefined): 'audio' | 'image' | 'video' | 'document' | 'unknown' {
   if (!mimeType) {
     return 'unknown'
   }
 
-  const lower = mimeType.toLowerCase()
+  const lower = _normalizeMimeType(mimeType)
+  if (lower.startsWith('audio/')) {
+    // AudioBlock only accepts known formats; unrecognized audio falls back to a document.
+    if (toAudioMediaFormat(lower)) return 'audio'
+    logger.warn(`mime_type=<${mimeType}> | unsupported audio MIME type, treating as document`)
+    return 'unknown'
+  }
   if (lower.startsWith('image/')) return 'image'
   if (lower.startsWith('video/')) return 'video'
   if (lower.startsWith('text/') || lower.startsWith('application/')) return 'document'
@@ -141,10 +262,10 @@ function _getFormat(mimeType: string | undefined, fileType: string): string {
     return fileType === 'image' ? 'png' : fileType === 'video' ? 'mp4' : 'txt'
   }
 
-  const lower = mimeType.toLowerCase()
+  const lower = _normalizeMimeType(mimeType)
 
   // Use the reverse lookup (handles complex types like application/vnd.ms-excel → xls)
-  const known = toMediaFormat(lower)
+  const known = fileType === 'audio' ? toAudioMediaFormat(lower) : toMediaFormat(lower)
   if (known) {
     return known
   }
@@ -155,6 +276,34 @@ function _getFormat(mimeType: string | undefined, fileType: string): string {
   }
 
   return 'txt'
+}
+
+/**
+ * Strips MIME parameters (e.g. `; charset=utf-8`) and lowercases the type.
+ *
+ * @param mimeType - The raw MIME type string
+ * @returns The bare, lowercased MIME type
+ */
+function _normalizeMimeType(mimeType: string): string {
+  return mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+}
+
+/**
+ * Converts an AudioBlock with a byte source to an A2A FilePart.
+ *
+ * @param block - The audio block
+ * @returns A2A FilePart, or undefined if the source type is unsupported
+ */
+function _audioBlockToFilePart(block: AudioBlock): Part | undefined {
+  if (block.source.type !== 'audioSourceBytes') {
+    logger.warn(`source_type=<${block.source.type}> | unsupported audio source, skipping A2A conversion`)
+    return undefined
+  }
+
+  return {
+    kind: 'file',
+    file: { bytes: encodeBase64(block.source.bytes), mimeType: toAudioMimeType(block.format) },
+  }
 }
 
 /**

@@ -1,3 +1,5 @@
+import copy
+import inspect
 import threading
 import unittest.mock
 from typing import cast
@@ -8,6 +10,7 @@ import pytest
 import strands
 import strands.event_loop
 from strands.agent.invocation_context import ModelUsage, _create_invocation_context
+from strands.models import Model
 from strands.types._events import (
     ModelStopReason,
     ModelStreamChunkEvent,
@@ -24,6 +27,7 @@ from strands.types.streaming import (
     MessageStartEvent,
     MessageStopEvent,
 )
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 @pytest.fixture(autouse=True)
@@ -1296,13 +1300,23 @@ async def test_process_stream_adds_the_call_usage_to_the_invocation_context(agen
 
 
 @pytest.mark.asyncio
-async def test_process_stream_adds_the_usage_when_the_consumer_stops_at_the_stop_event(agenerator):
+@pytest.mark.parametrize(
+    ("stop_at", "cancel"),
+    [("metadata", False), ("stop", False), ("stop", True)],
+    ids=["on-metadata", "on-stop", "on-cancelled-stop"],
+)
+async def test_process_stream_adds_the_usage_once_when_the_consumer_stops(agenerator, stop_at, cancel):
     invocation_context = _create_invocation_context()
-    response = [{"messageStart": {"role": "assistant"}}, {"messageStop": {"stopReason": "end_turn"}}, _USAGE_METADATA]
-    stream = strands.event_loop.streaming.process_stream(agenerator(response), invocation_context=invocation_context)
+    cancel_signal = threading.Event()
+    response = [{"messageStart": {"role": "assistant"}}, _USAGE_METADATA, {"messageStop": {"stopReason": "end_turn"}}]
+    stream = strands.event_loop.streaming.process_stream(
+        agenerator(response), cancel_signal=cancel_signal, invocation_context=invocation_context
+    )
 
     async for event in stream:
-        if "stop" in event:
+        if cancel and "metadata" in event.get("event", {}):
+            cancel_signal.set()
+        if stop_at in event or stop_at in event.get("event", {}):
             break
     await stream.aclose()
 
@@ -1344,19 +1358,41 @@ async def test_process_stream_adds_the_call_usage_under_its_model(response, canc
 
 
 @pytest.mark.asyncio
-async def test_process_stream_adds_nothing_to_the_invocation_context_when_the_stream_raises(alist):
+@pytest.mark.parametrize(
+    ("chunks", "exp_usage_by_model"),
+    [
+        pytest.param(
+            [_USAGE_METADATA],
+            [
+                ModelUsage(
+                    provider_name="bedrock",
+                    model_id="model-a",
+                    usage={"inputTokens": 3, "outputTokens": 4, "totalTokens": 7},
+                )
+            ],
+            id="after_metadata",
+        ),
+        pytest.param([{"messageStart": {"role": "assistant"}}], [], id="before_metadata"),
+    ],
+)
+async def test_process_stream_adds_the_reported_usage_to_the_invocation_context_when_the_stream_raises(
+    alist, chunks, exp_usage_by_model
+):
     invocation_context = _create_invocation_context()
 
     async def failing_stream():
-        yield _USAGE_METADATA
+        for chunk in chunks:
+            yield chunk
         raise RuntimeError("stream failed")
 
     with pytest.raises(RuntimeError, match="stream failed"):
         await alist(
-            strands.event_loop.streaming.process_stream(failing_stream(), invocation_context=invocation_context)
+            strands.event_loop.streaming.process_stream(
+                failing_stream(), invocation_context=invocation_context, model_key=("bedrock", "model-a")
+            )
         )
 
-    assert invocation_context.usage == {"turns_taken": 0, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+    assert invocation_context.usage_by_model == exp_usage_by_model
 
 
 def _get_message_from_event(event: ModelStopReason) -> Message:
@@ -1788,9 +1824,20 @@ async def test_stream_messages_keeps_the_cache_point_ahead_of_the_latest_injecte
     ]
 
 
+@pytest.mark.parametrize(
+    ("system_prompt_content", "system_prompt", "tool_specs"),
+    [
+        ([{"text": "You are a helpful assistant."}, {"cachePoint": {"type": "default"}}], None, []),
+        ([{"text": "You are a helpful assistant."}], "You are a helpful assistant.", []),
+        ([], None, []),
+        (None, None, None),
+    ],
+    ids=["text-and-cache-point", "single-text-block-with-system-prompt", "empty", "none"],
+)
 @pytest.mark.asyncio
-async def test_stream_messages_with_system_prompt_content(agenerator, alist):
-    """Test stream_messages with SystemContentBlock input."""
+async def test_stream_messages_system_prompt_content(
+    system_prompt_content, system_prompt, tool_specs, agenerator, alist
+):
     mock_model = unittest.mock.MagicMock()
     mock_model.stream.return_value = agenerator(
         [
@@ -1798,133 +1845,24 @@ async def test_stream_messages_with_system_prompt_content(agenerator, alist):
             {"contentBlockStop": {}},
         ]
     )
-
-    system_prompt_content = [{"text": "You are a helpful assistant."}, {"cachePoint": {"type": "default"}}]
-
-    stream = strands.event_loop.streaming.stream_messages(
-        mock_model,
-        system_prompt_content=system_prompt_content,
-        messages=[{"role": "user", "content": [{"text": "Hello"}]}],
-        tool_specs=[],
-        system_prompt=None,
-    )
-
-    await alist(stream)
-
-    # Verify model.stream was called with both parameters
-    mock_model.stream.assert_called_with(
-        [{"role": "user", "content": [{"text": "Hello"}]}],
-        None,
-        None,
-        tool_choice=None,
-        system_prompt_content=system_prompt_content,
-        invocation_state=None,
-        model_state=None,
-        cancel_signal=None,
-        agent_metadata=None,
-    )
-
-
-@pytest.mark.asyncio
-async def test_stream_messages_single_text_block_backwards_compatibility(agenerator, alist):
-    """Test that single text block extracts system_prompt for backwards compatibility."""
-    mock_model = unittest.mock.MagicMock()
-    mock_model.stream.return_value = agenerator(
-        [
-            {"contentBlockDelta": {"delta": {"text": "test"}}},
-            {"contentBlockStop": {}},
-        ]
-    )
-
-    system_prompt_content = [{"text": "You are a helpful assistant."}]
+    exp_system_prompt_content = copy.deepcopy(system_prompt_content)
 
     stream = strands.event_loop.streaming.stream_messages(
         mock_model,
         system_prompt_content=system_prompt_content,
         messages=[{"role": "user", "content": [{"text": "Hello"}]}],
-        tool_specs=[],
-        system_prompt="You are a helpful assistant.",
-    )
-
-    await alist(stream)
-
-    # Verify model.stream was called with extracted system_prompt for backwards compatibility
-    mock_model.stream.assert_called_with(
-        [{"role": "user", "content": [{"text": "Hello"}]}],
-        None,
-        "You are a helpful assistant.",
-        tool_choice=None,
-        system_prompt_content=system_prompt_content,
-        invocation_state=None,
-        model_state=None,
-        cancel_signal=None,
-        agent_metadata=None,
-    )
-
-
-@pytest.mark.asyncio
-async def test_stream_messages_empty_system_prompt_content(agenerator, alist):
-    """Test stream_messages with empty system_prompt_content."""
-    mock_model = unittest.mock.MagicMock()
-    mock_model.stream.return_value = agenerator(
-        [
-            {"contentBlockDelta": {"delta": {"text": "test"}}},
-            {"contentBlockStop": {}},
-        ]
-    )
-
-    stream = strands.event_loop.streaming.stream_messages(
-        mock_model,
-        messages=[{"role": "user", "content": [{"text": "Hello"}]}],
-        tool_specs=[],
-        system_prompt=None,
-        system_prompt_content=[],
-    )
-
-    await alist(stream)
-
-    # Verify model.stream was called with None system_prompt
-    mock_model.stream.assert_called_with(
-        [{"role": "user", "content": [{"text": "Hello"}]}],
-        None,
-        None,
-        tool_choice=None,
-        system_prompt_content=[],
-        invocation_state=None,
-        model_state=None,
-        cancel_signal=None,
-        agent_metadata=None,
-    )
-
-
-@pytest.mark.asyncio
-async def test_stream_messages_none_system_prompt_content(agenerator, alist):
-    """Test stream_messages with None system_prompt_content."""
-    mock_model = unittest.mock.MagicMock()
-    mock_model.stream.return_value = agenerator(
-        [
-            {"contentBlockDelta": {"delta": {"text": "test"}}},
-            {"contentBlockStop": {}},
-        ]
-    )
-
-    stream = strands.event_loop.streaming.stream_messages(
-        mock_model,
-        system_prompt_content=None,
-        messages=[{"role": "user", "content": [{"text": "Hello"}]}],
-        tool_specs=None,
-        system_prompt=None,
+        tool_specs=tool_specs,
+        system_prompt=system_prompt,
     )
 
     tru_events = await alist(stream)
 
-    # Verify model.stream was called with None system_prompt and empty lists
     mock_model.stream.assert_called_with(
         [{"role": "user", "content": [{"text": "Hello"}]}],
         None,
-        None,
+        system_prompt,
         tool_choice=None,
-        system_prompt_content=None,
+        system_prompt_content=exp_system_prompt_content,
         invocation_state=None,
         model_state=None,
         cancel_signal=None,
@@ -2173,6 +2111,69 @@ async def test_stream_messages_forwards_cancel_signal_to_model(agenerator, alist
     assert mock_model.stream.call_args.kwargs["cancel_signal"] is cancel_signal
 
 
+def _declared_stream_keywords() -> set[str]:
+    return {
+        name
+        for name, parameter in inspect.signature(Model.stream).parameters.items()
+        if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+
+
+class _StreamKeywordSpy(MockedModelProvider):
+    """Records the keyword arguments the event loop hands to stream()."""
+
+    def __init__(self, agent_responses):
+        super().__init__(agent_responses)
+        self.seen_keywords: set[str] = set()
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        self.seen_keywords |= set(kwargs)
+        async for event in super().stream(messages, tool_specs, system_prompt, **kwargs):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_stream_messages_sends_only_keywords_declared_on_the_model_abc():
+    """A provider that spells out the keyword-only parameters of Model.stream still receives every keyword.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/4206.
+    """
+    model = _StreamKeywordSpy([{"role": "assistant", "content": [{"text": "ok"}]}])
+
+    await strands.Agent(model=model, callback_handler=None).invoke_async("hello")
+
+    assert model.seen_keywords
+    tru_undeclared = model.seen_keywords - _declared_stream_keywords()
+    exp_undeclared: set[str] = set()
+    assert tru_undeclared == exp_undeclared
+
+
+@pytest.mark.asyncio
+async def test_stream_messages_sends_dynamic_trailing_blocks_as_a_declared_keyword(agenerator, alist):
+    """The cache-point hint reaches the model only when non-zero, so it needs the same declaration.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/4206.
+    """
+    mock_model = unittest.mock.MagicMock()
+    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}])
+
+    stream = strands.event_loop.streaming.stream_messages(
+        mock_model,
+        system_prompt=None,
+        messages=[{"role": "user", "content": [{"text": "Hello"}]}],
+        tool_specs=None,
+        system_prompt_content=None,
+        dynamic_trailing_blocks=2,
+    )
+
+    await alist(stream)
+
+    assert mock_model.stream.call_args.kwargs["dynamic_trailing_blocks"] == 2
+    tru_undeclared = set(mock_model.stream.call_args.kwargs) - _declared_stream_keywords()
+    exp_undeclared: set[str] = set()
+    assert tru_undeclared == exp_undeclared
+
+
 @pytest.mark.asyncio
 async def test_stream_messages_forwards_structured_output_model_to_model(agenerator, alist):
     class Answer(pydantic.BaseModel):
@@ -2192,3 +2193,52 @@ async def test_stream_messages_forwards_structured_output_model_to_model(agenera
     await alist(stream)
 
     assert mock_model.stream.call_args.kwargs["structured_output_model"] is Answer
+
+
+@pytest.mark.parametrize("text", ["", "plan"])
+def test_handle_content_block_stop_keeps_reasoning_provider_data_on_its_block(text):
+    provider_data = {"provider": "openai_responses", "modelId": "m", "data": {"id": "rs_1"}}
+    state = {"content": [], "current_tool_use": {}, "text": "", "reasoningText": "", "citationsContent": []}
+    for delta in ([{"text": text}] if text else []) + [{"providerData": provider_data}]:
+        state, _ = strands.event_loop.streaming.handle_content_block_delta(
+            {"delta": {"reasoningContent": delta}}, state
+        )
+
+    state = strands.event_loop.streaming.handle_content_block_stop(state)
+
+    reasoning = {"reasoningText": {"text": text}} if text else {}
+    assert state["content"] == [{"reasoningContent": {**reasoning, "providerData": provider_data}}]
+    assert "reasoningProviderData" not in state
+
+
+def test_handle_content_block_delta_keeps_provider_data_sent_with_text():
+    provider_data = {"provider": "openai_responses", "modelId": "m", "data": {"id": "rs_1"}}
+    state = {"content": [], "current_tool_use": {}, "text": "", "reasoningText": "", "citationsContent": []}
+    delta = {"reasoningContent": {"text": "plan", "providerData": provider_data}}
+
+    state, _ = strands.event_loop.streaming.handle_content_block_delta({"delta": delta}, state)
+    state = strands.event_loop.streaming.handle_content_block_stop(state)
+
+    assert state["content"] == [
+        {"reasoningContent": {"reasoningText": {"text": "plan"}, "providerData": provider_data}}
+    ]
+
+
+def test_handle_content_block_delta_keeps_a_redacted_payloads_tag_on_its_own_block():
+    tag = {"provider": "anthropic", "modelId": "m", "data": {}}
+    state = {"content": [], "current_tool_use": {}, "text": "", "reasoningText": "", "citationsContent": []}
+    for delta in [
+        {"text": "plan"},
+        {"signature": "SIG", "providerData": tag},
+        {"redactedContent": b"x", "providerData": tag},
+    ]:
+        state, _ = strands.event_loop.streaming.handle_content_block_delta(
+            {"delta": {"reasoningContent": delta}}, state
+        )
+
+    state = strands.event_loop.streaming.handle_content_block_stop(state)
+
+    assert state["content"] == [
+        {"reasoningContent": {"reasoningText": {"text": "plan", "signature": "SIG"}, "providerData": tag}},
+        {"reasoningContent": {"redactedContent": b"x", "providerData": tag}},
+    ]

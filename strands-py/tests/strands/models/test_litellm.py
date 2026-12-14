@@ -10,13 +10,13 @@ import litellm
 import pydantic
 import pytest
 from litellm import Usage
-from litellm.exceptions import ContextWindowExceededError
+from litellm.exceptions import ContextWindowExceededError, RateLimitError
 
 import strands
 from strands.agent import AgentMetadata
 from strands.models import CacheConfig, ModelCapabilities, ModelInfo
 from strands.models.litellm import LiteLLMModel
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
 
 @pytest.fixture
@@ -40,11 +40,6 @@ def model(litellm_acompletion, api_key, model_id):
     _ = litellm_acompletion
 
     return LiteLLMModel(client_args={"api_key": api_key}, model_id=model_id)
-
-
-@pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
 
 
 @pytest.fixture
@@ -322,6 +317,24 @@ def test_update_config_proxy_prefix(client_args, initial_model_id, new_model_id,
         (
             {"text": "hello"},
             {"type": "text", "text": "hello"},
+        ),
+        # Case 4: Image with detail
+        (
+            {
+                "image": {
+                    "format": "png",
+                    "source": {"bytes": b"image"},
+                    "detail": "low",
+                },
+            },
+            {
+                "image_url": {
+                    "detail": "low",
+                    "format": "image/png",
+                    "url": "data:image/png;base64,aW1hZ2U=",
+                },
+                "type": "image_url",
+            },
         ),
     ],
 )
@@ -601,6 +614,35 @@ async def test_context_window_maps_to_typed_exception(litellm_acompletion, model
     with pytest.raises(ContextWindowOverflowException):
         async for _ in model.stream([{"role": "user", "content": [{"text": "x"}]}]):
             pass
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_maps_to_throttled_exception(litellm_acompletion, model, alist):
+    """Test that a LiteLLM RateLimitError is mapped to ModelThrottledException."""
+    litellm_acompletion.side_effect = RateLimitError(message="slow down", model="x", llm_provider="y")
+
+    with pytest.raises(ModelThrottledException, match="slow down"):
+        await alist(model.stream([{"role": "user", "content": [{"text": "x"}]}]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supports_schema", [True, False])
+@pytest.mark.parametrize(
+    ("litellm_error", "exp_exception"),
+    [
+        (RateLimitError(message="slow down", model="x", llm_provider="y"), ModelThrottledException),
+        (ContextWindowExceededError(message="too long", model="x", llm_provider="y"), ContextWindowOverflowException),
+    ],
+)
+async def test_structured_output_maps_litellm_errors(
+    litellm_acompletion, model, test_output_model_cls, alist, supports_schema, litellm_error, exp_exception
+):
+    """Test that both structured output paths map LiteLLM errors to the SDK's exceptions."""
+    litellm_acompletion.side_effect = litellm_error
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=supports_schema):
+        with pytest.raises(exp_exception):
+            await alist(model.structured_output(test_output_model_cls, [{"role": "user", "content": [{"text": "x"}]}]))
 
 
 def test_format_request_messages_with_system_prompt_content():
@@ -1413,7 +1455,8 @@ def test_format_request_marks_the_last_tool_when_tools_ttl_asks(model_id, tools_
     assert request["tools"][-1].get("cache_control") == exp_cache_control
 
 
-def test_format_request_keeps_cache_points_within_the_limit_keeping_the_first_and_the_last():
+def test_format_request_keeps_cache_points_within_the_limit_dropping_the_earliest():
+    """The last system point caches the whole system prompt, so the earlier ones go first."""
     model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig())
     point = {"cachePoint": {"type": "default"}}
     system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
@@ -1427,15 +1470,52 @@ def test_format_request_keeps_cache_points_within_the_limit_keeping_the_first_an
         {
             "role": "system",
             "content": [
-                {"type": "text", "text": "a", **marked},
+                {"type": "text", "text": "a"},
                 {"type": "text", "text": "b", **marked},
                 {"type": "text", "text": "c", **marked},
-                {"type": "text", "text": "d"},
+                {"type": "text", "text": "d", **marked},
             ],
         },
         {"role": "user", "content": [{"text": "q", "type": "text", **marked}]},
     ]
     assert tru_messages == exp_messages
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit():
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the earliest system points go."""
+    model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
+    tool_spec = {"name": "calc", "description": "Calculator", "inputSchema": {"json": {"type": "object"}}}
+
+    request = model.format_request(
+        [{"role": "user", "content": [{"text": "q"}, point]}],
+        tool_specs=[tool_spec],
+        system_prompt_content=system_prompt_content,
+    )
+
+    assert request["tools"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert ["cache_control" in part for part in request["messages"][0]["content"]] == [False, False, True, True]
+    assert "cache_control" in request["messages"][1]["content"][-1]
+
+
+def test_limit_cache_points_does_not_count_a_null_cache_control_as_a_cache_point():
+    from strands.models.litellm import _limit_cache_points
+
+    marked = {"cache_control": {"type": "ephemeral"}}
+    request = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": str(index), **marked}]} for index in range(4)
+        ]
+    }
+    request["messages"][-1]["content"].append({"type": "text", "text": "x", "cache_control": None})
+
+    _limit_cache_points(request)
+
+    assert [part.get("cache_control") for m in request["messages"] for part in m["content"]] == [
+        *[{"type": "ephemeral"}] * 4,
+        None,
+    ]
 
 
 def test_format_request_drops_message_cache_points_for_a_backend_without_them():

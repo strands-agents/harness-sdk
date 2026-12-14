@@ -64,6 +64,7 @@ export function bannerHrefs(banner: HomepageBanner | undefined): string[] {
 /**
  * Use the newest blog post unless an active manual announcement is at least
  * as recent. An explicit expiry pins the manual announcement through that day.
+ * A newer post joins a multi-link announcement as its first link.
  */
 export function homepageBanner(
   announcements: Announcement[],
@@ -72,18 +73,26 @@ export function homepageBanner(
 ): HomepageBanner | undefined {
   const manual = activeAnnouncement(announcements, today)
   const latestPost = latestPostBanner(posts)
+  if (!manual) return latestPost
 
-  if (manual && (manual.expires || !latestPost || toIsoDate(manual.date) >= toIsoDate(latestPost.date))) {
-    return {
-      title: manual.title,
-      // The schema guarantees href or links.
-      href: manual.href ?? manual.links![0]!.href,
-      linkText: manual.linkText,
-      ...(manual.links && { links: manual.links }),
-      date: manual.date,
-      expires: announcementExpires(manual),
-    }
+  const banner: HomepageBanner = {
+    title: manual.title,
+    // The schema guarantees href or links.
+    href: manual.href ?? manual.links![0]!.href,
+    linkText: manual.linkText,
+    ...(manual.links && { links: manual.links }),
+    date: manual.date,
+    expires: announcementExpires(manual),
   }
+  if (manual.expires || !latestPost || toIsoDate(manual.date) >= toIsoDate(latestPost.date)) return banner
+  if (!banner.links) return latestPost
 
-  return latestPost
+  return {
+    ...banner,
+    href: latestPost.href,
+    links: [
+      { title: latestPost.title, href: latestPost.href },
+      ...banner.links.filter((link) => link.href !== latestPost.href),
+    ],
+  }
 }

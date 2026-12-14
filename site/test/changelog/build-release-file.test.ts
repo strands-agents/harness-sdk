@@ -44,7 +44,7 @@ describe('build-release-file', () => {
       deriveEntries: bodyDerive,
       readExisting: async () => null,
     } as any)
-    expect(result!.path).toBe('site/src/content/changelog/sdk/python-v1.42.0.md')
+    expect(result!.path).toBe('changelog/sdk/python-v1.42.0.md')
     expect(result!.contents).toMatch(/sdk: sdk/)
     expect(result!.contents).toMatch(/title: "plumb cache tokens"/)
     expect(result!.contents).toMatch(/areas: \[model\]/)
@@ -73,7 +73,7 @@ describe('build-release-file', () => {
       deriveEntries: bodyDerive,
       readExisting: async () => null,
     } as any)
-    expect(r!.path).toBe('site/src/content/changelog/evals/v0.2.1.md')
+    expect(r!.path).toBe('changelog/evals/v0.2.1.md')
     expect(r!.contents).not.toMatch(/\nlanguage:/)
   })
 
@@ -203,12 +203,12 @@ describe('build-release-file', () => {
     expect(sdk!.contents).not.toMatch(/harness py thing|cli thing|mcp server thing/)
 
     const harness = await build('harness-python/v0.3.1')
-    expect(harness!.path).toBe('site/src/content/changelog/harness/python-v0.3.1.md')
+    expect(harness!.path).toBe('changelog/harness/python-v0.3.1.md')
     expect(harness!.contents).toMatch(/harness py thing/)
     expect(harness!.contents).not.toMatch(/sdk thing|cli thing|mcp server thing/)
 
     const cli = await build('harness-cli/v0.2.1')
-    expect(cli!.path).toBe('site/src/content/changelog/cli/v0.2.1.md')
+    expect(cli!.path).toBe('changelog/cli/v0.2.1.md')
     expect(cli!.contents).not.toMatch(/language:/)
     expect(cli!.contents).toMatch(/cli thing/)
     expect(cli!.contents).not.toMatch(/sdk thing|harness py thing|mcp server thing/)
@@ -230,7 +230,7 @@ describe('build-release-file', () => {
       },
       deps as any
     )
-    expect(r!.path).toBe('site/src/content/changelog/box/v0.2.0.md')
+    expect(r!.path).toBe('changelog/box/v0.2.0.md')
     expect(r!.contents).toMatch(/sdk: box/)
     expect(r!.contents).not.toMatch(/language:/)
     expect(r!.contents).toMatch(/box thing/)
