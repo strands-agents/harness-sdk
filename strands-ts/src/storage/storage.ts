@@ -101,9 +101,10 @@ export interface StorageSearchOptions {
   /**
    * Search only keys starting with this prefix, empty or absent for every key.
    *
-   * A backend with its own index must scope the query it issues rather than filter what comes
-   * back: a limit applied inside the index fills its window with the best matches overall, which
-   * for a narrow prefix are mostly out of scope, and the scope then reads as empty.
+   * A backend with its own index should scope the query it issues where the index can express a
+   * prefix: a limit applied before filtering fills its window with the best matches overall, which
+   * for a narrow prefix are mostly out of scope. One that cannot (S3 Vectors, QMD) filters what comes
+   * back, and may return fewer results than match.
    */
   prefix?: string
   /**
@@ -238,13 +239,16 @@ export function namespace(storage: Storage, prefix: string): Storage {
     ;(view as unknown as Record<symbol, boolean>)[EPHEMERAL] = true
   }
   if (storage.search) {
-    // The namespace is pushed down as a prefix rather than filtered out of the results, so a backend
-    // whose index applies a limit scores only keys in the namespace and cannot return a window of
-    // better-matching keys outside it, which filtering would leave empty.
-    view.search = (query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> =>
-      storage.search!(query, { ...options, prefix: `${p}${options?.prefix ?? ''}` }).then((results) =>
-        results.map((result) => ({ ...result, key: result.key.slice(p.length) }))
+    // Pushed down so an index with a limit scores only keys in scope, and still filtered because a
+    // backend written against the one-argument `search(query)` ignores `options`.
+    view.search = (query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> => {
+      const scope = `${p}${options?.prefix ?? ''}`
+      return storage.search!(query, { ...options, prefix: scope }).then((results) =>
+        results
+          .filter((result) => result.key.startsWith(scope))
+          .map((result) => ({ ...result, key: result.key.slice(p.length) }))
       )
+    }
   }
   return view
 }

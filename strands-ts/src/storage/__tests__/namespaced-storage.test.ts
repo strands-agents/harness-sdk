@@ -90,7 +90,7 @@ describe('namespace', () => {
       return { storage, calls }
     }
 
-    it('pushes the namespace down as a prefix rather than filtering the results', async () => {
+    it('pushes the namespace down as a prefix', async () => {
       const { storage, calls } = searching()
 
       const results = await namespace(storage, 'prefix').search!('query')
@@ -105,6 +105,23 @@ describe('namespace', () => {
       await namespace(storage, 'prefix').search!('query', { prefix: 'notes/', limit: 3 })
 
       expect(calls).toStrictEqual([['query', { prefix: 'prefix/notes/', limit: 3 }]])
+    })
+
+    it('drops results outside the namespace from a backend that ignores the prefix', async () => {
+      const storage: Storage = {
+        write: (key, data) => backend.write(key, data),
+        read: (key) => backend.read(key),
+        delete: (key) => backend.delete(key),
+        list: (query: string) => backend.list(query),
+        search: async () => [
+          { key: 'alice/notes.md', score: 1 },
+          { key: 'bob/secrets.md', score: 1 },
+        ],
+      }
+
+      const results = await namespace(storage, 'alice').search!('query')
+
+      expect(results).toStrictEqual([{ key: 'notes.md', score: 1 }])
     })
 
     it('omits search when the underlying storage has none', () => {

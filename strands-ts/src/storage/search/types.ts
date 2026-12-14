@@ -38,8 +38,8 @@ export interface SearchStrategy<S extends Storage = Storage, SearchQuery = strin
   /**
    * Searches content in `storage` matching `query`.
    *
-   * A strategy holding its own index must apply `options` to the query it issues rather than to the
-   * results — see {@link StorageSearchOptions} for why a prefix filtered afterwards reads as empty.
+   * A strategy holding its own index should apply `options` to the query it issues where it can — see
+   * {@link StorageSearchOptions} for why a prefix filtered afterwards can under-return.
    *
    * @param storage - The storage to search over
    * @param query - A string query or strategy-specific query object
