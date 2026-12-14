@@ -902,6 +902,7 @@ class TestParseCondition:
         [
             ("context_utilization", 80, '; for 80%, write 0.8 or "80%"'),
             ("context_utilization", 100, '; for 100%, write 1 or "100%"'),
+            ("context_utilization", 80.0, '; for 80%, write 0.8 or "80%"'),
             ("context_utilization", 999, ""),
             ("context_utilization", 1.5, ""),
             ("block_threshold", 1.0, "; for a count, write 1"),

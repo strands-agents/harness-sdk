@@ -197,7 +197,7 @@ fn parse_percent(text: &str) -> Option<f64> {
     digits.parse().ok()
 }
 
-/// Parses one condition value: a `'N%'` string or an allowed fraction is a share, and a whole
+/// Parses one condition value: a `'N%'` string or an allowed number is a share, and a whole
 /// number a count (`parseCondition`).
 ///
 /// # Errors

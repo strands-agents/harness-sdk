@@ -133,7 +133,7 @@ def _is_whole(rule: _ConditionRule, raw: Any) -> bool:
 
 def _share_hint(rule: _ConditionRule, raw: Any) -> str:
     """Suggest the right spelling for a rejected value that reads as a share, a percent, or a float count."""
-    if isinstance(raw, float) and raw.is_integer() and raw >= rule.min_count and not rule.number_share:
+    if isinstance(raw, float) and raw.is_integer() and raw >= rule.min_count:
         return f"; for a count, write {int(raw)}"
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 < raw <= 100:
         return ""

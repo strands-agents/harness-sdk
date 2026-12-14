@@ -116,7 +116,7 @@ type ConditionRule = (typeof CONDITION_RULES)[ConditionName]
 const CONDITION_NAMES = new Intl.ListFormat('en', { type: 'disjunction' }).format(Object.keys(CONDITION_RULES))
 
 /**
- * Parses one offload condition value: a `'N%'` string or an allowed fraction is a share, and a whole number a count.
+ * Parses one offload condition value: a `'N%'` string or an allowed number is a share, and a whole number a count.
  *
  * @param name - The condition name, whose rule the value must follow
  * @param raw - The value as supplied, or undefined when unset
