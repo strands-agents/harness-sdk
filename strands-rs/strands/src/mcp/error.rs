@@ -3,6 +3,7 @@
 
 use rmcp::ServiceError;
 use rmcp::model::ErrorData;
+use rmcp::transport::streamable_http_client::StreamableHttpError;
 
 use crate::types::JsonValue;
 
@@ -27,6 +28,12 @@ pub enum McpSdkErrorCode {
     SendFailed,
     /// The server sent a response of the wrong shape (`InvalidResult`).
     InvalidResult,
+    /// The server answered a streamable HTTP request with an error status
+    /// (`ClientHttpNotImplemented`).
+    ClientHttpNotImplemented,
+    /// The server answered a streamable HTTP request with a body the client cannot read
+    /// (`ClientHttpUnexpectedContent`).
+    ClientHttpUnexpectedContent,
 }
 
 /// A failure of an MCP client operation.
@@ -114,10 +121,7 @@ impl McpError {
                 code,
                 McpSdkErrorCode::ConnectionClosed | McpSdkErrorCode::NotConnected | McpSdkErrorCode::SendFailed
             ),
-            Self::Protocol { code, message, .. } => {
-                (*code == CONNECTION_CLOSED && message.to_lowercase().contains("connection closed"))
-                    || self.is_session_terminated()
-            }
+            Self::Protocol { .. } => self.is_session_terminated(),
             Self::Other(_) => false,
         }
     }
@@ -144,8 +148,6 @@ impl McpError {
 // matches no pattern.
 const SESSION_LOST_ERROR_CODES: [i32; 3] = [-32600, 32600, -32001];
 const SESSION_LOST_ERROR_PATTERNS: [&str; 2] = ["session terminated", "session not found"];
-// Servers also use -32000 for their own errors, so the message must match too.
-const CONNECTION_CLOSED: i32 = -32000;
 
 impl From<ErrorData> for McpError {
     fn from(error: ErrorData) -> Self {
@@ -163,9 +165,32 @@ impl From<ServiceError> for McpError {
                 format!("Request timed out after {}ms", timeout.as_millis()),
             ),
             ServiceError::UnexpectedResponse => Self::sdk(McpSdkErrorCode::InvalidResult, "Unexpected response type"),
-            other => Self::transport(other),
+            other => match http_response_failure(&other) {
+                Some(code) => Self::sdk(code, other.to_string()),
+                None => Self::transport(other),
+            },
         }
     }
+}
+
+/// The code of a send the server answered with a failure: it got the request, so the failure is
+/// not a lost session.
+fn http_response_failure(error: &ServiceError) -> Option<McpSdkErrorCode> {
+    let ServiceError::TransportSend(error) = error else {
+        return None;
+    };
+    std::iter::successors(Some(error as &(dyn std::error::Error + 'static)), |error| {
+        error.source()
+    })
+    .find_map(
+        |error| match error.downcast_ref::<StreamableHttpError<reqwest::Error>>()? {
+            StreamableHttpError::HttpStatus(_) => Some(McpSdkErrorCode::ClientHttpNotImplemented),
+            StreamableHttpError::UnexpectedServerResponse(_)
+            | StreamableHttpError::UnexpectedContentType(_)
+            | StreamableHttpError::ResponseBodyTooLarge { .. } => Some(McpSdkErrorCode::ClientHttpUnexpectedContent),
+            _ => None,
+        },
+    )
 }
 
 impl From<McpError> for crate::Error {
@@ -178,6 +203,11 @@ impl From<McpError> for crate::Error {
 /// which errors count as a lost session.
 #[cfg(test)]
 mod tests {
+    use std::any::TypeId;
+
+    use rmcp::transport::DynamicTransportError;
+    use rmcp::transport::streamable_http_client::HttpStatusError;
+
     use super::*;
 
     #[test]
@@ -199,10 +229,16 @@ mod tests {
         );
     }
 
+    fn send_failure(error: StreamableHttpError<reqwest::Error>) -> McpError {
+        let error = DynamicTransportError::from_parts("streamable-http", TypeId::of::<()>(), Box::new(error));
+        McpError::from(ServiceError::TransportSend(error))
+    }
+
     #[test]
     fn decides_a_lost_session_by_the_error() {
         let cases = [
-            (McpError::protocol(-32000, "Connection closed", None), true, false),
+            // rmcp reports a local close as `ConnectionClosed`; a -32000 reply came from a server that got the call.
+            (McpError::protocol(-32000, "Connection closed", None), false, false),
             (McpError::protocol(-32600, "Session terminated", None), true, true),
             (McpError::protocol(32600, "Session terminated", None), true, true),
             (McpError::protocol(-32001, "Session not found", None), true, true),
@@ -216,6 +252,22 @@ mod tests {
                 McpError::transport("Transport send error: Session expired (HTTP 404)"),
                 true,
                 true,
+            ),
+            (send_failure(StreamableHttpError::SessionExpired), true, true),
+            (
+                send_failure(StreamableHttpError::Io(std::io::ErrorKind::BrokenPipe.into())),
+                true,
+                true,
+            ),
+            (
+                send_failure(StreamableHttpError::HttpStatus(HttpStatusError::new(500, None))),
+                false,
+                false,
+            ),
+            (
+                send_failure(StreamableHttpError::UnexpectedServerResponse("HTTP 400: bad".into())),
+                false,
+                false,
             ),
             (McpError::protocol(-32001, "Request timed out", None), false, false),
             (McpError::protocol(-32000, "tool failed", None), false, false),
@@ -238,6 +290,17 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn reports_an_http_error_status_by_its_code() {
+        let McpError::Sdk { code, message } =
+            send_failure(StreamableHttpError::HttpStatus(HttpStatusError::new(500, None)))
+        else {
+            panic!("expected an SDK error");
+        };
+        assert_eq!(code, McpSdkErrorCode::ClientHttpNotImplemented);
+        assert!(message.ends_with("HTTP 500"), "{message}");
     }
 
     #[test]

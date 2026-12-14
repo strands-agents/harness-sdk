@@ -19,6 +19,7 @@ use rmcp::service::{
     ClientLifecycleMode, Peer, PeerRequestOptions, RunningService, ServiceError, serve_client_with_lifecycle,
 };
 use serde::Serialize;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::callbacks::{ElicitationCallback, McpLogHandler, McpProgressCallback, ToolsChangedCallback};
@@ -258,7 +259,12 @@ pub(crate) struct Inner {
     conn: Mutex<Conn>,
     tools: Mutex<ToolsState>,
     output_schemas: Mutex<HashMap<String, Arc<OutputSchema>>>,
+    /// Fires on every `disconnect`, ending a reconnect backoff early.
+    disconnects: watch::Sender<()>,
 }
+
+/// A connected session: its peer, progress router and session number.
+type LiveConnection = (Peer<RoleClient>, Option<Arc<ProgressRouter>>, u64);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -570,6 +576,7 @@ impl McpClient {
                 }),
                 tools: Mutex::new(ToolsState::default()),
                 output_schemas: Mutex::new(HashMap::new()),
+                disconnects: watch::Sender::new(()),
             }),
         }
     }
@@ -722,10 +729,7 @@ impl McpClient {
         Ok(self.live_connection(cancel_signal).await?.0)
     }
 
-    async fn live_connection(
-        &self,
-        cancel_signal: Option<&CancelSignal>,
-    ) -> Result<(Peer<RoleClient>, Option<Arc<ProgressRouter>>)> {
+    async fn live_connection(&self, cancel_signal: Option<&CancelSignal>) -> Result<LiveConnection> {
         self.connect_with(false, cancel_signal).await?;
         let conn = lock(&self.inner.conn);
         if conn.state == McpConnectionState::Failed {
@@ -735,7 +739,7 @@ impl McpClient {
             .peer
             .clone()
             .ok_or_else(|| McpError::sdk(McpSdkErrorCode::NotConnected, "Not connected"))?;
-        Ok((peer, conn.router.clone()))
+        Ok((peer, conn.router.clone(), conn.session))
     }
 
     /// Disconnects and ends the transport (`disconnect`). Pending operations fail with
@@ -749,6 +753,7 @@ impl McpClient {
         let service = {
             let mut conn = lock(&self.inner.conn);
             conn.generation += 1;
+            self.inner.disconnects.send_replace(());
             conn.state = McpConnectionState::Disconnected;
             conn.peer = None;
             conn.router = None;
@@ -1085,8 +1090,14 @@ impl McpClient {
         if needs_rebuild {
             retry_allowed = !self.rebuild(None, signal).await?;
         }
-        let session = lock(&self.inner.conn).session;
-        let error = match self.send_tool_call(tool, args.clone(), &options).await {
+        let (session, result) = match self.live_connection(signal).await {
+            Ok(connection) => (
+                Some(connection.2),
+                self.send_tool_call_on(connection, tool, args.clone(), &options).await,
+            ),
+            Err(error) => (None, Err(error)),
+        };
+        let error = match result {
             Err(Error::Mcp(error)) if retry_allowed && error.is_session_lost() => error,
             result => return result,
         };
@@ -1097,7 +1108,7 @@ impl McpClient {
             "tool_name=<{}>, error=<{error}> | mcp session lost, retrying tool call once",
             tool.server_tool_name()
         );
-        let broken = error.is_session_terminated().then_some(session);
+        let broken = session.filter(|_| error.is_session_terminated());
         self.rebuild(broken, signal).await?;
         self.send_tool_call(tool, args, &options).await
     }
@@ -1162,6 +1173,7 @@ impl McpClient {
 
     async fn reconnect_with_backoff(&self, generation: u64, max_attempts: u32) -> std::result::Result<(), McpError> {
         let mut delay = RECONNECT_INITIAL_DELAY;
+        let mut disconnects = self.inner.disconnects.subscribe();
         for attempt in 1..=max_attempts {
             self.assert_current(generation)?;
             // An attempt left by a cancelled rebuild may already bring the session back.
@@ -1181,22 +1193,38 @@ impl McpClient {
                 Err(Error::Mcp(error)) => error,
                 Err(error) => McpError::other(error.to_string()),
             };
-            if attempt == max_attempts || lock(&self.inner.conn).generation != generation {
+            if attempt == max_attempts
+                || lock(&self.inner.conn).generation != generation
+                || !self.inner.transport.can_start()
+            {
                 return Err(error);
             }
             tracing::warn!(
                 "attempt=<{attempt}/{max_attempts}>, delay=<{:.1}s>, error=<{error}> | mcp reconnect failed, retrying",
                 delay.as_secs_f64()
             );
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                _ = disconnects.changed() => return Err(McpError::disconnected()),
+            }
             delay *= 2;
         }
         Err(McpError::other(NOT_CONNECTED))
     }
 
     async fn send_tool_call(&self, tool: &McpTool, args: JsonValue, options: &McpCallToolOptions) -> Result<JsonValue> {
+        let connection = self.live_connection(options.cancel_signal.as_ref()).await?;
+        self.send_tool_call_on(connection, tool, args, options).await
+    }
+
+    async fn send_tool_call_on(
+        &self,
+        (peer, router, _): LiveConnection,
+        tool: &McpTool,
+        args: JsonValue,
+        options: &McpCallToolOptions,
+    ) -> Result<JsonValue> {
         let signal = options.cancel_signal.as_ref();
-        let (peer, router) = self.live_connection(signal).await?;
         let params = self.prepare_tool_call(tool, args)?;
         let output_schema = self.output_schema(tool.server_tool_name())?;
         let callback = options

@@ -49,7 +49,7 @@ impl<T: Transport<RoleClient> + 'static> ErasedTransport for T {
 /// A transport error, carrying the underlying transport's error.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub(crate) struct TransportError(BoxError);
+pub(crate) struct TransportError(#[source] BoxError);
 
 /// A started transport of any type.
 pub(crate) struct BoxedTransport(Box<dyn ErasedTransport>);
@@ -173,6 +173,14 @@ impl McpTransport {
         Self {
             source: Source::Factory(factory),
             kind,
+        }
+    }
+
+    /// Whether [`start`](Self::start) can still succeed: a one-shot transport starts only once.
+    pub(crate) fn can_start(&self) -> bool {
+        match &self.source {
+            Source::Factory(_) => true,
+            Source::Once(slot) => slot.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
         }
     }
 

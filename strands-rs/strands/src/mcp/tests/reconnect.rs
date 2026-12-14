@@ -1,6 +1,7 @@
 //! `auto_reconnect`: rebuilding a dropped session around a tool call and resending it once, with
 //! per-call cancellation. Ports strands-ts `src/mcp/__tests__/client-reconnect.test.ts`.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::*;
-use crate::mcp::{McpCallToolOptions, McpConnectionState, McpToolConfig};
+use crate::mcp::{McpCallToolOptions, McpConnectionState, McpError, McpSdkErrorCode, McpToolConfig};
 use crate::test_support::record_logs;
 
 /// A restartable server: every connect opens a duplex proxy to a fresh session that
@@ -297,7 +298,7 @@ async fn does_not_retry_tool_errors() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn resends_without_rebuilding_when_a_closed_connection_leaves_the_session_ready() {
+async fn does_not_resend_a_json_rpc_connection_closed_reply() {
     let server = TestServer::new();
     let closed = CallScript::Fail(-32000, "Connection closed");
     server.script_calls([closed.clone(), closed]);
@@ -308,13 +309,46 @@ async fn resends_without_rebuilding_when_a_closed_connection_leaves_the_session_
     let error = call(&client).await.unwrap_err();
 
     assert_eq!(error.to_string(), "Connection closed");
-    assert_eq!(server.calls().len(), 2);
+    assert_eq!(server.calls().len(), 1);
     assert_eq!(restartable.starts(), 1);
-    assert!(
-        logs.text()
-            .contains("tool_name=<echo>, error=<Connection closed> | mcp session lost, retrying tool call once")
-    );
-    assert!(!logs.text().contains("reconnecting"));
+    assert!(!logs.text().contains("mcp session lost"));
+}
+
+#[tokio::test]
+async fn does_not_resend_a_tool_call_the_server_answered_with_an_http_error() {
+    let server = TestServer::new();
+    let options = server::HttpOptions {
+        tool_call_status: Some(500),
+        ..server::HttpOptions::default()
+    };
+    let http = server::serve_http_with(server.clone(), options).await;
+    let client = McpClient::new(McpClientConfig {
+        url: Some(http.url("/mcp")),
+        options: McpClientOptions {
+            auto_reconnect: true,
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    client.connect(false).await.unwrap();
+
+    let error = call(&client).await.unwrap_err();
+
+    let crate::Error::Mcp(McpError::Sdk { code, message, .. }) = &error else {
+        panic!("expected an SDK error, got {error:?}");
+    };
+    assert_eq!(*code, McpSdkErrorCode::ClientHttpNotImplemented);
+    assert!(message.ends_with("HTTP 500"), "{message}");
+    assert_eq!(server.calls(), ["echo"]);
+    assert!(session_ready(&client));
+    let sessions: HashSet<_> = http
+        .recorded
+        .header("/mcp", "mcp-session-id")
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -485,6 +519,29 @@ async fn leaves_the_client_disconnected_when_disconnect_lands_during_the_backoff
 }
 
 #[tokio::test(start_paused = true)]
+async fn fails_a_call_waiting_out_the_reconnect_backoff_as_soon_as_the_client_disconnects() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = connected(&restartable).await;
+    restartable.drop_sessions(&client).await;
+    restartable.refuse(usize::MAX);
+    let (logs, _guard) = record_logs();
+    let pending = spawn_call(&client, None);
+    while !logs.text().contains("mcp reconnect failed, retrying") {
+        tokio::task::yield_now().await;
+    }
+
+    client.disconnect().await.unwrap();
+    let disconnected = Instant::now();
+
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().to_string(),
+        "MCP client disconnected"
+    );
+    assert_eq!(disconnected.elapsed(), Duration::ZERO);
+    assert_eq!(restartable.starts(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn does_not_treat_an_explicit_disconnect_as_a_dropped_session() {
     let restartable = Restartable::new(TestServer::new());
     let client = connected(&restartable).await;
@@ -650,8 +707,21 @@ async fn rebuilds_from_the_failed_state_on_the_next_call_under_continue_on_error
 
 #[tokio::test(start_paused = true)]
 async fn one_shot_transport_cannot_be_rebuilt() {
+    let server = TestServer::new();
+    let mut server_end = serve_duplex(server.clone());
+    let (client_end, mut proxy_end) = tokio::io::duplex(1 << 16);
+    let drops = Arc::new(Notify::new());
+    tokio::spawn({
+        let drops = drops.clone();
+        async move {
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut proxy_end, &mut server_end) => {}
+                () = drops.notified() => {}
+            }
+        }
+    });
     let client = McpClient::new(McpClientConfig {
-        transport: Some(McpTransport::new(serve_duplex(TestServer::new()))),
+        transport: Some(McpTransport::new(client_end)),
         options: McpClientOptions {
             auto_reconnect: true,
             ..McpClientOptions::default()
@@ -660,11 +730,23 @@ async fn one_shot_transport_cannot_be_rebuilt() {
     })
     .unwrap();
     client.connect(false).await.unwrap();
-    let manual = client.connect(true).await.unwrap_err().to_string();
+    let peer = client.client().unwrap();
+    drops.notify_waiters();
+    while !peer.is_transport_closed() {
+        tokio::task::yield_now().await;
+    }
+    let (logs, _guard) = record_logs();
+    let started = Instant::now();
 
     let error = call(&client).await.unwrap_err();
 
-    assert_eq!(error.to_string(), manual);
+    assert!(
+        error.to_string().starts_with("MCP transport already started"),
+        "{error}"
+    );
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert!(!logs.text().contains("mcp reconnect failed, retrying"));
+    assert!(server.calls().is_empty());
 }
 
 // describe('cancellation')
@@ -752,6 +834,35 @@ async fn interrupts_the_reconnect_backoff() {
     restartable.refuse(0);
     assert_eq!(first_text(&call(&client).await.unwrap()), "hi");
     assert_eq!(restartable.starts(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_the_shared_reconnect_and_its_backoff_going_when_one_of_its_callers_cancels() {
+    let server = TestServer::new();
+    let restartable = Restartable::new(server.clone());
+    let client = connected(&restartable).await;
+    restartable.drop_sessions(&client).await;
+    restartable.refuse(2);
+    let (logs, _guard) = record_logs();
+    let started = Instant::now();
+    let (handle, options) = with_signal();
+    let cancelled = {
+        let client = client.clone();
+        tokio::spawn(async move { call_with(&client, options).await })
+    };
+    while !logs.text().contains("mcp reconnect failed, retrying") {
+        tokio::task::yield_now().await;
+    }
+    let waiting = spawn_call(&client, None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    cancel(&handle, "cancelled");
+
+    assert_eq!(cancelled.await.unwrap().unwrap_err().to_string(), "cancelled");
+    assert_eq!(first_text(&waiting.await.unwrap().unwrap()), "hi");
+    assert_eq!(started.elapsed(), Duration::from_millis(500 + 1000));
+    assert_eq!(restartable.starts(), 1 + 3);
+    assert_eq!(server.calls().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

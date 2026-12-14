@@ -566,6 +566,8 @@ pub struct HttpOptions {
     /// Ends every legacy SSE stream after this many message events; a reopened stream resumes
     /// the session named by `Last-Event-ID` and announces `/messages2` as the endpoint.
     pub sse_messages_per_stream: Option<usize>,
+    /// Runs each `tools/call` on `/mcp`, then replaces its answer with this HTTP status.
+    pub tool_call_status: Option<u16>,
 }
 
 impl Default for HttpOptions {
@@ -574,6 +576,7 @@ impl Default for HttpOptions {
             bearer: None,
             token_expires_in: 3600,
             sse_messages_per_stream: None,
+            tool_call_status: None,
         }
     }
 }
@@ -654,7 +657,22 @@ impl Routes {
                     .unwrap();
             }
         }
-        self.mcp.handle(request).await
+        let Some(status) = self.options.tool_call_status else {
+            return self.mcp.handle(request).await;
+        };
+        let (parts, body) = request.into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        let is_tool_call =
+            serde_json::from_slice::<Value>(&body).is_ok_and(|message| message["method"] == "tools/call");
+        let response = self
+            .mcp
+            .handle(hyper::Request::from_parts(parts, Full::new(body)))
+            .await;
+        if !is_tool_call {
+            return response;
+        }
+        let _ = response.into_body().collect().await;
+        full(status, "text/plain", "Internal Server Error")
     }
 
     /// The session a reopened stream resumes: `Last-Event-ID` is `<session>:<n>`.
