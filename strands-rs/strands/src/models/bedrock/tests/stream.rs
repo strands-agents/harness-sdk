@@ -1031,6 +1031,214 @@ async fn adjusts_a_converse_end_turn_with_a_tool_use_to_tool_use() {
     assert!(events.contains(&json!({"type": "modelMessageStopEvent", "stopReason": "toolUse"})));
 }
 
+/// Aggregates one scripted ConverseStream reply into its stop reason and message content.
+async fn aggregated(chunks: Vec<JsonValue>) -> (crate::types::StopReason, JsonValue) {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    transport.push_chunks(chunks);
+    let mut stream = model.stream_aggregated(request(hello(), Options::default()));
+    let mut result = None;
+    while let Some(item) = stream.next().await {
+        if let AggregatedEvent::Done(done) = item.unwrap() {
+            result = Some(done);
+        }
+    }
+    let result = result.unwrap();
+    (
+        result.stop_reason,
+        serde_json::to_value(result.message.content).unwrap(),
+    )
+}
+
+fn tool_use_start() -> JsonValue {
+    json!({"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tooluse_a", "name": "t1"}}}})
+}
+
+fn tool_use_input() -> JsonValue {
+    json!({"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}})
+}
+
+fn tool_use_block() -> JsonValue {
+    json!({"toolUse": {"toolUseId": "tooluse_a", "name": "t1", "input": {}}})
+}
+
+// Guards against #5027: Bedrock can report end_turn for a streamed response with tool use.
+#[tokio::test]
+async fn reports_a_streamed_tool_use_ended_with_end_turn_as_tool_use() {
+    let (stop_reason, content) = aggregated(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        tool_use_start(),
+        tool_use_input(),
+        json!({"contentBlockStop": {}}),
+        json!({"messageStop": {"stopReason": "end_turn"}}),
+        json!({"metadata": {"usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}}}),
+    ])
+    .await;
+    assert_eq!(stop_reason, crate::types::StopReason::ToolUse);
+    assert_eq!(content, json!([tool_use_block()]));
+}
+
+#[tokio::test]
+async fn reports_tool_use_when_non_tool_blocks_precede_and_follow_the_tool_use_block() {
+    let text = |text: &str| {
+        [
+            json!({"contentBlockStart": {}}),
+            json!({"contentBlockDelta": {"delta": {"text": text}}}),
+            json!({"contentBlockStop": {}}),
+        ]
+    };
+    let mut chunks = vec![json!({"messageStart": {"role": "assistant"}})];
+    chunks.extend(text("Checking..."));
+    chunks.extend([tool_use_start(), tool_use_input(), json!({"contentBlockStop": {}})]);
+    chunks.extend(text("Done."));
+    chunks.push(json!({"messageStop": {"stopReason": "end_turn"}}));
+    let (stop_reason, content) = aggregated(chunks).await;
+    assert_eq!(stop_reason, crate::types::StopReason::ToolUse);
+    assert_eq!(
+        content,
+        json!([{"text": "Checking..."}, tool_use_block(), {"text": "Done."}])
+    );
+}
+
+#[tokio::test]
+async fn keeps_end_turn_when_the_tool_use_block_never_stops() {
+    let (stop_reason, content) = aggregated(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        tool_use_start(),
+        tool_use_input(),
+        json!({"messageStop": {"stopReason": "end_turn"}}),
+    ])
+    .await;
+    assert_eq!((stop_reason, content), (crate::types::StopReason::EndTurn, json!([])));
+}
+
+#[tokio::test]
+async fn keeps_max_tokens_when_the_response_with_tool_use_is_cut_off() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    transport.push_chunks(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        tool_use_start(),
+        tool_use_input(),
+        json!({"contentBlockStop": {}}),
+        json!({"messageStop": {"stopReason": "max_tokens"}}),
+    ]);
+    let events = events_json(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        events.last(),
+        Some(&json!({"type": "modelMessageStopEvent", "stopReason": "maxTokens"}))
+    );
+}
+
+fn content_filter_error() -> JsonValue {
+    json!({"validationException": {"message": "The model returned the following errors: Mantle streaming error for requestId 00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy"}})
+}
+
+#[tokio::test]
+async fn ends_the_stream_with_content_filtered_on_a_mid_stream_content_filter_error() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    transport.push_chunks(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        json!({"contentBlockDelta": {"delta": {"text": "partial"}}}),
+        content_filter_error(),
+    ]);
+    let events = events_json(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        events,
+        [
+            json!({"type": "modelMessageStartEvent", "role": "assistant"}),
+            json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "textDelta", "text": "partial"}}),
+            json!({"type": "modelContentBlockStopEvent"}),
+            json!({"type": "modelMessageStopEvent", "stopReason": "contentFiltered"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_partial_text_on_a_content_filter_error() {
+    let (stop_reason, content) = aggregated(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        json!({"contentBlockDelta": {"delta": {"text": "first "}}}),
+        json!({"contentBlockDelta": {"delta": {"text": "second"}}}),
+        content_filter_error(),
+    ])
+    .await;
+    assert_eq!(stop_reason, crate::types::StopReason::ContentFiltered);
+    assert_eq!(content, json!([{"text": "first second"}]));
+}
+
+#[tokio::test]
+async fn drops_an_unfinished_tool_use_block_on_a_content_filter_error() {
+    for started_only in [false, true] {
+        let mut chunks = vec![
+            json!({"messageStart": {"role": "assistant"}}),
+            json!({"contentBlockDelta": {"delta": {"text": "Let me check."}}}),
+            json!({"contentBlockStop": {}}),
+            tool_use_start(),
+        ];
+        if !started_only {
+            chunks.push(json!({"contentBlockDelta": {"delta": {"toolUse": {"input": "{\"query\": \"par"}}}}));
+        }
+        chunks.push(content_filter_error());
+        let (stop_reason, content) = aggregated(chunks).await;
+        assert_eq!(stop_reason, crate::types::StopReason::ContentFiltered, "{started_only}");
+        assert_eq!(content, json!([{"text": "Let me check."}]), "{started_only}");
+    }
+}
+
+#[tokio::test]
+async fn keeps_cited_text_on_a_content_filter_error() {
+    let (stop_reason, content) = aggregated(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        json!({"contentBlockDelta": {"delta": {"text": "cited "}}}),
+        json!({"contentBlockDelta": {"delta": {"citation": {
+            "location": {"documentChar": {"documentIndex": 0, "start": 0, "end": 5}},
+            "title": "Doc"
+        }}}}),
+        content_filter_error(),
+    ])
+    .await;
+    assert_eq!(stop_reason, crate::types::StopReason::ContentFiltered);
+    assert_eq!(
+        content,
+        json!([{"citations": {
+            "citations": [{
+                "location": {"type": "documentChar", "documentIndex": 0, "start": 0, "end": 5},
+                "sourceContent": [],
+                "source": "",
+                "title": "Doc"
+            }],
+            "content": [{"text": "cited "}]
+        }}])
+    );
+}
+
+#[tokio::test]
+async fn drops_an_unfinished_reasoning_block_on_a_content_filter_error() {
+    let (stop_reason, content) = aggregated(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        json!({"contentBlockDelta": {"delta": {"reasoningContent": {"text": "thinking..."}}}}),
+        content_filter_error(),
+    ])
+    .await;
+    assert_eq!(
+        (stop_reason, content),
+        (crate::types::StopReason::ContentFiltered, json!([]))
+    );
+}
+
+#[tokio::test]
+async fn rethrows_any_other_mid_stream_validation_exception() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    transport.push_chunks(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        json!({"validationException": {"message": "Malformed input request"}}),
+    ]);
+    let error = run_error(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        (error.name(), error.to_string().as_str()),
+        ("ModelError", "Malformed input request")
+    );
+}
+
 async fn throttle_error(chunk: JsonValue) -> Error {
     let (model, transport) = provider(BedrockModelConfig::default());
     transport.push_chunks(vec![json!({"messageStart": {"role": "assistant"}}), chunk]);
