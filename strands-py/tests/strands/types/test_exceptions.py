@@ -7,6 +7,7 @@ from strands.types.exceptions import (
     EventLoopException,
     MaxTokensReachedException,
     MCPClientInitializationError,
+    ModelNetworkException,
     ModelThrottledException,
     SessionException,
     StructuredOutputException,
@@ -160,6 +161,25 @@ class TestMCPClientInitializationError:
         exception = MCPClientInitializationError(message)
 
         assert str(exception) == message
+
+
+class TestModelNetworkException:
+    """Tests for ModelNetworkException class."""
+
+    def test_initialization_with_message(self):
+        message = "Language model stream error: connection reset"
+        exception = ModelNetworkException(message)
+
+        assert exception.message == message
+        assert str(exception) == message
+        assert isinstance(exception, Exception)
+
+    def test_chains_cause(self):
+        cause = ConnectionResetError("reset by peer")
+        with pytest.raises(ModelNetworkException) as exc_info:
+            raise ModelNetworkException("connection dropped") from cause
+
+        assert exc_info.value.__cause__ is cause
 
 
 class TestModelThrottledException:

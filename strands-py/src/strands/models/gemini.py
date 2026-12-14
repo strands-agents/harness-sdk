@@ -14,13 +14,19 @@ from collections.abc import AsyncGenerator, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
+import httpx
 import pydantic
 from google import genai
 from typing_extensions import Required, Unpack, override
 
 from ..types.content import ContentBlock, ContentBlockStartToolUse, Messages, SystemContentBlock
 from ..types.event_loop import Usage
-from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException, ProviderTokenCountError
+from ..types.exceptions import (
+    ContextWindowOverflowException,
+    ModelNetworkException,
+    ModelThrottledException,
+    ProviderTokenCountError,
+)
 from ..types.media import DocumentContent, ImageContent
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
@@ -69,9 +75,20 @@ def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | Document
     raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")
 
 
+# Connection failures of the transports google-genai uses (aiohttp when installed, else httpx). google-genai does not
+# retry them unless the caller sets HttpRetryOptions.
+_NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.NetworkError, httpx.RemoteProtocolError)
+try:
+    import aiohttp
+
+    _NETWORK_ERRORS += (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+except ImportError:
+    pass
+
+
 @contextmanager
 def _map_client_errors() -> Iterator[None]:
-    """Translate Gemini client and server errors into the Strands exceptions the agent loop handles."""
+    """Translate Gemini client, server and connection errors into the Strands exceptions the agent loop handles."""
     try:
         yield
     except (genai.errors.ClientError, genai.errors.ServerError) as error:
@@ -82,6 +99,8 @@ def _map_client_errors() -> Iterator[None]:
         if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
             raise ContextWindowOverflowException(error.message) from error
         raise
+    except _NETWORK_ERRORS as error:
+        raise ModelNetworkException(str(error)) from error
 
 
 def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
@@ -761,6 +780,7 @@ class GeminiModel(Model):
 
         Raises:
             ModelThrottledException: If the request is throttled by Gemini.
+            ModelNetworkException: If the connection to Gemini fails before or while the response is received.
         """
         request = self._format_request(
             messages, tool_specs, system_prompt, self.config.get("params"), tool_choice=tool_choice

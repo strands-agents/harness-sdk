@@ -1,14 +1,16 @@
 import collections
 import logging
+import re
 import unittest.mock
 
+import httpx
 import pydantic
 import pytest
 from google import genai
 
 import strands
 from strands.models.gemini import GeminiModel
-from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
+from strands.types.exceptions import ContextWindowOverflowException, ModelNetworkException, ModelThrottledException
 
 
 @pytest.fixture
@@ -1451,6 +1453,55 @@ async def test_stream_response_empty_stream(gemini_client, model, messages, agen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "network_error",
+    [
+        httpx.ConnectError("[Errno 111] Connection refused"),
+        httpx.ReadError("connection reset"),
+        httpx.RemoteProtocolError("peer closed connection without sending complete message body"),
+    ],
+)
+async def test_stream_network_error_raises_model_network_exception(gemini_client, model, messages, network_error):
+    gemini_client.aio.models.generate_content_stream.side_effect = network_error
+
+    with pytest.raises(ModelNetworkException, match=re.escape(str(network_error))) as exc_info:
+        await anext(model.stream(messages))
+
+    assert exc_info.value.__cause__ is network_error
+
+
+@pytest.mark.asyncio
+async def test_stream_network_error_while_reading_raises_model_network_exception(gemini_client, model, messages, alist):
+    async def dropped_stream():
+        yield genai.types.GenerateContentResponse(
+            candidates=[genai.types.Candidate(content=genai.types.Content(parts=[genai.types.Part(text="Hel")]))]
+        )
+        raise httpx.ReadError("connection reset")
+
+    gemini_client.aio.models.generate_content_stream.return_value = dropped_stream()
+
+    with pytest.raises(ModelNetworkException, match="connection reset"):
+        await alist(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_aiohttp_network_error_raises_model_network_exception(gemini_client, model, messages):
+    aiohttp = pytest.importorskip("aiohttp")
+    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.ServerDisconnectedError()
+
+    with pytest.raises(ModelNetworkException):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_non_network_transport_error_propagates(gemini_client, model, messages):
+    gemini_client.aio.models.generate_content_stream.side_effect = httpx.UnsupportedProtocol("unsupported scheme")
+
+    with pytest.raises(httpx.UnsupportedProtocol):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
 async def test_stream_response_throttled_exception(gemini_client, model, messages):
     """Regression test for https://github.com/strands-agents/harness-sdk/issues/3226.
 
@@ -1548,6 +1599,16 @@ async def test_structured_output(gemini_client, model, messages, model_id, weath
         "model": model_id,
     }
     gemini_client.aio.models.generate_content.assert_called_with(**exp_request)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_network_error_raises_model_network_exception(
+    gemini_client, model, messages, weather_output
+):
+    gemini_client.aio.models.generate_content.side_effect = httpx.ConnectError("Connection refused")
+
+    with pytest.raises(ModelNetworkException, match="Connection refused"):
+        await anext(model.structured_output(type(weather_output), messages))
 
 
 @pytest.mark.asyncio
