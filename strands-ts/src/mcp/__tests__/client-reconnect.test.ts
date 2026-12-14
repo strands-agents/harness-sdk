@@ -239,12 +239,9 @@ describe('McpClient autoReconnect', () => {
     expect(server.transports).toHaveLength(1)
   })
 
-  it.each([
-    { name: 'sdk connection closed', failure: () => new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed') },
-    { name: 'json-rpc connection closed', failure: () => ({ code: -32000, message: 'Connection closed' }) },
-  ])('resends without rebuilding when a closed connection leaves the session ready ($name)', async ({ failure }) => {
+  it('resends without rebuilding when a closed connection leaves the session ready', async () => {
     const { client, tool } = await connectClient()
-    server.failToolCall.mockImplementation(failure)
+    server.failToolCall.mockImplementation(() => new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed'))
 
     await expect(call(client, tool)).rejects.toThrow('Connection closed')
 
@@ -258,7 +255,8 @@ describe('McpClient autoReconnect', () => {
   it.each([
     { error: new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed'), lost: true },
     { error: new SdkError(SdkErrorCode.NotConnected, 'Not connected'), lost: true },
-    { error: { code: -32000, message: 'Connection closed' }, lost: true },
+    // The vendor client closes locally with SdkError; a -32000 reply came from a server that got the call.
+    { error: { code: -32000, message: 'Connection closed' }, lost: false },
     { error: { code: -32600, message: 'Session terminated' }, lost: true },
     { error: { code: -32001, message: 'Session not found' }, lost: true },
     { error: sessionNotFound(), lost: true },
@@ -517,6 +515,25 @@ describe('McpClient autoReconnect', () => {
     expect(server.transports).toEqual([transport])
   })
 
+  it('fails a call waiting out the reconnect backoff as soon as the client disconnects', async () => {
+    vi.useFakeTimers()
+    const { client, tool } = await connectClient()
+    await server.drop()
+    server.refuse.mockReturnValue(connectionRefused())
+    const backoffReached = deferred()
+    warn.mockImplementation((message) => {
+      if (String(message).includes('mcp reconnect failed, retrying')) backoffReached.resolve()
+    })
+
+    const pending = call(client, tool)
+    await backoffReached.promise
+    await client.disconnect()
+
+    await expect(pending).rejects.toThrow('MCP client disconnected')
+    expect(vi.getTimerCount()).toBe(0)
+    expect(server.transports).toHaveLength(2)
+  })
+
   describe('cancellation', () => {
     it('skips the reconnect for a call cancelled before it starts, leaving recovery to a later call', async () => {
       const { client, tool } = await connectClient()
@@ -578,6 +595,30 @@ describe('McpClient autoReconnect', () => {
       server.refuse.mockReturnValue(undefined)
       await expect(call(client, tool)).resolves.toMatchObject(ok())
       expect(server.transports).toHaveLength(3)
+    })
+
+    it('keeps the shared reconnect and its backoff going when one of its callers cancels', async () => {
+      vi.useFakeTimers()
+      const { client, tool } = await connectClient()
+      await server.drop()
+      server.refuse.mockReturnValueOnce(connectionRefused()).mockReturnValueOnce(connectionRefused())
+      const backoffReached = deferred()
+      warn.mockImplementation((message) => {
+        if (String(message).includes('mcp reconnect failed, retrying')) backoffReached.resolve()
+      })
+      const controller = new AbortController()
+
+      const cancelled = call(client, tool, controller.signal)
+      await backoffReached.promise
+      const waiting = call(client, tool)
+      await vi.advanceTimersByTimeAsync(0)
+      controller.abort()
+
+      await expect(cancelled).rejects.toThrow('aborted')
+      await expect(settle(waiting)).resolves.toMatchObject({ status: 'fulfilled', value: ok() })
+      expect(backoffDelays()).toEqual([500, 1000])
+      expect(server.transports).toHaveLength(4)
+      expect(server.toolCalls).toBe(1)
     })
 
     it.each([

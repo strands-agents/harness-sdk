@@ -141,8 +141,12 @@ const RECONNECT_FAILURE_COOLDOWN_MS = 5000
 // error carrying one of these codes. -32001 also means request timeout, which matches no pattern.
 const SESSION_LOST_ERROR_CODES = new Set([-32600, 32600, -32001])
 const SESSION_LOST_ERROR_PATTERNS = ['session terminated', 'session not found']
-// Servers also use -32000 for their own errors, so the message must match too.
-const CONNECTION_CLOSED_ERROR_CODE = -32000
+
+interface Rebuild {
+  promise: Promise<void>
+  controller: AbortController
+  waiters: number
+}
 
 interface ExtTasks {
   client: typeof import('@modelcontextprotocol/ext-tasks/client')
@@ -310,7 +314,8 @@ export interface McpClientOptions extends RuntimeConfig {
    * instances cannot start again, so their reconnects fail. A refused connection
    * is attempted up to four times with backoff (0.5s, 1s, 2s). Concurrent calls share one reconnect.
    * A call that already reached the server may run twice, so leave this off for servers whose tools
-   * are not safe to repeat or that keep per-session state. Defaults to false.
+   * are not safe to repeat or that keep per-session state. A call's `timeoutMs` does not bound the
+   * reconnect on the direct (non-tasks) path. Defaults to false.
    */
   autoReconnect?: boolean
 
@@ -451,7 +456,8 @@ export class McpClient {
   /** Set when a rebuild failed, so the next tool call rebuilds instead of connecting lazily. */
   private _sessionLost = false
   private _reconnectFailedAt: number | undefined
-  private _reconnectPromise: Promise<void> | undefined
+  /** The rebuild in flight, owned by the client: it stops once every caller waiting on it has left. */
+  private _rebuild: Rebuild | undefined
 
   constructor(args: McpClientConfig) {
     this._clientName = args.applicationName || 'strands-agents-ts-sdk'
@@ -721,6 +727,7 @@ export class McpClient {
     this._connectionGeneration++
     this._state = 'disconnected'
     this._sessionLost = false
+    this._rebuild?.controller.abort(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected'))
     for (const controller of this._taskControllers) {
       controller.abort(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected'))
     }
@@ -1195,7 +1202,7 @@ export class McpClient {
 
   /** Whether a dropped session may be rebuilt: the client connected or tried to, and was not disconnected on purpose. */
   private _canReconnect(): boolean {
-    return this._state !== 'disconnected' || this._sessionLost || this._reconnectPromise !== undefined
+    return this._state !== 'disconnected' || this._sessionLost || this._rebuild !== undefined
   }
 
   private _isSessionReady(): boolean {
@@ -1209,55 +1216,73 @@ export class McpClient {
    */
   private async _reconnect(brokenEpoch: number | undefined, signal: AbortSignal | undefined): Promise<boolean> {
     if (signal?.aborted) throw abortReason(signal)
-    while (this._reconnectPromise) {
-      const pending = this._reconnectPromise.catch(() => undefined)
-      await (signal ? raceWithAbort(pending, signal) : pending)
+    while (this._rebuild) {
+      try {
+        await this._awaitRebuild(this._rebuild, signal)
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
     }
     if (this._isSessionReady() && this._sessionEpoch !== brokenEpoch) return false
     if (!this._canReconnect()) throw new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected')
 
     logger.warn(`client=<${this._clientName}> | mcp session lost, reconnecting`)
-    const rebuild = this._rebuildWithBackoff(signal).finally(() => {
-      this._reconnectPromise = undefined
-    })
-    this._reconnectPromise = rebuild
-    await (signal ? raceWithAbort(rebuild, signal) : rebuild)
+    const controller = new AbortController()
+    const rebuild: Rebuild = {
+      promise: this._rebuildWithBackoff(controller.signal).finally(() => {
+        if (this._rebuild === rebuild) this._rebuild = undefined
+      }),
+      controller,
+      waiters: 0,
+    }
+    this._rebuild = rebuild
+    await this._awaitRebuild(rebuild, signal)
     return true
   }
 
+  /** Waits for a shared rebuild; when the last caller waiting on it cancels, the rebuild stops. */
+  private async _awaitRebuild(rebuild: Rebuild, signal: AbortSignal | undefined): Promise<void> {
+    rebuild.waiters++
+    try {
+      await (signal ? raceWithAbort(rebuild.promise, signal) : rebuild.promise)
+    } finally {
+      rebuild.waiters--
+      if (signal?.aborted && rebuild.waiters === 0) rebuild.controller.abort(abortReason(signal))
+    }
+  }
+
   /** Reconnects with up to `RECONNECT_MAX_ATTEMPTS` attempts, or one while a recent failure is fresh. */
-  private async _rebuildWithBackoff(signal: AbortSignal | undefined): Promise<void> {
+  private async _rebuildWithBackoff(signal: AbortSignal): Promise<void> {
     const generation = this._connectionGeneration
     const recentlyFailed =
-      this._reconnectFailedAt !== undefined && Date.now() - this._reconnectFailedAt < RECONNECT_FAILURE_COOLDOWN_MS
+      this._reconnectFailedAt !== undefined &&
+      globalThis.performance.now() - this._reconnectFailedAt < RECONNECT_FAILURE_COOLDOWN_MS
     const maxAttempts = recentlyFailed ? 1 : RECONNECT_MAX_ATTEMPTS
     try {
       for (let attempt = 1; ; attempt++) {
         this._assertConnectionCurrent(generation)
         try {
-          if (signal?.aborted) throw abortReason(signal)
+          if (signal.aborted) throw abortReason(signal)
           await this.connect(true)
           if (this._state === 'failed') throw new Error('MCP server failed to connect. Call connect(true) to retry.')
           break
         } catch (error) {
-          if (signal?.aborted || generation !== this._connectionGeneration || attempt === maxAttempts) throw error
+          if (signal.aborted || generation !== this._connectionGeneration || attempt === maxAttempts) throw error
           const delayMs = RECONNECT_INITIAL_DELAY_MS * 2 ** (attempt - 1)
           logger.warn(
             `client=<${this._clientName}>, attempt=<${attempt}/${maxAttempts}>, delay=<${delayMs}ms>, error=<${error}> | mcp reconnect failed, retrying`
           )
-          await (signal ? abortableDelay(delayMs, signal) : new Promise((resolve) => setTimeout(resolve, delayMs)))
+          await abortableDelay(delayMs, signal)
         }
       }
-      if (signal?.aborted) throw abortReason(signal)
     } catch (error) {
-      if (signal?.aborted) {
+      if (generation !== this._connectionGeneration) throw error
+      if (signal.aborted) {
         this._sessionLost = !this._isSessionReady()
         throw abortReason(signal)
       }
-      if (generation === this._connectionGeneration) {
-        this._sessionLost = true
-        this._reconnectFailedAt = Date.now()
-      }
+      this._sessionLost = true
+      this._reconnectFailedAt = globalThis.performance.now()
       throw error
     }
   }
@@ -1680,13 +1705,6 @@ function isSessionLostError(error: unknown): boolean {
   if (
     error instanceof SdkError &&
     (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.NotConnected)
-  ) {
-    return true
-  }
-  if (
-    error instanceof ProtocolError &&
-    error.code === CONNECTION_CLOSED_ERROR_CODE &&
-    error.message.toLowerCase().includes('connection closed')
   ) {
     return true
   }
