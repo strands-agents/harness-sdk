@@ -217,7 +217,7 @@ async def test_messages_preserve_caller_list(mock_model, messages):
     assert tru_message == exp_message
 
 
-def test_bidi_agent_hooks_accepts_callable(mock_model):
+def test_bidi_agent_hooks_param_accepts_callable(mock_model):
     """Test a plain callable passed via hooks is registered and fires."""
     events = []
 
@@ -229,7 +229,7 @@ def test_bidi_agent_hooks_accepts_callable(mock_model):
     assert events == [AgentInitializedEvent[LocalAgent](agent=agent)]
 
 
-def test_bidi_agent_hooks_rejects_invalid_hook(mock_model):
+def test_bidi_agent_hooks_param_invalid_hook_raises_error(mock_model):
     """Test a hook that is neither a HookProvider nor callable raises ValueError."""
     with pytest.raises(ValueError, match="Invalid hook"):
         BidiAgent(model=mock_model, hooks=["not_a_hook"])  # type: ignore[list-item]
