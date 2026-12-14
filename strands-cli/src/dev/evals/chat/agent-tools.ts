@@ -600,20 +600,14 @@ const budgetValue = (name: string, setting: EvalsBudgetSetting, value: number | 
 const objectiveFor = async (
   experiment: ExperimentSummary,
   { objective, constraints, passed }: OptimizeFlagSettings
-): Promise<{ picked?: OptimizeObjective; derived?: readonly string[] }> => {
-  if (objective === undefined && constraints === undefined) return {}
+): Promise<OptimizeObjective | undefined> => {
+  if (objective === undefined && constraints === undefined) return undefined
   const { experiment: loaded } = await readEvalsExperimentFile(experiment.path)
   const picked = evalsObjectiveFromRequest(objective, constraints, loaded.evaluators)
-  const { problem, derived } = checkEvalsObjective(picked, loaded.evaluators, evalsTakesDerived(passed))
+  const { problem } = checkEvalsObjective(picked, loaded.evaluators, evalsTakesDerived(passed))
   if (problem)
     throw new Error(`${problem} The evaluators of ${experiment.name}: ${loaded.evaluators.join(', ') || 'none'}.`)
-  return { picked, ...(derived ? { derived } : {}) }
-}
-
-interface StartedOptimization {
-  readonly run: string
-  readonly derived?: readonly string[]
-  readonly warning?: string
+  return picked
 }
 
 // Plans a fresh run, applies the flags of the skill, and starts it without waiting.
@@ -622,7 +616,7 @@ const startOptimization = async (
   experiment: ExperimentSummary,
   settings: OptimizeFlagSettings,
   fromAutoOptimize = false
-): Promise<StartedOptimization> => {
+): Promise<{ run: string; warning?: string }> => {
   const { optimize } = sessions()
   const iterations = budgetValue('--max-iterations', 'iterations', settings.iterations)
   const width = budgetValue('--proposals-per-iteration', 'width', settings.width)
@@ -637,7 +631,7 @@ const startOptimization = async (
   )
   const maxRollouts = budgetValue('--max-rollouts', 'maxRollouts', settings.maxRollouts)
   const rerunPasses = budgetValue('--rerun-passes', 'rerunPasses', settings.rerunPasses)
-  const { picked: objective, derived } = await objectiveFor(experiment, settings)
+  const objective = await objectiveFor(experiment, settings)
   const plan = await plannedSetup(sessions, experiment)
   tunedKnobs(plan.knobs, settings.tune)
   if (settings.tune.includes('model')) for (const model of settings.models) optimize.pickModel(model, true)
@@ -666,7 +660,7 @@ const startOptimization = async (
   const warning = ready.step === 'setup' ? ready.plan.objectiveWarning : undefined
   const run = optimize.start({ fromAutoOptimize })
   if (run === undefined) throw new Error('The optimization did not start.')
-  return { run, ...(derived ? { derived } : {}), ...(warning ? { warning } : {}) }
+  return { run, ...(warning ? { warning } : {}) }
 }
 
 /**
@@ -706,8 +700,7 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     'strands-evals generate and saves experiments/<experiment>/<experiment>.json. strands dev runs it in its ' +
     'prepared evals environment with ' +
     'this agent, writes run.log and the records under strands-dev/experiments/<experiment>/, and continues ' +
-    'a run that stopped when strands dev closed. Flags that strands dev sets itself come back as ignored, and the ' +
-    'names it takes as Derived metrics come back as derived: check each is in DERIVED.',
+    'a run that stopped when strands dev closed. Flags that strands dev sets itself come back as ignored.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -752,8 +745,8 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     const experiment = await findExperiment(sessions, name)
     if (command === 'optimize run') {
       const settings = optimizeFlagSettings(args)
-      const { run, derived, warning } = await startOptimization(sessions, experiment, settings)
-      return started({ run, file: experiment.path, derived, warning }, settings.ignored)
+      const { run, warning } = await startOptimization(sessions, experiment, settings)
+      return started({ run, file: experiment.path, warning }, settings.ignored)
     }
     const { cases, ignored } = runFlagCases(args)
     const { evaluate } = sessions()

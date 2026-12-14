@@ -950,14 +950,28 @@ describe('background strands-evals runs', () => {
     await saveExperimentFile(experiments, ['Helpfulness'])
     const args = ['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:cost', '--constraint', 'Helpfulness>=0.8']
 
-    const result = await call('strands_dev_run_background', optimizeRun(args))
+    await call('strands_dev_run_background', optimizeRun(args))
 
     expect(sessions.optimize.setObjective).toHaveBeenCalledWith({
       expression: 'Minimize(cost)',
       constraints: 'Helpfulness >= 0.8',
     })
     expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--derived', 'hooks.py:DERIVED'])
-    expect(result).toMatchObject({ status: 'started', derived: ['cost'] })
+  })
+
+  it('shouldGiveTheObjectiveWarningWhenItStartsTheRun', async () => {
+    const { call, optimize, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+    vi.mocked(sessions.optimize.plan).mockImplementation(() =>
+      setTimeout(
+        () => optimize.set({ step: 'setup', plan: { ...plan(), objectiveWarning: 'The objective warning.' } }),
+        0
+      )
+    )
+
+    const result = await call('strands_dev_run_background', optimizeRun(['--objective', 'minimize:tokens']))
+
+    expect(result).toMatchObject({ status: 'started', warning: 'The objective warning.' })
   })
 
   it('shouldRefuseDerivedMetricsThatNoGoalOfTheSkillNames', async () => {

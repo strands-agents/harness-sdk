@@ -32,7 +32,7 @@ describe('optimize objective', () => {
   it('shouldTakeAnotherPlainNameAsADerivedMetricOnlyWhenTheRunHasDerivedMetrics', () => {
     const objective = { expression: 'Minimize(cost)', constraints: 'Contains >= baseline - 0.05, cost <= 0.05' }
 
-    expect(checkEvalsObjective(objective, EVALUATORS, true)).toEqual({ derived: ['cost'] })
+    expect(checkEvalsObjective(objective, EVALUATORS, true)).toEqual({})
     expect(checkEvalsObjective(objective, EVALUATORS).problem).toContain('cost is not an evaluator')
     expect(
       checkEvalsObjective({ expression: 'Minimize("unit-cost")', constraints: '' }, EVALUATORS, true).problem
@@ -57,9 +57,7 @@ describe('optimize objective', () => {
         `inside ${combination}: the size of a change in cost that matters, such as Minimize(cost, scale=0.01).`
     )
     const scaled = expression.replace('Minimize(cost)', 'Minimize(cost, scale=0.01)')
-    expect(checkEvalsObjective({ expression: scaled, constraints: '' }, EVALUATORS, true)).toEqual({
-      derived: ['cost'],
-    })
+    expect(checkEvalsObjective({ expression: scaled, constraints: '' }, EVALUATORS, true)).toEqual({})
   })
 
   it('shouldRefuseAMisspelledEvaluatorInsideAWeightedSumAsAnUnscaledDerivedMetric', () => {
@@ -71,13 +69,12 @@ describe('optimize objective', () => {
   })
 
   it('shouldNameTheGoalTakenAsDerivedWhenAMisspelledEvaluatorIsTheOnlyGoal', () => {
-    const { warning, derived } = checkEvalsObjective(
+    const { warning } = checkEvalsObjective(
       { expression: 'Maximize(Contain)', constraints: 'cost <= 0.05' },
       EVALUATORS,
       true
     )
 
-    expect(derived).toEqual(['Contain', 'cost'])
     expect(warning).toContain(
       'strands dev takes Contain, cost as derived, since no evaluator of this experiment has that name.'
     )

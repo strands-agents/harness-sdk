@@ -17,8 +17,6 @@ export const evalsTakesDerived = (passed: readonly string[] | undefined): boolea
 interface EvalsObjectiveCheck {
   readonly problem?: string
   readonly warning?: string
-  /** The names that are no evaluator or usage metric, taken as Derived metrics of --derived. */
-  readonly derived?: readonly string[]
 }
 
 type Direction = 'Maximize' | 'Minimize'
@@ -264,7 +262,7 @@ export const checkEvalsObjective = (
         problem: 'The experiment has no evaluator, so give the objective a usage goal, such as Minimize(tokens).',
       }
     const warning = usageOnlyWarning(goals, bounds, evaluators, derivedMetrics)
-    return { ...(warning ? { warning } : {}), ...(derivedMetrics.length > 0 ? { derived: derivedMetrics } : {}) }
+    return warning ? { warning } : {}
   } catch (error) {
     if (error instanceof ObjectiveProblem) return { problem: error.message }
     throw error
