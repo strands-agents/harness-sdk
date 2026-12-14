@@ -558,42 +558,64 @@ class Swarm(MultiAgentBase):
     async def _stream_with_timeout(
         self, async_generator: AsyncIterator[Any], timeout: float | None, timeout_message: str
     ) -> AsyncIterator[Any]:
-        """Wrap an async generator with timeout for total execution time.
+        """Wrap an async generator with a timeout on the generator's own execution time.
 
-        Tracks elapsed time from start and enforces timeout across all events.
-        Each event wait uses remaining time from the total timeout budget.
+        The budget covers the node's own work, not the caller's. A scope held open across
+        ``yield`` keeps the timer running while the caller processes the event, and when it
+        fires it cancels the caller's task wherever the caller is waiting - the caller sees a
+        bare ``CancelledError`` and no result. The timeout is therefore applied to each
+        ``anext()`` with the remaining budget, the scope is closed before every yield, and the
+        time the caller spends handling an event is not charged to the node.
 
         Args:
             async_generator: The generator to wrap
-            timeout: Total timeout in seconds for entire stream, or None for no timeout
+            timeout: Total timeout in seconds for the generator's own work, or None for no timeout
             timeout_message: Message to include in timeout exception
 
         Yields:
             Events from the wrapped generator as they arrive
 
         Raises:
-            Exception: If total execution time exceeds timeout
+            Exception: If the generator's own execution time exceeds timeout
         """
         if timeout is None:
             async for event in async_generator:
                 yield event
-        elif sys.version_info >= (3, 11):
+            return
+
+        # The timeout covers the node's own work, not the caller's. A scope held open across
+        # `yield` keeps the timer running while the caller processes the event, and when it fires
+        # it cancels the caller's task wherever the caller is waiting - the caller sees a bare
+        # CancelledError and no result. The timeout is therefore applied to each `anext()` with
+        # the remaining budget, and the scope is closed before every yield.
+        loop = asyncio.get_running_loop()
+        remaining = timeout
+        iterator = async_generator.__aiter__()
+        while True:
+            if remaining <= 0:
+                raise Exception(timeout_message)
+            budget = remaining
+            started = loop.time()
             try:
-                async with asyncio.timeout(timeout):
-                    async for event in async_generator:
-                        yield event
+                if sys.version_info >= (3, 11):
+                    async with asyncio.timeout(budget):
+                        event = await anext(iterator)
+                else:
+                    # Python 3.10 fallback: timeout is only checked between yielded events.
+                    # A generator that hangs mid-await won't be interrupted until the next event.
+                    # Remove once Python 3.10 support is dropped (Oct 2026).
+                    event = await anext(iterator)
+                    if loop.time() - started > budget:
+                        raise Exception(timeout_message)
+            except StopAsyncIteration:
+                break
             except asyncio.TimeoutError as err:
                 raise Exception(timeout_message) from err
-        else:
-            # Python 3.10 fallback: timeout is only checked between yielded events.
-            # A generator that hangs mid-await won't be interrupted until the next event.
-            # Remove once Python 3.10 support is dropped (Oct 2026).
-            start_time = asyncio.get_running_loop().time()
-            async for event in async_generator:
-                elapsed = asyncio.get_running_loop().time() - start_time
-                if elapsed > timeout:
-                    raise Exception(timeout_message)
-                yield event
+            finally:
+                # Only the generator's own time counts against the budget; the caller's time
+                # between yields is not the node's time.
+                remaining -= loop.time() - started
+            yield event
 
     def _setup_swarm(self, nodes: list[Agent]) -> None:
         """Initialize swarm configuration."""

@@ -2528,3 +2528,61 @@ def test_swarm_node_reset_executor_state_restores_system_prompt():
     node.reset_executor_state()
 
     assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
+
+
+@pytest.mark.asyncio
+async def test_swarm_node_timeout_does_not_cancel_a_slow_caller():
+    """A slow caller is not cancelled by the node timeout; the node's own work is what counts.
+
+    The node timeout must measure the node's own execution time. A caller that is slow to
+    consume events (for example, writing them to a slow HTTP client) must not be cancelled,
+    and its own processing time must not be charged against the node's budget.
+    """
+    agent = create_mock_agent("agent", "ok")
+
+    swarm = Swarm(nodes=[agent], max_handoffs=1, max_iterations=1, node_timeout=0.5)
+
+    events = []
+    async for event in swarm.stream_async("Test slow caller"):
+        events.append(event)
+        # The caller is slower to consume an event than the whole node timeout budget.
+        await asyncio.sleep(0.3)
+
+    # The caller was never cancelled, and the swarm produced its result.
+    assert any("result" in event for event in events)
+
+
+@pytest.mark.asyncio
+async def test_swarm_node_timeout_budget_excludes_caller_time():
+    """The caller's processing time between events is not charged against the node budget."""
+    agent = create_mock_agent("agent", "ok")
+
+    swarm = Swarm(nodes=[agent], max_handoffs=1, max_iterations=1, node_timeout=0.3)
+
+    events = []
+    async for event in swarm.stream_async("Test caller time"):
+        events.append(event)
+        await asyncio.sleep(0.2)
+
+    result_events = [e for e in events if "result" in e and e.get("type") != "multiagent_node_stream"]
+    assert result_events
+    assert result_events[-1]["result"].status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_swarm_node_timeout_still_fails_a_slow_node():
+    """A node that takes longer than the timeout still fails the swarm."""
+    agent = create_mock_agent("slow_agent", "ok")
+
+    async def slow_stream(*args, **kwargs):
+        yield {"agent_start": True, "node": "slow_agent"}
+        await asyncio.sleep(5.0)
+        yield {"result": agent.return_value}
+
+    agent.stream_async = Mock(side_effect=slow_stream)
+
+    swarm = Swarm(nodes=[agent], max_handoffs=1, max_iterations=1, node_timeout=0.2)
+
+    result = await swarm.invoke_async("Test slow node")
+
+    assert result.status == Status.FAILED
