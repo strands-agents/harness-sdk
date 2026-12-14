@@ -3821,6 +3821,40 @@ describe('toolUse stop without tool use blocks', () => {
     expect(nextDelay.mock.calls.map(([context]) => context.attempt)).toStrictEqual([1])
   })
 
+  it('starts a fresh retry budget after a reply the loop re-asks', async () => {
+    using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const replies: (ModelStreamEvent[] | Error)[] = [
+      new ModelThrottledError('throttled'),
+      reply(glitch, 'toolUse'),
+      new ModelThrottledError('throttled'),
+      answer,
+    ]
+    let calls = 0
+    const model = new TestModelProvider(async function* () {
+      const next = replies[calls++]
+      if (next instanceof Error) throw next
+      if (!next) throw new Error('Unexpected model call')
+      yield* next
+    })
+    const backoff = new ConstantBackoff({ delayMs: 0 })
+    const nextDelay = vi.spyOn(backoff, 'nextDelay')
+    const agent = new Agent({
+      model,
+      printer: false,
+      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 2, backoff }),
+    })
+
+    const result = await agent.invoke('test message')
+
+    expect(calls).toBe(4)
+    expect(result.lastMessage.content).toStrictEqual([new TextBlock('the vault code is 4417')])
+    // Like Python, the successful glitch reply resets the strategy's count and backoff state.
+    expect(nextDelay.mock.calls.map(([context]) => context)).toStrictEqual([
+      { attempt: 1, elapsedMs: expect.any(Number) },
+      { attempt: 1, elapsedMs: expect.any(Number) },
+    ])
+  })
+
   it('does not count a hook-requested retry toward the re-asks', async () => {
     using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = scriptedModel(Array.from({ length: 4 }, () => reply(glitch, 'toolUse')))

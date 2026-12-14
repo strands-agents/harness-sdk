@@ -2777,6 +2777,39 @@ mod tool_use_stop_without_tool_use_blocks {
     }
 
     #[tokio::test]
+    async fn starts_a_fresh_retry_budget_after_a_reply_the_loop_re_asks() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::throttled("throttled"))
+            .with_turn(glitch())
+            .with_turn(MockTurn::throttled("throttled"))
+            .with_turn(answer());
+        let options = DefaultModelRetryStrategyOptions {
+            max_attempts: 2,
+            backoff: Some(Arc::new(ConstantBackoff::new(ConstantBackoffOptions {
+                delay: Duration::ZERO,
+            }))),
+            ..DefaultModelRetryStrategyOptions::default()
+        };
+        let mut agent = Agent::builder()
+            .model(model.clone())
+            .retry_strategy(vec![RetryStrategy::model(
+                DefaultModelRetryStrategy::new(options).unwrap(),
+            )])
+            .printer(false)
+            .build()
+            .unwrap();
+
+        // Like Python, the successful glitch reply resets the strategy's count.
+        let result = agent.invoke("test message").await.unwrap();
+
+        assert_eq!(model.requests().len(), 4);
+        assert_eq!(
+            result.last_message().content,
+            vec![ContentBlock::text("the vault code is 4417")]
+        );
+    }
+
+    #[tokio::test]
     async fn does_not_count_a_hook_requested_retry_toward_the_re_asks() {
         let model = MockModel::from_turns((0..4).map(|_| glitch()));
         let mut agent = agent(model.clone());

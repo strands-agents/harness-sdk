@@ -17,7 +17,7 @@ import type { RetryDecision } from './retry-strategy.js'
  * 1. Short-circuits if another hook already set `event.retry` (no stacked delay).
  * 2. Short-circuits on success events (`event.error === undefined`).
  * 3. Calls {@link onFirstModelAttempt} when a fresh retry budget starts
- *    (`event.attemptCount === 1`), letting stateful subclasses clear per-budget state.
+ *    (`event.attemptCount === 1`, or after a success), letting stateful subclasses clear per-budget state.
  * 4. Invokes {@link computeRetryDecision}; on `retry: true`, sleeps for `waitMs` then
  *    sets `event.retry = true`.
  *
@@ -53,9 +53,9 @@ export abstract class ModelRetryStrategy implements Plugin {
   protected abstract computeRetryDecision(event: AfterModelCallEvent): RetryDecision | Promise<RetryDecision>
 
   /**
-   * Called when `event.attemptCount === 1`, at the start of a fresh retry budget. This occurs on a new
-   * turn and when model routing switches candidates. Subclasses with per-budget state override this to
-   * clear it; the default is a no-op.
+   * Called at the start of a fresh retry budget: when `event.attemptCount === 1` (a new turn or a model
+   * routing candidate switch) and after a successful call that no hook retried, such as one the loop
+   * re-asks. Subclasses with per-budget state override this to clear it; the default is a no-op.
    */
   protected onFirstModelAttempt(): void {}
 
@@ -71,7 +71,10 @@ export abstract class ModelRetryStrategy implements Plugin {
     if (event.attemptCount === 1) this.onFirstModelAttempt()
 
     if (event.retry) return
-    if (event.error === undefined) return
+    if (event.error === undefined) {
+      this.onFirstModelAttempt()
+      return
+    }
 
     const decision = await this.computeRetryDecision(event)
     if (!decision.retry) return

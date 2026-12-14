@@ -56,9 +56,9 @@ pub trait ModelRetryStrategy: Send + Sync + 'static {
     /// An error ends the invocation with it.
     async fn compute_retry_decision(&self, context: &ModelRetryContext<'_>) -> Result<RetryDecision>;
 
-    /// Called when `attempt_count` is 1, at the start of a fresh retry budget: a new turn, or a
-    /// model router switching candidates. Strategies with per-budget state
-    /// clear it here; the default does nothing.
+    /// Called at the start of a fresh retry budget: when `attempt_count` is 1 (a new turn, or a
+    /// model router switching candidates) and after a successful call no hook retried, such as one
+    /// the loop re-asks. Strategies with per-budget state clear it here; the default does nothing.
     fn on_first_model_attempt(&self) {}
 }
 
@@ -95,8 +95,8 @@ pub(crate) struct ModelAttempt<'a> {
 
 /// Runs `strategy` for one model attempt and returns whether to retry.
 ///
-/// Resets per-budget state on the first attempt before any short-circuit, leaves an existing retry
-/// request and successes alone, and waits for the decided delay before answering `true`.
+/// Resets per-budget state on the first attempt before any short-circuit and after a success, leaves
+/// an existing retry request alone, and waits for the decided delay before answering `true`.
 pub(crate) async fn retry_model(
     strategy: &dyn ModelRetryStrategy,
     attempt: ModelAttempt<'_>,
@@ -109,6 +109,7 @@ pub(crate) async fn retry_model(
         return Ok(true);
     }
     let Some(error) = attempt.error else {
+        strategy.on_first_model_attempt();
         return Ok(false);
     };
     let context = ModelRetryContext::new(error, attempt.attempt_count);

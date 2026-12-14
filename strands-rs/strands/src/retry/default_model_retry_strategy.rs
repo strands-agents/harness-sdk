@@ -63,7 +63,7 @@ impl fmt::Debug for DefaultModelRetryStrategyOptions {
 
 #[derive(Debug, Default)]
 struct BudgetState {
-    failures: u32,
+    current_attempt: u32,
     last_delay: Option<Duration>,
     first_failure_at: Option<Instant>,
 }
@@ -76,7 +76,7 @@ struct BudgetState {
 /// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. The budget and
 /// backoff count the retryable failures this strategy sees, not the loop's `attempt_count`, so loop
 /// re-asks and hook-requested retries do not use them up. That count and the backoff state reset on
-/// each budget's first attempt. One instance tracks its own state, so give each agent its own
+/// each budget's first attempt and after a successful call. One instance tracks its own state, so give each agent its own
 /// instance.
 ///
 /// ```
@@ -143,13 +143,15 @@ impl DefaultModelRetryStrategy {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn context(&self, failures: u32) -> BackoffContext {
+    /// Counts a retryable failure; returns the count and the backoff context for it.
+    fn record_failure(&self) -> (u32, BackoffContext) {
         let mut state = self.lock();
+        state.current_attempt += 1;
         let first_failure_at = *state.first_failure_at.get_or_insert_with(Instant::now);
-        let attempt = NonZeroU32::new(failures).unwrap_or(NonZeroU32::MIN);
+        let attempt = NonZeroU32::new(state.current_attempt).unwrap_or(NonZeroU32::MIN);
         let mut context = BackoffContext::new(attempt).with_elapsed(first_failure_at.elapsed());
         context.last_delay = state.last_delay;
-        context
+        (state.current_attempt, context)
     }
 }
 
@@ -182,21 +184,17 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
         if !self.is_retryable(context.error) {
             return Ok(RetryDecision::NoRetry);
         }
-        let failures = {
-            let mut state = self.lock();
-            state.failures += 1;
-            state.failures
-        };
-        if failures >= self.max_attempts {
+        let (current_attempt, backoff_context) = self.record_failure();
+        if current_attempt >= self.max_attempts {
             tracing::debug!(
-                "failures=<{failures}> max_attempts=<{}> | max retry attempts reached",
+                "current_attempt=<{current_attempt}> max_attempts=<{}> | max retry attempts reached",
                 self.max_attempts
             );
             return Ok(RetryDecision::NoRetry);
         }
-        let wait = self.backoff.next_delay(&self.context(failures));
+        let wait = self.backoff.next_delay(&backoff_context);
         tracing::debug!(
-            "retry_delay_ms=<{}> failures=<{failures}> max_attempts=<{}> | retryable model error, delaying before retry",
+            "retry_delay_ms=<{}> current_attempt=<{current_attempt}> max_attempts=<{}> | retryable model error, delaying before retry",
             wait.as_secs_f64() * 1000.0,
             self.max_attempts
         );
