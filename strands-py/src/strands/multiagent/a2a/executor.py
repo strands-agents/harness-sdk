@@ -39,6 +39,7 @@ from a2a.utils.errors import ServerError
 
 from ...agent.agent import Agent as SAAgent
 from ...agent.agent import AgentResult as SAAgentResult
+from ...interrupt import _InterruptState
 from ...session.session_manager import SessionManager
 from ...types._snapshot import Snapshot
 from ...types.content import ContentBlock
@@ -619,6 +620,21 @@ class StrandsA2AExecutor(AgentExecutor):
             # TaskUpdater raises RuntimeError when task is already in a terminal state
             logger.warning("task_id=<%s> | cannot cancel, already in terminal state", task.id)
             raise ServerError(error=UnsupportedOperationError()) from None
+
+        self._drop_parked_interrupt(context.context_id)
+
+    def _drop_parked_interrupt(self, context_id: str | None) -> None:
+        """Forget the interrupt a cancelled task was parked on, so its context accepts new messages."""
+        if not context_id:
+            return
+        if self._agent_factory is None:
+            snapshot = self._snapshots.get(context_id)
+            if snapshot is not None:
+                snapshot.data["interrupt_state"] = _InterruptState().to_dict()
+            return
+        entry = self._contexts.get(context_id)
+        if entry is not None and not entry.agent.is_invoking:
+            entry.agent._interrupt_state.deactivate()
 
     def _get_file_type_from_mime_type(
         self, mime_type: str | None
