@@ -34,6 +34,11 @@ def create_bedrock_nova_sonic_model(**kwargs):
     return BedrockNovaSonicModel(**kwargs)
 
 
+def create_elevenlabs_realtime_model(**kwargs):
+    """Create an ElevenLabs Realtime model with the API key the test environment loaded."""
+    return OpenAIRealtimeModel(auth_headers={"xi-api-key": os.environ["ELEVENLABS_API_KEY"]}, **kwargs)
+
+
 # Simple calculator tool for testing
 @tool
 def calculator(operation: str, x: float, y: float) -> float:
@@ -93,6 +98,20 @@ PROVIDER_CONFIGS = {
         "silence_duration": 1.0,  # OpenAI has faster VAD
         "env_vars": ["OPENAI_API_KEY"],
         "skip_reason": "OPENAI_API_KEY not available",
+    },
+    "elevenlabs_realtime": {
+        "model_factory": create_elevenlabs_realtime_model,
+        "model_kwargs": {
+            "model_id": "eleven_realtime_v1_mini",
+            "transcription_model_id": "scribe_v2_realtime",
+            "url": "wss://api.elevenlabs.io/v1/convai/realtime",
+            "voice": "brian",
+            "timeout_s": 600,  # ElevenLabs closes sessions after 10 minutes by default
+            "params": {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "eagerness": "medium"}}}},
+        },
+        "silence_duration": 1.5,
+        "env_vars": ["ELEVENLABS_API_KEY"],
+        "skip_reason": "ELEVENLABS_API_KEY not available",
     },
     "google_gemini_live": {
         "model_factory": GoogleGeminiLiveModel,
