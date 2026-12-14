@@ -23,7 +23,13 @@ from strands.bidi.types import (
     InputStream,
     OutputStream,
 )
-from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent, MessageAddedEvent, MessageUpdatedEvent
+from strands.hooks import (
+    AfterToolCallEvent,
+    AgentInitializedEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+    MessageUpdatedEvent,
+)
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.types.content import SystemContentBlock, TextBlock
 from strands.types.media import AudioBlock, ImageBlock
@@ -209,6 +215,24 @@ async def test_messages_preserve_caller_list(mock_model, messages):
         "tracking_id": unittest.mock.ANY,
     }
     assert tru_message == exp_message
+
+
+def test_bidi_agent_hooks_accepts_callable(mock_model):
+    """Test a plain callable passed via hooks is registered and fires."""
+    events = []
+
+    def on_initialized(event: AgentInitializedEvent[LocalAgent]) -> None:
+        events.append(event)
+
+    agent = BidiAgent(model=mock_model, hooks=[on_initialized])
+
+    assert events == [AgentInitializedEvent[LocalAgent](agent=agent)]
+
+
+def test_bidi_agent_hooks_rejects_invalid_hook(mock_model):
+    """Test a hook that is neither a HookProvider nor callable raises ValueError."""
+    with pytest.raises(ValueError, match="Invalid hook"):
+        BidiAgent(model=mock_model, hooks=["not_a_hook"])  # type: ignore[list-item]
 
 
 def test_bidi_agent_tool_emits_shared_hook_events_and_retries(mock_model):
