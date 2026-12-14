@@ -68,28 +68,11 @@ not emit any warnings when approaching the limit. As a workaround, we configure 
 handle the connection closure. We set the max to 50 minutes to provide enough buffer before hitting the real limit.
 """
 
-OPENAI_PROACTIVE_RESTART_MARGIN_S = 300
-"""Seconds before ``timeout_s`` at which the agent restarts the connection by default.
-
-The margin leaves time for the restart to wait for a turn boundary before the timeout fires.
-"""
-
-OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime"
 DEFAULT_SAMPLE_RATE = 24000
 
-DEFAULT_SESSION_CONFIG: dict[str, Any] = {
-    "type": "realtime",
-    "instructions": "You are a helpful assistant. Please speak in English and keep your responses clear and concise.",
-    "output_modalities": ["audio"],
-    "audio": {
-        "input": {
-            "format": {"type": "audio/pcm", "rate": DEFAULT_SAMPLE_RATE},
-            # Server defaults fill in the rest, so params can switch the type without leftover fields.
-            "turn_detection": {"type": "server_vad"},
-        },
-        "output": {"format": {"type": "audio/pcm", "rate": DEFAULT_SAMPLE_RATE}},
-    },
-}
+_DEFAULT_INSTRUCTIONS = (
+    "You are a helpful assistant. Please speak in English and keep your responses clear and concise."
+)
 
 # Replay restores the conversation text but not the live audio state, so a restarted session can
 # drift language or greet again.
@@ -97,15 +80,6 @@ _RESTART_INSTRUCTION = (
     "The connection was re-established mid-conversation. Continue seamlessly from the prior "
     "context: do not greet or re-introduce yourself, and keep replying in the language already in use."
 )
-
-_TOKEN_DETAILS = {
-    "text_tokens": "text",
-    "audio_tokens": "audio",
-    "image_tokens": "image",
-    "video_tokens": "video",
-    "cached_tokens": "cache_read",
-    "reasoning_tokens": "reasoning",
-}
 
 
 @dataclass
@@ -148,8 +122,6 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
     interruptions. The provider requests responses for messages and tool results, waiting while the
     user speaks, another response is active, or tool calls are pending.
     Restarts open a new session and replay conversation history.
-
-    Services that speak the OpenAI Realtime protocol connect through ``url`` and ``auth_headers``.
     """
 
     def __init__(
@@ -159,7 +131,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         api_key: str | None = None,
         organization: str | None = None,
         project: str | None = None,
-        url: str = OPENAI_REALTIME_URL,
+        url: str = "wss://api.openai.com/v1/realtime",
         auth_headers: dict[str, str] | None = None,
         timeout_s: int = OPENAI_MAX_TIMEOUT_S,
         voice: str = "alloy",
@@ -214,24 +186,25 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
                 raise ValueError("auth_headers replaces api_key, organization, and project")
 
             self.api_key = self.organization = self.project = None
-            self._headers = {"Authorization": Omit(), "OpenAI-Organization": Omit(), "OpenAI-Project": Omit()}
-            self._headers.update(auth_headers)
+            self._headers = {
+                "Authorization": Omit(),
+                "OpenAI-Organization": Omit(),
+                "OpenAI-Project": Omit(),
+                **auth_headers,
+            }
 
-        self.timeout_s = timeout_s
         if timeout_s > OPENAI_MAX_TIMEOUT_S:
             raise ValueError(
                 f"timeout_s=<{timeout_s}>, max_timeout_s=<{OPENAI_MAX_TIMEOUT_S}> | timeout exceeds max limit"
             )
 
+        self.timeout_s = timeout_s
         self._transcription_model_id = transcription_model_id
         self._voice = voice
         self._config: ModelConfig = {
             **model_config,
             "params": dict(model_config.get("params") or {}),
-            "connection": {
-                "restart_after_s": timeout_s - OPENAI_PROACTIVE_RESTART_MARGIN_S,
-                **model_config.get("connection", {}),
-            },
+            "connection": {"restart_after_s": timeout_s - 300, **model_config.get("connection", {})},
         }
         self._validate_audio_params(self._config["params"])
         self._audio_config: AudioConfig = {
@@ -446,14 +419,25 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
                 raise ValueError(f"Unsupported sample rate: {sample_rate}. Expected {DEFAULT_SAMPLE_RATE}.")
 
     def _to_openai_session_config(self, system_prompt: str | None, tools: list[ToolSpec] | None) -> dict[str, Any]:
-        """Apply direct options over the defaults, then ``params`` over both."""
+        """Merge ``params`` over the defaults and direct options."""
+        audio_format = {"type": "audio/pcm", "rate": DEFAULT_SAMPLE_RATE}
         transcription = {"model": self._transcription_model_id} if self._transcription_model_id is not None else None
-        options = {
-            **({"instructions": system_prompt} if system_prompt else {}),
+        defaults = {
+            "type": "realtime",
+            "instructions": system_prompt or _DEFAULT_INSTRUCTIONS,
+            "output_modalities": ["audio"],
             **({"tools": [self._to_openai_tool(tool) for tool in tools]} if tools else {}),
-            "audio": {"input": {"transcription": transcription}, "output": {"voice": self._voice}},
+            "audio": {
+                "input": {
+                    "format": audio_format,
+                    "transcription": transcription,
+                    # Server defaults fill in the rest, so params can switch the type without leftover fields.
+                    "turn_detection": {"type": "server_vad"},
+                },
+                "output": {"format": audio_format, "voice": self._voice},
+            },
         }
-        session_config = _merge_config(_merge_config(DEFAULT_SESSION_CONFIG, options), self._config.get("params") or {})
+        session_config = _merge_config(defaults, self._config.get("params") or {})
 
         turn_detection = session_config["audio"]["input"]["turn_detection"]
         if (
@@ -620,7 +604,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             raise ConnectionTimeoutError(f"timeout_s=<{self.timeout_s}>") from None
 
     async def _receive_session_update(self, connection: AsyncRealtimeConnection, state: _RealtimeSessionState) -> None:
-        """Wait for the session configuration to apply, raising if the server rejects all of it."""
+        """Wait for the session configuration to apply, raising if the server rejects it."""
         while (event := await self._receive(connection, state)).type != "session.updated":
             if event.type == "error":
                 raise RuntimeError(f"OpenAI Realtime rejected the session: {event.error.message}")
@@ -861,8 +845,16 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         details: RealtimeResponseUsageInputTokenDetails | RealtimeResponseUsageOutputTokenDetails | None,
     ) -> TokenDetails | None:
         """Map OpenAI's token counts, including ones the installed client does not declare."""
+        names = {
+            "text_tokens": "text",
+            "audio_tokens": "audio",
+            "image_tokens": "image",
+            "video_tokens": "video",
+            "cached_tokens": "cache_read",
+            "reasoning_tokens": "reasoning",
+        }
         token_details = {
-            name: value for key, name in _TOKEN_DETAILS.items() if (value := getattr(details, key, None)) is not None
+            name: value for key, name in names.items() if (value := getattr(details, key, None)) is not None
         }
         return cast(TokenDetails, token_details) if token_details else None
 

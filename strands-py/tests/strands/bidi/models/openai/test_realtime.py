@@ -43,7 +43,7 @@ from strands.types.tools import ToolResultBlock
 
 DEFAULT_SESSION = {
     "type": "realtime",
-    "instructions": realtime.DEFAULT_SESSION_CONFIG["instructions"],
+    "instructions": realtime._DEFAULT_INSTRUCTIONS,
     "output_modalities": ["audio"],
     "audio": {
         "input": {
@@ -544,8 +544,6 @@ async def test_start_applies_params_last(
     tru_events = sent(connection)
     exp_events = [call.session.update(session=exp_session)]
     assert tru_events == exp_events
-    assert realtime.DEFAULT_SESSION_CONFIG["audio"]["input"]["turn_detection"] == {"type": "server_vad"}
-    assert "transcription" not in realtime.DEFAULT_SESSION_CONFIG["audio"]["input"]
 
 
 @pytest.mark.asyncio
