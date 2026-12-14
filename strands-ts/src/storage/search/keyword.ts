@@ -1,5 +1,5 @@
 import { logger } from '../../logging/logger.js'
-import type { Storage, StorageSearchOptions, StorageSearchResult } from '../storage.js'
+import type { Storage, StorageSearchResult } from '../storage.js'
 import type { SearchStrategy } from './types.js'
 
 /** Split text into a set of lowercased word tokens for keyword matching. */
@@ -205,21 +205,6 @@ function stripExtension(key: string): string {
 }
 
 /**
- * Sections reported for one entry at most, bounding a result for an entry where a common query term
- * matches thousands of lines. A consumer needing more of such an entry wants a narrower query.
- */
-const SECTIONS_PER_RESULT = 50
-
-/** Configuration for {@link KeywordSearchStrategy}. */
-export interface KeywordSearchConfig {
-  /**
-   * Report which parts of each entry matched, as `byteRanges`, with this many lines of context
-   * either side of each match. Omit to report whole entries.
-   */
-  sectionContextLines?: number
-}
-
-/**
  * Keyword search strategy using token-overlap scoring.
  *
  * Tokenizes the query and each stored entry (key without its file extension + content),
@@ -229,109 +214,38 @@ export interface KeywordSearchConfig {
  * batches. Each result includes the bytes read during the scan, so callers do not need to
  * read hits again. Entries whose `read()` throws are skipped and logged at debug level.
  *
- * A result covers the whole entry by default. Construct it with `sectionContextLines` to have each
- * result instead report the matching sections of its entry as `byteRanges`, which is what a
- * consumer wanting the relevant parts of a large entry needs — the static {@link search} is the
- * whole-entry default every shipped backend falls back to.
+ * This is the default search strategy for all shipped storage backends.
  *
  * @example
  * ```typescript
  * import { KeywordSearchStrategy } from '@strands-agents/sdk/storage/search'
  *
  * const results = await KeywordSearchStrategy.search(storage, 'dark mode toggle')
- *
- * // Report the matching sections of each entry rather than the whole entry
- * const storage = new LocalFileStorage('./docs/', {
- *   searchStrategy: new KeywordSearchStrategy({ sectionContextLines: 5 }),
- * })
  * ```
  */
-export class KeywordSearchStrategy implements SearchStrategy {
-  private readonly _sectionContextLines: number | undefined
+export const KeywordSearchStrategy: SearchStrategy = {
+  async search(storage: Storage, query: string): Promise<StorageSearchResult[]> {
+    const queryTokens = new Set([...queryTokensOf(query)].map(stem))
+    if (queryTokens.size === 0) return []
 
-  /**
-   * @param config - Optional section reporting. See {@link KeywordSearchConfig}.
-   */
-  constructor(config?: KeywordSearchConfig) {
-    this._sectionContextLines = config?.sectionContextLines
-  }
-
-  /**
-   * Scores whole entries by token overlap. The default every shipped backend uses when no strategy
-   * is configured.
-   *
-   * @param storage - Storage to scan
-   * @param query - Natural-language search query
-   * @param options - Narrows the scan to a key prefix and a result count
-   * @returns All matches with relevance scores, ranked best-first
-   */
-  static async search(storage: Storage, query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
-    return scan(storage, query, undefined, options)
-  }
-
-  /**
-   * Scores entries by token overlap, reporting the matching sections when configured to.
-   *
-   * @param storage - Storage to scan
-   * @param query - Natural-language search query
-   * @param options - Narrows the scan to a key prefix and a result count
-   * @returns All matches with relevance scores, ranked best-first
-   */
-  async search(storage: Storage, query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
-    return scan(storage, query, this._sectionContextLines, options)
-  }
-}
-
-/**
- * Scans the entries under `options.prefix`, scoring the key (less its extension) with the content.
- *
- * `sectionContextLines` decides the granularity of a result: whole entry when undefined, otherwise
- * the matching sections reported as `byteRanges`.
- */
-async function scan(
-  storage: Storage,
-  query: string,
-  sectionContextLines: number | undefined,
-  options: StorageSearchOptions | undefined
-): Promise<StorageSearchResult[]> {
-  const queryTokens = queryTokensOf(query)
-  if (queryTokens.size === 0) return []
-
-  const allKeys = await storage.list(options?.prefix ?? '')
-  const scored: StorageSearchResult[] = []
-  for (let offset = 0; offset < allKeys.length; offset += READ_BATCH_SIZE) {
-    const keys = allKeys.slice(offset, offset + READ_BATCH_SIZE)
-    const batch = await Promise.all(keys.map((key) => readOrSkip(storage, key)))
-    for (const [index, key] of keys.entries()) {
-      const bytes = batch[index]
-      if (!bytes) continue
-      const result = scoreEntry(queryTokens, key, bytes, sectionContextLines)
-      if (result) scored.push(result)
+    const allKeys = await storage.list('')
+    const decoder = new TextDecoder()
+    const scored: StorageSearchResult[] = []
+    for (let offset = 0; offset < allKeys.length; offset += READ_BATCH_SIZE) {
+      const keys = allKeys.slice(offset, offset + READ_BATCH_SIZE)
+      const batch = await Promise.all(keys.map((key) => readOrSkip(storage, key)))
+      keys.forEach((key, index) => {
+        const bytes = batch[index]
+        if (!bytes) return
+        const score = stemmedOverlapScore(queryTokens, `${stripExtension(key)} ${decoder.decode(bytes)}`)
+        // Return the bytes already read so callers (e.g. FileMemoryStore) need not re-read each hit.
+        if (score > 0) scored.push({ key, score, data: bytes })
+      })
     }
-  }
 
-  scored.sort((a, b) => b.score - a.score)
-  return options?.limit === undefined ? scored : scored.slice(0, options.limit)
-}
-
-/** The result for one entry, or `null` when no query token appears in its key or content. */
-function scoreEntry(
-  queryTokens: Set<string>,
-  key: string,
-  bytes: Uint8Array,
-  sectionContextLines: number | undefined
-): StorageSearchResult | null {
-  // A BOM is kept so the byte offsets of the sections still index `bytes`.
-  const content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
-  const score = tokenOverlapScore(queryTokens, `${stripExtension(key)} ${content}`)
-  if (score === 0) return null
-
-  const ranges =
-    sectionContextLines === undefined
-      ? []
-      : sectionByteRanges(content, (text) => tokenOverlapScore(queryTokens, text), sectionContextLines)
-  // Returns the bytes already read so callers (e.g. FileMemoryStore) need not re-read each hit.
-  return ranges.length > 0 ? { key, score, data: bytes, byteRanges: ranges } : { key, score, data: bytes }
+    scored.sort((a, b) => b.score - a.score)
+    return scored
+  },
 }
 
 /** Read `key`, returning `null` when the read throws so one unreadable entry (e.g. a permissions error) cannot fail a search. */
@@ -403,33 +317,4 @@ export function matchingSections(lines: string[], score: TextScorer, contextLine
     sections.push({ start: candidate.start, end: candidate.end, score: candidate.score })
   }
   return sections
-}
-
-/**
- * The byte offsets of `content`'s matching sections, best-first, ready to return as a result's
- * `byteRanges`. At most {@link SECTIONS_PER_RESULT} of them.
- *
- * @param content - The entry's decoded text
- * @param score - Scores a candidate section; 0 means no match
- * @param contextLines - Lines of context to keep on either side of a matching line
- * @returns The byte offsets, each `end` exclusive, empty when nothing in the content matched
- *
- * @internal
- */
-export function sectionByteRanges(
-  content: string,
-  score: TextScorer,
-  contextLines: number
-): Array<{ start: number; end: number }> {
-  const lines = content.split('\n')
-  const sections = matchingSections(lines, score, contextLines).slice(0, SECTIONS_PER_RESULT)
-
-  const encoder = new TextEncoder()
-  // Each line carries the `\n` that followed it; the last line of the content has none, so the end
-  // offset drops the separator counted for it.
-  const lineBytes = lines.map((line) => encoder.encode(line).length + 1)
-  const offsets = [0]
-  for (const bytes of lineBytes) offsets.push(offsets[offsets.length - 1]! + bytes)
-
-  return sections.map((section) => ({ start: offsets[section.start]!, end: offsets[section.end + 1]! - 1 }))
 }

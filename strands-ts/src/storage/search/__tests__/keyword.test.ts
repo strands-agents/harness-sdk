@@ -1,12 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import {
-  KeywordSearchStrategy,
-  matchingSections,
-  sectionByteRanges,
-  stem,
-  tokenize,
-  tokenOverlapScore,
-} from '../keyword.js'
+import { KeywordSearchStrategy, matchingSections, stem, tokenize, tokenOverlapScore } from '../keyword.js'
 import { InMemoryStorage } from '../../in-memory-storage.js'
 
 describe('KeywordSearchStrategy', () => {
@@ -45,119 +38,6 @@ describe('KeywordSearchStrategy', () => {
     const results = await KeywordSearchStrategy.search(storage, 'dark mode')
 
     expect(results.map((result) => result.key)).toStrictEqual(['good.md'])
-  })
-
-  describe('configured to report sections', () => {
-    const buriedAnswer = (): string => {
-      const lines = Array.from({ length: 60 }, (_, index) => `line ${index + 1}: nothing of note`)
-      lines[40] = 'line 41: the payment database connection pool was exhausted'
-      return lines.join('\n')
-    }
-
-    const sectionOf = (content: string, range: { start: number; end: number }): string =>
-      new TextDecoder().decode(new TextEncoder().encode(content).slice(range.start, range.end))
-
-    it('reports the matching section of the entry rather than the whole entry', async () => {
-      const storage = new InMemoryStorage()
-      const content = buriedAnswer()
-      await storage.write('incident.md', new TextEncoder().encode(content))
-
-      const results = await new KeywordSearchStrategy({ sectionContextLines: 2 }).search(
-        storage,
-        'database connection pool exhausted'
-      )
-
-      const section = sectionOf(content, results[0]!.byteRanges![0]!)
-      expect(section).toContain('line 41: the payment database connection pool was exhausted')
-      expect(section.split('\n')).toHaveLength(5)
-      expect(section).not.toContain('line 38:')
-    })
-
-    it('reports every matching section, best-first, so a consumer can show as many as it has room for', async () => {
-      const storage = new InMemoryStorage()
-      const lines = Array.from({ length: 40 }, (_, index) => `line ${index + 1}: nothing of note`)
-      lines[5] = 'line 6: the connection pool'
-      lines[20] = 'line 21: the connection pool was exhausted'
-      const content = lines.join('\n')
-      await storage.write('incident.md', new TextEncoder().encode(content))
-
-      const results = await new KeywordSearchStrategy({ sectionContextLines: 1 }).search(
-        storage,
-        'connection pool exhausted'
-      )
-
-      expect(results[0]!.byteRanges).toHaveLength(2)
-      expect(results[0]!.byteRanges!.map((range) => sectionOf(content, range))).toStrictEqual([
-        ['line 20: nothing of note', 'line 21: the connection pool was exhausted', 'line 22: nothing of note'].join(
-          '\n'
-        ),
-        ['line 5: nothing of note', 'line 6: the connection pool', 'line 7: nothing of note'].join('\n'),
-      ])
-    })
-
-    it('reads the section as byte offsets, so multi-byte content does not shift it', async () => {
-      const storage = new InMemoryStorage()
-      const content = ['😀'.repeat(10), 'the connection pool was exhausted', 'tail'].join('\n')
-      await storage.write('incident.md', new TextEncoder().encode(content))
-
-      const results = await new KeywordSearchStrategy({ sectionContextLines: 0 }).search(storage, 'connection pool')
-
-      expect(sectionOf(content, results[0]!.byteRanges![0]!)).toBe('the connection pool was exhausted')
-    })
-
-    it('offsets into the stored bytes when they start with a BOM', async () => {
-      const storage = new InMemoryStorage()
-      const bytes = new TextEncoder().encode('\uFEFFheader\nthe connection pool was exhausted')
-      await storage.write('incident.csv', bytes)
-
-      const results = await new KeywordSearchStrategy({ sectionContextLines: 0 }).search(storage, 'connection pool')
-      const { start, end } = results[0]!.byteRanges![0]!
-
-      expect(new TextDecoder().decode(bytes.slice(start, end))).toBe('the connection pool was exhausted')
-    })
-
-    it('reports no section when only the key matched', async () => {
-      const storage = new InMemoryStorage()
-      await storage.write('connection-pool.md', new TextEncoder().encode('unrelated body text'))
-
-      const results = await new KeywordSearchStrategy({ sectionContextLines: 2 }).search(storage, 'connection pool')
-
-      expect(results[0]!.score).toBeGreaterThan(0)
-      expect(results[0]!.byteRanges).toBeUndefined()
-    })
-
-    it('covers the whole entry when left unconfigured', async () => {
-      const storage = new InMemoryStorage()
-      await storage.write('incident.md', new TextEncoder().encode(buriedAnswer()))
-
-      const results = await new KeywordSearchStrategy().search(storage, 'connection pool')
-
-      expect(results[0]!.byteRanges).toBeUndefined()
-    })
-  })
-
-  describe('narrowed by options', () => {
-    const storageOf = async (...keys: string[]): Promise<InMemoryStorage> => {
-      const storage = new InMemoryStorage()
-      for (const key of keys) await storage.write(key, new TextEncoder().encode('dark mode toggle'))
-      return storage
-    }
-
-    it('scans only the entries under a prefix', async () => {
-      const storage = await storageOf('notes/a.md', 'notes/b.md', 'other/c.md')
-
-      const results = await KeywordSearchStrategy.search(storage, 'dark mode', { prefix: 'notes/' })
-
-      expect(results.map((result) => result.key)).toStrictEqual(['notes/a.md', 'notes/b.md'])
-    })
-
-    it('returns at most the requested number of results', async () => {
-      const storage = await storageOf('a.md', 'b.md', 'c.md')
-
-      const results = await KeywordSearchStrategy.search(storage, 'dark mode', { limit: 2 })
-
-      expect(results).toHaveLength(2)
-    })
   })
 
   it('returns empty array for empty query', async () => {
@@ -376,48 +256,6 @@ describe('matchingSections', () => {
   })
 })
 
-describe('sectionByteRanges', () => {
-  it('returns byte offsets that slice each section out of the encoded content', () => {
-    const content = ['alpha', 'the answer', 'omega'].join('\n')
-
-    const ranges = sectionByteRanges(content, (text) => (text.includes('the answer') ? 1 : 0), 0)
-
-    expect(ranges.map((range) => slice(content, range))).toStrictEqual(['the answer'])
-  })
-
-  it('offsets by bytes rather than characters, so multi-byte content does not shift the section', () => {
-    const content = ['😀'.repeat(5), 'the answer', 'ω'].join('\n')
-
-    const ranges = sectionByteRanges(content, (text) => (text.includes('the answer') ? 1 : 0), 0)
-
-    expect(ranges.map((range) => slice(content, range))).toStrictEqual(['the answer'])
-  })
-
-  it('reaches the final byte when the section ends at the last line', () => {
-    const content = ['alpha', 'the answer'].join('\n')
-
-    const ranges = sectionByteRanges(content, (text) => (text.includes('the answer') ? 1 : 0), 0)
-
-    expect(ranges).toStrictEqual([{ start: 6, end: 16 }])
-    expect(slice(content, ranges[0]!)).toBe('the answer')
-  })
-
-  it('reports at most 50 sections, so a term matching every line cannot flood a result', () => {
-    const content = Array.from({ length: 200 }, () => 'the answer').join('\n')
-
-    expect(sectionByteRanges(content, (text) => (text.includes('the answer') ? 1 : 0), 0)).toHaveLength(50)
-  })
-
-  it('returns nothing when nothing in the content matched', () => {
-    expect(sectionByteRanges('alpha\nomega', () => 0, 2)).toStrictEqual([])
-  })
-})
-
 function isQueryTerm(word: string): boolean {
   return word === 'alpha' || word === 'beta'
-}
-
-/** Slices a `byteRanges` entry out of content the way a consumer of a search result does. */
-function slice(content: string, range: { start: number; end: number }): string {
-  return new TextDecoder().decode(new TextEncoder().encode(content).slice(range.start, range.end))
 }
