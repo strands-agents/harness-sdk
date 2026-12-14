@@ -1,8 +1,7 @@
 """Conversion functions between Strands and A2A types."""
 
 import base64
-from collections.abc import Mapping
-from typing import Any, cast
+from typing import cast
 from uuid import uuid4
 
 from a2a.types import (
@@ -25,6 +24,7 @@ from ...types.a2a import A2AResponse
 from ...types.agent import AgentInput
 from ...types.content import ContentBlock, Message
 from ...types.event_loop import StopReason
+from ...types.media import DocumentSource, ImageSource, VideoSource
 
 # Mapping from A2A TaskState to Strands stop_reason
 _STATE_TO_STOP_REASON: dict[TaskState, StopReason] = {
@@ -120,7 +120,7 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
 
 
 def _media_to_file_part(
-    kind: str, media_format: str, source: Mapping[str, Any], name: str | None = None
+    kind: str, media_format: str, source: ImageSource | VideoSource | DocumentSource, name: str | None = None
 ) -> Part | None:
     """Convert a media format and source to an A2A file part.
 
