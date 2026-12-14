@@ -31,7 +31,7 @@ pub use archive::Archive;
 pub use context_manager::{ContextManager, ContextManagerStrategy};
 pub use methods::truncate::{PreviewMode, TruncateConfig, TruncateConfigBuilder};
 pub use presets::{StrategyEntry, StrategyPresetName};
-#[cfg(test)]
+#[cfg(all(test, feature = "bedrock"))]
 pub(crate) use retrieval_tool::create_retrieval_tool;
 pub use strategies::deferred_tool_loading::{DeferConditions, DeferConditionsBuilder, DeferStrategy, DeferTarget};
 pub use strategies::offload::{
