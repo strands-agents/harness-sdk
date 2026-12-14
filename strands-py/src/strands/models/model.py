@@ -481,6 +481,8 @@ class Model(abc.ABC):
 
         Raises:
             ModelThrottledException: When the model service is throttling requests from the client.
+            ModelNetworkException: When the connection to the model service fails before or while the response is
+                received.
         """
         pass
 
