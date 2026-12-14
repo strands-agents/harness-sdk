@@ -19,8 +19,11 @@ import type { OpenAIModel } from '$/sdk/models/openai/index.js'
 
 import { openai, openaiResponses } from '../../__fixtures__/model-providers.js'
 
-// Automatic prompt caching is available on gpt-4o-mini for prefixes past ~1024 tokens.
-const MODEL_ID = 'gpt-4o-mini'
+// Automatic prompt caching is available on both models for prefixes past ~1024 tokens.
+const CHAT_MODEL_ID = 'gpt-4o-mini'
+// Responses asks for encrypted reasoning, which gpt-4o-mini rejects, and it reports no cache reads for
+// gpt-4o-mini; a reasoning model takes the default request as is.
+const RESPONSES_MODEL_ID = 'gpt-5.4-mini'
 const SESSION_ID = 'integ-openai-session-cache'
 const DERIVED_KEY = `strands-${SESSION_ID}`
 const RESTORE_SESSION_ID = 'integ-openai-session-restore'
@@ -111,7 +114,7 @@ describe.skipIf(openai.skip)('OpenAIModel (chat) session prompt cache key', () =
   it('derives and reuses strands-<sessionId> across turns', async () => {
     const captured: (string | undefined)[] = []
     const model = openai.createModel({
-      modelId: MODEL_ID,
+      modelId: CHAT_MODEL_ID,
       cacheConfig: {},
       clientConfig: { fetch: makeSpyFetch(captured) },
     })
@@ -121,7 +124,7 @@ describe.skipIf(openai.skip)('OpenAIModel (chat) session prompt cache key', () =
   it('sends no key when cacheKey is false', async () => {
     const captured: (string | undefined)[] = []
     const model = openai.createModel({
-      modelId: MODEL_ID,
+      modelId: CHAT_MODEL_ID,
       cacheConfig: { cacheKey: false },
       clientConfig: { fetch: makeSpyFetch(captured) },
     })
@@ -132,7 +135,7 @@ describe.skipIf(openai.skip)('OpenAIModel (chat) session prompt cache key', () =
     const captured: (string | undefined)[] = []
     const spyFetch = makeSpyFetch(captured)
     const makeModel = () =>
-      openai.createModel({ modelId: MODEL_ID, cacheConfig: {}, clientConfig: { fetch: spyFetch } })
+      openai.createModel({ modelId: CHAT_MODEL_ID, cacheConfig: {}, clientConfig: { fetch: spyFetch } })
     await assertRestoredSessionReusesKey(makeModel, captured)
   })
 })
@@ -141,7 +144,7 @@ describe.skipIf(openaiResponses.skip)('OpenAIModel (responses) session prompt ca
   it('derives and reuses strands-<sessionId> across turns', async () => {
     const captured: (string | undefined)[] = []
     const model = openaiResponses.createModel({
-      modelId: MODEL_ID,
+      modelId: RESPONSES_MODEL_ID,
       cacheConfig: {},
       clientConfig: { fetch: makeSpyFetch(captured) },
     })
@@ -151,7 +154,7 @@ describe.skipIf(openaiResponses.skip)('OpenAIModel (responses) session prompt ca
   it('sends no key when cacheKey is false', async () => {
     const captured: (string | undefined)[] = []
     const model = openaiResponses.createModel({
-      modelId: MODEL_ID,
+      modelId: RESPONSES_MODEL_ID,
       cacheConfig: { cacheKey: false },
       clientConfig: { fetch: makeSpyFetch(captured) },
     })
@@ -162,7 +165,7 @@ describe.skipIf(openaiResponses.skip)('OpenAIModel (responses) session prompt ca
     const captured: (string | undefined)[] = []
     const spyFetch = makeSpyFetch(captured)
     const makeModel = () =>
-      openaiResponses.createModel({ modelId: MODEL_ID, cacheConfig: {}, clientConfig: { fetch: spyFetch } })
+      openaiResponses.createModel({ modelId: RESPONSES_MODEL_ID, cacheConfig: {}, clientConfig: { fetch: spyFetch } })
     await assertRestoredSessionReusesKey(makeModel, captured)
   })
 })

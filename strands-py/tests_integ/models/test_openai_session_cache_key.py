@@ -36,8 +36,11 @@ if _openai_responses_available:
 # these tests only run if we have the openai api key
 pytestmark = providers.openai.mark
 
-# Automatic prompt caching is available on gpt-4o-mini for prefixes past ~1024 tokens.
-MODEL_ID = "gpt-4o-mini"
+# Automatic prompt caching is available on both models for prefixes past ~1024 tokens.
+CHAT_MODEL_ID = "gpt-4o-mini"
+# Responses asks for encrypted reasoning, which gpt-4o-mini rejects, and it reports no cache reads for
+# gpt-4o-mini; a reasoning model takes the default request as is.
+RESPONSES_MODEL_ID = "gpt-5.4-mini"
 SESSION_ID = "integ-openai-session-cache"
 DERIVED_KEY = f"strands-{SESSION_ID}"
 RESTORE_SESSION_ID = "integ-openai-session-restore"
@@ -62,6 +65,10 @@ def _cache_model_params():
     return params
 
 
+def _model_id(model_class: type) -> str:
+    return CHAT_MODEL_ID if model_class is OpenAIModel else RESPONSES_MODEL_ID
+
+
 def _spy_outbound_cache_key(monkeypatch, resource_class: type) -> list[str | None]:
     """Record each outbound ``prompt_cache_key``, then perform the real network call."""
     captured: list[str | None] = []
@@ -83,7 +90,7 @@ async def test_session_backed_agent_routes_and_reuses_prompt_cache_key(
     """Both turns carry ``strands-<session_id>`` and the repeat turn reads the cached prefix."""
     captured = _spy_outbound_cache_key(monkeypatch, resource_class_fn())
     model = model_class(
-        model_id=MODEL_ID,
+        model_id=_model_id(model_class),
         client_args={"api_key": os.getenv("OPENAI_API_KEY")},
         cache_config=CacheConfig(),
     )
@@ -106,7 +113,7 @@ async def test_cache_key_false_opts_out(model_class, resource_class_fn, monkeypa
     """``cache_key=False`` sends no ``prompt_cache_key`` even with a session attached."""
     captured = _spy_outbound_cache_key(monkeypatch, resource_class_fn())
     model = model_class(
-        model_id=MODEL_ID,
+        model_id=_model_id(model_class),
         client_args={"api_key": os.getenv("OPENAI_API_KEY")},
         cache_config=CacheConfig(cache_key=False),
     )
@@ -134,7 +141,7 @@ async def test_restored_session_reuses_prompt_cache_key(
 
     def _build_agent() -> Agent:
         model = model_class(
-            model_id=MODEL_ID,
+            model_id=_model_id(model_class),
             client_args={"api_key": os.getenv("OPENAI_API_KEY")},
             cache_config=CacheConfig(),
         )
