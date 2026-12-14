@@ -60,13 +60,12 @@ use self::anthropic_model_options_builder::IsComplete;
 #[cfg(feature = "bedrock")]
 pub use self::bedrock::AnthropicBedrockConfig;
 use self::client::{
-    AnthropicClient, ApiVersion, ClientRequest, Credential, EventStream, HttpAnthropicClient, header_values,
-    resolve_api_version,
+    AnthropicClient, ApiVersion, ClientRequest, Credential, HttpAnthropicClient, header_values, resolve_api_version,
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
-use super::http::{HttpError, RedactedHeaders, read_env};
+use super::http::{HttpError, RedactedHeaders, next_or_cancelled, read_env};
 use super::model_info::{accepts_mime_type, lookup_model_info};
 use super::native_output::to_native_output_schema;
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
@@ -748,21 +747,6 @@ fn with_native_output(request: &mut JsonObject, schema: &JsonValue) -> Result<()
     Ok(())
 }
 
-/// The next event, or `None` once `cancel` fires, which drops the in-flight request.
-async fn next_event(
-    events: &mut EventStream,
-    cancel: Option<&CancelSignal>,
-) -> Option<Option<std::result::Result<JsonValue, HttpError>>> {
-    let Some(cancel) = cancel else {
-        return Some(events.next().await);
-    };
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => None,
-        event = events.next() => Some(event),
-    }
-}
-
 impl Inner {
     fn config(&self) -> AnthropicModelConfig {
         self.config.read().unwrap_or_else(PoisonError::into_inner).clone()
@@ -960,7 +944,7 @@ impl Inner {
                 let client_request = ClientRequest { body: JsonValue::Object(body.clone()), beta: beta.clone() };
                 let mut events = self.client.stream(client_request);
                 let mut state = ResponseState::default();
-                while let Some(event) = next_event(&mut events, cancel.as_ref()).await {
+                while let Some(event) = next_or_cancelled(&mut events, cancel.as_ref()).await {
                     let Some(event) = event else {
                         break;
                     };
@@ -1102,7 +1086,7 @@ impl Inner {
         };
         let mut response = MessageAccumulator::default();
         loop {
-            match next_event(&mut events, options.cancel_signal.as_ref()).await {
+            match next_or_cancelled(&mut events, options.cancel_signal.as_ref()).await {
                 // A cancel drops the request. The base implementation then sends nothing, so this is no failure.
                 None => {
                     drop(events);
