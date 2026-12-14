@@ -76,6 +76,12 @@ const structuredData = {
 
 {head.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
 
+<!-- Hold the first paint until the page title is parsed. The header and the
+     sidebar come first in the HTML (about 240 KB), so without this Chrome can
+     paint the header alone, then the sidebar, then the content, and the
+     sidebar flickers on every link click. Browsers without support ignore it. -->
+<link rel="expect" href="#_top" blocking="render" />
+
 <!-- Favicon: green frog on a black tile so it stays legible on light backgrounds. -->
 <link rel="icon" type="image/svg+xml" href={faviconHref} />
 

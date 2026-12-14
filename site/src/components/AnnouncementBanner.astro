@@ -21,7 +21,9 @@ const isExternal = announcement && /^https?:\/\//.test(announcement.href);
 const href = announcement && (isExternal ? announcement.href : pathWithBase(announcement.href));
 const fallbackHref = fallback && pathWithBase(fallback.href);
 // Changes when the announcement does, so a new one starts fully in view.
-const announcementKey = announcement && (announcement.links?.map((link) => link.href).join(' ') ?? announcement.href);
+const announcementKey =
+  announcement &&
+  [announcement.title, ...(announcement.links?.map((link) => link.href) ?? [announcement.href])].join(' ');
 const linkIsExternal = (target: string) => /^https?:\/\//.test(target);
 const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWithBase(target));
 ---
@@ -99,6 +101,8 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
             const hidden = Math.round(Math.min(Math.max(-banner.getBoundingClientRect().top, 0), banner.offsetHeight))
             if (hidden === last) return
             last = hidden
+            // Back at the top, so a short page no longer needs the extra height.
+            if (hidden === 0) document.documentElement.style.minHeight = ''
             try {
               sessionStorage.setItem(storageKey, JSON.stringify({ key, hidden }))
             } catch {}
