@@ -101,6 +101,24 @@ _REASONING_PROVIDER = "openai_responses"
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
+def _set_encrypted_reasoning(request: dict[str, Any], requested: bool) -> None:
+    """Add encrypted reasoning to a stateless request's include, or remove it, even the caller's, once rejected.
+
+    An explicit ``None`` include opts out of the SDK default.
+    """
+    include = request.get("include", [])
+    if requested and include is not None:
+        # The encrypted reasoning is what lets the next stateless request continue from it.
+        if _ENCRYPTED_REASONING not in include:
+            request["include"] = [*include, _ENCRYPTED_REASONING]
+        return
+    kept = [value for value in include or [] if value != _ENCRYPTED_REASONING]
+    if kept:
+        request["include"] = kept
+    else:
+        request.pop("include", None)
+
+
 class _OpenAIResponsesStreamError(RuntimeError):
     """Error reported by a terminal OpenAI Responses API stream event."""
 
@@ -261,7 +279,7 @@ class OpenAIResponsesModel(Model):
         self._custom_client = client
         self.client_args = client_args or {}
         self._bedrock_mantle_config = bedrock_mantle_config
-        # The model id whose replayed reasoning the endpoint rejected; it is not replayed again.
+        # The model id whose encrypted reasoning the endpoint rejected; it is not requested or replayed again.
         self._rejected_reasoning_model_id: str | None = None
 
         if bedrock_mantle_config is not None and client_args:
@@ -437,18 +455,17 @@ class OpenAIResponsesModel(Model):
                 try:
                     response = await client.responses.create(**request)
                 except openai.BadRequestError as rejection:
-                    if not self._rejects_replayed_reasoning(request, rejection):
+                    retry = self._without_rejected_reasoning(request, rejection)
+                    if retry is None:
                         raise
                     # History keeps the reasoning for another model or a new instance; this one stops replaying it.
                     logger.warning(
-                        "error=<%s> | endpoint rejected replayed reasoning | retrying and no longer replaying it",
+                        "error=<%s> | endpoint rejected encrypted reasoning"
+                        " | retrying and no longer requesting or replaying it",
                         rejection,
                     )
                     self._rejected_reasoning_model_id = str(self.config["model_id"])
-                    request = {
-                        **request,
-                        "input": [item for item in request["input"] if item.get("type") != "reasoning"],
-                    }
+                    request = retry
                     response = await client.responses.create(**request)
 
                 try:
@@ -753,13 +770,7 @@ class OpenAIResponsesModel(Model):
         if response_id and stateful:
             request["previous_response_id"] = response_id
         elif not stateful:
-            include = request.get("include", [])
-            if include is None:
-                # An explicit null opts out of the SDK default.
-                del request["include"]
-            elif _ENCRYPTED_REASONING not in include:
-                # The encrypted reasoning is what lets the next stateless request continue from it.
-                request["include"] = [*include, _ENCRYPTED_REASONING]
+            _set_encrypted_reasoning(request, requested=model_id != self._rejected_reasoning_model_id)
 
         if system_prompt:
             request.update(self._format_request_system_prompt(system_prompt, request))
@@ -1200,11 +1211,18 @@ class OpenAIResponsesModel(Model):
         return chunks, data_type
 
     @staticmethod
-    def _rejects_replayed_reasoning(request: dict[str, Any], error: openai.BadRequestError) -> bool:
-        """Whether a request that replayed reasoning failed because the endpoint would not take that reasoning."""
+    def _without_rejected_reasoning(request: dict[str, Any], error: openai.BadRequestError) -> dict[str, Any] | None:
+        """Drop the replayed reasoning and its encrypted include, or return None when the error rejects neither."""
         message = str(error).lower()
+        encrypted = "encrypted" in message
         replayed = any(isinstance(item, dict) and item.get("type") == "reasoning" for item in request["input"])
-        return replayed and ("reasoning" in message or "encrypted" in message)
+        requested = _ENCRYPTED_REASONING in (request.get("include") or [])
+        # Non-reasoning models reject the include itself: "Encrypted content is not supported with this model."
+        if not (replayed and (encrypted or "reasoning" in message)) and not (requested and encrypted):
+            return None
+        retry = {**request, "input": [item for item in request["input"] if item.get("type") != "reasoning"]}
+        _set_encrypted_reasoning(retry, requested=False)
+        return retry
 
     def _capture_reasoning(
         self, items: list[Any] | None, captured: set[str], data_type: str | None
