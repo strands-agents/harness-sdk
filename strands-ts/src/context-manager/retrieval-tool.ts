@@ -53,7 +53,7 @@ const DEFAULT_QUERY_TOKENS = 2_400
 const CONTEXT_LINES = 5
 
 /** Bounds a query's cost, which scores a window of this many lines around every matching line. */
-const MAX_CONTEXT_LINES = 20
+const MAX_QUERY_CONTEXT_LINES = 20
 
 const retrievalInputSchema = z.object({
   reference: z.string().describe('The <id> from the "[ref: <id>]" at the end of the offload placeholder.'),
@@ -73,9 +73,10 @@ const retrievalInputSchema = z.object({
     .number()
     .int()
     .min(0)
-    .max(MAX_CONTEXT_LINES)
     .optional()
-    .describe(`Lines of context around each match (default: ${CONTEXT_LINES}, max: ${MAX_CONTEXT_LINES}).`),
+    .describe(
+      `Lines of context around each match (default: ${CONTEXT_LINES}; at most ${MAX_QUERY_CONTEXT_LINES} with query).`
+    ),
   max_tokens: z
     .number()
     .int()
@@ -132,6 +133,11 @@ async function retrieve(
   // Actionable rather than terminal: the content is there, the search arguments are what cannot apply.
   if (input.query && input.pattern) {
     throw new Error('pass either query or pattern, not both. Use query for a question, pattern for a literal string.')
+  }
+  if (input.query && (input.context_lines ?? 0) > MAX_QUERY_CONTEXT_LINES) {
+    throw new Error(
+      `context_lines is at most ${MAX_QUERY_CONTEXT_LINES} with query. Use pattern or line_range for wider context.`
+    )
   }
 
   const entries = await resolveReference(archive, reference)

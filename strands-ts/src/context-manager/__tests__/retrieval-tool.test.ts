@@ -329,17 +329,17 @@ describe('retrieval tool', () => {
       expect((result.content[0] as TextBlock).text).toContain('cannot search non-text content')
     })
 
-    it('rejects context_lines above its maximum', async () => {
+    it('rejects context_lines above its maximum for a query but not for a pattern', async () => {
       const { archive, refPromise } = makeArchiveWithTextBlock('a connection pool line')
       const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
 
-      const result = await streamResult(createRetrievalTool(archive), {
-        reference: ref,
-        query: 'pool',
-        context_lines: 21,
-      })
+      const query = await streamResult(retrievalTool, { reference: ref, query: 'pool', context_lines: 21 })
+      const pattern = await streamResult(retrievalTool, { reference: ref, pattern: 'pool', context_lines: 21 })
 
-      expect(result.status).toBe('error')
+      expect(query.status).toBe('error')
+      expect((query.content[0] as TextBlock).text).toContain('context_lines is at most 20 with query')
+      expect(pattern.status).toBe('success')
     })
 
     it('reports an out-of-range line_range as an error', async () => {
