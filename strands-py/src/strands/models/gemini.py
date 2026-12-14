@@ -32,7 +32,7 @@ from ..types.media import DocumentContent, ImageContent
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
 from ._defaults import resolve_config_metadata
-from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, Model
 
@@ -56,6 +56,34 @@ _VIDEO_MIME_TYPES = {
 
 def _mime_type(media_format: str) -> str:
     return mimetypes.types_map.get(f".{media_format}", "application/octet-stream")
+
+
+# The media types this provider's formatter sends; it raises on any other media block.
+_SENDABLE_MIME_TYPES = (
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/csv",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "text/html",
+    "text/plain",
+    "text/markdown",
+    "application/json",
+    "application/xml",
+    "video/x-flv",
+    "video/x-matroska",
+    "video/quicktime",
+    "video/mpeg",
+    "video/mp4",
+    "video/3gpp",
+    "video/webm",
+    "video/x-ms-wmv",
+)
 
 
 def _unique_display_name(name: str, taken: set[str]) -> str:
@@ -219,12 +247,23 @@ class GeminiModel(Model):
     def model_info(self) -> ModelInfo:
         """Reports server-side summary as off and Gemini-signed reasoning as taken back.
 
-        The Gemini API has no server-side summary, including for Claude models served through it. A ``model_info``
-        override still wins over both.
+        ``accepted_mime_types`` keeps only the media types this provider sends: the formatter has no audio
+        branch, so the audio types the shared data lists are left out. The Gemini API has no server-side
+        summary, including for Claude models served through it. A ``model_info`` override still wins over
+        all of these.
         """
+        shared = lookup_model_info(self.config.get("model_id"))
         reasoning = ModelInfo(capabilities=ModelCapabilities(reasoning_provider="google"))
         return ModelInfo.merge(
-            super().model_info, SERVER_SIDE_SUMMARY_OFF, reasoning, self.get_config().get("model_info")
+            super().model_info,
+            SERVER_SIDE_SUMMARY_OFF,
+            reasoning,
+            ModelInfo(
+                capabilities=ModelCapabilities(
+                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                )
+            ),
+            self.get_config().get("model_info"),
         )
 
     @override
