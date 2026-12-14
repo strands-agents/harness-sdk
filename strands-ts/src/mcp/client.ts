@@ -234,6 +234,18 @@ export class McpTaskFailedError extends Error {
   }
 }
 
+/** Error thrown when the server does not finish starting within `startupTimeout`. */
+export class McpStartupTimeoutError extends Error {
+  /** The startup budget in milliseconds that was exceeded. */
+  public readonly timeoutMs: number
+
+  public constructor(timeoutMs: number) {
+    super(`MCP server did not start in ${timeoutMs} ms`)
+    this.name = 'McpStartupTimeoutError'
+    this.timeoutMs = timeoutMs
+  }
+}
+
 /** Options for MCP tool invocation. */
 export interface McpCallToolOptions {
   /** AbortSignal to cancel the in-flight request. */
@@ -288,6 +300,9 @@ export interface McpClientOptions extends RuntimeConfig {
   /** When true, connection failures and overlong prefixed names during tool listing are skipped with warnings. */
   continueOnError?: boolean
 
+  /** Timeout in milliseconds for the whole connect (transport start plus the `initialize` handshake). Defaults to 30000; on expiry the client and transport are closed and connect fails with `McpStartupTimeoutError`. */
+  startupTimeout?: number
+
   /** Called when the server emits a log message. Defaults to routing through the Strands logger. */
   logHandler?: (params: LoggingMessageNotificationParams) => void
 }
@@ -332,6 +347,9 @@ export class McpClient {
 
   /** Default task lifecycle request timeout in milliseconds. */
   public static readonly DEFAULT_REQUEST_TIMEOUT = 60000
+
+  /** Default startup budget in milliseconds for connect (transport start plus the `initialize` handshake). */
+  public static readonly DEFAULT_STARTUP_TIMEOUT = 30000
 
   /** Default polling interval when a legacy task response omits `pollInterval`. */
   public static readonly DEFAULT_POLL_INTERVAL_MS = 1000
@@ -399,6 +417,7 @@ export class McpClient {
   private _state: McpConnectionState
   private _client: TaskClient
   private _continueOnError: boolean
+  private readonly _startupTimeoutMs: number
   private _logHandler: (params: LoggingMessageNotificationParams) => void
   private _disableMcpInstrumentation: boolean
   private _tasksConfig: ResolvedTasksConfig | undefined
@@ -426,6 +445,8 @@ export class McpClient {
     this._urlConfig = McpClient._resolveUrlConfig(args)
     this._state = 'disconnected'
     this._continueOnError = args.continueOnError ?? false
+    if (args.startupTimeout !== undefined) assertPositiveDuration(args.startupTimeout, 'MCP startup timeout')
+    this._startupTimeoutMs = args.startupTimeout ?? McpClient.DEFAULT_STARTUP_TIMEOUT
     this._logHandler = args.logHandler ?? defaultLogHandler
     this._tasksConfig = resolveTasksConfig(args.tasksConfig)
     this._progressCallback = args.progressCallback
@@ -647,7 +668,7 @@ export class McpClient {
 
     this._connectAttempted = true
     try {
-      await this._client.connect(this._transport as Transport)
+      await this._connectWithinStartupBudget()
       this._assertConnectionCurrent(generation)
       this._state = 'connected'
     } catch (error) {
@@ -660,6 +681,36 @@ export class McpClient {
       logger.warn(
         `client=<${this._clientName}>, error=<${error}> | MCP server failed to connect, continuing (continueOnError)`
       )
+    }
+  }
+
+  /**
+   * Bounds the vendor connect with the startup budget. The budget doubles as the `initialize`
+   * request timeout so the MCP SDK cancels the handshake itself; the outer race covers
+   * `transport.start()`, which the request timeout cannot see. Expiry closes the client and
+   * transport so a hung server does not keep a half-open connection or child process.
+   */
+  private async _connectWithinStartupBudget(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expiry = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new McpStartupTimeoutError(this._startupTimeoutMs)), this._startupTimeoutMs)
+    })
+    const connecting = this._client.connect(this._transport as Transport, { timeout: this._startupTimeoutMs })
+    try {
+      await Promise.race([connecting, expiry])
+    } catch (error) {
+      if (error instanceof McpStartupTimeoutError) {
+        void Promise.resolve(connecting).catch(() => undefined)
+        try {
+          await this._client.close()
+          await this._transport.close()
+        } catch (closeError) {
+          logger.debug(`client=<${this._clientName}>, error=<${closeError}> | cleanup after startup timeout failed`)
+        }
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
     }
   }
 
