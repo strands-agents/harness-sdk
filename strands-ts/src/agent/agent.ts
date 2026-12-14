@@ -424,6 +424,8 @@ const refusedOutputPlaceholder = (stopReason: StopReason): string =>
 
 const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
 
+const MAX_EMPTY_TOOL_USE_RETRIES = 2
+
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
 
@@ -2638,6 +2640,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     structuredOutputSchema?: z.ZodSchema
   ): AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> {
     let attemptCount = 1
+    let emptyToolUseAttempts = 0
     while (true) {
       // An abort during retry backoff must stop before another model attempt begins.
       this._throwIfCancelled()
@@ -2764,6 +2767,18 @@ export class Agent implements LocalAgent, InvokableAgent {
           continue
         }
 
+        if (result.stopReason === 'toolUse' && !result.message.content.some((block) => block.type === 'toolUseBlock')) {
+          emptyToolUseAttempts++
+          if (emptyToolUseAttempts > MAX_EMPTY_TOOL_USE_RETRIES) {
+            break
+          }
+          logger.warn(
+            `attempt=<${emptyToolUseAttempts}> | toolUse stop with no tool use blocks | retrying the model call`
+          )
+          attemptCount = this._nextAttemptCount(routedModel, invocationState, attemptCount)
+          continue
+        }
+
         return result
       } catch (error) {
         // A call that finished before something above the terminal threw is metered here.
@@ -2796,6 +2811,12 @@ export class Agent implements LocalAgent, InvokableAgent {
         throw error
       }
     }
+
+    // Thrown outside the try so the catch cannot fire a second AfterModelCallEvent for this attempt.
+    throw new Error(
+      `Model returned stopReason "toolUse" but the response contains no tool use block in ${emptyToolUseAttempts} attempts. ` +
+        'The reply was discarded rather than reported as a completed turn.'
+    )
   }
 
   private _modelForAttempt(invocationState: InvocationState): Model {

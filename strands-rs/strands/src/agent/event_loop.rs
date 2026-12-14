@@ -54,6 +54,7 @@ use crate::types::{
 const CANCELLED_BY_USER: &str = "Cancelled by user";
 const INVALID_TOOL_NAME_PLACEHOLDER: &str = "INVALID_TOOL_NAME";
 pub(crate) const BLANK_TEXT_PLACEHOLDER: &str = "[blank text]";
+const MAX_EMPTY_TOOL_USE_RETRIES: u32 = 2;
 
 /// Why the loop stopped before producing a result.
 pub(crate) enum Halt {
@@ -895,6 +896,7 @@ impl Agent {
         structured_output_schema: Option<JsonSchema>,
     ) -> Flow<StreamAggregatedResult> {
         let mut attempt_count = 1;
+        let mut empty_tool_use_attempts = 0;
         loop {
             if self.is_aborted() {
                 return Err(Halt::Cancelled);
@@ -1004,6 +1006,17 @@ impl Agent {
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
+                    if result.stop_reason == StopReason::ToolUse && tool_use_blocks(&result.message).is_empty() {
+                        empty_tool_use_attempts += 1;
+                        if empty_tool_use_attempts > MAX_EMPTY_TOOL_USE_RETRIES {
+                            break;
+                        }
+                        tracing::warn!(
+                            "attempt=<{empty_tool_use_attempts}> | toolUse stop with no tool use blocks | retrying the model call"
+                        );
+                        attempt_count = self.next_attempt_count(&routed, attempt_count);
+                        continue;
+                    }
                     return Ok(result);
                 }
                 Err(halt) => {
@@ -1024,6 +1037,10 @@ impl Agent {
                 }
             }
         }
+        Err(Halt::from(Error::other(format!(
+            "Model returned stopReason \"toolUse\" but the response contains no tool use block in \
+             {empty_tool_use_attempts} attempts. The reply was discarded rather than reported as a completed turn."
+        ))))
     }
 
     /// The model the router chose for this invocation, once its opening selection ran.

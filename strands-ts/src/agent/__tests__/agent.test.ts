@@ -50,6 +50,7 @@ import { expectAgentResult } from '../../__fixtures__/agent-helpers.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import type { StreamOptions } from '../../index.js'
 import type { ModelStreamEvent } from '../../models/streaming.js'
+import type { StopReason } from '../../types/messages.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 
 describe('Agent', () => {
@@ -3661,6 +3662,201 @@ describe('normalizeToolUseNames', () => {
           await agent.invoke('Test prompt')
         })()
       ).resolves.toBeUndefined()
+    })
+  })
+})
+
+describe('toolUse stop without tool use blocks', () => {
+  const usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 }
+  const glitch: ModelStreamEvent[] = [
+    { type: 'modelContentBlockStartEvent' },
+    {
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'textDelta', text: '<thinking>let me look that up</parameter>' },
+    },
+    { type: 'modelContentBlockStopEvent' },
+  ]
+
+  function reply(blocks: ModelStreamEvent[], stopReason: StopReason): ModelStreamEvent[] {
+    return [
+      { type: 'modelMessageStartEvent', role: 'assistant' },
+      ...blocks,
+      { type: 'modelMessageStopEvent', stopReason },
+      { type: 'modelMetadataEvent', usage },
+    ]
+  }
+
+  function scriptedModel(replies: ModelStreamEvent[][]): TestModelProvider & { calls: number } {
+    const model = Object.assign(new TestModelProvider(), { calls: 0 })
+    model.setEventGenerator(async function* () {
+      const events = replies[model.calls++]
+      if (!events) throw new Error('Unexpected model call')
+      yield* events
+    })
+    return model
+  }
+
+  const answer = reply(
+    [
+      { type: 'modelContentBlockStartEvent' },
+      { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'the vault code is 4417' } },
+      { type: 'modelContentBlockStopEvent' },
+    ],
+    'endTurn'
+  )
+
+  it.each([
+    { name: 'text only', glitches: [glitch] },
+    {
+      name: 'incomplete tool use',
+      glitches: [
+        [
+          { type: 'modelContentBlockStartEvent' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"key": "val"}' } },
+          { type: 'modelContentBlockStopEvent' },
+        ],
+      ],
+    },
+    {
+      name: 'reasoning only',
+      glitches: [
+        [
+          { type: 'modelContentBlockStartEvent' },
+          {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'reasoningContentDelta', text: 'let me look that up' },
+          },
+          { type: 'modelContentBlockStopEvent' },
+        ],
+      ],
+    },
+    {
+      name: 'two glitches',
+      glitches: [
+        glitch,
+        [
+          { type: 'modelContentBlockStartEvent' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'still looking' } },
+          { type: 'modelContentBlockStopEvent' },
+        ],
+      ],
+    },
+  ] as { name: string; glitches: ModelStreamEvent[][] }[])('re-asks the model: $name', async ({ glitches }) => {
+    using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const model = scriptedModel([...glitches.map((events) => reply(events, 'toolUse')), answer])
+    const agent = new Agent({ model, printer: false })
+    const beforeTools = vi.fn()
+    agent.addHook(BeforeToolsEvent, beforeTools)
+
+    const result = await agent.invoke('test message')
+
+    const calls = glitches.length + 1
+    expect(model.calls).toBe(calls)
+    // Discarded attempts still count toward usage.
+    expect(result.metrics?.accumulatedUsage).toStrictEqual({
+      inputTokens: 10 * calls,
+      outputTokens: 5 * calls,
+      totalTokens: 15 * calls,
+    })
+    expect(result.lastMessage.content).toStrictEqual([new TextBlock('the vault code is 4417')])
+    expect(agent.messages.map((message) => message.role)).toStrictEqual(['user', 'assistant'])
+    expect(beforeTools).not.toHaveBeenCalled()
+  })
+
+  it('throws after every attempt stops for tool use without a tool use block', async () => {
+    using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const model = scriptedModel([reply(glitch, 'toolUse'), reply(glitch, 'toolUse'), reply(glitch, 'toolUse')])
+    const agent = new Agent({ model, printer: false })
+    const afterModelCalls: AfterModelCallEvent[] = []
+    agent.addHook(AfterModelCallEvent, (event) => void afterModelCalls.push(event))
+    const beforeTools = vi.fn()
+    agent.addHook(BeforeToolsEvent, beforeTools)
+    const meter = (agent as any)._meter
+
+    await expect(agent.invoke('test message')).rejects.toThrow('no tool use block in 3 attempts')
+
+    expect(model.calls).toBe(3)
+    expect(agent.messages.map((message) => message.role)).toStrictEqual(['user'])
+    expect(meter.metrics.accumulatedUsage).toStrictEqual({ inputTokens: 30, outputTokens: 15, totalTokens: 45 })
+    expect(afterModelCalls.map((event) => event.stopData?.stopReason)).toStrictEqual(['toolUse', 'toolUse', 'toolUse'])
+    expect(afterModelCalls.map((event) => event.attemptCount)).toStrictEqual([1, 2, 3])
+    expect(beforeTools).not.toHaveBeenCalled()
+  })
+
+  describe('in a later cycle', () => {
+    const schema = z.object({ name: z.string() })
+    const toolRound = reply(
+      [
+        { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: 'testTool', toolUseId: 't1' } },
+        { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } },
+        { type: 'modelContentBlockStopEvent' },
+      ],
+      'toolUse'
+    )
+    const plainText = reply(
+      [
+        { type: 'modelContentBlockStartEvent' },
+        {
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'textDelta', text: 'plain text instead of structured output' },
+        },
+        { type: 'modelContentBlockStopEvent' },
+      ],
+      'endTurn'
+    )
+    const priorTurns = [
+      { name: 'after a tool round', first: toolRound, history: ['user', 'assistant', 'user'] },
+      // A plain-text reply under a schema is dropped before the forced structured output pass.
+      { name: 'on the forced structured output pass', first: plainText, history: ['user'] },
+    ]
+
+    function agentFor(model: Model): Agent {
+      const tool = createMockTool(
+        'testTool',
+        () => new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('ok')] })
+      )
+      return new Agent({ model, tools: [tool], structuredOutputSchema: schema, printer: false })
+    }
+
+    it.each(priorTurns)('throws: $name', async ({ first, history }) => {
+      using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const model = scriptedModel([first, reply(glitch, 'toolUse'), reply(glitch, 'toolUse'), reply(glitch, 'toolUse')])
+      const agent = agentFor(model)
+
+      await expect(agent.invoke('test message', { limits: { structuredOutputAttempts: 3 } })).rejects.toThrow(
+        'no tool use block in 3 attempts'
+      )
+
+      expect(model.calls).toBe(4)
+      expect(agent.messages.map((message) => message.role)).toStrictEqual(history)
+    })
+
+    it.each(priorTurns)('recovers: $name', async ({ first, history }) => {
+      using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const output = reply(
+        [
+          {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', name: STRUCTURED_OUTPUT_TOOL_NAME, toolUseId: 'output' },
+          },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"name": "Ada"}' } },
+          { type: 'modelContentBlockStopEvent' },
+        ],
+        'toolUse'
+      )
+      const model = scriptedModel([first, reply(glitch, 'toolUse'), output])
+      const agent = agentFor(model)
+
+      // A single attempt: the re-ask must not consume it.
+      const result = await agent.invoke('test message', { limits: { structuredOutputAttempts: 1 } })
+
+      expect(result.structuredOutput).toStrictEqual({ name: 'Ada' })
+      expect(model.calls).toBe(3)
+      // The glitch reply stays out of history.
+      expect(agent.messages.map((message) => message.role)).toStrictEqual([...history, 'assistant', 'user'])
+      expect(agent.messages.at(-2)?.content).toStrictEqual([
+        new ToolUseBlock({ toolUseId: 'output', name: STRUCTURED_OUTPUT_TOOL_NAME, input: { name: 'Ada' } }),
+      ])
     })
   })
 })

@@ -16,7 +16,10 @@ use common::{MockTool, collect, text_model, tool_use_turn, types};
 use futures::StreamExt;
 use serde_json::json;
 use strands::context_manager::ContextManagerStrategy;
-use strands::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent};
+use strands::hooks::{
+    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent,
+    InterruptEvent,
+};
 use strands::models::{BaseModelConfig, BoxStream, CountTokensOptions, ModelRequest};
 use strands::storage::{InMemoryStorage, Storage};
 use strands::testing::{MockModel, MockTurn};
@@ -456,18 +459,16 @@ mod invoke {
 
     #[tokio::test]
     async fn fires_after_tools_event_when_a_mid_stream_hook_throws() {
-        // A model turn that reports tool use without tool use blocks fails inside the batch,
-        // after BeforeToolsEvent, as a throwing per-tool hook does.
-        let model = MockModel::new().with_turn(MockTurn::text("no tools").with_stop_reason(StopReason::ToolUse));
-        let mut agent = agent(model);
+        let model = MockModel::new()
+            .with_turn(tool_use_turn("testTool", "tool-1", json!({})))
+            .with_turn("Done");
+        let mut agent = agent_with_tools(model, [ok_tool("testTool", "ok")]);
+        agent.add_hook(|_: &mut AfterToolCallEvent| Err::<(), _>("hook error"));
         let fired = Arc::new(Mutex::new(0));
         let counter = fired.clone();
         agent.add_hook(move |_: &mut AfterToolsEvent<'_>| *counter.lock().unwrap() += 1);
         let error = agent.invoke("Test").await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Model indicated toolUse but no tool use blocks found in message"
-        );
+        assert_eq!(error.to_string(), "hook error");
         assert_eq!(*fired.lock().unwrap(), 1);
     }
 }
@@ -2607,5 +2608,201 @@ mod shutdown_and_async_disposal {
         agent.invoke("Test prompt").await.unwrap();
         agent.shutdown().await.unwrap();
         agent.shutdown().await.unwrap();
+    }
+}
+
+mod tool_use_stop_without_tool_use_blocks {
+    use strands::models::streaming::{
+        ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent, ModelMessageStartEvent,
+        ModelMessageStopEvent, ModelMetadataEvent, ToolUseInputDelta,
+    };
+
+    use super::*;
+
+    fn usage() -> Usage {
+        Usage::new(10, 5, 15)
+    }
+
+    fn glitch() -> MockTurn {
+        MockTurn::text("<thinking>let me look that up</parameter>")
+            .with_stop_reason(StopReason::ToolUse)
+            .with_usage(usage())
+    }
+
+    fn reasoning(text: &str) -> MockTurn {
+        MockTurn::content([strands::ReasoningBlock::new().with_text(text)])
+            .with_stop_reason(StopReason::ToolUse)
+            .with_usage(usage())
+    }
+
+    fn incomplete_tool_use() -> MockTurn {
+        MockTurn::events([
+            ModelStreamEvent::from(ModelMessageStartEvent::new(Role::Assistant)),
+            ModelContentBlockStartEvent::new().into(),
+            ModelContentBlockDeltaEvent::new(ToolUseInputDelta::new(r#"{"key": "val"}"#)).into(),
+            ModelContentBlockStopEvent::new().into(),
+            ModelMessageStopEvent::new(StopReason::ToolUse).into(),
+            ModelMetadataEvent::new().with_usage(usage()).into(),
+        ])
+    }
+
+    #[tokio::test]
+    async fn re_asks_the_model() {
+        let cases: [(&str, Vec<MockTurn>); 4] = [
+            ("text only", vec![glitch()]),
+            ("incomplete tool use", vec![incomplete_tool_use()]),
+            ("reasoning only", vec![reasoning("let me look that up")]),
+            ("two glitches", vec![glitch(), reasoning("still looking")]),
+        ];
+        for (name, glitches) in cases {
+            let calls = glitches.len() + 1;
+            let mut model = MockModel::new();
+            for turn in glitches {
+                model = model.with_turn(turn);
+            }
+            let model = model.with_turn(MockTurn::text("the vault code is 4417").with_usage(usage()));
+            let mut agent = agent(model.clone());
+            let before_tools = Arc::new(Mutex::new(0));
+            let counter = before_tools.clone();
+            agent.add_hook(move |_: &mut BeforeToolsEvent<'_>| *counter.lock().unwrap() += 1);
+
+            let result = agent.invoke("test message").await.unwrap();
+
+            let factor = u64::try_from(calls).unwrap();
+            assert_eq!(model.requests().len(), calls, "{name}");
+            // Discarded attempts still count toward usage.
+            assert_eq!(
+                result.metrics().unwrap().accumulated_usage,
+                Usage::new(10 * factor, 5 * factor, 15 * factor),
+                "{name}"
+            );
+            assert_eq!(
+                result.last_message().content,
+                vec![ContentBlock::text("the vault code is 4417")],
+                "{name}"
+            );
+            let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+            assert_eq!(roles, [Role::User, Role::Assistant], "{name}");
+            assert_eq!(*before_tools.lock().unwrap(), 0, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fails_after_every_attempt_stops_for_tool_use_without_a_tool_use_block() {
+        let model = MockModel::new().with_turn(glitch()).with_turn(glitch()).with_turn(glitch());
+        let mut agent = agent(model.clone());
+        let after_model_calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = after_model_calls.clone();
+        agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
+            let stop_reason = event.stop_data().map(|stop| stop.stop_reason.clone());
+            recorded.lock().unwrap().push((stop_reason, event.attempt_count()));
+        });
+        let before_tools = Arc::new(Mutex::new(0));
+        let counter = before_tools.clone();
+        agent.add_hook(move |_: &mut BeforeToolsEvent<'_>| *counter.lock().unwrap() += 1);
+
+        let error = agent.invoke("test message").await.unwrap_err();
+
+        assert!(error.to_string().contains("no tool use block in 3 attempts"), "{error}");
+        assert_eq!(model.requests().len(), 3);
+        let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+        assert_eq!(roles, [Role::User]);
+        assert_eq!(agent.metrics().accumulated_usage, Usage::new(30, 15, 45));
+        assert_eq!(
+            *after_model_calls.lock().unwrap(),
+            [
+                (Some(StopReason::ToolUse), 1),
+                (Some(StopReason::ToolUse), 2),
+                (Some(StopReason::ToolUse), 3)
+            ]
+        );
+        assert_eq!(*before_tools.lock().unwrap(), 0);
+    }
+
+    fn so_agent(model: MockModel) -> Agent {
+        Agent::builder()
+            .model(model)
+            .tools([ok_tool("testTool", "ok")])
+            .structured_output_schema_json(json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"]
+            }))
+            .printer(false)
+            .build()
+            .unwrap()
+    }
+
+    fn attempts(count: u64) -> InvokeOptions {
+        limits(InvokeLimits {
+            structured_output_attempts: Some(count),
+            ..InvokeLimits::default()
+        })
+    }
+
+    /// A first reply that moves the glitch into a later cycle, and the history it leaves.
+    fn prior_turns() -> [(&'static str, MockTurn, Vec<Role>); 2] {
+        [
+            (
+                "after a tool round",
+                tool_use_turn("testTool", "t1", json!({})),
+                vec![Role::User, Role::Assistant, Role::User],
+            ),
+            // A plain-text reply under a schema is dropped before the forced structured output pass.
+            (
+                "on the forced structured output pass",
+                MockTurn::text("plain text instead of structured output"),
+                vec![Role::User],
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn fails_in_a_later_cycle() {
+        for (name, first, history) in prior_turns() {
+            let model = MockModel::new()
+                .with_turn(first)
+                .with_turn(glitch())
+                .with_turn(glitch())
+                .with_turn(glitch());
+            let mut agent = so_agent(model.clone());
+
+            let error = agent
+                .invoke_with("test message", attempts(3))
+                .await
+                .unwrap_err();
+
+            assert!(error.to_string().contains("no tool use block in 3 attempts"), "{name}: {error}");
+            assert_eq!(model.requests().len(), 4, "{name}");
+            let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+            assert_eq!(roles, history, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn recovers_in_a_later_cycle() {
+        for (name, first, history) in prior_turns() {
+            let output = ToolUseBlock::new(STRUCTURED_OUTPUT_TOOL_NAME, "output", json!({"name": "Ada"}));
+            let model = MockModel::new()
+                .with_turn(first)
+                .with_turn(glitch())
+                .with_turn(MockTurn::content([output.clone()]));
+            let mut agent = so_agent(model.clone());
+
+            // A single attempt: the re-ask must not consume it.
+            let result = agent
+                .invoke_with("test message", attempts(1))
+                .await
+                .unwrap();
+
+            assert_eq!(result.structured_output_value(), Some(&json!({"name": "Ada"})), "{name}");
+            assert_eq!(model.requests().len(), 3, "{name}");
+            // The glitch reply stays out of history.
+            let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+            let expected: Vec<Role> = history.into_iter().chain([Role::Assistant, Role::User]).collect();
+            assert_eq!(roles, expected, "{name}");
+            let messages = agent.messages();
+            assert_eq!(messages[messages.len() - 2].content, vec![ContentBlock::from(output)], "{name}");
+        }
     }
 }

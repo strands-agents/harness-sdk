@@ -199,9 +199,6 @@ agent = Agent(
 )
 ```
 
-The agent loop still re-asks the model when a response stops for tool use
-but contains no tool use block. That retry is part of the loop, not the retry strategy.
-
 </Tab>
 <Tab label="TypeScript">
 
@@ -220,6 +217,10 @@ but contains no tool use block. That retry is part of the loop, not the retry st
 
 </Tab>
 </Tabs>
+
+The agent loop still re-asks the model, up to twice, when a response stops for tool use
+but contains no tool use block, then fails the invocation. That retry is part of the loop,
+not the retry strategy.
 
 ## When Retries Occur
 

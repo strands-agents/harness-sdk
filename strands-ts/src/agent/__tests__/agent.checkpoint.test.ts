@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Agent } from '../agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
@@ -8,6 +8,7 @@ import type { InvokeArgs } from '../../types/agent.js'
 import { AfterModelCallEvent, AfterToolsEvent, BeforeInvocationEvent, BeforeToolCallEvent } from '../../hooks/events.js'
 import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { logger } from '../../logging/logger.js'
 
 /** A model that always returns a single tool-use turn (reused across calls). */
 function toolUseModel(): MockMessageModel {
@@ -84,6 +85,40 @@ describe('Agent checkpointing', () => {
       // at afterModel, so the conversation stays reinvokable (no dangling tool_use).
       const dangling = agent.messages.filter((m) => m.content.some((b) => b.type === 'toolUseBlock'))
       expect(dangling).toHaveLength(0)
+    })
+
+    it('re-asks a toolUse stop without tool use blocks before the afterModel checkpoint', async () => {
+      using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'let me look that up' }, { stopReason: 'toolUse' })
+        .addTurn({ type: 'toolUseBlock', name: 'noop', toolUseId: 'tool-1', input: {} })
+      const agent = new Agent({
+        model,
+        tools: [createMockTool('noop', () => 'ok')],
+        checkpointing: true,
+        printer: false,
+      })
+
+      const result = await agent.invoke('hi')
+
+      expect(model.callCount).toBe(2)
+      expect(result.checkpoint?.position).toBe('afterModel')
+      expect(result.lastMessage.content).toStrictEqual([
+        new ToolUseBlock({ name: 'noop', toolUseId: 'tool-1', input: {} }),
+      ])
+    })
+
+    it('throws instead of checkpointing a toolUse stop that never names a tool', async () => {
+      using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const model = new MockMessageModel()
+      for (let i = 0; i < 3; i++)
+        model.addTurn({ type: 'textBlock', text: 'let me look that up' }, { stopReason: 'toolUse' })
+      const agent = new Agent({ model, checkpointing: true, printer: false })
+
+      await expect(agent.invoke('hi')).rejects.toThrow('no tool use block in 3 attempts')
+
+      expect(model.callCount).toBe(3)
+      expect(agent.messages.map((message) => message.role)).toStrictEqual(['user'])
     })
 
     it('resuming from afterModel runs tools then emits an afterTools checkpoint (cycle 0)', async () => {
