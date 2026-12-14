@@ -98,7 +98,6 @@ class _RealtimeSessionState:
         speech_pending: Whether user speech started and OpenAI has not yet committed it.
         response_owed: Whether submitted input still needs a response.
         response_requested: Whether a response was requested and not yet created.
-        response_lock: Serializes response requests.
     """
 
     started_at: float = field(default_factory=time.monotonic)
@@ -112,7 +111,6 @@ class _RealtimeSessionState:
     speech_pending: bool = False
     response_owed: bool = False
     response_requested: bool = False
-    response_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
@@ -574,26 +572,25 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         """Request a response for submitted input unless speech, a response, or a tool call is pending."""
         assert self._connection is not None
 
-        async with state.response_lock:
-            if (
-                not state.response_owed
-                or state.speech_pending
-                or state.response_requested
-                or state.responses
-                or state.pending_tools
-            ):
-                return
+        if (
+            not state.response_owed
+            or state.speech_pending
+            or state.response_requested
+            or state.responses
+            or state.pending_tools
+        ):
+            return
 
-            state.response_owed = False
-            state.response_requested = True
-            # WebSocket ordering includes every submitted input in the requested response.
-            state.unacknowledged_inputs.clear()
-            try:
-                await self._connection.response.create()
-            except BaseException:
-                state.response_owed = True
-                state.response_requested = False
-                raise
+        state.response_owed = False
+        state.response_requested = True
+        # WebSocket ordering includes every submitted input in the requested response.
+        state.unacknowledged_inputs.clear()
+        try:
+            await self._connection.response.create()
+        except BaseException:
+            state.response_owed = True
+            state.response_requested = False
+            raise
 
     async def _receive(self, connection: AsyncRealtimeConnection, state: _RealtimeSessionState) -> RealtimeServerEvent:
         """Receive one OpenAI event before the connection times out."""
