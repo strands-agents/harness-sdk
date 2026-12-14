@@ -14,7 +14,7 @@ interface WorkflowStep {
 
 interface Workflow {
   on?: Record<string, unknown>
-  jobs?: Record<string, { steps?: WorkflowStep[] }>
+  jobs?: Record<string, { needs?: string; permissions?: Record<string, string>; steps?: WorkflowStep[] }>
 }
 
 const repositoryRoot = new URL('../../../', import.meta.url)
@@ -48,7 +48,8 @@ describe('external docs workflows', () => {
 
   it('records the external revisions resolved by the production build', () => {
     const workflow = loadWorkflow('docs-deploy-github-pages.yml')
-    const steps = workflow.jobs?.deploy?.steps ?? []
+    const steps = workflow.jobs?.build?.steps ?? []
+    const deploySteps = workflow.jobs?.deploy?.steps ?? []
     const externalDocsRecordIndexes = steps.flatMap((step, index) =>
       step.run?.includes('.build/external-docs/${id}/navigation.json') ? [index] : []
     )
@@ -72,9 +73,7 @@ describe('external docs workflows', () => {
     const uploadIndexes = steps.flatMap((step, index) =>
       step.uses?.startsWith('actions/upload-pages-artifact@') ? [index] : []
     )
-    const deployIndexes = steps.flatMap((step, index) =>
-      step.uses?.startsWith('actions/deploy-pages@') ? [index] : []
-    )
+
     const workflowDispatch = workflow.on?.workflow_dispatch as
       | {
           inputs?: Record<string, { default?: unknown; type?: unknown }>
@@ -95,7 +94,6 @@ describe('external docs workflows', () => {
     expect(samplesRecordIndexes).toHaveLength(1)
     expect(samplesCheckoutIndexes).toHaveLength(1)
     expect(contentRefsResolveIndexes).toHaveLength(1)
-    expect(deployIndexes).toHaveLength(1)
     expect(steps[contentRefsResolveIndexes[0]]?.id).toBe('content_refs')
     expect(deploySamplesRef).toBe('${{ steps.content_refs.outputs.samples_ref }}')
     expect(steps[contentRefsResolveIndexes[0]]?.env?.CONTENT_REF_OVERRIDES).toBe('${{ inputs.content_ref_overrides }}')
@@ -108,8 +106,11 @@ describe('external docs workflows', () => {
     )
     expect(uploadIndexes).toHaveLength(1)
     expect(steps[uploadIndexes[0]]?.with?.path).toBe('site/dist')
-    expect(uploadIndexes[0]).toBeLessThan(deployIndexes[0])
     expect(steps.some((step) => step.run?.includes('gh-pages'))).toBe(false)
+    expect(workflow.jobs?.build?.permissions).toEqual({ contents: 'read' })
+    expect(workflow.jobs?.deploy?.needs).toBe('build')
+    expect(workflow.jobs?.deploy?.permissions).toEqual({ pages: 'write', 'id-token': 'write' })
+    expect(deploySteps.map((step) => step.uses?.split('@')[0])).toEqual(['actions/deploy-pages'])
     expect(buildIndex).toBeGreaterThan(-1)
     expect(installIndex).toBeGreaterThan(-1)
     expect(installIndex).toBeLessThan(contentRefsResolveIndexes[0])
