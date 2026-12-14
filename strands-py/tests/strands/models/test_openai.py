@@ -1883,7 +1883,8 @@ def _api_error(error_type, param):
     """An OpenAI error with the body OpenAI and Bedrock Mantle send for a rejected request."""
     return error_type(
         message="Function tools with reasoning_effort are not supported",
-        response=unittest.mock.MagicMock(),
+        # openai 3 copies a response that has redirect history, so the mock has none.
+        response=unittest.mock.MagicMock(history=[], next_request=None),
         body={"message": "Function tools with reasoning_effort are not supported", "param": param},
     )
 
