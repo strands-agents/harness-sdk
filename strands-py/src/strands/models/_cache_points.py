@@ -46,8 +46,9 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
     Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a longer TTL
     after a shorter one. A TTL set on a section itself is kept as written. A section that only inherits
     ``cache_config.ttl`` or the provider default bends to fit: it is raised to a longer TTL set on a later section, or
-    lowered to a shorter TTL set on an earlier one, with a warning either way. TTLs other than ``"5m"`` and ``"1h"``
-    take no part in the ordering. A disabled section takes no part either, and keeps the TTL it would inherit.
+    lowered to a shorter TTL set on an earlier one, with a warning either way; an unset ``tools_ttl`` bends without
+    one. TTLs other than ``"5m"`` and ``"1h"`` take no part in the ordering. A disabled section takes no part either,
+    and keeps the TTL it would inherit.
 
     Args:
         cache_config: The caller's cache configuration.
@@ -61,8 +62,11 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
     """
     tools_ttl = cache_config.tools_ttl
     from_cache_tools = tools_ttl is None and bool(cache_tools)
+    tools_defaulted = tools_ttl is None and not cache_tools
     if tools_ttl is None and cache_tools:
         tools_ttl = (None if isinstance(cache_tools, str) else cache_tools.ttl) or True
+    elif tools_defaulted:
+        tools_ttl = True
     # The setting a caller wrote, so an error names the field they can change.
     fields = (
         "cache_tools" if from_cache_tools else "cache_config.tools_ttl",
@@ -91,6 +95,10 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
         cap = next((other for other, other_rank in reversed(ranked) if other < index and other_rank < rank), None)
         # Caller depth varies, so stacklevel=1 pins dedup to these lines (once per distinct config shape).
         if floor is not None:
+            # A tools section the caller never configured follows the later TTL without a warning.
+            if index == 0 and tools_defaulted:
+                ttls[index] = ttls[floor]
+                continue
             warnings.warn(
                 f"section=<{_SECTIONS[index]}>, ttl=<{ttls[index] or 'default'}>, {_SECTIONS[floor]}=<{ttls[floor]}> |"
                 " raised the inherited cache ttl, a longer ttl may not follow a shorter one",

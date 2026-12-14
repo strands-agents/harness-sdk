@@ -49,12 +49,18 @@ def test_section_ttls_keeps_inherited_ttls_that_already_fit_without_a_warning(co
         ({"messages_ttl": "1h"}, "default", ("1h", "1h", "1h")),
         ({"ttl": "5m", "tools_ttl": True, "system_prompt_ttl": "1h"}, None, ("1h", "1h", "5m")),
         # A disabled section takes no part in the order and keeps what it would inherit.
-        ({"messages_ttl": "1h"}, None, (None, "1h", "1h")),
+        ({"tools_ttl": False, "messages_ttl": "1h"}, None, (None, "1h", "1h")),
     ],
 )
 def test_section_ttls_raises_an_inherited_ttl_ahead_of_a_longer_one_with_a_warning(config, cache_tools, exp_ttls):
     with pytest.warns(UserWarning, match="raised the inherited cache ttl"):
         assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
+
+
+def test_section_ttls_raises_an_unset_tools_ttl_without_a_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert tuple(section_ttls(CacheConfig(system_prompt_ttl="1h"))) == ("1h", "1h", None)
 
 
 @pytest.mark.parametrize(

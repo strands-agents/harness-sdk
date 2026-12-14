@@ -7919,8 +7919,7 @@ def test_format_request_tools_ttl_false_disables_the_tools_cache_point(bedrock_c
     assert not any("cachePoint" in tool for tool in tru_request["toolConfig"]["tools"])
 
 
-def test_format_request_tools_ttl_defaults_to_off(bedrock_client, messages, tool_spec):
-    """tools_ttl defaults to None (unset), so cache_config alone does not cache the tools yet."""
+def test_format_request_caches_the_tools_when_tools_ttl_is_unset(bedrock_client, messages, tool_spec):
     _ = bedrock_client
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
@@ -7929,7 +7928,7 @@ def test_format_request_tools_ttl_defaults_to_off(bedrock_client, messages, tool
 
     tru_request = model.format_request(messages, tool_specs=[tool_spec])
 
-    assert not any("cachePoint" in tool for tool in tru_request["toolConfig"]["tools"])
+    assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
 def test_format_request_tools_ttl_is_off_for_a_model_without_caching(bedrock_client, messages, tool_spec):

@@ -720,10 +720,11 @@ class AnthropicModel(Model):
         """Return the Anthropic ``cache_control`` payload for tool definitions, if enabled.
 
         An explicitly set ``cache_config.tools_ttl`` takes precedence; when it is left unset (None) the
-        deprecated model-level ``cache_tools`` applies instead so existing configs keep working.
+        deprecated model-level ``cache_tools`` applies if it is set, so existing configs keep working, and the
+        tools are cached otherwise.
         """
         cache_config = self.config.get("cache_config")
-        if cache_config is None or cache_config.tools_ttl is None:
+        if cache_config is None or (cache_config.tools_ttl is None and self.config.get("cache_tools")):
             return None if self._auto_caching_unsupported() else self._resolve_deprecated_cache_tools()
 
         if cache_config.tools_ttl is False or cache_config.strategy not in ("auto", "anthropic"):
@@ -737,7 +738,7 @@ class AnthropicModel(Model):
     def _resolve_deprecated_cache_tools(self) -> dict[str, Any] | None:
         """Resolve tool caching from the deprecated model-level ``cache_tools`` option.
 
-        Reached only when ``cache_config.tools_ttl`` is unset; an explicit ``tools_ttl`` supersedes this path.
+        Reached when ``cache_tools`` stands in for an unset ``cache_config.tools_ttl``, or without a ``cache_config``.
         """
         cache_tools = self.config.get("cache_tools")
         if not cache_tools:

@@ -411,7 +411,7 @@ class LiteLLMModel(OpenAIModel):
 
         Builds the request as ``OpenAIModel`` does. For a backend that takes cache points, with ``cache_config`` set,
         it first places cache points on the system prompt and the latest user message, ahead of its rebuilt trailing
-        blocks. It also marks the last tool when ``cache_config.tools_ttl`` asks for it and keeps the request within
+        blocks. It also marks the last tool unless ``cache_config.tools_ttl`` is False, and keeps the request within
         the backend's cache point limit;
         for any other backend it drops message cache points, which only those backends accept. It then leaves out
         the ``prompt_cache_key`` resolved from ``cache_config`` when LiteLLM would reject it for the model.
@@ -988,8 +988,8 @@ def _without_message_cache_points(messages: Messages) -> Messages:
 
 
 def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | None) -> None:
-    """Mark the last tool with ``cache_control`` when ``tools_ttl`` is True or a TTL string."""
-    if cache_config is None or cache_config.tools_ttl in (None, False) or not request.get("tools"):
+    """Mark the last tool with ``cache_control`` unless ``tools_ttl`` is False."""
+    if cache_config is None or cache_config.tools_ttl is False or not request.get("tools"):
         return
     ttl = section_ttls(cache_config).tools
     marked = {**request["tools"][-1], "cache_control": cache_control(ttl)}

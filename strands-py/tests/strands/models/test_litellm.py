@@ -1443,11 +1443,14 @@ def read_tool_spec():
     [
         ("anthropic/claude-haiku-4-5", True, {"type": "ephemeral"}),
         ("anthropic/claude-haiku-4-5", "1h", {"type": "ephemeral", "ttl": "1h"}),
-        ("anthropic/claude-haiku-4-5", None, None),
+        ("anthropic/claude-haiku-4-5", None, {"type": "ephemeral"}),
+        ("anthropic/claude-haiku-4-5", False, None),
         ("openai/gpt-6-luna", True, None),
     ],
 )
-def test_format_request_marks_the_last_tool_when_tools_ttl_asks(model_id, tools_ttl, exp_cache_control, read_tool_spec):
+def test_format_request_marks_the_last_tool_unless_tools_ttl_is_false(
+    model_id, tools_ttl, exp_cache_control, read_tool_spec
+):
     model = LiteLLMModel(model_id=model_id, cache_config=CacheConfig(tools_ttl=tools_ttl))
 
     request = model.format_request([{"role": "user", "content": [{"text": "hi"}]}], [read_tool_spec])

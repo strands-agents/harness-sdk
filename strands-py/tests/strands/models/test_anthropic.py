@@ -2473,13 +2473,14 @@ class TestPromptCaching:
 
         assert not any(bp[0] == "tools" for bp in breakpoints)
 
-    def test_tools_ttl_defaults_to_off(self, model, messages, tool_specs):
-        """tools_ttl defaults to None (unset), so cache_config alone does not cache the tools yet."""
+    def test_tools_are_cached_when_tools_ttl_is_unset(self, model, messages, tool_specs):
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h"))
 
         breakpoints = self._breakpoints(model.format_request(messages, tool_specs))
 
-        assert not any(bp[0] == "tools" for bp in breakpoints)
+        assert [bp for bp in breakpoints if bp[0] == "tools"] == [
+            ("tools", tool_specs[-1]["name"], {"type": "ephemeral", "ttl": "1h"})
+        ]
 
     def test_tools_ttl_takes_precedence_over_deprecated_cache_tools(self, model, messages, tool_specs):
         """An explicitly set tools_ttl wins over the deprecated cache_tools when both are set."""
@@ -2571,7 +2572,7 @@ class TestPromptCaching:
             {"role": "assistant", "content": [{"text": "two"}]},
             {"role": "user", "content": [{"text": "three"}]},
         ]
-        model.update_config(cache_config=CacheConfig(strategy="auto"))
+        model.update_config(cache_config=CacheConfig(strategy="auto", tools_ttl=False))
 
         request = model.format_request(messages, tool_specs)
 

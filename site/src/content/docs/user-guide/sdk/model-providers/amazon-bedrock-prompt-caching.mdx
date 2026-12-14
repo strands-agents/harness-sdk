@@ -93,20 +93,21 @@ Tool caching allows you to reuse a cached tool definition across multiple reques
 <Tabs>
 <Tab label="Python">
 
-Cache the tool definitions with `CacheConfig(tools_ttl=...)`: pass `True` to
-use the provider default TTL, or a string such as `"1h"` to set the duration.
-The model-level `cache_tools` parameter is deprecated in favor of `tools_ttl`
-and still works for existing configurations.
+Setting `cache_config` caches the tool definitions along with the system prompt
+and the conversation. Set `tools_ttl` to a string such as `"1h"` to give the
+tools their own duration, or to `False` to leave them uncached. The model-level
+`cache_tools` parameter is deprecated in favor of `tools_ttl`; while `tools_ttl`
+is unset, `cache_tools` still decides tool caching for existing configurations.
 
 ```python
 from strands import Agent, tool
 from strands.models import BedrockModel, CacheConfig
 from strands.vended_tools import notebook
 
-# Cache the tool definitions with CacheConfig(tools_ttl=...)
+# CacheConfig() caches the tool definitions, the system prompt, and the conversation
 bedrock_model = BedrockModel(
     model_id="global.anthropic.claude-sonnet-5",
-    cache_config=CacheConfig(tools_ttl=True)
+    cache_config=CacheConfig()
 )
 
 # Create an agent with the model and tools
