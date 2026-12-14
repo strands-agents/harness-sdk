@@ -329,7 +329,10 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         snapshot save/restore handlers.
         """
         # Restore must be synchronous — AgentInitializedEvent forbids async callbacks.
-        registry.add_callback(AgentInitializedEvent, lambda event: self.initialize(event.agent))
+        # SDK_FIRST so user init hooks see the restored agent regardless of registration order.
+        registry.add_callback(
+            AgentInitializedEvent, lambda event: self.initialize(event.agent), order=HookOrder.SDK_FIRST
+        )
 
         # The save paths run under invoke_callbacks_async, so register them as native
         # async handlers and avoid the sync bridge. MessageAddedEvent is emitted by both agent

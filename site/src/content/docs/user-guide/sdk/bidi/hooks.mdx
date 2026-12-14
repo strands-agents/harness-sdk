@@ -59,12 +59,12 @@ Choose hooks for the part of the conversation you want to observe or customize. 
 
 ### Initialization and shutdown
 
-Use these hooks to set up application resources when the agent is created and release them when it stops:
+Use `AgentInitializedEvent` to set up the agent once and `BidiAgentStopEvent` to clean up after each conversation. A stopped agent can start again, so don't release anything in `BidiAgentStopEvent` that a later conversation still needs:
 
 | Event | When it runs |
 | --- | --- |
-| [`AgentInitializedEvent`](@api/python/strands.hooks.events#strands.hooks.events.AgentInitializedEvent) | After the agent is initialized, before a model connection opens. |
-| [`BidiAgentStopEvent`](@api/python/strands.bidi.hooks#strands.bidi.hooks.BidiAgentStopEvent) | At the end of `stop()`. Callbacks with the same [priority](../agents/hooks.mdx#callback-ordering) run in reverse registration order. |
+| [`AgentInitializedEvent`](@api/python/strands.hooks.events#strands.hooks.events.AgentInitializedEvent) | Once, after the agent is initialized, before a model connection opens. |
+| [`BidiAgentStopEvent`](@api/python/strands.bidi.hooks#strands.bidi.hooks.BidiAgentStopEvent) | At the end of each `stop()`. Callbacks with the same [priority](../agents/hooks.mdx#callback-ordering) run in reverse registration order. |
 
 ### Messages
 

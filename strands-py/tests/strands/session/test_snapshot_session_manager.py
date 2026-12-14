@@ -27,6 +27,7 @@ from strands.bidi.models import BidiModel, ConnectionTimeoutError
 from strands.hooks.events import (
     AfterMultiAgentInvocationEvent,
     AfterNodeCallEvent,
+    AgentInitializedEvent,
     BeforeMultiAgentInvocationEvent,
     MultiAgentInitializedEvent,
 )
@@ -1784,6 +1785,25 @@ async def test_bidi_agent_restores_across_instances_before_start(storage):
         "What is the answer?"
     ]
     assert tru_start_kwargs["system_prompt"] == "You are a voice assistant."
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_init_hook_sees_restored_session(storage):
+    agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
+    await agent._append_messages({"role": "user", "content": [{"text": "hi"}]})
+    await agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=agent))
+
+    class InitHook:
+        def register_hooks(self, registry):
+            registry.add_callback(AgentInitializedEvent, self.on_init)
+
+        def on_init(self, event):
+            self.texts = _texts(event.agent)
+
+    hook = InitHook()
+    _bidi_agent(SnapshotSessionManager("s1", storage=storage), hooks=[hook])
+
+    assert hook.texts == ["hi"]
 
 
 @pytest.mark.asyncio
