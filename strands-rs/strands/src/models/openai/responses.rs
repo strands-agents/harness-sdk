@@ -175,16 +175,24 @@ pub(super) fn format_responses_request(
     body
 }
 
-/// Adds `reasoning.encrypted_content` to a stateless request's `include` when `requested`; an
-/// explicit `null` in `params` opts out of it and sends no `include`.
+/// Adds `reasoning.encrypted_content` to a stateless request's `include` when `requested`;
+/// otherwise removes it, even when the caller set it, since the endpoint rejected it. An explicit
+/// `null` in `params` opts out of the SDK default and sends no `include`.
 fn include_encrypted_reasoning(body: &mut JsonObject, requested: bool) {
+    let is_encrypted = |value: &JsonValue| value.as_str() == Some(ENCRYPTED_REASONING);
     match body.get_mut("include") {
         Some(JsonValue::Null) => {
             body.remove("include");
         }
-        Some(JsonValue::Array(include)) => {
-            if requested && !include.iter().any(|value| value.as_str() == Some(ENCRYPTED_REASONING)) {
+        Some(JsonValue::Array(include)) if requested => {
+            if !include.iter().any(is_encrypted) {
                 include.push(ENCRYPTED_REASONING.into());
+            }
+        }
+        Some(JsonValue::Array(include)) => {
+            include.retain(|value| !is_encrypted(value));
+            if include.is_empty() {
+                body.remove("include");
             }
         }
         None if requested => {
@@ -215,14 +223,7 @@ pub(super) fn without_rejected_reasoning(body: &JsonObject, error: &HttpError) -
     let mut retry = body.clone();
     let kept: Vec<JsonValue> = input.iter().filter(|item| !is_reasoning(item)).cloned().collect();
     retry.insert("input".to_owned(), JsonValue::Array(kept));
-    if let Some(include) = include.filter(|_| requested) {
-        let kept: Vec<JsonValue> = include.iter().filter(|value| !is_encrypted(value)).cloned().collect();
-        if kept.is_empty() {
-            retry.remove("include");
-        } else {
-            retry.insert("include".to_owned(), JsonValue::Array(kept));
-        }
-    }
+    include_encrypted_reasoning(&mut retry, false);
     Some(retry)
 }
 

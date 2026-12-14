@@ -1613,6 +1613,7 @@ mod stateless_reasoning_replay {
                     params(json!({"include": ["web_search_call.results"]})),
                     Some(json!(["web_search_call.results"])),
                 ),
+                (params(json!({"include": ["reasoning.encrypted_content"]})), None),
             ];
             for (extra, expected) in cases {
                 let message = "Encrypted content is not supported with this model.";

@@ -1696,6 +1696,7 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
     it.each([
       ['no other include', undefined, undefined],
       ['another include', { include: ['web_search_call.results'] }, ['web_search_call.results']],
+      ['the caller including it', { include: ['reasoning.encrypted_content'] }, undefined],
     ])(
       'retries once without the encrypted reasoning include and stops requesting it, with %s',
       async (_label, params, expInclude) => {

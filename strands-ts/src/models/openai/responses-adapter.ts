@@ -123,12 +123,8 @@ export function formatResponsesRequest(
     if (responseId) {
       request.previous_response_id = responseId
     }
-  } else if (request.include === null) {
-    // An explicit null opts out of the SDK default.
-    delete request.include
-  } else if (replayReasoning && !request.include?.includes(ENCRYPTED_REASONING)) {
-    // The encrypted reasoning is what lets the next stateless request continue from it.
-    request.include = [...(request.include ?? []), ENCRYPTED_REASONING]
+  } else {
+    setEncryptedReasoning(request, replayReasoning)
   }
 
   const systemPrompt = systemPromptText(options?.systemPrompt)
@@ -425,10 +421,24 @@ export function withoutRejectedReasoning(
   // Non-reasoning models reject the `include` itself: "Encrypted content is not supported with this model."
   if (!(replayed && (encrypted || message.includes('reasoning'))) && !(requested && encrypted)) return undefined
   const retry = { ...request, input: input.filter((item) => item.type !== 'reasoning') }
-  const include = request.include?.filter((value) => value !== ENCRYPTED_REASONING)
-  if (include?.length) retry.include = include
-  else delete retry.include
+  setEncryptedReasoning(retry, false)
   return retry
+}
+
+/**
+ * Adds `reasoning.encrypted_content` to a stateless request's `include` when `requested`; otherwise removes it,
+ * even when the caller set it, since the endpoint rejected it. An explicit null opts out of the SDK default.
+ */
+function setEncryptedReasoning(request: ResponseCreateParamsStreaming, requested: boolean): void {
+  const include = request.include ?? []
+  if (requested && request.include !== null) {
+    // The encrypted reasoning is what lets the next stateless request continue from it.
+    if (!include.includes(ENCRYPTED_REASONING)) request.include = [...include, ENCRYPTED_REASONING]
+    return
+  }
+  const kept = include.filter((value) => value !== ENCRYPTED_REASONING)
+  if (kept.length) request.include = kept
+  else delete request.include
 }
 
 /** The reasoning input item for a block this adapter captured from `modelId`, else undefined. */

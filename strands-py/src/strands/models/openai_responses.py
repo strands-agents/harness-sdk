@@ -101,6 +101,24 @@ _REASONING_PROVIDER = "openai_responses"
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
+def _set_encrypted_reasoning(request: dict[str, Any], requested: bool) -> None:
+    """Add encrypted reasoning to a stateless request's include, or remove it, even the caller's, once rejected.
+
+    An explicit ``None`` include opts out of the SDK default.
+    """
+    include = request.get("include", [])
+    if requested and include is not None:
+        # The encrypted reasoning is what lets the next stateless request continue from it.
+        if _ENCRYPTED_REASONING not in include:
+            request["include"] = [*include, _ENCRYPTED_REASONING]
+        return
+    kept = [value for value in include or [] if value != _ENCRYPTED_REASONING]
+    if kept:
+        request["include"] = kept
+    else:
+        request.pop("include", None)
+
+
 class _OpenAIResponsesStreamError(RuntimeError):
     """Error reported by a terminal OpenAI Responses API stream event."""
 
@@ -752,13 +770,7 @@ class OpenAIResponsesModel(Model):
         if response_id and stateful:
             request["previous_response_id"] = response_id
         elif not stateful:
-            include = request.get("include", [])
-            if include is None:
-                # An explicit null opts out of the SDK default.
-                del request["include"]
-            elif _ENCRYPTED_REASONING not in include and model_id != self._rejected_reasoning_model_id:
-                # The encrypted reasoning is what lets the next stateless request continue from it.
-                request["include"] = [*include, _ENCRYPTED_REASONING]
+            _set_encrypted_reasoning(request, requested=model_id != self._rejected_reasoning_model_id)
 
         if system_prompt:
             request.update(self._format_request_system_prompt(system_prompt, request))
@@ -1209,11 +1221,7 @@ class OpenAIResponsesModel(Model):
         if not (replayed and (encrypted or "reasoning" in message)) and not (requested and encrypted):
             return None
         retry = {**request, "input": [item for item in request["input"] if item.get("type") != "reasoning"]}
-        include = [value for value in request.get("include") or [] if value != _ENCRYPTED_REASONING]
-        if include:
-            retry["include"] = include
-        else:
-            retry.pop("include", None)
+        _set_encrypted_reasoning(retry, requested=False)
         return retry
 
     def _capture_reasoning(
