@@ -14,6 +14,7 @@ describe.each([
   { ErrorClass: ModelError, name: 'ModelError' },
   { ErrorClass: ContextWindowOverflowError, name: 'ContextWindowOverflowError' },
   { ErrorClass: ModelThrottledError, name: 'ModelThrottledError' },
+  { ErrorClass: ModelNetworkError, name: 'ModelNetworkError' },
 ])('$name', ({ ErrorClass, name }) => {
   it('is a ModelError with its own name and message', () => {
     const error = new ErrorClass('test message')
@@ -28,8 +29,7 @@ describe.each([
     const cause = new Error('original error')
     const error = new ErrorClass('wrapped error', { cause })
 
-    expect(error.message).toBe('wrapped error')
-    expect(error.cause).toBe(cause)
+    expect(error).toMatchObject({ message: 'wrapped error', cause })
   })
 })
 
@@ -45,20 +45,6 @@ describe('MaxTokensError', () => {
     expect(error).toBeInstanceOf(ModelError)
     expect(error).toMatchObject({ name: 'MaxTokensError', message: 'Max tokens reached' })
     expect(error.partialMessage).toBe(partialMessage)
-  })
-})
-
-describe('ModelNetworkError', () => {
-  it('is a ModelError with its own name that preserves the cause', () => {
-    const cause = new TypeError('Failed to fetch')
-    const error = new ModelNetworkError('Language model stream error: Failed to fetch', { cause })
-
-    expect(error).toBeInstanceOf(ModelError)
-    expect(error).toMatchObject({
-      name: 'ModelNetworkError',
-      message: 'Language model stream error: Failed to fetch',
-      cause,
-    })
   })
 })
 
