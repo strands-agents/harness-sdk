@@ -4,7 +4,9 @@ use crate::mime::to_mime_type;
 pub(super) use crate::mime::wire_name;
 use crate::models::model::is_js_whitespace;
 use crate::types::media::base64_bytes;
-use crate::types::{ContentBlock, DocumentSource, ImageBlock, ImageSource, JsonObject, JsonValue, ToolResultContent};
+use crate::types::{
+    ContentBlock, DocumentBlock, DocumentSource, ImageBlock, ImageSource, JsonObject, JsonValue, ToolResultContent,
+};
 
 /// Logs a warning for each key in `params` that the provider manages and overwrites at request
 /// time. Runs at config time so callers notice before a request.
@@ -33,6 +35,34 @@ pub(super) fn image_data_url(image: &ImageBlock) -> Option<String> {
         ImageSource::Url(url) => Some(url.clone()),
         _ => None,
     }
+}
+
+/// Extensions treated as already present on a document filename. `pptx` is not a
+/// [`DocumentFormat`](crate::types::DocumentFormat), but Mantle accepts it and A2A file parts can
+/// carry it.
+const DOCUMENT_EXTENSIONS: [&str; 12] = [
+    "pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx",
+];
+
+/// Returns the document's name, appending its format as the extension when the name has no
+/// document extension.
+///
+/// OpenAI-compatible endpoints such as Bedrock Mantle reject a `filename` that has no extension.
+/// A name that already carries a document extension is kept as-is, even if it differs from
+/// `format`, because the endpoint treats the file by that extension. A name with any extension is
+/// also kept when `format` is not a known document format (such as an A2A MIME-subtype fallback
+/// like `x-python`).
+pub(super) fn format_document_filename(document: &DocumentBlock) -> String {
+    document_filename(&document.name, &wire_name(document.format))
+}
+
+fn document_filename(name: &str, format: &str) -> String {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext).filter(|ext| !ext.is_empty());
+    let is_known = |value: &str| DOCUMENT_EXTENSIONS.iter().any(|ext| ext.eq_ignore_ascii_case(value));
+    if ext.is_some_and(|ext| is_known(ext) || !is_known(format)) {
+        return name.to_owned();
+    }
+    format!("{name}.{format}")
 }
 
 /// The type name of a content block, such as `textBlock`, for log messages.
@@ -123,4 +153,22 @@ pub(super) fn json_string(value: &JsonValue) -> Option<String> {
 /// A JSON object from key and value pairs, in order.
 pub(super) fn object<const N: usize>(pairs: [(&str, JsonValue); N]) -> JsonValue {
     JsonValue::Object(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sends_filename_for_a_document_with_non_document_format() {
+        let cases = [
+            ("script.py", "x-python", "script.py"),
+            ("notes.odt", "vnd.oasis.opendocument.text", "notes.odt"),
+            ("script", "x-python", "script.x-python"),
+            ("report.", "pdf", "report..pdf"),
+        ];
+        for (name, format, expected) in cases {
+            assert_eq!(document_filename(name, format), expected, "{name} ({format})");
+        }
+    }
 }

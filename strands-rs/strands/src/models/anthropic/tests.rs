@@ -606,6 +606,29 @@ mod info {
     }
 
     #[test]
+    fn treats_a_null_params_max_tokens_as_unset() {
+        let provider = model(
+            &MockClient::capture(),
+            config()
+                .model_id("claude-sonnet-4-6")
+                .params(json!({"max_tokens": null}))
+                .build(),
+        );
+        assert_eq!(provider.config().max_tokens, Some(128_000));
+        assert_eq!(provider.get_config().max_tokens, Some(128_000));
+    }
+
+    #[test]
+    fn reports_params_max_tokens_added_through_update_config() {
+        let provider = model(&MockClient::capture(), config().model_id("claude-sonnet-4-6").build());
+        provider
+            .update_config(config().params(json!({"max_tokens": 1000})).build())
+            .unwrap();
+        assert_eq!(provider.config().max_tokens, Some(1000));
+        assert_eq!(provider.get_config().max_tokens, Some(1000));
+    }
+
+    #[test]
     fn defaults_max_tokens_to_an_info_override_of_the_output_ceiling() {
         let override_info = ModelInfo {
             limits: crate::models::ModelLimits {
@@ -918,6 +941,21 @@ mod stream_event_handling {
             .await
             .unwrap_err();
         assert!(matches!(error, Error::ContextWindowOverflow(_)), "{error:?}");
+        assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn preserves_the_provider_error_as_the_cause_of_context_window_overflow_error() {
+        let client = MockClient::new(|_| vec![Err(api_error(400, "prompt is too long"))]);
+        let error = collect(&model(&client, AnthropicModelConfig::default()), hi())
+            .await
+            .unwrap_err();
+        let Error::ContextWindowOverflow(overflow) = &error else {
+            panic!("{error:?}");
+        };
+        let source = overflow.source.as_ref().unwrap().downcast_ref::<HttpError>().unwrap();
+        assert_eq!(source.status_code(), Some(400));
+        assert!(source.message().contains("prompt is too long"), "{source}");
     }
 
     #[tokio::test]

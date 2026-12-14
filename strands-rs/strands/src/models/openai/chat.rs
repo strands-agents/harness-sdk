@@ -5,8 +5,8 @@ use serde_json::json;
 use super::OpenAIModelConfig;
 use super::cache::apply_cache_config;
 use super::formatting::{
-    block_type, data_url, document_source_type, image_data_url, is_truthy, js_trim, json_string, object,
-    warn_managed_params, wire_name,
+    block_type, data_url, document_source_type, format_document_filename, image_data_url, is_truthy, js_trim,
+    json_string, object, warn_managed_params, wire_name,
 };
 use crate::error::{Error, Result};
 use crate::logging::warn_once;
@@ -18,8 +18,8 @@ use crate::models::streaming::{
     ModelMessageStopEvent, ModelStreamEvent, TextDelta, ToolUseInputDelta, ToolUseStart,
 };
 use crate::types::{
-    ContentBlock, DocumentSource, ImageBlock, JsonObject, JsonValue, Message, Role, StopReason, SystemContentBlock,
-    SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolResultStatus,
+    ContentBlock, DocumentBlock, DocumentFormat, DocumentSource, ImageBlock, JsonObject, JsonValue, Message, Role,
+    StopReason, SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolResultStatus,
 };
 
 /// Request fields the provider sets itself; `params` cannot override them.
@@ -28,6 +28,10 @@ const MANAGED_PARAMS: [&str; 3] = ["model", "messages", "stream"];
 /// The tool message text for a tool result that holds only images.
 const IMAGE_ONLY_TOOL_RESULT: &str =
     "Tool successfully returned an image. The image is being provided in the following user message.";
+
+/// The tool message text for a tool result that holds only documents.
+const DOCUMENT_ONLY_TOOL_RESULT: &str =
+    "Tool successfully returned a document. The document is being provided in the following user message.";
 
 /// Logs a warning for each Chat Completions managed key in `params`.
 pub(super) fn warn_chat_managed_params(params: Option<&JsonObject>) {
@@ -232,10 +236,10 @@ fn format_user_message(content: &[ContentBlock], formatted: &mut Vec<JsonValue>)
         let ContentBlock::ToolResult(result) = block else {
             continue;
         };
-        let (tool_message, images) = format_tool_result(result)?;
+        let (tool_message, media) = format_tool_result(result)?;
         formatted.push(tool_message);
-        if !images.is_empty() {
-            media_messages.push(object([("role", "user".into()), ("content", JsonValue::Array(images))]));
+        if !media.is_empty() {
+            media_messages.push(object([("role", "user".into()), ("content", JsonValue::Array(media))]));
         }
     }
     formatted.extend(media_messages);
@@ -258,18 +262,23 @@ fn image_part(image: &ImageBlock) -> Option<JsonValue> {
     Some(object([("type", "image_url".into()), ("image_url", image_url)]))
 }
 
+fn file_part(document: &DocumentBlock, bytes: &[u8]) -> JsonValue {
+    let file_data = data_url(&wire_name(document.format), "application", bytes);
+    object([
+        ("type", "file".into()),
+        (
+            "file",
+            json!({"file_data": file_data, "filename": format_document_filename(document)}),
+        ),
+    ])
+}
+
 fn format_user_block(block: &ContentBlock) -> Vec<JsonValue> {
     match block {
         ContentBlock::Text(text) => vec![text_part(&text.text)],
         ContentBlock::Image(image) => image_part(image).into_iter().collect(),
         ContentBlock::Document(document) => match &document.source {
-            DocumentSource::Bytes(bytes) => {
-                let file_data = data_url(&wire_name(document.format), "application", bytes);
-                vec![object([
-                    ("type", "file".into()),
-                    ("file", json!({"file_data": file_data, "filename": document.name})),
-                ])]
-            }
+            DocumentSource::Bytes(bytes) => vec![file_part(document, bytes)],
             DocumentSource::Text(text) => {
                 tracing::warn!(
                     "source_type=<documentSourceText> | openai does not support text document sources directly | converting to string content"
@@ -296,35 +305,79 @@ fn format_user_block(block: &ContentBlock) -> Vec<JsonValue> {
     }
 }
 
-/// A tool result as a `tool` message, and the images it held.
-fn format_tool_result(result: &ToolResultBlock) -> Result<(JsonValue, Vec<JsonValue>)> {
+/// A tool result split into its joined text and hoisted user-role media parts.
+struct ToolResultParts {
+    text: String,
+    media: Vec<JsonValue>,
+    has_image: bool,
+    has_document: bool,
+}
+
+fn split_tool_result_media(result: &ToolResultBlock) -> ToolResultParts {
     let mut texts = Vec::new();
-    let mut images = Vec::new();
+    let mut media = Vec::new();
+    let mut has_image = false;
+    let mut has_document = false;
     for content in &result.content {
         match content {
             ToolResultContent::Text(text) => texts.push(text.text.clone()),
             ToolResultContent::Json(json) => texts.push(json_string(&json.json).unwrap_or_default()),
-            ToolResultContent::Image(image) => images.extend(image_part(image)),
-            ToolResultContent::Document(_) => {
-                tracing::warn!("block_type=<documentBlock> | documents not supported in openai tool results, skipping");
+            ToolResultContent::Image(image) => {
+                if let Some(part) = image_part(image) {
+                    has_image = true;
+                    media.push(part);
+                }
             }
+            ToolResultContent::Document(document) => match (document.format, &document.source) {
+                // Only PDF is accepted as a `file` part in the user role.
+                (DocumentFormat::Pdf, DocumentSource::Bytes(bytes)) => {
+                    has_document = true;
+                    media.push(file_part(document, bytes));
+                }
+                _ => tracing::warn!(
+                    "block_type=<documentBlock>, format=<{}>, source_type=<{}> | only pdf byte documents are supported in openai tool results, skipping",
+                    wire_name(document.format),
+                    document_source_type(&document.source)
+                ),
+            },
             ToolResultContent::Video(_) => {
                 tracing::warn!("block_type=<videoBlock> | videos not supported in openai tool results, skipping");
             }
             ToolResultContent::ToolReference(_) | ToolResultContent::Unknown(_) => {}
         }
     }
-    let text = texts.join("\n");
+    ToolResultParts {
+        text: texts.join("\n"),
+        media,
+        has_image,
+        has_document,
+    }
+}
+
+/// A tool result as a `tool` message, and the media (images and PDF documents) it held.
+fn format_tool_result(result: &ToolResultBlock) -> Result<(JsonValue, Vec<JsonValue>)> {
+    let parts = split_tool_result_media(result);
     let tool_use_id = &result.tool_use_id;
-    if !images.is_empty() {
+    let kinds = match (parts.has_document, parts.has_image) {
+        (true, true) => Some("documents and images"),
+        (true, false) => Some("documents"),
+        (false, true) => Some("images"),
+        (false, false) => None,
+    };
+    if let Some(kinds) = kinds {
         tracing::warn!(
-            "tool_call_id=<{tool_use_id}> | moving images from tool result to separate user message for openai compatibility"
+            "tool_call_id=<{tool_use_id}> | moving {kinds} from tool result to separate user message for openai compatibility"
         );
     }
-    let text = if js_trim(&text).is_empty() && !images.is_empty() {
-        IMAGE_ONLY_TOOL_RESULT.to_owned()
+    let text = if js_trim(&parts.text).is_empty() {
+        match (parts.has_image, parts.has_document) {
+            (true, true) => format!("{IMAGE_ONLY_TOOL_RESULT}\n{DOCUMENT_ONLY_TOOL_RESULT}"),
+            (true, false) => IMAGE_ONLY_TOOL_RESULT.to_owned(),
+            (false, true) => DOCUMENT_ONLY_TOOL_RESULT.to_owned(),
+            (false, false) => parts.text,
+        }
     } else {
-        text
+        parts.text
     };
     if js_trim(&text).is_empty() {
         return Err(Error::other(format!(
@@ -340,7 +393,7 @@ fn format_tool_result(result: &ToolResultBlock) -> Result<(JsonValue, Vec<JsonVa
         ("tool_call_id", tool_use_id.clone().into()),
         ("content", content.into()),
     ]);
-    Ok((message, images))
+    Ok((message, parts.media))
 }
 
 fn format_assistant_message(content: &[ContentBlock]) -> Result<Option<JsonValue>> {

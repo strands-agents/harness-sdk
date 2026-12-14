@@ -705,7 +705,14 @@ fn translate_error(failure: StreamFailure) -> Error {
                 StreamFailure::Aborted => throttled.into(),
             };
         }
-        Some(OpenAIErrorKind::ContextOverflow) => return ContextWindowOverflowError::new(message).into(),
+        Some(OpenAIErrorKind::ContextOverflow) => {
+            let overflow = ContextWindowOverflowError::new(message);
+            return match failure {
+                StreamFailure::Http(error) => overflow.with_source(error).into(),
+                StreamFailure::Response(error) => overflow.with_source(error).into(),
+                StreamFailure::Aborted => overflow.into(),
+            };
+        }
         None => {}
     }
     match failure {
