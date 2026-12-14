@@ -939,39 +939,42 @@ async def test_executor_stream_retry_false(executor, agent, tool_results, invoca
 
 @pytest.mark.asyncio
 async def test_executor_stream_retry_after_exception(executor, agent, tool_results, invocation_state, alist):
-    """Test that retry=True works when tool raises an exception.
+    """Test that retry=True works when the tool call raises instead of returning an error result.
 
-    Covers the exception path retry check.
+    A raising tool is converted to an error result inside the middleware chain, so the exception is raised from an
+    ExecuteToolStage middleware to reach the exception path retry check.
     """
     call_count = {"count": 0}
 
-    @strands.tool(name="flaky_tool")
-    def flaky_tool():
+    async def fail_first_call(context, next_fn):
         call_count["count"] += 1
         if call_count["count"] == 1:
             raise RuntimeError("First call fails")
-        return "success"
+        async for event in next_fn(context):
+            yield event
 
-    agent.tool_registry.register_tool(flaky_tool)
+    agent._middleware_registry.add_middleware(ExecuteToolStage, fail_first_call)
 
-    # Retry once on error (check result status, not exception attribute)
-    def retry_on_error(event):
-        if isinstance(event, AfterToolCallEvent) and event.result.get("status") == "error" and call_count["count"] == 1:
+    after_exceptions = []
+
+    def retry_on_exception(event):
+        after_exceptions.append(event.exception)
+        if event.exception is not None:
             event.retry = True
         return event
 
-    agent.hooks.add_callback(AfterToolCallEvent, retry_on_error)
+    agent.hooks.add_callback(AfterToolCallEvent, retry_on_exception)
 
-    tool_use: ToolUse = {"name": "flaky_tool", "toolUseId": "1", "input": {}}
+    tool_use: ToolUse = {"name": "weather_tool", "toolUseId": "1", "input": {}}
     stream = executor._stream(agent, tool_use, tool_results, invocation_state)
     tru_events = await alist(stream)
 
-    # Tool called twice (1 exception + 1 success)
     assert call_count["count"] == 2
+    assert [str(e) if e else None for e in after_exceptions] == ["First call fails", None]
 
-    # Final result is success
-    assert len(tru_events) == 1
-    assert tru_events[0].tool_result["status"] == "success"
+    exp_result = {"toolUseId": "1", "status": "success", "content": [{"text": "sunny"}]}
+    assert tru_events == [ToolResultEvent(exp_result)]
+    assert tool_results == [exp_result]
 
 
 @pytest.mark.asyncio
