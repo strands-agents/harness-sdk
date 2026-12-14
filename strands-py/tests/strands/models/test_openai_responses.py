@@ -3534,6 +3534,32 @@ async def test_stream_retries_once_without_reasoning_the_endpoint_rejects(openai
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "expected_include"),
+    [
+        ({}, None),
+        ({"include": ["web_search_call.results"]}, ["web_search_call.results"]),
+        ({"include": ["reasoning.encrypted_content"]}, None),
+    ],
+)
+async def test_stream_retries_once_without_the_encrypted_reasoning_include_the_endpoint_rejects(
+    openai_client, agenerator, alist, params, expected_include
+):
+    rejection = _bad_request("Encrypted content is not supported with this model.")
+    openai_client.responses.create = unittest.mock.AsyncMock(
+        side_effect=[rejection, agenerator([_completed()]), agenerator([_completed()])]
+    )
+    model = OpenAIResponsesModel(model_id="gpt-4o-mini", params=params)
+
+    await alist(model.stream(_REPLAY_HISTORY[2:]))
+    await alist(model.stream(_REPLAY_HISTORY[2:]))
+
+    first, second, third = (call.kwargs.get("include") for call in openai_client.responses.create.call_args_list)
+    assert "reasoning.encrypted_content" in first
+    assert second == third == expected_include
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("history", [_REPLAY_HISTORY[2:], _REPLAY_HISTORY])
 async def test_stream_raises_a_bad_request_that_is_not_about_replayed_reasoning(openai_client, alist, history):
     message = "Invalid value for temperature." if history is _REPLAY_HISTORY else "Invalid reasoning effort."
