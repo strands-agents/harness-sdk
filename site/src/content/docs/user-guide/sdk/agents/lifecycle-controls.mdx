@@ -364,9 +364,10 @@ parallel, a separate agent per task is safer than sharing one.
   </Tab>
   <Tab label="TypeScript">
 
-Invoking an agent that is already running throws `ConcurrentInvocationError`.
-Use a separate agent per task for independent parallel work, and handle retry
-deduplication in the application.
+Pass an `idempotencyToken` to `invoke()` or `stream()` so a retry can share the original in-flight result.
+By default, other overlapping calls throw `ConcurrentInvocationError`. To allow overlapping calls on shared
+state, set `concurrentInvocationMode: 'unsafeReentrant'` when constructing the agent.
+See [Concurrent invocations](./agent-loop.md#concurrent-invocations) for examples and token behavior.
 
   </Tab>
   <Tab label="Rust">

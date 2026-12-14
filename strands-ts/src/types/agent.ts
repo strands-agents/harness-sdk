@@ -94,6 +94,9 @@ export type InvocationState = Record<string, unknown>
  * Options for a single agent invocation.
  */
 export interface InvokeOptions {
+  /** In the default mode, matching in-flight requests share the original result or error. A duplicate stream yields only the result. */
+  idempotencyToken?: string
+
   /**
    * Zod schema for structured output validation, overriding the constructor-provided schema for this invocation only.
    */

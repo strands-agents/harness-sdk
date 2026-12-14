@@ -781,6 +781,11 @@ describe('cancellation of direct tool calls', () => {
   it.each([
     { name: 'plain', cancel: (agent: Agent): unknown => agent.cancel() },
     {
+      name: 'plain (unsafeReentrant)',
+      mode: 'unsafeReentrant' as const,
+      cancel: (agent: Agent): unknown => agent.cancel(),
+    },
+    {
       name: 'deferred',
       cancel: (agent: Agent): unknown => agent.cancel({ message: 'm', afterCurrentTools: true }),
     },
@@ -789,13 +794,18 @@ describe('cancellation of direct tool calls', () => {
       name: 'stop tool',
       cancel: (agent: Agent): unknown => agent.tool.stop!.invoke({ message: 'bye' }, { recordDirectToolCall: false }),
     },
-  ])('drops a $name cancel issued during a direct tool call when an invocation starts', async ({ cancel }) => {
+  ])('drops a $name cancel issued during a direct tool call when an invocation starts', async ({ cancel, mode }) => {
     const { slow, started, release } = blockingTool()
     const work = createMockTool('work', () => 'ok')
     const model = new MockMessageModel()
       .addTurn({ type: 'toolUseBlock', name: 'work', toolUseId: 't1', input: {} })
       .addTurn({ type: 'textBlock', text: 'done' })
-    const agent = new Agent({ model, tools: [slow, work, stop], printer: false })
+    const agent = new Agent({
+      model,
+      tools: [slow, work, stop],
+      printer: false,
+      concurrentInvocationMode: mode ?? 'throw',
+    })
     const directCall = agent.tool.slow!.invoke({}, { recordDirectToolCall: false })
     await started
 

@@ -30,7 +30,7 @@ import type { McpTool } from '../tools/mcp-tool.js'
 import { isValidToolName, type Tool, type ToolContext } from '../tools/tool.js'
 import type { ToolChoice, ToolSpec } from '../tools/types.js'
 import { cloneSystemPrompt, systemPromptFromData } from '../types/messages.js'
-import { normalizeError, ConcurrentInvocationError } from '../errors.js'
+import { normalizeError, ConcurrentInvocationError, IdempotencyAbortedError } from '../errors.js'
 import { Model } from '../models/model.js'
 import { countRequestTokens, ModelProxy } from '../models/model-proxy.js'
 import { ModelRouter } from '../models/routing/router.js'
@@ -162,10 +162,32 @@ export type ToolList = (Tool | McpClient | Agent | ToolList)[]
  */
 export type ToolExecutorStrategy = 'sequential' | 'concurrent'
 
+/** How an agent handles overlapping invocations on the same instance. */
+export type ConcurrentInvocationMode = 'throw' | 'unsafeReentrant'
+
+class InflightInvocation {
+  outcome?: { result: AgentResult } | { error: unknown }
+  finish!: () => void
+  private readonly _done = new Promise<void>((resolve) => {
+    this.finish = resolve
+  })
+
+  constructor(readonly token: string) {}
+
+  async wait(): Promise<AgentResult> {
+    await this._done
+    if (!this.outcome) throw new IdempotencyAbortedError()
+    if ('error' in this.outcome) throw this.outcome.error
+    return this.outcome.result
+  }
+}
+
 /**
  * Configuration object for creating a new Agent.
  */
 export type AgentConfig = {
+  /** Defaults to 'throw'. 'unsafeReentrant' allows calls to overlap on shared agent state and ignores idempotency tokens. */
+  concurrentInvocationMode?: ConcurrentInvocationMode
   /**
    * The model instance or router that the agent will use to make decisions.
    * Accepts a Model, ModelRouter, or a string representing a Bedrock model ID.
@@ -592,8 +614,12 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
   private _initialized: boolean
-  private _isInvoking: boolean = false
+  private _initialization: Promise<void> | undefined
+  private _activeInvocations = 0
   private _directToolCalls: number = 0
+  private _inflight: InflightInvocation | undefined
+  /** Controls how this agent handles overlapping invocations. */
+  public readonly concurrentInvocationMode: ConcurrentInvocationMode
   private _abortController = new AbortController()
   private _abortSignal: AbortSignal = this._abortController.signal
   private _deferredCancel: boolean = false
@@ -620,6 +646,10 @@ export class Agent implements LocalAgent, InvokableAgent {
    * @param config - The configuration for the agent.
    */
   constructor(config?: AgentConfig) {
+    this.concurrentInvocationMode = config?.concurrentInvocationMode ?? 'throw'
+    if (this.concurrentInvocationMode !== 'throw' && this.concurrentInvocationMode !== 'unsafeReentrant') {
+      throw new TypeError(`Unknown concurrentInvocationMode: ${this.concurrentInvocationMode}`)
+    }
     // Initialize public fields
     this.messages = (config?.messages ?? []).map((msg) => (msg instanceof Message ? msg : Message.fromMessageData(msg)))
     this.appState = new StateStore(config?.appState)
@@ -924,6 +954,13 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
 
+    this._initialization ??= this._initialize().finally(() => {
+      this._initialization = undefined
+    })
+    return this._initialization
+  }
+
+  private async _initialize(): Promise<void> {
     const preMcpToolNames = new Set(this._toolRegistry.list().map((tool) => tool.name))
     // The client's own list of old names includes tools this agent skipped, so track what was registered.
     const registeredByClient = this._mcpClients.map(() => [] as McpTool[])
@@ -1040,19 +1077,6 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Acquires the invocation lock. Throws if an invocation is already in progress.
-   * Callers must release via try/finally with `this._isInvoking = false`.
-   */
-  private acquireLock(): void {
-    if (this._isInvoking) {
-      throw new ConcurrentInvocationError(
-        'Agent is already processing an invocation. Wait for the current invoke() or stream() call to complete before invoking again.'
-      )
-    }
-    this._isInvoking = true
-  }
-
-  /**
    * Throws {@link CancelledError} if cancellation has been requested.
    * Called at cancellation checkpoints within the agent loop.
    */
@@ -1150,7 +1174,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    * Whether the agent is currently processing an invocation.
    */
   get isInvoking(): boolean {
-    return this._isInvoking
+    return this._activeInvocations > 0
   }
 
   /**
@@ -1219,7 +1243,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     if (options?.cancelBackgroundTasks && this._initialized) {
       this._backgroundTasks?.cancelAll()
     }
-    if (!this._isInvoking && this._directToolCalls === 0) {
+    if (!this.isInvoking && this._directToolCalls === 0) {
       return
     }
     if (options?.message !== undefined) {
@@ -1270,7 +1294,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       released = true
       this._directToolCalls--
       if (
-        !this._isInvoking &&
+        !this.isInvoking &&
         this._directToolCalls === 0 &&
         (this._cancelRequested || this._cancelMessage !== undefined)
       ) {
@@ -1313,6 +1337,8 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param args - Arguments for invoking the agent
    * @param options - Optional per-invocation options
+   * @throws ConcurrentInvocationError when another request is running in the default mode.
+   * @throws IdempotencyAbortedError when the original stream closes before producing a result for a matching retry.
    * @returns Promise that resolves to the final AgentResult
    *
    * @example
@@ -1375,6 +1401,8 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param args - Arguments for invoking the agent
    * @param options - Optional per-invocation options
+   * @throws ConcurrentInvocationError when another request is running in the default mode.
+   * @throws IdempotencyAbortedError when the original stream closes before producing a result for a matching retry.
    * @returns Async generator that yields AgentStreamEvent objects and returns AgentResult
    *
    * @example
@@ -1391,7 +1419,41 @@ export class Agent implements LocalAgent, InvokableAgent {
     args: InvokeArgs,
     options?: InvokeOptions
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
-    return yield* this._withBaggage(this._streamInvocation(args, options))
+    const token = options?.idempotencyToken
+    if (this._inflight && this._inflight.token === token) {
+      const result = await this._inflight.wait()
+      yield new AgentResultEvent({
+        agent: this,
+        result,
+        invocationState: result.invocationState,
+        invocationContext: result.invocationContext,
+      })
+      return result
+    }
+    if (this.concurrentInvocationMode === 'throw' && this.isInvoking) {
+      throw new ConcurrentInvocationError(
+        'Agent is already processing an invocation. Wait for the current invoke() or stream() call to complete before invoking again.'
+      )
+    }
+
+    const inflight =
+      this.concurrentInvocationMode === 'throw' && token !== undefined ? new InflightInvocation(token) : undefined
+    this._inflight = inflight
+    if (!this.isInvoking && this._cancelRequested) this.resetCancelState()
+    this._activeInvocations++
+    try {
+      const result = yield* this._withBaggage(this._streamInvocation(args, options, inflight))
+      if (inflight) inflight.outcome = { result }
+      return result
+    } catch (error) {
+      if (inflight) inflight.outcome = { error }
+      throw error
+    } finally {
+      this._activeInvocations--
+      if (!this.isInvoking) this.resetCancelState()
+      this._inflight = undefined
+      inflight?.finish()
+    }
   }
 
   /**
@@ -1420,9 +1482,13 @@ export class Agent implements LocalAgent, InvokableAgent {
 
   private async *_streamInvocation(
     args: InvokeArgs,
-    options?: InvokeOptions
+    options: InvokeOptions | undefined,
+    inflight: InflightInvocation | undefined
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
-    this.acquireLock()
+    const sharedSignal = this.concurrentInvocationMode === 'unsafeReentrant' ? options?.cancelSignal : undefined
+    const cancel = (): void => this._abortController.abort(sharedSignal?.reason)
+    if (sharedSignal?.aborted) cancel()
+    else sharedSignal?.addEventListener('abort', cancel, { once: true })
     let continuationEvent: AfterInvocationEvent | undefined
     try {
       await this.initialize()
@@ -1436,10 +1502,12 @@ export class Agent implements LocalAgent, InvokableAgent {
       let currentArgs: InvokeArgs = args
 
       while (true) {
-        // Reset cancel state per iteration, composing the signal with any external one.
-        this.resetCancelState()
-        if (resolvedOptions?.cancelSignal) {
-          this._abortSignal = AbortSignal.any([this._abortController.signal, resolvedOptions.cancelSignal])
+        // Overlapping calls share cancellation until the last invocation exits.
+        if (this.concurrentInvocationMode === 'throw') {
+          this.resetCancelState()
+          if (resolvedOptions.cancelSignal) {
+            this._abortSignal = AbortSignal.any([this._abortController.signal, resolvedOptions.cancelSignal])
+          }
         }
 
         // Process interrupt responses before middleware runs so context.interrupt() can find them
@@ -1540,13 +1608,15 @@ export class Agent implements LocalAgent, InvokableAgent {
           )) !== undefined
         continuationEvent = hasContinuation ? afterInvocationEvent : undefined
 
-        if (hasContinuation || this._shouldResume(afterInvocationEvent, invocationContext)) {
+        if (this.concurrentInvocationMode === 'unsafeReentrant' && this._cancelRequested) {
+          await continuations.abandon(afterInvocationEvent, new Error('Continuation abandoned after cancellation'))
+        } else if (hasContinuation || this._shouldResume(afterInvocationEvent, invocationContext)) {
           currentArgs = afterInvocationEvent.resume ?? []
           continue
         }
 
         // Only emit AgentResultEvent on the final iteration (not on resumed ones).
-        yield await this._invokeCallbacks(
+        const finalEvent = await this._invokeCallbacks(
           new AgentResultEvent({
             invocationContext,
             agent: this,
@@ -1554,16 +1624,17 @@ export class Agent implements LocalAgent, InvokableAgent {
             invocationState,
           })
         )
+        // A consumer may close the stream as soon as it receives the final event.
+        if (inflight) inflight.outcome = { result: result! }
+        yield finalEvent
         return result!
       }
     } finally {
+      sharedSignal?.removeEventListener('abort', cancel)
       await continuations.abandon(
         continuationEvent,
         new Error('Agent stream closed before continuation input was incorporated into agent history')
       )
-      // Reset here, after AgentResultEvent, so consumers can still read cancelSignal on it.
-      this.resetCancelState()
-      this._isInvoking = false
     }
   }
 
