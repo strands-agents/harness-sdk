@@ -1134,6 +1134,7 @@
         "contextWindow": 128000
       },
       "capabilities": {
+        "systemPromptPlacement": "message",
         "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
