@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use indexmap::IndexMap;
 use regex::Regex;
@@ -82,6 +83,9 @@ pub struct McpServerConfig {
     pub disabled: bool,
     /// Skips config and connection failures and overlong prefixed names with warnings.
     pub continue_on_error: Option<bool>,
+    /// Timeout in milliseconds for the whole connect: transport start plus the MCP `initialize`
+    /// handshake. Defaults to 30000.
+    pub startup_timeout: Option<u64>,
 }
 
 /// How [`McpClient::load_servers`] turns entries into clients (`McpLoadServersOptions`).
@@ -400,6 +404,12 @@ fn base_options(
     }
     if let Some(continue_on_error) = server.continue_on_error {
         resolved.continue_on_error = continue_on_error;
+    }
+    if let Some(startup_timeout) = server.startup_timeout {
+        if startup_timeout == 0 {
+            return Err(McpError::other(format!("server '{name}' \"startupTimeout\" must be positive")).into());
+        }
+        resolved.startup_timeout = Some(Duration::from_millis(startup_timeout));
     }
     if let Some(prefix) = &server.prefix {
         resolved.prefix = Some(interpolate(prefix, env)?);

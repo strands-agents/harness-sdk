@@ -107,6 +107,25 @@ async fn creates_stdio_client_transport_when_command_is_present() {
 }
 
 #[tokio::test]
+async fn passes_startup_timeout_from_config_to_the_client_options() {
+    let servers = resolve(json_source(
+        json!({"server": {"url": "https://example.com/mcp", "startupTimeout": 5000}}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        servers[0].options.startup_timeout,
+        Some(std::time::Duration::from_millis(5000))
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_zero_startup_timeout() {
+    let text = error_text(resolve(json_source(json!({"server": {"command": "node", "startupTimeout": 0}}))).await);
+    assert!(text.contains("\"startupTimeout\" must be positive"), "{text}");
+}
+
+#[tokio::test]
 async fn creates_mcp_client_with_url_when_url_is_present() {
     let servers = resolve(json_source(
         json!({"remote-server": {"url": "https://example.com/mcp"}}),

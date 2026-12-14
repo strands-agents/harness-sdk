@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use serde_json::json;
 
 use super::*;
-use crate::mcp::{McpCallToolOptions, McpClientCredentials, McpConnectionState, McpToolConfig};
+use crate::mcp::{McpCallToolOptions, McpClientCredentials, McpConnectionState, McpError, McpToolConfig};
 use crate::test_support::record_logs;
 use crate::types::JsonObject;
 
@@ -353,6 +353,47 @@ async fn ends_the_transport_when_the_last_clone_drops() {
         .await
         .unwrap()
         .unwrap();
+}
+
+/// A transport whose start never completes, like a server that hangs before the handshake.
+fn hanging_transport() -> McpTransport {
+    McpTransport::from_fn(std::future::pending::<Result<DuplexStream, BoxError>>)
+}
+
+#[tokio::test]
+async fn fails_connect_when_the_startup_budget_expires() {
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(hanging_transport()),
+        options: McpClientOptions {
+            startup_timeout: Some(std::time::Duration::from_millis(20)),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    let error = client.connect(false).await.unwrap_err();
+    assert!(matches!(
+        error,
+        crate::Error::Mcp(McpError::StartupTimeout { timeout_ms: 20 })
+    ));
+    assert_eq!(error.to_string(), "MCP server did not start in 20 ms");
+    assert_eq!(client.connection_state(), McpConnectionState::Disconnected);
+}
+
+#[tokio::test]
+async fn enters_failed_state_on_startup_timeout_with_continue_on_error() {
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(hanging_transport()),
+        options: McpClientOptions {
+            startup_timeout: Some(std::time::Duration::from_millis(20)),
+            continue_on_error: true,
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    client.connect(false).await.unwrap();
+    assert_eq!(client.connection_state(), McpConnectionState::Failed);
 }
 
 #[tokio::test]

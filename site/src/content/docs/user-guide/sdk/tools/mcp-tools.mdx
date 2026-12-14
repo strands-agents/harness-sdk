@@ -425,6 +425,15 @@ the agent-facing name without changing the server-side name:
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:client_configuration"
 ```
 
+`startup_timeout` bounds the whole connect, from transport start through the MCP
+`initialize` handshake (default 30 seconds). When it expires the attempt is
+dropped and connect fails with `McpError::StartupTimeout`. The `load_servers`
+config key is `startupTimeout`, in milliseconds like TypeScript:
+
+```rust
+--8<-- "user-guide/sdk/tools/mcp-tools.rs:startup_timeout"
+```
+
 </Tab>
 </Tabs>
 

@@ -36,6 +36,10 @@ use crate::types::{JsonObject, JsonValue};
 /// The client name sent in the MCP handshake unless `application_name` overrides it.
 pub const DEFAULT_CLIENT_NAME: &str = "strands-agents-rs-sdk";
 
+/// The startup budget for connect (transport start plus the MCP `initialize` handshake) unless
+/// `startup_timeout` overrides it.
+pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
 const NOT_CONNECTED: &str = "MCP server failed to connect. Call connect(true) to retry.";
 const MAX_TOOL_NAME_LENGTH: usize = 64;
 const DEFAULT_LIST_MAX_PAGES: u32 = 64;
@@ -82,6 +86,9 @@ pub struct McpClientOptions {
     /// Skips connection failures and overlong prefixed tool names with warnings.
     #[builder(default)]
     pub continue_on_error: bool,
+    /// Bounds the whole connect: transport start plus the MCP `initialize` handshake. Expiry
+    /// drops the attempt and fails the connection. [`DEFAULT_STARTUP_TIMEOUT`] when absent.
+    pub startup_timeout: Option<Duration>,
     /// Receives the server's log messages; they go to `tracing` when absent.
     #[builder(into)]
     pub log_handler: Option<McpLogHandler>,
@@ -99,6 +106,7 @@ impl fmt::Debug for McpClientOptions {
             .field("progress_callback", &self.progress_callback.is_some())
             .field("elicitation_callback", &self.elicitation_callback.is_some())
             .field("continue_on_error", &self.continue_on_error)
+            .field("startup_timeout", &self.startup_timeout)
             .field("log_handler", &self.log_handler.is_some())
             .finish()
     }
@@ -177,6 +185,7 @@ struct Settings {
     progress_callback: Option<McpProgressCallback>,
     elicitation_callback: Option<Arc<dyn ElicitationCallback>>,
     continue_on_error: bool,
+    startup_timeout: Duration,
     log_handler: Option<McpLogHandler>,
     disable_mcp_instrumentation: bool,
     trace_carrier: TraceCarrierFn,
@@ -502,6 +511,7 @@ impl McpClient {
             progress_callback: options.progress_callback,
             elicitation_callback: options.elicitation_callback,
             continue_on_error: options.continue_on_error,
+            startup_timeout: options.startup_timeout.unwrap_or(DEFAULT_STARTUP_TIMEOUT),
             log_handler: options.log_handler,
             disable_mcp_instrumentation: options.disable_mcp_instrumentation,
             trace_carrier,
@@ -1250,7 +1260,12 @@ async fn run_connect(inner: &Arc<Inner>, reconnect: bool) -> std::result::Result
     if reconnect {
         close_previous(inner, generation).await?;
     }
-    let established = establish(inner).await;
+    // Dropping a timed-out attempt is safe: rmcp's child-process transport kills the spawned
+    // server on drop, and HTTP transports close their streams.
+    let established = match tokio::time::timeout(inner.settings.startup_timeout, establish(inner)).await {
+        Ok(established) => established,
+        Err(_) => Err(McpError::startup_timeout(inner.settings.startup_timeout)),
+    };
     let (result, stale) = store_connection(inner, generation, established);
     if let Some(service) = stale {
         let _ = service.cancel().await;

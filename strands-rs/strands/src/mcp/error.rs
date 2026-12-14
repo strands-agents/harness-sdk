@@ -55,6 +55,13 @@ pub enum McpError {
         /// What happened.
         message: String,
     },
+    /// The server did not finish starting within the startup timeout (`McpStartupTimeoutError`).
+    #[error("MCP server did not start in {timeout_ms} ms")]
+    #[non_exhaustive]
+    StartupTimeout {
+        /// The startup budget in milliseconds that was exceeded.
+        timeout_ms: u64,
+    },
     /// Any other failure.
     #[error("{0}")]
     Other(String),
@@ -83,12 +90,14 @@ impl McpError {
         Self::Other(message.into())
     }
 
-    /// The error's class name: `"ProtocolError"`, `"SdkError"` or `"Error"`.
+    /// The error's class name: `"ProtocolError"`, `"SdkError"`, `"McpStartupTimeoutError"` or
+    /// `"Error"`.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Self::Protocol { .. } => "ProtocolError",
             Self::Sdk { .. } => "SdkError",
+            Self::StartupTimeout { .. } => "McpStartupTimeoutError",
             Self::Other(_) => "Error",
         }
     }
@@ -105,6 +114,12 @@ impl McpError {
 
     pub(crate) fn transport(error: impl std::fmt::Display) -> Self {
         Self::sdk(McpSdkErrorCode::SendFailed, error.to_string())
+    }
+
+    pub(crate) fn startup_timeout(timeout: std::time::Duration) -> Self {
+        Self::StartupTimeout {
+            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        }
     }
 }
 
