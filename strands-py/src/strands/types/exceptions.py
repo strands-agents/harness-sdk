@@ -74,6 +74,23 @@ class ModelThrottledException(Exception):
     pass
 
 
+class ModelNetworkException(Exception):
+    """Exception raised when the connection to the model provider fails, before or while the response is received.
+
+    Covers refused, reset and dropped connections and connect timeouts, but not read timeouts. Retrying the same
+    request may succeed. The default model retry strategy retries it, like ``ModelThrottledException``.
+    """
+
+    def __init__(self, message: str) -> None:
+        """Initialize exception.
+
+        Args:
+            message: The message that describes the network failure.
+        """
+        self.message = message
+        super().__init__(message)
+
+
 class SessionException(Exception):
     """Exception raised when session operations fail."""
 
