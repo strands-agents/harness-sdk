@@ -25,7 +25,8 @@ use strands::testing::{MockModel, MockTurn};
 use strands::tools::ToolExecutorStrategy;
 use strands::types::ToolResultContent;
 use strands::{
-    Agent, CancelOptions, ContentBlock, Error, LocalAgent, Message, Role, StopReason, Tool, ToolError, ToolResultBlock,
+    Agent, CancelOptions, ContentBlock, Error, InterruptResponse, LocalAgent, Message, Role, StopReason, Tool,
+    ToolError, ToolResultBlock,
 };
 
 type Invocations = Arc<Mutex<Vec<(&'static str, Value, bool)>>>;
@@ -1166,6 +1167,297 @@ async fn halts_even_when_set_on_a_cancelled_tools_after_tools_event() {
     assert_eq!(result.stop_reason(), StopReason::EndTurn);
     assert_eq!(result.last_message().role, Role::Assistant);
     assert_eq!(model.call_count(), 1);
+}
+
+// --- AfterToolsEvent hook error handling ---
+
+#[tokio::test]
+async fn persists_completed_tool_results_when_an_after_tools_event_hook_throws() {
+    // Guards against losing completed tool results and re-running side-effectful tools on resume (#7080).
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let calls = tool_calls.clone();
+    let side_effect_tool = MockTool::new("side_effect_tool", move |context| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        ToolResultBlock::success(
+            context.tool_use().tool_use_id.clone(),
+            vec![ToolResultContent::text("completed")],
+        )
+        .into()
+    });
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("side_effect_tool", "t1", json!({})))
+        .with_turn("done");
+    let mut agent = agent_with(model, vec![side_effect_tool.into()], None);
+
+    agent.add_hook(|event: &mut AfterToolCallEvent| {
+        event.set_result(ToolResultBlock::success(
+            event.result().tool_use_id.clone(),
+            vec![ToolResultContent::text("mutated")],
+        ));
+    });
+    // AfterToolsEvent runs callbacks in reverse order, so end_turn runs before the failure.
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let failing = should_fail.clone();
+    agent.add_hook(move |_: &mut AfterToolsEvent<'_>| -> Result<(), Error> {
+        if failing.load(Ordering::SeqCst) {
+            return Err(Error::other("after tools hook failed"));
+        }
+        Ok(())
+    });
+    agent.add_hook(|event: &mut AfterToolsEvent<'_>| event.set_end_turn(true));
+
+    let error = agent.invoke("run the tool").await.unwrap_err();
+    assert_eq!(error.to_string(), "after tools hook failed");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+
+    assert_eq!(agent.messages().len(), 3);
+    assert_eq!(agent.messages()[0].role, Role::User);
+    assert_eq!(agent.messages()[0].text(), "run the tool");
+    assert_eq!(agent.messages()[1].role, Role::Assistant);
+    assert!(matches!(
+        &agent.messages()[1].content[..],
+        [ContentBlock::ToolUse(tool_use)] if tool_use.tool_use_id == "t1" && tool_use.name == "side_effect_tool"
+    ));
+    assert_eq!(agent.messages()[2].role, Role::User);
+    assert!(matches!(
+        &agent.messages()[2].content[..],
+        [ContentBlock::ToolResult(result)]
+            if result.tool_use_id == "t1"
+                && result.content == [ToolResultContent::text("mutated")]
+    ));
+
+    should_fail.store(false, Ordering::SeqCst);
+    let resumed = agent.invoke(Vec::<Message>::new()).await.unwrap();
+    assert_eq!(resumed.stop_reason(), StopReason::EndTurn);
+    assert_eq!(resumed.to_string(), "done");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.messages().len(), 4);
+    assert_eq!(agent.messages()[3].role, Role::Assistant);
+    assert_eq!(agent.messages()[3].text(), "done");
+}
+
+#[tokio::test]
+async fn does_not_append_incomplete_tool_results_when_the_tool_batch_fails_and_an_after_tools_event_hook_throws() {
+    let empty_model =
+        MockModel::new().with_turn(MockTurn::content(Vec::<ContentBlock>::new()).with_stop_reason(StopReason::ToolUse));
+    let mut empty_agent = agent_with(empty_model, vec![], None);
+    empty_agent
+        .add_hook(|_: &mut AfterToolsEvent<'_>| -> Result<(), Error> { Err(Error::other("after tools hook failed")) });
+
+    let error = empty_agent.invoke("run empty tool use").await.unwrap_err();
+    assert_eq!(error.to_string(), "after tools hook failed");
+    assert_eq!(empty_agent.messages().len(), 1);
+    assert_eq!(empty_agent.messages()[0].role, Role::User);
+
+    let model = MockModel::new().with_turn(tool_use_turn("side_effect_tool", "t1", json!({})));
+    let mut failing_agent = agent_with(
+        model,
+        vec![MockTool::text("side_effect_tool", "completed").into()],
+        None,
+    );
+    failing_agent
+        .add_hook(|_: &mut AfterToolCallEvent| -> Result<(), Error> { Err(Error::other("after tool hook failed")) });
+    failing_agent
+        .add_hook(|_: &mut AfterToolsEvent<'_>| -> Result<(), Error> { Err(Error::other("after tools hook failed")) });
+
+    let error = failing_agent.invoke("run failing tool hook").await.unwrap_err();
+    assert_eq!(error.to_string(), "after tools hook failed");
+    assert_eq!(failing_agent.messages().len(), 1);
+    assert_eq!(failing_agent.messages()[0].role, Role::User);
+}
+
+#[tokio::test]
+async fn preserves_pending_interrupt_state_without_appending_messages_when_an_after_tools_event_hook_throws() {
+    let side_effect_calls = Arc::new(AtomicUsize::new(0));
+    let calls = side_effect_calls.clone();
+    let side_effect_tool = MockTool::new("side_effect_tool", move |context| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        ToolResultBlock::success(
+            context.tool_use().tool_use_id.clone(),
+            vec![ToolResultContent::text("tool1 done")],
+        )
+        .into()
+    });
+    let approval_tool = MockTool::new("approval_tool", |context| {
+        let id = context.tool_use().tool_use_id.clone();
+        match context.interrupt("approval") {
+            Ok(response) => ToolResultBlock::success(
+                id,
+                vec![ToolResultContent::text(format!(
+                    "approved:{}",
+                    response.as_str().unwrap_or("")
+                ))],
+            )
+            .into(),
+            Err(interrupt) => interrupt.into(),
+        }
+    });
+    let model = MockModel::new()
+        .with_turn(tool_uses_turn(&[("side_effect_tool", "t1"), ("approval_tool", "t2")]))
+        .with_turn("done");
+    let mut agent = agent_with(model, vec![side_effect_tool.into(), approval_tool.into()], None);
+
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let failing = should_fail.clone();
+    agent.add_hook(move |_: &mut AfterToolsEvent<'_>| -> Result<(), Error> {
+        if failing.load(Ordering::SeqCst) {
+            return Err(Error::other("after tools hook failed"));
+        }
+        Ok(())
+    });
+
+    let error = agent.invoke("run tools").await.unwrap_err();
+    assert_eq!(error.to_string(), "after tools hook failed");
+    assert_eq!(side_effect_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.messages().len(), 1);
+    assert_eq!(agent.messages()[0].role, Role::User);
+
+    should_fail.store(false, Ordering::SeqCst);
+    let resumed = agent
+        .invoke(vec![InterruptResponse::new("tool:t2:approval", json!("yes"))])
+        .await
+        .unwrap();
+    assert_eq!(resumed.stop_reason(), StopReason::EndTurn);
+    assert_eq!(resumed.to_string(), "done");
+    assert_eq!(side_effect_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.messages().len(), 4);
+    assert_eq!(agent.messages()[2].role, Role::User);
+    assert!(matches!(
+        &agent.messages()[2].content[..],
+        [ContentBlock::ToolResult(first), ContentBlock::ToolResult(second)]
+            if first.tool_use_id == "t1"
+                && first.content == [ToolResultContent::text("tool1 done")]
+                && second.tool_use_id == "t2"
+                && second.content == [ToolResultContent::text("approved:yes")]
+    ));
+}
+
+#[tokio::test]
+async fn deactivates_resumed_interrupt_state_and_persists_results_when_an_after_tools_event_hook_throws_after_resume() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let calls = tool_calls.clone();
+    let approval_tool = MockTool::new("approval_tool", move |context| {
+        let id = context.tool_use().tool_use_id.clone();
+        match context.interrupt("approval") {
+            Ok(response) => {
+                calls.fetch_add(1, Ordering::SeqCst);
+                ToolResultBlock::success(
+                    id,
+                    vec![ToolResultContent::text(format!(
+                        "approved:{}",
+                        response.as_str().unwrap_or("")
+                    ))],
+                )
+                .into()
+            }
+            Err(interrupt) => interrupt.into(),
+        }
+    });
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("approval_tool", "t1", json!({})))
+        .with_turn("done");
+    let mut agent = agent_with(model, vec![approval_tool.into()], None);
+
+    let interrupted = agent.invoke("run tool").await.unwrap();
+    assert_eq!(interrupted.stop_reason(), StopReason::Interrupt);
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let failing = should_fail.clone();
+    agent.add_hook(move |_: &mut AfterToolsEvent<'_>| -> Result<(), Error> {
+        if failing.load(Ordering::SeqCst) {
+            return Err(Error::other("after tools hook failed"));
+        }
+        Ok(())
+    });
+
+    let error = agent
+        .invoke(vec![InterruptResponse::new(
+            interrupted.interrupts()[0].id.clone(),
+            json!("yes"),
+        )])
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "after tools hook failed");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(agent.messages().len(), 3);
+
+    should_fail.store(false, Ordering::SeqCst);
+    let resumed = agent.invoke(Vec::<Message>::new()).await.unwrap();
+    assert_eq!(resumed.stop_reason(), StopReason::EndTurn);
+    assert_eq!(resumed.to_string(), "done");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn keeps_the_after_tools_event_error_primary_and_persists_both_messages_when_a_message_added_event_hook_also_throws()
+ {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let calls = tool_calls.clone();
+    let side_effect_tool = MockTool::new("side_effect_tool", move |context| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        ToolResultBlock::success(
+            context.tool_use().tool_use_id.clone(),
+            vec![ToolResultContent::text("completed")],
+        )
+        .into()
+    });
+    let model = MockModel::new().with_turn(tool_use_turn("side_effect_tool", "t1", json!({})));
+    let mut agent = agent_with(model, vec![side_effect_tool.into()], None);
+
+    agent.add_hook(|_: &mut AfterToolsEvent<'_>| -> Result<(), Error> { Err(Error::other("after tools hook failed")) });
+    let seen_roles: Arc<Mutex<Vec<Role>>> = Arc::default();
+    let roles = seen_roles.clone();
+    agent.add_hook(move |event: &mut MessageAddedEvent<'_>| -> Result<(), Error> {
+        roles.lock().unwrap().push(event.message().role);
+        let is_tool_turn_message = event
+            .message()
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse(_) | ContentBlock::ToolResult(_)));
+        if is_tool_turn_message {
+            return Err(Error::other("message added hook failed"));
+        }
+        Ok(())
+    });
+
+    let error = agent.invoke("run the tool").await.unwrap_err();
+    assert_eq!(error.to_string(), "after tools hook failed");
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*seen_roles.lock().unwrap(), [Role::User, Role::Assistant, Role::User]);
+    assert_eq!(agent.messages().len(), 3);
+    assert!(matches!(
+        &agent.messages()[1].content[..],
+        [ContentBlock::ToolUse(tool_use)] if tool_use.tool_use_id == "t1"
+    ));
+    assert!(matches!(
+        &agent.messages()[2].content[..],
+        [ContentBlock::ToolResult(result)] if result.tool_use_id == "t1"
+    ));
+}
+
+#[tokio::test]
+async fn propagates_a_message_added_event_error_unchanged_when_after_tools_event_succeeds() {
+    let model = MockModel::new().with_turn(tool_use_turn("side_effect_tool", "t1", json!({})));
+    let mut agent = agent_with(
+        model,
+        vec![MockTool::text("side_effect_tool", "completed").into()],
+        None,
+    );
+    agent.add_hook(|event: &mut MessageAddedEvent<'_>| -> Result<(), Error> {
+        if event
+            .message()
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+        {
+            return Err(Error::other("message added hook failed"));
+        }
+        Ok(())
+    });
+
+    let error = agent.invoke("run the tool").await.unwrap_err();
+    assert_eq!(error.to_string(), "message added hook failed");
 }
 
 // --- cancel invocation via hooks ---
