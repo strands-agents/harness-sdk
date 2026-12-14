@@ -812,6 +812,10 @@ pub(crate) fn aggregate(
                     return;
                 }
             };
+            // A new reasoning payload after a signature starts a block, even under the same index.
+            if let Some(block) = aggregator.split_reasoning(&event) {
+                yield Ok(AggregatedEvent::ContentBlock(block));
+            }
             let block = aggregator.apply(&event);
             yield Ok(AggregatedEvent::ModelStreamEvent(event));
             if let Some(block) = block {
@@ -872,16 +876,42 @@ impl Aggregator {
         None
     }
 
+    /// Flushes a signed reasoning block before a delta that starts a new reasoning payload under
+    /// the same content block index.
+    fn split_reasoning(&mut self, event: &ModelStreamEvent) -> Option<ContentBlock> {
+        let ModelStreamEvent::ContentBlockDelta(delta) = event else {
+            return None;
+        };
+        let ContentBlockDelta::ReasoningContent(delta) = &delta.delta else {
+            return None;
+        };
+        let has_payload =
+            delta.text.as_deref().is_some_and(|text| !text.is_empty()) || delta.redacted_content.is_some();
+        if self.reasoning.signature.is_none() || !has_payload {
+            return None;
+        }
+        let block = ContentBlock::Reasoning(std::mem::take(&mut self.reasoning));
+        self.blocks.push(block.clone());
+        Some(block)
+    }
+
+    fn reset_block_state(&mut self) {
+        self.text.clear();
+        self.tool_input.clear();
+        self.tool_name.clear();
+        self.tool_use_id.clear();
+        self.tool_signature.clear();
+        self.reasoning = ReasoningBlock::default();
+        self.reset_citations();
+    }
+
     fn start_block(&mut self, start: &ModelContentBlockStartEvent) {
+        self.reset_block_state();
         if let Some(ContentBlockStart::ToolUse(tool_use)) = &start.start {
             self.tool_name.clone_from(&tool_use.name);
             self.tool_use_id.clone_from(&tool_use.tool_use_id);
             self.tool_signature = tool_use.reasoning_signature.clone().unwrap_or_default();
         }
-        self.tool_input.clear();
-        self.text.clear();
-        self.reasoning = ReasoningBlock::default();
-        self.reset_citations();
     }
 
     fn add_delta(&mut self, delta: &ContentBlockDelta) {
@@ -926,14 +956,16 @@ impl Aggregator {
     /// Completes the current block; `None` when its tool input is not valid JSON.
     fn finish_block(&mut self) -> Option<ContentBlock> {
         let block = if !self.tool_use_id.is_empty() {
-            self.finish_tool_use()?
+            self.finish_tool_use()
         } else if self.has_reasoning() {
-            ContentBlock::Reasoning(std::mem::take(&mut self.reasoning))
+            Some(ContentBlock::Reasoning(std::mem::take(&mut self.reasoning)))
         } else if !self.citations.is_empty() {
-            self.finish_citations()
+            Some(self.finish_citations())
         } else {
-            ContentBlock::Text(TextBlock::new(std::mem::take(&mut self.text)))
+            Some(ContentBlock::Text(TextBlock::new(std::mem::take(&mut self.text))))
         };
+        self.reset_block_state();
+        let block = block?;
         self.blocks.push(block.clone());
         Some(block)
     }

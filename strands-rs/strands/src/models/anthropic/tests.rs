@@ -331,6 +331,7 @@ mod constructor {
         constructing(|| {
             forget_warning(&default_model_warning_message("claude-sonnet-4-6"));
             forget_warning(&default_max_tokens_warning_message(128_000));
+            forget_warning(&default_max_tokens_warning_message(64_000));
             capture_logs(|| {
                 AnthropicModel::with_env(options, &|name| (name == "ANTHROPIC_API_KEY").then(|| "sk".to_owned()))
                     .unwrap()
@@ -364,6 +365,17 @@ mod constructor {
             ..Default::default()
         };
         let logs = construction_logs(AnthropicModelOptions::builder().model_info(info).build_options());
+        assert!(!logs.contains("using default maxTokens"), "{logs}");
+    }
+
+    #[test]
+    fn does_not_warn_when_max_tokens_is_set_through_params() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .params(json!({"max_tokens": 1000}))
+                .build_options(),
+        );
         assert!(!logs.contains("using default maxTokens"), "{logs}");
     }
 
@@ -568,6 +580,29 @@ mod info {
 
         assert_eq!(provider.get_config().max_tokens, Some(32_000));
         assert_eq!(provider.model_info().limits.max_output_tokens, Some(32_000));
+    }
+
+    #[test]
+    fn treats_a_null_params_max_tokens_as_unset() {
+        let provider = model(
+            &MockClient::capture(),
+            config()
+                .model_id("claude-sonnet-4-6")
+                .params(json!({"max_tokens": null}))
+                .build(),
+        );
+        assert_eq!(provider.config().max_tokens, Some(128_000));
+        assert_eq!(provider.get_config().max_tokens, Some(128_000));
+    }
+
+    #[test]
+    fn reports_params_max_tokens_added_through_update_config() {
+        let provider = model(&MockClient::capture(), config().model_id("claude-sonnet-4-6").build());
+        provider
+            .update_config(config().params(json!({"max_tokens": 1000})).build())
+            .unwrap();
+        assert_eq!(provider.config().max_tokens, Some(1000));
+        assert_eq!(provider.get_config().max_tokens, Some(1000));
     }
 
     #[test]
@@ -883,6 +918,21 @@ mod stream_event_handling {
             .await
             .unwrap_err();
         assert!(matches!(error, Error::ContextWindowOverflow(_)), "{error:?}");
+        assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn preserves_the_provider_error_as_the_cause_of_context_window_overflow_error() {
+        let client = MockClient::new(|_| vec![Err(api_error(400, "prompt is too long"))]);
+        let error = collect(&model(&client, AnthropicModelConfig::default()), hi())
+            .await
+            .unwrap_err();
+        let Error::ContextWindowOverflow(overflow) = &error else {
+            panic!("{error:?}");
+        };
+        let source = overflow.source.as_ref().unwrap().downcast_ref::<HttpError>().unwrap();
+        assert_eq!(source.status_code(), Some(400));
+        assert!(source.message().contains("prompt is too long"), "{source}");
     }
 
     #[tokio::test]

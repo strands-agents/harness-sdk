@@ -287,6 +287,16 @@ async fn keeps_the_bedrock_exception_as_the_source() {
 }
 
 #[tokio::test]
+async fn preserves_the_bedrock_error_as_the_cause_of_context_window_overflow_error() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    transport.reject(validation("Input is too long for requested model"));
+    let error = run_error(&model, request(hello(), Options::default())).await;
+    assert_eq!(error.name(), "ContextWindowOverflowError");
+    let source = std::error::Error::source(&error).unwrap().to_string();
+    assert_eq!(source, "ValidationException: Input is too long for requested model");
+}
+
+#[tokio::test]
 async fn maps_a_throttling_exception_from_send_and_a_network_failure() {
     let (model, transport) = provider(BedrockModelConfig::default());
     transport.reject(service_error("ThrottlingException", "Too many tokens"));

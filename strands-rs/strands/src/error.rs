@@ -4,6 +4,7 @@
 //! callers can branch with `match` and still reach the type's fields.
 
 use std::error::Error as StdError;
+use std::fmt;
 use std::sync::Arc;
 
 use crate::interrupt::InterruptError;
@@ -226,15 +227,27 @@ source_error!(
 ///
 /// The cause is shared rather than owned so the error stays `Clone`: conversation managers
 /// receive a copy of the error that triggered the reduction.
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("{message}")]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ContextWindowOverflowError {
     /// The error message.
     pub message: String,
     /// The underlying cause.
-    #[source]
     pub source: Option<Arc<dyn StdError + Send + Sync + 'static>>,
+}
+
+impl fmt::Display for ContextWindowOverflowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl StdError for ContextWindowOverflowError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        // Dereference `Arc` so callers downcasting `source()` see the inner provider error rather
+        // than `Arc<dyn Error>`.
+        self.source.as_deref().map(|source| source as &(dyn StdError + 'static))
+    }
 }
 
 impl ContextWindowOverflowError {
@@ -537,6 +550,7 @@ mod tests {
             .with_source(std::io::Error::other("provider context limit"));
         let source = StdError::source(&error).expect("a cause");
         assert_eq!(source.to_string(), "provider context limit");
+        assert!(source.is::<std::io::Error>());
         assert!(Error::from(error).is_model_error());
     }
 
