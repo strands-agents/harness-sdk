@@ -1295,6 +1295,32 @@ mod restored_interrupt_state {
     }
 
     #[tokio::test]
+    async fn calls_the_model_on_resume_when_a_restored_pending_tool_execution_has_no_tool_uses() {
+        let model = MockModel::new().with_turn("Hello back").with_turn("Next");
+        let runs = log();
+        let mut agent = agent_from_session(
+            json!({
+                "interrupts": {"interrupt-1": {"id": "interrupt-1", "name": "approval", "source": "hook"}},
+                "activated": true,
+                "pendingToolExecution": {
+                    "assistantMessageData": {"role": "assistant", "content": [{"text": "thinking"}]},
+                    "completedToolResults": {}
+                }
+            }),
+            &model,
+            recording_tool("recordTool", &runs, "recorded"),
+        )
+        .await;
+
+        let result = agent.invoke(respond("interrupt-1", json!("yes"))).await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(model.call_count(), 1);
+        assert_eq!(agent.invoke("Next").await.unwrap().stop_reason(), StopReason::EndTurn);
+        assert!(entries(&runs).is_empty());
+    }
+
+    #[tokio::test]
     async fn resumes_a_pending_tool_execution_restored_from_a_snapshot_after_an_interrupt_response() {
         let (mut restored, resume_model, interrupt_id, runs) = interrupt_and_restore().await;
 
