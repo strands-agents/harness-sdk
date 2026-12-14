@@ -1703,6 +1703,23 @@ def test_start_continues_when_a_listener_subscription_fails(mock_transport, mock
     assert "failed to open the tools list-changed subscription" in caplog.text
 
 
+def test_start_succeeds_when_a_listener_subscription_never_acknowledges(mock_transport, mock_session, caplog):
+    """Test that an unanswered optional subscription gives up before start() times out."""
+
+    @asynccontextmanager
+    async def never_acknowledging_subscription(session):
+        await asyncio.Event().wait()
+        yield None
+
+    with patch("strands.tools.mcp.mcp_client.tools_changed_subscription", new=never_acknowledging_subscription):
+        client = MCPClient(mock_transport["transport_callable"], startup_timeout=2)
+        client._add_tools_changed_listener("consumer", MagicMock())
+        with client:
+            pass
+
+    assert "error=<TimeoutError()>" in caplog.text
+
+
 def test_stop_resets_tools_refresh_state_for_restart(mock_transport, mock_session):
     """Test that a restarted client refreshes again after a stop that interrupted a refresh.
 

@@ -441,7 +441,9 @@ class MCPClient(ToolProvider):
                 it also makes `start()` failable: the client must open the server's
                 `subscriptions/listen` stream to receive the notifications, and a failure to open
                 it (other than the server lacking support) raises `MCPClientInitializationError`
-                from `start()`.
+                from `start()`. Without a callback, passing the client to an `Agent` as a tool
+                provider still turns the refresh on: the agent swaps in the client's refreshed
+                tools before its next model call, and a subscription failure is only logged.
             meta: Optional request metadata (the MCP spec's `_meta` field) sent with tool calls made through
                 `call_tool_sync`/`call_tool_async`, including model-driven calls dispatched via `MCPAgentTool`,
                 which routes through `call_tool_async`. Trace context is merged on top. A per-call `meta`
@@ -493,6 +495,7 @@ class MCPClient(ToolProvider):
         self._tools_refresh_tasks: set[asyncio.Task[None]] = set()
         # Per-consumer refresh listeners registered by agents' tool registries.
         self._tools_changed_listeners: dict[Any, ToolsChanged] = {}
+        self._startup_deadline = 0.0
 
         mcp_instrumentation()
         self._session_id = uuid.uuid4()
@@ -558,6 +561,7 @@ class MCPClient(ToolProvider):
 
     def _start(self, timeout: float | None = None) -> "MCPClient":
         timeout = self._startup_timeout if timeout is None else timeout
+        self._startup_deadline = time.monotonic() + timeout
         if self._is_session_active():
             raise MCPClientInitializationError("the client session is currently running")
 
@@ -1824,10 +1828,14 @@ class MCPClient(ToolProvider):
                         if self._refresh_enabled():
                             # Bounded so a server that accepts the listen request but never
                             # acknowledges it cannot hold start() past its startup timeout.
+                            subscription_timeout = self._startup_timeout
+                            if self._on_tools_changed is None:
+                                # Optional here, so give up while start() still has time to see the session ready.
+                                subscription_timeout = max(self._startup_deadline - time.monotonic(), 0) / 2
                             try:
                                 subscription = await asyncio.wait_for(
                                     session_scope.enter_async_context(tools_changed_subscription(session)),
-                                    timeout=self._startup_timeout,
+                                    timeout=subscription_timeout,
                                 )
                                 self._log_debug_with_thread(
                                     "subscribed=<%s> | tools list-changed notifications ready",
@@ -1837,7 +1845,7 @@ class MCPClient(ToolProvider):
                                 # Only an explicit on_tools_changed makes the subscription required.
                                 if self._on_tools_changed is None:
                                     logger.warning(
-                                        "error=<%s> | failed to open the tools list-changed subscription,"
+                                        "error=<%r> | failed to open the tools list-changed subscription,"
                                         " continuing without tool refresh",
                                         subscription_error,
                                     )

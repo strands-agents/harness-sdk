@@ -655,6 +655,7 @@ async def _handle_model_execution(
             break
 
         finished_call = _FinishedCall()
+        agent.tool_registry._apply_provider_refreshes()
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -732,7 +733,6 @@ async def _handle_model_execution(
                         error,
                     )
 
-            agent.tool_registry._apply_provider_refreshes()
             tool_specs = agent.tool_registry.get_all_tool_specs()
 
             # Build middleware context with defensive copies to prevent accidental mutation.

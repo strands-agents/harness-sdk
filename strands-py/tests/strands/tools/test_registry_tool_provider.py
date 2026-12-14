@@ -402,3 +402,57 @@ def test_agent_sends_refreshed_mcp_tools_on_the_next_model_call():
     agent("second")
 
     assert sent_tool_names == [["mcp_a"], ["mcp_b"]]
+
+
+def test_mcp_refresh_during_a_tool_call_lands_on_the_next_model_call():
+    """Test that a refresh fired mid-tool-call leaves the running call alone and reaches the next model call."""
+    client = MCPClient(MagicMock())
+
+    @tool
+    def mcp_b() -> str:
+        """Tool B."""
+        return "b"
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [mcp_b])
+        return "a-ran"
+
+    client.load_tools = AsyncMock(return_value=[mcp_a])
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "mcp_a", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    sent_tool_names = []
+    original_stream = model.stream
+
+    def recording_stream(messages, tool_specs=None, *args, **kwargs):
+        sent_tool_names.append([spec["name"] for spec in tool_specs or []])
+        return original_stream(messages, tool_specs, *args, **kwargs)
+
+    model.stream = recording_stream
+    agent = Agent(model=model, tools=[client], callback_handler=None)
+    agent("go")
+
+    assert sent_tool_names == [["mcp_a"], ["mcp_b"]]
+    assert agent.messages[2]["content"][0]["toolResult"]["content"][0]["text"] == "a-ran"
+
+
+def test_mcp_refresh_reaches_every_registry_sharing_the_client():
+    """Test that two registries sharing one client each swap in the refreshed tools."""
+    client = _mcp_client_with_tools([MockAgentTool("mcp_a")])
+    first, second = ToolRegistry(), ToolRegistry()
+    first.process_tools([client])
+    second.process_tools([MockAgentTool("local"), client])
+
+    refreshed = [MockAgentTool("mcp_b")]
+    with patch.object(client, "_list_all_tools_sync", return_value=refreshed):
+        client._refresh_loaded_tools()
+    first._apply_provider_refreshes()
+    second._apply_provider_refreshes()
+
+    assert list(first.registry) == ["mcp_b"]
+    assert list(second.registry) == ["local", "mcp_b"]

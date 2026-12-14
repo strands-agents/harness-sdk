@@ -98,6 +98,8 @@ agent = Agent(tools=[mcp_client])
 response = agent("What is AWS Lambda?")
 ```
 
+When the server announces that its tool list changed, the agent picks up the new tools before its next model call, in the same position in its tool list.
+
 **Manual Context Management**
 
 For cases requiring explicit control over the MCP session lifecycle, use context managers:
@@ -108,6 +110,8 @@ with mcp_client:
     agent = Agent(tools=tools)
     agent("What is AWS Lambda?")  # Must be within context
 ```
+
+Tools listed this way are a fixed snapshot: the agent does not see later changes to the server's tool list.
 
 </Tab>
 <Tab label="TypeScript">
