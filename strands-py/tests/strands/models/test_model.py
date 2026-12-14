@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import math
@@ -14,7 +15,13 @@ from strands.models import CacheConfig, ModelCapabilities, ModelInfo, ModelLimit
 from strands.models import Model as SAModel
 from strands.models._model_info import lookup_model_info
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
-from strands.models.model import _estimate_tokens_with_heuristic, _ModelPlugin
+from strands.models.model import (
+    _CANCELLED,
+    _await_unless_cancelled,
+    _estimate_tokens_with_heuristic,
+    _ModelPlugin,
+    _read_unless_cancelled,
+)
 
 
 class Person(BaseModel):
@@ -1155,3 +1162,57 @@ def test_heuristic_counts_search_result_text(in_tool_result):
         user_message([{"text": "s" * 40}, {"text": "t" * 40}, {"text": "x" * 400}])
     )
     assert tru_tokens == exp_tokens
+
+
+@pytest.mark.asyncio
+async def test_await_unless_cancelled_returns_the_result_without_a_signal():
+    async def value() -> int:
+        return 1
+
+    assert await _await_unless_cancelled(value(), None) == 1
+
+
+@pytest.mark.asyncio
+async def test_await_unless_cancelled_does_not_start_a_call_when_the_signal_is_set():
+    started = False
+
+    async def work() -> None:
+        nonlocal started
+        started = True
+
+    signal = threading.Event()
+    signal.set()
+
+    assert await _await_unless_cancelled(work(), signal) is _CANCELLED
+    assert started is False
+
+
+@pytest.mark.asyncio
+async def test_await_unless_cancelled_cancels_a_pending_call():
+    started = asyncio.Event()
+    finished = False
+
+    async def work() -> None:
+        nonlocal finished
+        started.set()
+        await asyncio.Event().wait()
+        finished = True
+
+    signal = threading.Event()
+    pending = asyncio.create_task(_await_unless_cancelled(work(), signal))
+    await started.wait()
+    signal.set()
+
+    assert await asyncio.wait_for(pending, 1) is _CANCELLED
+    assert finished is False
+
+
+@pytest.mark.asyncio
+async def test_read_unless_cancelled_returns_none_when_the_iterator_ends():
+    async def items():
+        yield 1
+
+    iterator = items()
+
+    assert await _read_unless_cancelled(iterator, None) == 1
+    assert await _read_unless_cancelled(iterator, None) is None

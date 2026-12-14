@@ -9,6 +9,7 @@ import logging
 import mimetypes
 import os
 import secrets
+import threading
 from collections import Counter
 from collections.abc import AsyncGenerator, Iterator, Mapping
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResult
 from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
-from .model import BaseModelConfig, Model
+from .model import _CANCELLED, BaseModelConfig, Model, _await_unless_cancelled, _read_unless_cancelled
 
 logger = logging.getLogger(__name__)
 
@@ -743,6 +744,7 @@ class GeminiModel(Model):
         system_prompt: str | None = None,
         *,
         tool_choice: ToolChoice | None = None,
+        cancel_signal: threading.Event | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream conversation with the Gemini model.
@@ -754,6 +756,8 @@ class GeminiModel(Model):
             tool_choice: Selection strategy for tool invocation. Applied only when tool specs are provided,
                 since there is nothing to choose from without them, and only when params sets no tool config of
                 its own - an explicit tool config takes precedence.
+            cancel_signal: Event that aborts the request. Once it is set the stream stops waiting for the response
+                or its next chunk and ends, closing the HTTP response. A signal that is already set sends no request.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
@@ -766,86 +770,105 @@ class GeminiModel(Model):
             messages, tool_specs, system_prompt, self.config.get("params"), tool_choice=tool_choice
         )
 
+        if cancel_signal is not None and cancel_signal.is_set():
+            return
+
         client = self._get_client().aio
 
         with _map_client_errors():
-            response = await client.models.generate_content_stream(**request)
+            response = await _await_unless_cancelled(client.models.generate_content_stream(**request), cancel_signal)
+            if response is _CANCELLED:
+                return
 
-            yield self._format_chunk({"chunk_type": "message_start"})
+            try:
+                yield self._format_chunk({"chunk_type": "message_start"})
 
-            data_type: str | None = None
-            deferred_signature_parts: list[genai.types.Part] = []
-            tool_used = False
-            candidate = None
-            event = None
-            async for event in response:
-                candidates = event.candidates
-                candidate = candidates[0] if candidates else None
-                content = candidate.content if candidate else None
-                parts = content.parts if content and content.parts else []
+                data_type: str | None = None
+                deferred_signature_parts: list[genai.types.Part] = []
+                tool_used = False
+                candidate = None
+                event = None
+                events = aiter(response)
+                while True:
+                    nxt = await _read_unless_cancelled(events, cancel_signal)
+                    if nxt is None:
+                        break
+                    if nxt is _CANCELLED:
+                        return
+                    event = nxt
+                    candidates = event.candidates
+                    candidate = candidates[0] if candidates else None
+                    content = candidate.content if candidate else None
+                    parts = content.parts if content and content.parts else []
 
-                for part in parts:
-                    if part.function_call:
-                        if data_type is not None:
-                            yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-                            data_type = None
-
-                        yield self._format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": part})
-                        yield self._format_chunk({"chunk_type": "content_delta", "data_type": "tool", "data": part})
-                        yield self._format_chunk({"chunk_type": "content_stop", "data_type": "tool", "data": part})
-                        tool_used = True
-
-                    if part.text:
-                        new_data_type = "reasoning_content" if part.thought else "text"
-                        if new_data_type != data_type:
+                    for part in parts:
+                        if part.function_call:
                             if data_type is not None:
                                 yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-                            yield self._format_chunk({"chunk_type": "content_start", "data_type": new_data_type})
-                            data_type = new_data_type
-                        yield self._format_chunk(
-                            {
-                                "chunk_type": "content_delta",
-                                "data_type": data_type,
-                                "data": part,
-                            },
-                        )
+                                data_type = None
 
-                    # A thought signature can arrive on a part carrying no text of its own (Gemini
-                    # attaches it to a trailing empty part), so emit it independently of part.text;
-                    # gating on part.text drops those signatures during aggregation. Function-call
-                    # parts carry their signature on the tool-use block start instead (see above).
-                    # A signature arriving inside a text block (Gemini can sign an early text part and
-                    # keep streaming text) is held until the stream ends so the text stays one block.
-                    if part.thought_signature and not part.function_call:
-                        if data_type == "text":
-                            deferred_signature_parts.append(part)
-                            continue
-                        if data_type is None:
-                            yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
-                            data_type = "reasoning_content"
-                        yield self._format_chunk(
-                            {
-                                "chunk_type": "content_delta",
-                                "data_type": "reasoning_signature",
-                                "data": part,
-                            },
-                        )
+                            yield self._format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": part})
+                            yield self._format_chunk({"chunk_type": "content_delta", "data_type": "tool", "data": part})
+                            yield self._format_chunk({"chunk_type": "content_stop", "data_type": "tool", "data": part})
+                            tool_used = True
 
-            if data_type is not None:
-                yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-            for deferred_part in deferred_signature_parts:
-                yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
-                yield self._format_chunk(
-                    {
-                        "chunk_type": "content_delta",
-                        "data_type": "reasoning_signature",
-                        "data": deferred_part,
-                    },
-                )
-                yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
-            yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
-            if event and event.usage_metadata is not None:
-                yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
+                        if part.text:
+                            new_data_type = "reasoning_content" if part.thought else "text"
+                            if new_data_type != data_type:
+                                if data_type is not None:
+                                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
+                                yield self._format_chunk({"chunk_type": "content_start", "data_type": new_data_type})
+                                data_type = new_data_type
+                            yield self._format_chunk(
+                                {
+                                    "chunk_type": "content_delta",
+                                    "data_type": data_type,
+                                    "data": part,
+                                },
+                            )
+
+                        # A thought signature can arrive on a part carrying no text of its own (Gemini
+                        # attaches it to a trailing empty part), so emit it independently of part.text;
+                        # gating on part.text drops those signatures during aggregation. Function-call
+                        # parts carry their signature on the tool-use block start instead (see above).
+                        # A signature arriving inside a text block (Gemini can sign an early text part and
+                        # keep streaming text) is held until the stream ends so the text stays one block.
+                        if part.thought_signature and not part.function_call:
+                            if data_type == "text":
+                                deferred_signature_parts.append(part)
+                                continue
+                            if data_type is None:
+                                yield self._format_chunk(
+                                    {"chunk_type": "content_start", "data_type": "reasoning_content"}
+                                )
+                                data_type = "reasoning_content"
+                            yield self._format_chunk(
+                                {
+                                    "chunk_type": "content_delta",
+                                    "data_type": "reasoning_signature",
+                                    "data": part,
+                                },
+                            )
+
+                if data_type is not None:
+                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
+                for deferred_part in deferred_signature_parts:
+                    yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
+                    yield self._format_chunk(
+                        {
+                            "chunk_type": "content_delta",
+                            "data_type": "reasoning_signature",
+                            "data": deferred_part,
+                        },
+                    )
+                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+                yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
+                if event and event.usage_metadata is not None:
+                    yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
+            finally:
+                aclose = getattr(response, "aclose", None)
+                if aclose is not None:
+                    await aclose()
 
     @override
     async def structured_output(
