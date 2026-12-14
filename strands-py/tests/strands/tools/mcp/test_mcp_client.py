@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import threading
 import time
 from concurrent.futures import Future
@@ -1953,7 +1954,7 @@ def test_call_tool_sync_elicitation_error_uses_protocol_key_names(mock_transport
 
     text = result["content"][0]["text"]
     assert '"elicitationId": "e-1"' in text
-    assert "elicitation_id" not in text
+    assert json.loads(text.split(" with data ", 1)[1]) == wire_data["elicitations"]
 
 
 def test_call_tool_sync_elicitation_error_multiple_urls(mock_transport, mock_session):
