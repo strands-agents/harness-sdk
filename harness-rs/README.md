@@ -485,18 +485,21 @@ async fn resume(user_id: &str) -> strands::Result<()> {
 
 Set `SessionConfig::dir` to choose where state lives (default `./.agent/sessions`); bulky tool results the context
 manager moves out of the conversation are kept in the session's folder too. Ids are sanitized to `[a-z0-9_-]`. The
-on-disk layout matches the TypeScript harness, so either one can resume a session the other wrote. For multi-host
-setups, pass your own SDK `SessionManager` as `session` and it takes over; pass `storage` with it, or offloaded tool
-results are embedded in its snapshots. Turn persistence off with `.session(false)` for a throwaway run.
+on-disk layout matches the TypeScript harness, so either one can resume a session the other wrote. The Python harness
+writes the same snapshot somewhere else — nested under a `session/` directory, with the agent folder named `default`
+rather than `agent` — so neither finds the other's state without moving the files. For multi-host setups, pass your own
+SDK `SessionManager` as `session` and it takes over; pass `storage` with it, or offloaded tool results are embedded in
+its snapshots. Turn persistence off with `.session(false)` for a throwaway run.
 
 ## Long-term memory
 
 Separate from sessions, the harness builds up long-term memory. It remembers facts that it learns about your
 preferences and the project, saved in markdown files under `./.agent/memory` and folded back into context before each
 user turn. The agent also has a `search_memory` tool for on-demand recall. Long-term memory works across conversations
-and sessions. Fact extraction from your conversation history runs every few turns on the same small model as the
-`web_fetch` summarizer. A `subagent` delegate shares this memory read-only, so it recalls what you've told the agent
-but its subtasks never write back into your store.
+and sessions, and across harnesses: the store is one flat directory of markdown, which the Python and TypeScript
+harnesses read the same way. Fact extraction from your conversation history runs every few turns on the same small
+model as the `web_fetch` summarizer. A `subagent` delegate shares this memory read-only, so it recalls what you've told
+the agent but its subtasks never write back into your store.
 
 `memory` takes `true` (the default), a `MemoryConfig`, a `MemoryManager`, or `false`. Set `MemoryConfig::dir` to
 choose where the files live, or turn memory off with `.memory(false)`. To swap the backend while keeping the harness's
