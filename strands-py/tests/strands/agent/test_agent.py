@@ -3081,57 +3081,6 @@ def test_agent_concurrent_call_raises_exception():
     assert "concurrent" in str(errors[0]).lower() and "invocation" in str(errors[0]).lower()
 
 
-def test_agent_concurrent_structured_output_raises_exception():
-    """Test that concurrent structured_output() calls raise ConcurrencyException.
-
-    Note: This test validates that the sync invocation path is protected.
-    The concurrent __call__() test already validates the core functionality.
-    """
-    # Events for synchronization
-    model = SyncEventMockedModel(
-        [
-            {"role": "assistant", "content": [{"text": "response1"}]},
-            {"role": "assistant", "content": [{"text": "response2"}]},
-        ],
-    )
-    agent = Agent(model=model, concurrent_invocation_mode="throw")
-
-    results = []
-    errors = []
-    lock = threading.Lock()
-
-    def invoke():
-        try:
-            result = agent("test")
-            with lock:
-                results.append(result)
-        except ConcurrencyException as e:
-            with lock:
-                errors.append(e)
-
-    # Start first thread and wait for it to begin streaming
-    t1 = threading.Thread(target=invoke)
-    t1.start()
-    model.started_event.wait()  # Wait until first thread is in the model.stream()
-
-    # Start second thread while first is still running
-    t2 = threading.Thread(target=invoke)
-    t2.start()
-
-    # Give second thread time to attempt invocation and fail
-    t2.join(timeout=1.0)
-
-    # Now let first thread complete
-    model.proceed_event.set()
-    t1.join()
-    t2.join()
-
-    # One should succeed, one should raise ConcurrencyException
-    assert len(results) == 1, f"Expected 1 success, got {len(results)}"
-    assert len(errors) == 1, f"Expected 1 error, got {len(errors)}"
-    assert "concurrent" in str(errors[0]).lower() and "invocation" in str(errors[0]).lower()
-
-
 def test_agent_concurrent_call_succeeds_with_unsafe_reentrant_mode():
     """Test that concurrent __call__() calls succeed when concurrent_invocation_mode is 'unsafe_reentrant'."""
     model = SyncEventMockedModel(
