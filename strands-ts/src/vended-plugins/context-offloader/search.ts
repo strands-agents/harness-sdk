@@ -39,6 +39,23 @@ const MAX_PATTERN_LENGTH = 200
 // Best-effort heuristic; does not catch all catastrophic patterns (e.g. (.*a){12}$).
 const NESTED_QUANTIFIER = /[+*]\s*\)\s*[+*]/
 
+/**
+ * Compiles a caller-supplied `pattern`: an over-long pattern is cut, and one that does not compile, or
+ * that risks catastrophic backtracking, matches literally instead. Carries no `g` flag, so the result
+ * is safe to `test()` repeatedly.
+ *
+ * @internal
+ */
+export function patternRegex(pattern: string): RegExp {
+  const truncated = pattern.length > MAX_PATTERN_LENGTH ? pattern.slice(0, MAX_PATTERN_LENGTH) : pattern
+  try {
+    if (NESTED_QUANTIFIER.test(truncated)) throw new Error('ReDoS')
+    return new RegExp(truncated)
+  } catch {
+    return new RegExp(truncated.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  }
+}
+
 /** Finds lines matching a pattern, expands with context, and formats with truncation. */
 function searchByPattern(
   lines: string[],
@@ -49,14 +66,7 @@ function searchByPattern(
   maxChars: number,
   scopeLabel: string
 ): string {
-  let regex: RegExp
-  const truncated = pattern.length > MAX_PATTERN_LENGTH ? pattern.slice(0, MAX_PATTERN_LENGTH) : pattern
-  try {
-    if (NESTED_QUANTIFIER.test(truncated)) throw new Error('ReDoS')
-    regex = new RegExp(truncated)
-  } catch {
-    regex = new RegExp(truncated.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  }
+  const regex = patternRegex(pattern)
 
   const matchedSet = new Set<number>()
   for (let i = scopeStart; i <= scopeEnd; i++) {

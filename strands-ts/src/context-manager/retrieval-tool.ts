@@ -8,7 +8,7 @@
 
 import { z } from 'zod'
 import { tool } from '../tools/tool-factory.js'
-import { searchContent } from '../vended-plugins/context-offloader/search.js'
+import { patternRegex, searchContent } from '../vended-plugins/context-offloader/search.js'
 import { matchingSections, queryTokensOf, tokenOverlapScore } from '../storage/search/keyword.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
 import { CitationsBlock } from '../types/citations.js'
@@ -29,7 +29,7 @@ import type {
 } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
 import type { Tool } from '../tools/tool.js'
-import type { Archive } from './archive.js'
+import { parseArchiveKey, type Archive } from './archive.js'
 import { flattenMessagesToContent } from './content-rendering.js'
 import { isOffloaded } from './placeholder.js'
 
@@ -42,12 +42,12 @@ const DEFAULT_MAX_RESULT_TOKENS = 10_000
 const CHARS_PER_TOKEN = 4
 
 /**
- * Default budget for a `query`, which is what sizes its result: the search strategy decides the order
- * of the sections and this decides how many of them fit. Lower than the whole-result ceiling because
- * accuracy over the retrieval corpora stops improving here, and the header tells the model when
- * raising `max_tokens` would show it more.
+ * Default budget for a result assembled by relevance rather than taken whole: any `query`, and a
+ * `pattern` over the whole archive. Lower than the whole-result ceiling because accuracy over the
+ * retrieval corpora stops improving here, and the header tells the model when raising `max_tokens`
+ * would show it more.
  */
-const DEFAULT_QUERY_TOKENS = 2_400
+const DEFAULT_SEARCH_TOKENS = 2_400
 
 /** Default lines of context kept on either side of a match, shared by `query` and `pattern`. */
 const CONTEXT_LINES = 5
@@ -56,7 +56,13 @@ const CONTEXT_LINES = 5
 const MAX_QUERY_CONTEXT_LINES = 20
 
 const retrievalInputSchema = z.object({
-  reference: z.string().describe('The <id> from the "[ref: <id>]" at the end of the offload placeholder.'),
+  reference: z
+    .string()
+    .optional()
+    .describe(
+      'The <id> from the "[ref: <id>]" at the end of the offload placeholder. Omit it with a query or a ' +
+        'pattern to search all offloaded content at once.'
+    ),
   query: z
     .string()
     .optional()
@@ -68,7 +74,7 @@ const retrievalInputSchema = z.object({
       end: z.number().int().min(1).describe('Last line to return (1-indexed).'),
     })
     .optional()
-    .describe('Return only this span of lines.'),
+    .describe('Return only this span of lines. Needs a reference.'),
   context_lines: z
     .number()
     .int()
@@ -83,8 +89,9 @@ const retrievalInputSchema = z.object({
     .min(100)
     .optional()
     .describe(
-      `Cap on the result size (default ${DEFAULT_QUERY_TOKENS} for a query). Raise it when the result says ` +
-        'sections were withheld; values above the size limit are capped at it.'
+      `Cap on the result size (default ${DEFAULT_SEARCH_TOKENS} for a query, or a pattern without a reference; ` +
+        'otherwise the size limit). Raise it when the result says content was withheld; values above the size ' +
+        'limit are capped at it.'
     ),
 })
 
@@ -113,24 +120,49 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
       '  - pattern: regex/keyword to find matching lines with context\n' +
       '  - line_range: { start, end } to read a specific span\n' +
       '  - Without query/pattern/line_range: returns the full original content\n\n' +
+      'Omit the reference to search every offloaded entry at once, with either query or pattern. The ' +
+      'result names the references that matched, so you can then pass one to search it on its own.\n\n' +
       'Examples:\n' +
       '  { reference: "toolu_abc", query: "why did the checkout requests fail" }\n' +
       '  { reference: "toolu_abc", pattern: "error" }\n' +
       '  { reference: "toolu_abc", line_range: { start: 10, end: 25 } }\n' +
-      '  { reference: "toolu_abc" }',
+      '  { reference: "toolu_abc" }\n' +
+      '  { query: "which host ran out of database connections" }\n' +
+      '  { pattern: "db-replica-\\\\d+" }',
     inputSchema: retrievalInputSchema,
     callback: (input) => retrieve(archive, input, maxChars),
   })
 }
 
-/** Resolves the reference, then returns the slice of it the input asked for, within `maxChars`. */
+/**
+ * Resolves the reference, then returns the slice of it the input asked for, within `maxChars`. An input
+ * that names no reference searches the whole archive instead.
+ */
 async function retrieve(
   archive: Archive,
   input: z.infer<typeof retrievalInputSchema>,
   maxChars: number
 ): Promise<JSONValue> {
-  const reference = input.reference.trim()
-  // Actionable rather than terminal: the content is there, the search arguments are what cannot apply.
+  rejectConflictingArguments(input)
+
+  const reference = input.reference?.trim()
+  if (!reference) return searchArchive(archive, input, maxChars)
+
+  const entries = await resolveReference(archive, reference)
+  rejectUnservableEntries(entries, reference)
+
+  const fallback = input.query ? Math.min(DEFAULT_SEARCH_TOKENS * CHARS_PER_TOKEN, maxChars) : maxChars
+  const budget = input.max_tokens ? Math.min(input.max_tokens * CHARS_PER_TOKEN, maxChars) : fallback
+  if (!input.query && !input.pattern && !input.line_range) return fullContent(entries, budget)
+  return searchEntries(entries, input, budget, budget >= maxChars)
+}
+
+/**
+ * Rejects argument combinations no content can be sliced by, before any of it is read.
+ *
+ * Actionable rather than terminal: the content is there, the search arguments are what cannot apply.
+ */
+function rejectConflictingArguments(input: z.infer<typeof retrievalInputSchema>): void {
   if (input.query && input.pattern) {
     throw new Error('pass either query or pattern, not both. Use query for a question, pattern for a literal string.')
   }
@@ -139,11 +171,16 @@ async function retrieve(
       `context_lines is at most ${MAX_QUERY_CONTEXT_LINES} with query. Use pattern or line_range for wider context.`
     )
   }
+}
 
-  const entries = await resolveReference(archive, reference)
-  // Thrown, not returned: the tool factory gives a returned string success status, and a model that
-  // reads "Error" under success retries and then invents the content. A missing reference is terminal
-  // only once the id was passed as the placeholder lists it; content offloaded again never comes back.
+/**
+ * Rejects the entries a reference resolved to when none of them can be served at all.
+ *
+ * Thrown, not returned: the tool factory gives a returned string success status, and a model that reads
+ * "Error" under success retries and then invents the content. A missing reference is terminal only once
+ * the id was passed as the placeholder lists it; content offloaded again never comes back.
+ */
+function rejectUnservableEntries(entries: ArchiveEntry[], reference: string): void {
   if (entries.length === 0) {
     throw new Error(
       `reference not found: ${reference}. Pass only the <id> from the placeholder's "[ref: <id>]". ` +
@@ -156,11 +193,6 @@ async function retrieve(
   if (entries.some((entry) => entry instanceof AudioBlock)) {
     throw new Error(`content for reference ${reference} is audio, which a tool result cannot carry`)
   }
-
-  const fallback = input.query ? Math.min(DEFAULT_QUERY_TOKENS * CHARS_PER_TOKEN, maxChars) : maxChars
-  const budget = input.max_tokens ? Math.min(input.max_tokens * CHARS_PER_TOKEN, maxChars) : fallback
-  if (!input.query && !input.pattern && !input.line_range) return fullContent(entries, budget)
-  return searchEntries(entries, input, budget, budget >= maxChars)
 }
 
 /**
@@ -262,7 +294,7 @@ function searchByQuery(
 
   const scope = resolveScope(lines.length, lineRange)
   const scopeLabel = lineRange ? ` in lines ${lineRange.start}-${scope.end + 1}` : ''
-  const label = query.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
+  const label = safeLabel(query)
 
   const ranked = rankSections(lines, query, scope, contextLines)
   if (ranked.length === 0) return `No relevant content found for query '${label}'${scopeLabel}.`
@@ -278,9 +310,21 @@ function searchByQuery(
 
   // Reserved against the widest header the body could end up under, so the header never overruns maxChars.
   const room = maxChars - header(1).length - String(ranked.length).length - 2
-  // Sized incrementally with an upper bound per line (widest gutter, one `---` per window), so fitting
-  // stays linear in the lines shown instead of re-formatting every prefix of the ranking.
-  const gutter = String(scope.end + 1).length + 5
+  const taken = fitWindows(lines, ranked, room)
+
+  // A single window wider than the whole budget is still returned, cut by render rather than dropped.
+  const shown = taken.length > 0 ? taken : [ranked[0]!]
+  const truncated = atCeiling ? 'output truncated at the size limit' : 'output truncated, raise max_tokens'
+  return render(header(shown.length), formatWindows(lines, shown), maxChars, truncated)
+}
+
+/**
+ * The leading windows of `ranked` whose formatted lines fit in `room` characters. Sized incrementally with
+ * an upper bound per line (widest gutter, one `---` per window), so fitting stays linear in the lines shown
+ * instead of re-formatting every prefix of the ranking.
+ */
+function fitWindows(lines: string[], ranked: LineWindow[], room: number): LineWindow[] {
+  const gutter = String(lines.length).length + 5
   const covered = new Uint8Array(lines.length)
   const taken: LineWindow[] = []
   let used = 0
@@ -294,11 +338,157 @@ function searchByQuery(
     used += added
     taken.push(window)
   }
+  return taken
+}
 
-  // A single window wider than the whole budget is still returned, cut by render rather than dropped.
-  const shown = taken.length > 0 ? taken : [ranked[0]!]
-  const truncated = atCeiling ? 'output truncated at the size limit' : 'output truncated, raise max_tokens'
-  return render(header(shown.length), formatWindows(lines, shown), maxChars, truncated)
+/** References listed at most by an archive-wide search; the header says how many matched in total. */
+const MAX_SEARCH_REFERENCES = 5
+
+/** Room held back per reference still to be listed, so a long first match cannot crowd the rest out. */
+const REFERENCE_TITLE_ROOM = 80
+
+/** What an archive-wide search looks for. */
+type ArchiveSelector = { query: string } | { pattern: string }
+
+/** A reference an archive-wide search matched: its text, and the sections of it to show, best-first. */
+interface ReferenceMatch {
+  id: string
+  lines: string[]
+  sections: LineWindow[]
+}
+
+/** The references an archive-wide search matched, capped at {@link MAX_SEARCH_REFERENCES}. */
+interface ArchiveMatches {
+  matches: ReferenceMatch[]
+  /** How many references matched, which the capped list does not say. */
+  total: number
+  /** What was searched for, as the result echoes it back. */
+  label: string
+  /** How `matches` is ordered, named for the model deciding which reference to open. */
+  order: string
+}
+
+/** The selector an archive-wide search runs, or an error naming what the input is missing. */
+function archiveSelector(input: z.infer<typeof retrievalInputSchema>): ArchiveSelector {
+  if (input.query) return { query: input.query }
+  if (input.pattern) return { pattern: input.pattern }
+  throw new Error('pass a reference, or a query or pattern to search all offloaded content.')
+}
+
+/**
+ * Searches every offloaded entry, naming the references that match and showing each one's own best
+ * sections within the input's budget.
+ *
+ * The reference ids are the point of the result: the model narrows to one and searches it on its own,
+ * so each reference gets a small share of the budget rather than the first one taking it all. That is
+ * also why the budget defaults low here even though `maxChars` would allow more.
+ */
+async function searchArchive(
+  archive: Archive,
+  input: z.infer<typeof retrievalInputSchema>,
+  maxChars: number
+): Promise<string> {
+  if (input.line_range) throw new Error('line_range needs a reference. Pass the reference of the content to read.')
+  const selector = archiveSelector(input)
+  const contextLines = input.context_lines ?? CONTEXT_LINES
+  const budget = Math.min((input.max_tokens ?? DEFAULT_SEARCH_TOKENS) * CHARS_PER_TOKEN, maxChars)
+
+  const found =
+    'query' in selector
+      ? await queryMatches(archive, selector.query, contextLines)
+      : await patternMatches(archive, selector.pattern, contextLines)
+  if (found.matches.length === 0) return `No offloaded content matches ${found.label}.`
+
+  const header = (shown: number): string => {
+    const more = found.total > shown ? ` (top ${shown} of ${found.total})` : ''
+    return `[references matching ${found.label}${more}, ${found.order} — pass one as reference to search it alone]`
+  }
+
+  // Room for a title line per reference still to come is held back here. `shown` never exceeds
+  // MAX_SEARCH_REFERENCES, so header(0) is already as wide as the header can get.
+  let room = budget - header(0).length - 2 - MAX_SEARCH_REFERENCES * REFERENCE_TITLE_ROOM
+  const blocks: string[] = []
+  for (const match of found.matches) {
+    const taken = fitWindows(match.lines, match.sections, room)
+    const body = taken.length > 0 ? `\n${formatWindows(match.lines, taken)}` : ''
+    room -= body.length
+    const sections = match.sections.length
+    blocks.push(`[ref: ${match.id}] showing ${taken.length} of ${sections} section${sections === 1 ? '' : 's'}${body}`)
+  }
+
+  return render(
+    header(blocks.length),
+    blocks.join('\n\n'),
+    budget,
+    'output truncated, pass a reference to search one entry'
+  )
+}
+
+/**
+ * The references the storage's search strategy ranks highest for `query`, with the best sections of each.
+ * A strategy ranks whole entries, so which lines to show is still decided by the local scan.
+ *
+ * A result's own `data` is not what gets scanned: a reference covers every key stored under its id, so one
+ * matched key holds only part of it, and a strategy backed by an index need not return bytes at all.
+ */
+async function queryMatches(archive: Archive, query: string, contextLines: number): Promise<ArchiveMatches> {
+  const ids = distinctIds((await archive.search(query)).map((result) => result.key))
+
+  const matches: ReferenceMatch[] = []
+  for (const id of ids) {
+    if (matches.length === MAX_SEARCH_REFERENCES) break
+    const lines = await referenceLines(archive, id)
+    if (!lines) continue
+    const scope = { start: 0, end: lines.length - 1 }
+    matches.push({ id, lines, sections: rankSections(lines, query, scope, contextLines) })
+  }
+  return { matches, total: ids.length, label: `query '${safeLabel(query)}'`, order: 'best first' }
+}
+
+/**
+ * Every reference whose text matches `pattern`, the ones with the most matching passages first.
+ *
+ * This reads the whole archive: a regex cannot be pushed down to a search strategy, and narrowing the
+ * candidates by a keyword search first would silently drop references the regex does match. On the
+ * shipped backends it costs no more than a query, whose keyword fallback also reads every entry.
+ */
+async function patternMatches(archive: Archive, pattern: string, contextLines: number): Promise<ArchiveMatches> {
+  const regex = patternRegex(pattern)
+  const matches: ReferenceMatch[] = []
+  let total = 0
+  for (const id of distinctIds(await archive.list())) {
+    const lines = await referenceLines(archive, id)
+    if (!lines) continue
+    const sections = matchingSections(lines, (text) => (regex.test(text) ? 1 : 0), contextLines)
+    if (sections.length === 0) continue
+
+    total++
+    // Trimmed as it goes rather than at the end, so the text of every match is never held at once.
+    // The sort is stable, so references with equally many matches stay in the order the archive lists them.
+    matches.push({ id, lines, sections })
+    matches.sort((left, right) => right.sections.length - left.sections.length)
+    if (matches.length > MAX_SEARCH_REFERENCES) matches.pop()
+  }
+
+  return { matches, total, label: `pattern /${safeLabel(pattern)}/`, order: 'most matches first' }
+}
+
+/** The distinct reference ids the keys belong to, in the order the keys came in. */
+function distinctIds(keys: readonly string[]): string[] {
+  const ids = keys.map((key) => parseArchiveKey(key)?.id).filter((id): id is string => id !== undefined)
+  return [...new Set(ids)]
+}
+
+/** The text stored under `id`, split into lines, or null when it holds none to search. */
+async function referenceLines(archive: Archive, id: string): Promise<string[] | null> {
+  const entries = await resolveReference(archive, id)
+  const text = entries.some(isOffloaded) ? null : joinText(entries.map(entryText))
+  return text ? text.split('\n') : null
+}
+
+/** A query or pattern as a header can echo it: no newlines or delimiters of its own, and bounded. */
+function safeLabel(text: string): string {
+  return text.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
 }
 
 /** The 0-indexed inclusive bounds a query ranks within. */
