@@ -1,6 +1,8 @@
 import collections
+import importlib
 import logging
 import re
+import sys
 import unittest.mock
 
 import httpx
@@ -1527,6 +1529,21 @@ async def test_stream_aiohttp_timeouts(gemini_client, model, messages):
     gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.SocketTimeoutError("Timeout on reading data")
     with pytest.raises(aiohttp.SocketTimeoutError):
         await anext(model.stream(messages))
+
+
+def test_network_errors_without_optional_transports():
+    gemini_module = sys.modules["strands.models.gemini"]
+    try:
+        with unittest.mock.patch.dict(sys.modules, {"httpx2": None, "aiohttp": None}):
+            importlib.reload(gemini_module)
+            assert gemini_module._NETWORK_ERRORS == (
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+                httpx.ConnectTimeout,
+            )
+            assert gemini_module._CONNECT_TIMEOUTS == ()
+    finally:
+        importlib.reload(gemini_module)
 
 
 @pytest.mark.asyncio
