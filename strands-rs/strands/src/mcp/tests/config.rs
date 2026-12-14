@@ -401,6 +401,17 @@ async fn per_server_continue_on_error_overrides_defaults() {
 }
 
 #[tokio::test]
+async fn auto_reconnect_passed() {
+    let source = json_source(json!({
+        "default-server": {"command": "node"},
+        "reconnecting-server": {"command": "node", "autoReconnect": true}
+    }));
+    let servers = resolve(source).await.unwrap();
+    assert!(!servers[0].options.auto_reconnect);
+    assert!(servers[1].options.auto_reconnect);
+}
+
+#[tokio::test]
 async fn applies_default_continue_on_error_when_server_does_not_override() {
     let defaults = McpClientOptions {
         continue_on_error: true,

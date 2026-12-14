@@ -106,7 +106,46 @@ impl McpError {
     pub(crate) fn transport(error: impl std::fmt::Display) -> Self {
         Self::sdk(McpSdkErrorCode::SendFailed, error.to_string())
     }
+
+    /// Whether a failed tool call points at a dropped session rather than at the tool itself.
+    pub(crate) fn is_session_lost(&self) -> bool {
+        match self {
+            Self::Sdk { code, .. } => matches!(
+                code,
+                McpSdkErrorCode::ConnectionClosed | McpSdkErrorCode::NotConnected | McpSdkErrorCode::SendFailed
+            ),
+            Self::Protocol { code, message, .. } => {
+                (*code == CONNECTION_CLOSED && message.to_lowercase().contains("connection closed"))
+                    || self.is_session_terminated()
+            }
+            Self::Other(_) => false,
+        }
+    }
+
+    /// Whether the session must be replaced even though its transport looks alive: the server no
+    /// longer knows it, or the transport failed to deliver.
+    pub(crate) fn is_session_terminated(&self) -> bool {
+        match self {
+            Self::Sdk { code, .. } => *code == McpSdkErrorCode::SendFailed,
+            Self::Protocol { code, message, .. } => {
+                let message = message.to_lowercase();
+                SESSION_LOST_ERROR_CODES.contains(code)
+                    && SESSION_LOST_ERROR_PATTERNS
+                        .iter()
+                        .any(|pattern| message.contains(pattern))
+            }
+            Self::Other(_) => false,
+        }
+    }
 }
+
+// Errors a server sends when it no longer knows the session: INVALID_REQUEST (also with the sign
+// dropped) and -32001 from TypeScript SDK servers. -32001 is also a request timeout, whose message
+// matches no pattern.
+const SESSION_LOST_ERROR_CODES: [i32; 3] = [-32600, 32600, -32001];
+const SESSION_LOST_ERROR_PATTERNS: [&str; 2] = ["session terminated", "session not found"];
+// Servers also use -32000 for their own errors, so the message must match too.
+const CONNECTION_CLOSED: i32 = -32000;
 
 impl From<ErrorData> for McpError {
     fn from(error: ErrorData) -> Self {
@@ -135,7 +174,8 @@ impl From<McpError> for crate::Error {
     }
 }
 
-/// Unit tests for the translation of `rmcp` service errors into MCP error codes and texts.
+/// Unit tests for the translation of `rmcp` service errors into MCP error codes and texts, and for
+/// which errors count as a lost session.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +197,47 @@ mod tests {
             (code, message.as_str()),
             (McpSdkErrorCode::ConnectionClosed, "MCP client disconnected")
         );
+    }
+
+    #[test]
+    fn session_lost_is_decided_by_the_error_not_the_client_state() {
+        let cases = [
+            (McpError::protocol(-32000, "Connection closed", None), true, false),
+            (McpError::protocol(-32600, "Session terminated", None), true, true),
+            (McpError::protocol(32600, "Session terminated", None), true, true),
+            (McpError::protocol(-32001, "Session not found", None), true, true),
+            (
+                McpError::sdk(McpSdkErrorCode::NotConnected, "Not connected"),
+                true,
+                false,
+            ),
+            (McpError::from(ServiceError::TransportClosed), true, false),
+            (
+                McpError::transport("Transport send error: Session expired (HTTP 404)"),
+                true,
+                true,
+            ),
+            (McpError::protocol(-32001, "Request timed out", None), false, false),
+            (McpError::protocol(-32000, "tool failed", None), false, false),
+            (
+                McpError::protocol(-32603, "browser session not found", None),
+                false,
+                false,
+            ),
+            (
+                McpError::sdk(McpSdkErrorCode::RequestTimeout, "Request timed out after 5ms"),
+                false,
+                false,
+            ),
+            (McpError::other("tool raised"), false, false),
+        ];
+        for (error, lost, terminated) in cases {
+            assert_eq!(
+                (error.is_session_lost(), error.is_session_terminated()),
+                (lost, terminated),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

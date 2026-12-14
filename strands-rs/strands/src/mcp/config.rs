@@ -82,6 +82,9 @@ pub struct McpServerConfig {
     pub disabled: bool,
     /// Skips config and connection failures and overlong prefixed names with warnings.
     pub continue_on_error: Option<bool>,
+    /// Rebuilds a dropped session around a tool call and resends the call once
+    /// ([`McpClientOptions::auto_reconnect`]).
+    pub auto_reconnect: Option<bool>,
 }
 
 /// How [`McpClient::load_servers`] turns entries into clients (`McpLoadServersOptions`).
@@ -400,6 +403,9 @@ fn base_options(
     }
     if let Some(continue_on_error) = server.continue_on_error {
         resolved.continue_on_error = continue_on_error;
+    }
+    if let Some(auto_reconnect) = server.auto_reconnect {
+        resolved.auto_reconnect = auto_reconnect;
     }
     if let Some(prefix) = &server.prefix {
         resolved.prefix = Some(interpolate(prefix, env)?);

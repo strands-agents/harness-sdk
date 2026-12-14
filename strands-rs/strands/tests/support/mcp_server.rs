@@ -11,7 +11,7 @@
     reason = "a test fixture shared by several test targets; rmcp deprecates logging, which MCP clients still receive"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -79,10 +79,20 @@ pub fn annotated(name: &str, annotations: ToolAnnotations) -> Tool {
     Tool::new(name.to_owned(), "Annotated", schema(json!({"type": "object"}))).with_annotations(annotations)
 }
 
+/// What the server does with one scripted `tools/call` instead of running the tool.
+#[derive(Clone, Debug)]
+pub enum CallScript {
+    /// Never answers.
+    Hold,
+    /// Fails with this JSON-RPC code and message.
+    Fail(i32, &'static str),
+}
+
 #[derive(Default)]
 struct State {
     tools: Vec<Tool>,
     calls: Vec<String>,
+    scripted_calls: VecDeque<CallScript>,
     cancelled: usize,
     list_delay: Option<Duration>,
     lists: usize,
@@ -184,6 +194,11 @@ impl TestServer {
     /// Delays every `tools/list` response.
     pub fn set_list_delay(&self, delay: Duration) {
         self.state.lock().unwrap().list_delay = Some(delay);
+    }
+
+    /// Handles the next `tools/call` requests by `scripts`, one each, before running tools again.
+    pub fn script_calls(&self, scripts: impl IntoIterator<Item = CallScript>) {
+        self.state.lock().unwrap().scripted_calls.extend(scripts);
     }
 
     pub fn set_tools(&self, tools: Vec<Tool>) {
@@ -373,7 +388,16 @@ impl ServerHandler for TestServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        self.state.lock().unwrap().calls.push(request.name.to_string());
+        let script = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(request.name.to_string());
+            state.scripted_calls.pop_front()
+        };
+        match script {
+            Some(CallScript::Hold) => return std::future::pending().await,
+            Some(CallScript::Fail(code, message)) => return Err(ErrorData::new(ErrorCode(code), message, None)),
+            None => {}
+        }
         let arguments = request.arguments.unwrap_or_default();
         self.run_tool(&request.name, arguments, context).await.map(Into::into)
     }
