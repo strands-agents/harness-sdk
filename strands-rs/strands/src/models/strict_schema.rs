@@ -1,7 +1,8 @@
 //! Strict JSON schema transformation for tool definitions.
 //!
 //! Strict tool use requires `additionalProperties: false` on every object type. This applies it
-//! recursively, after OpenAI's `_ensure_strict_json_schema`.
+//! recursively, and moves numeric, length and array size bounds into the field description, after
+//! OpenAI's `_ensure_strict_json_schema`.
 
 #![allow(dead_code, reason = "providers that send strict tool schemas use these helpers")]
 
@@ -13,12 +14,12 @@ use crate::types::{JsonObject, JsonSchema, JsonValue};
 /// Keywords whose value is a map of subschemas.
 const SCHEMA_MAP_KEYWORDS: [&str; 3] = ["$defs", "definitions", "properties"];
 /// Keywords whose value is a list of subschemas.
-const SCHEMA_LIST_KEYWORDS: [&str; 3] = ["anyOf", "allOf", "oneOf"];
+const SCHEMA_LIST_KEYWORDS: [&str; 4] = ["anyOf", "allOf", "oneOf", "prefixItems"];
 /// Keywords whose value is a single subschema.
 const SCHEMA_VALUE_KEYWORDS: [&str; 2] = ["items", "additionalProperties"];
 
-/// Keywords outside Bedrock's strict-mode subset that the transform does not rewrite.
-const UNSUPPORTED_STRICT_KEYWORDS: [&str; 7] = [
+/// Keywords outside Bedrock's strict-mode subset that the transform moves into the description.
+const UNSUPPORTED_STRICT_KEYWORDS: [&str; 8] = [
     "minimum",
     "maximum",
     "exclusiveMinimum",
@@ -26,7 +27,11 @@ const UNSUPPORTED_STRICT_KEYWORDS: [&str; 7] = [
     "multipleOf",
     "minLength",
     "maxLength",
+    "maxItems",
 ];
+
+/// `Number.MAX_SAFE_INTEGER`, the bound zod adds to every `.int()`.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// One step from a schema node to a child.
 #[derive(Debug, Clone)]
@@ -102,11 +107,15 @@ fn is_object_type(schema: &JsonObject) -> bool {
     }
 }
 
-/// A deep copy of `schema` with `additionalProperties: false` applied recursively to object types.
-/// The original is not changed.
+/// A deep copy of `schema` with `additionalProperties: false` applied recursively to object types,
+/// and numeric, length and array size bounds (`maxItems`, `minItems` above 1) moved into each
+/// field's `description`, where the model can still follow them. A `minimum` of
+/// `-(2^53 - 1)` or a `maximum` of `2^53 - 1` (zod's `.int()` bounds) is dropped. The original is
+/// not changed.
 pub(crate) fn ensure_strict_json_schema(schema: &JsonSchema) -> JsonSchema {
     let mut copy = schema.clone();
     apply_strict(&mut copy, &mut Vec::new(), &HashSet::new());
+    move_bounds_to_description(&mut copy, &mut Vec::new());
     copy
 }
 
@@ -160,8 +169,89 @@ fn apply_strict(root: &mut JsonValue, path: &mut Vec<Segment>, inlining: &HashSe
     apply_strict(root, path, &inlining);
 }
 
-/// The keywords in `schema` that Bedrock's strict mode rejects, sorted: any `additionalProperties`
-/// other than `false`, and numeric and length bounds.
+fn move_bounds_to_description(root: &mut JsonValue, path: &mut Vec<Segment>) {
+    let Some(schema) = node_at(root, path) else {
+        return;
+    };
+    // Strict mode accepts `minItems` of 0 or 1 only.
+    let bounds: JsonObject = schema
+        .iter()
+        .filter(|(key, value)| {
+            UNSUPPORTED_STRICT_KEYWORDS.contains(&key.as_str())
+                || (key.as_str() == "minItems" && !matches!(value.as_f64(), Some(0.0 | 1.0)))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    for key in bounds.keys() {
+        schema.shift_remove(key);
+    }
+    let meaningful: JsonObject = bounds
+        .into_iter()
+        .filter(|(key, value)| !is_safe_integer_default(key, value))
+        .collect();
+    if !meaningful.is_empty() {
+        append_to_description(schema, &meaningful);
+    }
+
+    for child in child_paths(schema) {
+        let depth = path.len();
+        path.extend(child);
+        move_bounds_to_description(root, path);
+        path.truncate(depth);
+    }
+}
+
+fn is_safe_integer_default(keyword: &str, value: &JsonValue) -> bool {
+    match keyword {
+        "minimum" => value.as_f64() == Some(-MAX_SAFE_INTEGER),
+        "maximum" => value.as_f64() == Some(MAX_SAFE_INTEGER),
+        _ => false,
+    }
+}
+
+/// Appends `{key: value, ...}` for each entry to the node's `description`, after a blank line.
+/// Values are written as `JSON.stringify` writes them, so an integral float is `1`, not `1.0`.
+pub(crate) fn append_to_description(schema: &mut JsonObject, entries: &JsonObject) {
+    let moved = entries
+        .iter()
+        .map(|(key, value)| format!("{key}: {}", js_stringify(value)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let moved = format!("{{{moved}}}");
+    let description = match schema.get("description") {
+        Some(description) => {
+            let description = description
+                .as_str()
+                .map_or_else(|| description.to_string(), str::to_owned);
+            format!("{description}\n\n{moved}")
+        }
+        None => moved,
+    };
+    schema.insert("description".to_owned(), JsonValue::String(description));
+}
+
+fn js_stringify(value: &JsonValue) -> String {
+    let join = |items: Vec<String>| items.join(",");
+    match value {
+        JsonValue::Number(number) => match number.as_f64() {
+            Some(float) if number.is_f64() && float.fract() == 0.0 && float.abs() < 1e21 => format!("{float:.0}"),
+            _ => number.to_string(),
+        },
+        JsonValue::Array(items) => format!("[{}]", join(items.iter().map(js_stringify).collect())),
+        JsonValue::Object(map) => format!(
+            "{{{}}}",
+            join(
+                map.iter()
+                    .map(|(key, item)| format!("{}:{}", JsonValue::from(key.as_str()), js_stringify(item)))
+                    .collect()
+            )
+        ),
+        _ => value.to_string(),
+    }
+}
+
+/// The keywords in `schema` that Bedrock's strict mode rejects and the transform leaves in place,
+/// sorted: any `additionalProperties` other than `false`, and tuple `prefixItems`.
 pub(crate) fn find_unsupported_strict_keywords(schema: &JsonSchema) -> Vec<String> {
     let mut found = BTreeSet::new();
     if let Some(schema) = schema.as_object() {
@@ -171,16 +261,14 @@ pub(crate) fn find_unsupported_strict_keywords(schema: &JsonSchema) -> Vec<Strin
 }
 
 fn collect_unsupported_keywords(schema: &JsonObject, found: &mut BTreeSet<&'static str>) {
-    found.extend(
-        UNSUPPORTED_STRICT_KEYWORDS
-            .iter()
-            .filter(|keyword| schema.contains_key(**keyword)),
-    );
     if schema
         .get("additionalProperties")
         .is_some_and(|value| *value != JsonValue::Bool(false))
     {
         found.insert("additionalProperties");
+    }
+    if schema.contains_key("prefixItems") {
+        found.insert("prefixItems");
     }
     for child in child_schemas(schema) {
         collect_unsupported_keywords(child, found);
@@ -544,6 +632,163 @@ mod tests {
     }
 
     #[test]
+    fn drops_zods_safe_integer_bounds_from_an_integer_only_field() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "integer",
+            "minimum": -9_007_199_254_740_991_i64,
+            "maximum": 9_007_199_254_740_991_i64,
+        }));
+        assert_eq!(result, json!({"type": "integer"}));
+    }
+
+    #[test]
+    fn moves_every_other_bound_into_the_description_in_schema_order_keeping_a_safe_integer_default_out() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "object",
+            "properties": {
+                "start": {"type": "integer", "minimum": 1, "maximum": 9_007_199_254_740_991_i64},
+                "small": {"type": "integer", "minimum": -2_147_483_648_i64, "maximum": 2_147_483_647},
+                "ratio": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "multipleOf": 0.5},
+                "name": {"type": "string", "minLength": 1, "maxLength": 64},
+            },
+        }));
+        assert_eq!(
+            result,
+            json!({
+                "type": "object",
+                "properties": {
+                    "start": {"type": "integer", "description": "{minimum: 1}"},
+                    "small": {"type": "integer", "description": "{minimum: -2147483648, maximum: 2147483647}"},
+                    "ratio": {"type": "number", "description": "{exclusiveMinimum: 0, exclusiveMaximum: 1, multipleOf: 0.5}"},
+                    "name": {"type": "string", "description": "{minLength: 1, maxLength: 64}"},
+                },
+                "additionalProperties": false,
+            })
+        );
+    }
+
+    #[test]
+    fn appends_to_an_existing_description() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "integer",
+            "description": "First line to return (1-indexed).",
+            "minimum": 1,
+        }));
+        assert_eq!(
+            result,
+            json!({"type": "integer", "description": "First line to return (1-indexed).\n\n{minimum: 1}"})
+        );
+    }
+
+    #[test]
+    fn moves_bounds_inside_nested_objects_array_items_any_of_and_defs() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "object",
+            "properties": {
+                "lines": {"type": "object", "properties": {"end": {"type": "integer", "minimum": 1}}},
+                "indices": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "last": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+                "step": {"$ref": "#/$defs/Step"},
+            },
+            "$defs": {"Step": {"type": "number", "multipleOf": 2}},
+        }));
+        assert_eq!(
+            result,
+            json!({
+                "type": "object",
+                "properties": {
+                    "lines": {
+                        "type": "object",
+                        "properties": {"end": {"type": "integer", "description": "{minimum: 1}"}},
+                        "additionalProperties": false,
+                    },
+                    "indices": {"type": "array", "items": {"type": "integer", "description": "{minimum: 0}"}},
+                    "last": {"anyOf": [{"type": "integer", "description": "{minimum: 1}"}, {"type": "null"}]},
+                    "step": {"$ref": "#/$defs/Step"},
+                },
+                "$defs": {"Step": {"type": "number", "description": "{multipleOf: 2}"}},
+                "additionalProperties": false,
+            })
+        );
+    }
+
+    #[test]
+    fn keeps_a_ref_targets_bounds_when_the_ref_node_carries_its_own_description() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "object",
+            "properties": {"start": {"$ref": "#/$defs/Line", "description": "Start line."}},
+            "$defs": {"Line": {"type": "integer", "minimum": 1}},
+        }));
+        assert_eq!(
+            result["properties"],
+            json!({"start": {"type": "integer", "description": "Start line.\n\n{minimum: 1}"}})
+        );
+    }
+
+    #[test]
+    fn moves_bounds_inside_tuple_prefix_items() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "array",
+            "prefixItems": [{"type": "integer", "minimum": 3, "maximum": 9_007_199_254_740_991_i64}, {"type": "object"}],
+            "items": false,
+        }));
+        assert_eq!(
+            result,
+            json!({
+                "type": "array",
+                "prefixItems": [
+                    {"type": "integer", "description": "{minimum: 3}"},
+                    {"type": "object", "additionalProperties": false},
+                ],
+                "items": false,
+            })
+        );
+    }
+
+    #[test]
+    fn moves_max_items_and_a_min_items_above_1_into_the_description_keeping_a_min_items_of_0_or_1() {
+        let result = ensure_strict_json_schema(&json!({
+            "type": "object",
+            "properties": {
+                "nodes": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5},
+                "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "edges": {"type": "array", "items": {"type": "string"}, "minItems": 0, "maxItems": 3},
+            },
+        }));
+        assert_eq!(
+            result,
+            json!({
+                "type": "object",
+                "properties": {
+                    "nodes": {"type": "array", "items": {"type": "string"}, "description": "{minItems: 2, maxItems: 5}"},
+                    "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                    "edges": {"type": "array", "items": {"type": "string"}, "minItems": 0, "description": "{maxItems: 3}"},
+                },
+                "additionalProperties": false,
+            })
+        );
+    }
+
+    #[test]
+    fn treats_a_property_named_like_a_bound_as_a_property() {
+        let result =
+            ensure_strict_json_schema(&json!({"type": "object", "properties": {"minimum": {"type": "number"}}}));
+        assert_eq!(
+            result,
+            json!({"type": "object", "properties": {"minimum": {"type": "number"}}, "additionalProperties": false})
+        );
+    }
+
+    #[test]
+    fn writes_an_integral_float_bound_without_a_fraction() {
+        let result = ensure_strict_json_schema(&json!({"type": "number", "minimum": 1.0, "maximum": 2.5}));
+        assert_eq!(
+            result,
+            json!({"type": "number", "description": "{minimum: 1, maximum: 2.5}"})
+        );
+    }
+
+    #[test]
     fn returns_nothing_for_a_closed_schema_without_bounds() {
         let strict = ensure_strict_json_schema(&json!({
             "type": "object",
@@ -553,31 +798,39 @@ mod tests {
     }
 
     #[test]
-    fn reports_open_additional_properties_and_bounds_anywhere_in_the_schema_sorted_and_deduplicated() {
+    fn reports_open_additional_properties_anywhere_in_the_schema_deduplicated_and_not_bounds() {
         let keywords = find_unsupported_strict_keywords(&json!({
             "type": "object",
             "properties": {
                 "headers": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 10}},
-                "count": {"type": "integer", "minimum": 0, "maximum": 5},
+                "count": {"type": "integer", "minimum": 0, "maximum": 100},
                 "timeout": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 60},
                 "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
             },
-            "$defs": {"Step": {"type": "number", "multipleOf": 2, "minimum": 1}},
+            "$defs": {
+                "Map": {"type": "object", "additionalProperties": true},
+                "Step": {"type": "number", "multipleOf": 2, "minimum": 1},
+            },
             "additionalProperties": false,
         }));
-        assert_eq!(
-            keywords,
-            [
-                "additionalProperties",
-                "exclusiveMaximum",
-                "exclusiveMinimum",
-                "maxLength",
-                "maximum",
-                "minLength",
-                "minimum",
-                "multipleOf",
-            ]
-        );
+        assert_eq!(keywords, ["additionalProperties"]);
+    }
+
+    #[test]
+    fn reports_a_tuple_prefix_items_after_its_item_count_bounds_move() {
+        let strict = ensure_strict_json_schema(&json!({
+            "type": "object",
+            "properties": {
+                "range": {
+                    "type": "array",
+                    "prefixItems": [{"type": "number"}, {"type": "number"}],
+                    "items": false,
+                    "minItems": 2,
+                    "maxItems": 2,
+                },
+            },
+        }));
+        assert_eq!(find_unsupported_strict_keywords(&strict), ["prefixItems"]);
     }
 
     #[test]

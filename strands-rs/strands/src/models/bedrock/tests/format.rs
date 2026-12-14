@@ -367,17 +367,84 @@ async fn preserves_an_existing_additional_properties_true() {
 }
 
 #[tokio::test]
-async fn warns_with_the_tool_name_and_keywords_when_a_schema_uses_bounds() {
-    let warning = "tool=<calc>, keywords=<maximum,minimum> | tool schema uses keywords bedrock strict mode rejects, request may fail";
+async fn moves_bounds_into_the_description_without_warning_and_leaves_them_when_strict_tools_is_off() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"n": {"type": "integer", "minimum": 1, "maximum": 9_007_199_254_740_991_i64}}
+    });
+    let (logs, _guard) = crate::test_support::record_logs();
+
+    let tools = last_tools(strict(Some(true)), vec![calc(schema.clone())]).await;
+    assert_eq!(
+        tools[0]["toolSpec"]["inputSchema"]["json"],
+        json!({
+            "type": "object",
+            "properties": {"n": {"type": "integer", "description": "{minimum: 1}"}},
+            "additionalProperties": false
+        })
+    );
+    assert!(!logs.text().contains("strict mode rejects"), "{}", logs.text());
+
+    let tools = last_tools(strict(None), vec![calc(schema.clone())]).await;
+    assert_eq!(tools[0]["toolSpec"]["inputSchema"]["json"], schema);
+}
+
+#[tokio::test]
+async fn warns_with_the_tool_name_and_keyword_when_a_schema_keeps_an_open_additional_properties() {
+    let warning = "tool=<calc>, keywords=<additionalProperties> | tool schema uses keywords bedrock strict mode rejects, request may fail";
     crate::logging::forget_warning(warning);
     let (logs, _guard) = crate::test_support::record_logs();
     last_tools(
         strict(Some(true)),
-        vec![calc(
-            json!({"type": "object", "properties": {"n": {"type": "integer", "minimum": 0, "maximum": 9}}}),
-        )],
+        vec![calc(json!({
+            "type": "object",
+            "properties": {"m": {"type": "object", "additionalProperties": {"type": "string"}}}
+        }))],
     )
     .await;
+    assert!(logs.text().contains(warning), "{}", logs.text());
+}
+
+// Guards https://github.com/strands-agents/harness-sdk/issues/6102: zod's .int() emits bounds on every field.
+#[tokio::test]
+async fn sends_the_sdks_own_zod_integer_tools_without_bounds_or_a_warning() {
+    let archive =
+        crate::context_manager::Archive::new(Arc::new(crate::storage::InMemoryStorage::new()), "session", "agent")
+            .unwrap();
+    let mut tools = vec![crate::context_manager::retrieval_tool::create_retrieval_tool(archive)];
+    tools.extend(crate::context_manager::modes::agentic::AgenticContext::default().tools());
+    let (logs, _guard) = crate::test_support::record_logs();
+
+    let sent = last_tools(strict(Some(true)), tools.iter().map(|tool| tool.tool_spec()).collect()).await;
+
+    assert_eq!(sent.as_array().unwrap().len(), 4);
+    let sent = sent.to_string();
+    for keyword in [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+    ] {
+        assert!(!sent.contains(&format!("\"{keyword}\":")), "{keyword} in {sent}");
+    }
+    assert!(!logs.text().contains("strict mode rejects"), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn warns_about_prefix_items_for_a_zod_tuple_tool() {
+    #[derive(schemars::JsonSchema)]
+    #[allow(dead_code, reason = "only the schema is used")]
+    struct Input {
+        range: (f64, f64),
+    }
+    let warning =
+        "tool=<calc>, keywords=<prefixItems> | tool schema uses keywords bedrock strict mode rejects, request may fail";
+    crate::logging::forget_warning(warning);
+    let (logs, _guard) = crate::test_support::record_logs();
+    last_tools(strict(Some(true)), vec![calc(crate::tools::schema_for::<Input>())]).await;
     assert!(logs.text().contains(warning), "{}", logs.text());
 }
 

@@ -237,8 +237,15 @@ pub struct BedrockModelConfig {
     /// `false`.
     pub use_native_token_count: Option<bool>,
     /// Send every tool with `strict: true` and a closed copy of its input schema, constraining the
-    /// model to schema-valid tool calls. Bedrock rejects schemas outside its strict subset. Turns
-    /// deferred tool loading off, so `Offload::defer` and the `deferredToolLoading` preset send
+    /// model to schema-valid tool calls. Numeric, length and array size bounds (`minimum`/`maximum`,
+    /// `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/`maxLength`, `maxItems`,
+    /// `minItems` above 1) are moved into the field's description in that copy. A `#[tool]` function
+    /// or a `FunctionTool` built with `input_schema_for` still enforces them when it validates its
+    /// input. A `FunctionTool` given a JSON schema with `input_schema`, or an MCP tool, gets no input
+    /// validation from the SDK, so for it the bounds become a hint to the model. Bedrock rejects
+    /// other features outside its strict subset (tuples via `prefixItems`, recursive or external
+    /// `$ref`, `additionalProperties` other than `false`) with a 400 at request time, and compiles
+    /// each new schema on first use, which can take minutes. Turns deferred tool loading off, so `Offload::defer` and the `deferredToolLoading` preset send
     /// every full spec; a `model_info` override of `deferred_tool_loading` still wins. Default
     /// `false`.
     pub strict_tools: Option<bool>,

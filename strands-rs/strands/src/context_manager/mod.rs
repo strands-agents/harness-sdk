@@ -22,7 +22,7 @@ mod methods;
 pub(crate) mod modes;
 mod placeholder;
 mod presets;
-mod retrieval_tool;
+pub(crate) mod retrieval_tool;
 mod search;
 mod strategies;
 mod types;
