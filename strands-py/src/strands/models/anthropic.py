@@ -65,6 +65,7 @@ from ._validation import (
 )
 from .model import (
     _CANCELLED,
+    _EXHAUSTED,
     BaseModelConfig,
     CacheConfig,
     CacheToolsConfig,
@@ -1434,7 +1435,7 @@ class AnthropicModel(Model):
                     events = aiter(stream)
                     while True:
                         event = await _read_unless_cancelled(events, cancel_signal)
-                        if event is None:
+                        if event is _EXHAUSTED:
                             break
                         if event is _CANCELLED:
                             return

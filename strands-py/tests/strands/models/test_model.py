@@ -17,6 +17,7 @@ from strands.models._model_info import lookup_model_info
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
 from strands.models.model import (
     _CANCELLED,
+    _EXHAUSTED,
     _await_unless_cancelled,
     _estimate_tokens_with_heuristic,
     _ModelPlugin,
@@ -1208,11 +1209,11 @@ async def test_await_unless_cancelled_cancels_a_pending_call():
 
 
 @pytest.mark.asyncio
-async def test_read_unless_cancelled_returns_none_when_the_iterator_ends():
+async def test_read_unless_cancelled_returns_exhausted_when_the_iterator_ends():
     async def items():
         yield 1
 
     iterator = items()
 
     assert await _read_unless_cancelled(iterator, None) == 1
-    assert await _read_unless_cancelled(iterator, None) is None
+    assert await _read_unless_cancelled(iterator, None) is _EXHAUSTED

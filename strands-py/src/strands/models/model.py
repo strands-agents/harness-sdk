@@ -41,12 +41,14 @@ _CANCEL_POLL_INTERVAL = 0.05
 
 
 class _RaceResult(enum.Enum):
-    """Marker returned when a cancel signal wins a race against a provider await."""
+    """How a raced provider read ended when it did not return the next item."""
 
     CANCELLED = enum.auto()
+    EXHAUSTED = enum.auto()
 
 
 _CANCELLED = _RaceResult.CANCELLED
+_EXHAUSTED = _RaceResult.EXHAUSTED
 
 
 async def _await_unless_cancelled(
@@ -92,21 +94,20 @@ async def _await_unless_cancelled(
 
 async def _read_unless_cancelled(
     iterator: AsyncIterator[_AwaitedT], cancel_signal: threading.Event | None
-) -> _AwaitedT | _RaceResult | None:
-    """Return the iterator's next item, None when it ends, or ``_CANCELLED``.
+) -> _AwaitedT | _RaceResult:
+    """Return the iterator's next item, ``_EXHAUSTED`` when it ends, or ``_CANCELLED``.
 
     Args:
         iterator: Provider stream being read.
         cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
 
     Returns:
-        The next item, None at the end, or ``_CANCELLED`` when the signal was set first. A provider item is
-        never None.
+        The next item, ``_EXHAUSTED`` at the end, or ``_CANCELLED`` when the signal was set first.
     """
     try:
         return await _await_unless_cancelled(anext(iterator), cancel_signal)
     except StopAsyncIteration:
-        return None
+        return _EXHAUSTED
 
 
 def _heuristic_estimate_text(text: str) -> int:

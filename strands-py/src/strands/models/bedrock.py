@@ -71,7 +71,7 @@ from ._thinking_binding import (
     thinking_with_drop_block,
 )
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
+from .model import _CANCEL_POLL_INTERVAL, BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 logger = logging.getLogger(__name__)
 
@@ -373,9 +373,6 @@ def _is_text_block_open(chunk: dict[str, Any], was_open: bool) -> bool:
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_READ_TIMEOUT = 120
-
-# How often the consumer side checks a cancellation signal while waiting for the next event.
-_CANCEL_POLL_INTERVAL = 0.05
 
 
 def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:

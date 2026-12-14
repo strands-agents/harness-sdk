@@ -2487,6 +2487,9 @@ async def test_stream_cancel_between_chunks_closes_the_response(gemini_client, m
     signal.set()
     events = await asyncio.wait_for(pending, 1)
 
-    assert any("contentBlockDelta" in event for event in events)
-    assert all("messageStop" not in event for event in events)
+    assert events == [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "hi"}}},
+    ]
     assert closed.is_set()

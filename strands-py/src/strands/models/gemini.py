@@ -28,7 +28,14 @@ from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResult
 from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
-from .model import _CANCELLED, BaseModelConfig, Model, _await_unless_cancelled, _read_unless_cancelled
+from .model import (
+    _CANCELLED,
+    _EXHAUSTED,
+    BaseModelConfig,
+    Model,
+    _await_unless_cancelled,
+    _read_unless_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -791,7 +798,7 @@ class GeminiModel(Model):
                 events = aiter(response)
                 while True:
                     nxt = await _read_unless_cancelled(events, cancel_signal)
-                    if nxt is None:
+                    if nxt is _EXHAUSTED:
                         break
                     if nxt is _CANCELLED:
                         return

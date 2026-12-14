@@ -4374,7 +4374,16 @@ async def test_stream_cancel_is_reported_as_cancelled(anthropic_client, model, a
     signal.set()
     events = await asyncio.wait_for(pending, 1)
 
-    assert events[-1]["stop"][0] == "cancelled"
+    assert events == [
+        {
+            "stop": (
+                "cancelled",
+                {"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+                {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0},
+                {"latencyMs": 0, "timeToFirstByteMs": 0},
+            )
+        }
+    ]
 
 
 @pytest.mark.asyncio
