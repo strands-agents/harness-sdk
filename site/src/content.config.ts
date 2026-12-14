@@ -530,7 +530,7 @@ export const collections = {
     schema: eventSchema,
   }),
   jobs: defineCollection({
-    loader: glob({
+    loader: optionalGlob({
       base: 'src/content/jobs',
       pattern: '**/*.{yml,yaml}',
     }),

@@ -29,24 +29,28 @@ const head = [
   <div class="careers-page">
     <p class="careers-page__intro">
       Strands Agents is built in the open by a team at AWS. If you want to work on the SDK, the harness, and the tools
-      around them full time, these are the roles we're hiring for.
+      around them full time, {jobs.length > 0 ? "these are the roles we're hiring for." : 'check back here for openings.'}
     </p>
 
-    <ul class="careers-page__jobs" role="list">
-      {
-        jobs.map((job) => (
-          <li class="careers-job">
-            <a href={job.data.href} target="_blank" rel="noopener">
-              <span class="careers-job__title">{job.data.title}</span>{' '}
-              <span class="careers-job__location">{job.data.location}</span>{' '}
-              <span class="careers-job__cta">
-                View on amazon.jobs <span aria-hidden="true">↗</span>
-              </span>
-            </a>
-          </li>
-        ))
-      }
-    </ul>
+    {
+      jobs.length > 0 ? (
+        <ul class="careers-page__jobs" role="list">
+          {jobs.map((job) => (
+            <li class="careers-job">
+              <a href={job.data.href} target="_blank" rel="noopener">
+                <span class="careers-job__title">{job.data.title}</span>{' '}
+                <span class="careers-job__location">{job.data.location}</span>{' '}
+                <span class="careers-job__cta">
+                  View on amazon.jobs <span aria-hidden="true">↗</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="careers-page__empty">We don't have any open roles right now.</p>
+      )
+    }
   </div>
 </StarlightPage>
 
@@ -68,6 +72,13 @@ const head = [
     padding: 0;
     list-style: none;
     border-top: 1px solid var(--sl-color-hairline);
+  }
+
+  .careers-page__empty {
+    margin: 2.5rem 0 0;
+    padding: 1.25rem 0;
+    border-block: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-2);
   }
 
   .careers-job {

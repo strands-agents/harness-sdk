@@ -11,12 +11,11 @@ function builtPage(route: string) {
 describe('careers page', () => {
   it('links every curated job to its posting', async () => {
     const jobs = await getCollection('jobs')
-    const links = builtPage('careers/')
-      .querySelectorAll('.careers-job a')
-      .map((a) => a.getAttribute('href'))
+    const page = builtPage('careers/')
+    const links = page.querySelectorAll('.careers-job a').map((a) => a.getAttribute('href'))
 
-    expect(jobs.length).toBeGreaterThan(0)
     expect(links.sort()).toEqual(jobs.map((job) => job.data.href).sort())
+    expect(page.querySelector('.careers-page__empty') !== null).toBe(jobs.length === 0)
   })
 
   it.each(['.strands-nav__links', '.strands-nav__mobile', 'footer.footer'])('is linked from %s', (selector) => {
