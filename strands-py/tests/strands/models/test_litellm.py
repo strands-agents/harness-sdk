@@ -1458,6 +1458,23 @@ def test_format_request_marks_the_last_tool_unless_tools_ttl_is_false(
     assert request["tools"][-1].get("cache_control") == exp_cache_control
 
 
+def test_format_request_silently_drops_the_default_tools_point_over_the_limit(read_tool_spec):
+    model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig())
+    point = {"cachePoint": {"type": "default"}}
+    system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "q"}]}],
+            [read_tool_spec],
+            system_prompt_content=system_prompt_content,
+        )
+
+    assert "cache_control" not in request["tools"][-1]
+    assert [part.get("cache_control") is not None for part in request["messages"][0]["content"]] == [True] * 3
+
+
 def test_format_request_keeps_cache_points_within_the_limit_dropping_the_earliest():
     """The last system point caches the whole system prompt, so the earlier ones go first."""
     model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig())

@@ -7905,22 +7905,33 @@ def test_format_request_raises_an_unset_tools_ttl_to_the_system_prompt_ttl_witho
     assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_drops_the_default_tools_point_when_caller_points_fill_the_limit(
+def test_format_request_silently_drops_the_default_tools_point_when_caller_points_fill_the_limit(
     bedrock_client, messages, tool_spec
 ):
     _ = bedrock_client
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig())
     point = {"cachePoint": {"type": "default"}}
+    system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
+
+    assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
+    assert request["system"] == system
+    assert request["messages"][-1]["content"][-1] == point
+
+
+def test_format_request_warns_when_dropping_a_tools_point_the_caller_asked_for(bedrock_client, messages, tool_spec):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
 
     with pytest.warns(UserWarning, match=re.escape("count=<1>, limit=<4> | dropped the earliest cache points")):
-        request = model.format_request(
-            messages,
-            tool_specs=[tool_spec],
-            system_prompt_content=[{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point],
-        )
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
 
-    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
-    assert str(request).count("cachePoint") == 4
+    assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
 
 
 def test_format_request_tools_ttl_string_lowers_the_system_point(bedrock_client, messages, tool_spec):

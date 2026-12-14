@@ -425,7 +425,7 @@ def _request_without_cache_points(request: dict[str, Any]) -> dict[str, Any] | N
     return stripped
 
 
-def _limit_cache_points(request: dict[str, Any]) -> None:
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
     """Drop cache point blocks over the request's limit, the earliest first.
 
     Each point is a block of its own, so dropping one removes the block. The lists are replaced, never changed.
@@ -438,6 +438,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         lambda block: "cachePoint" in block,
         lambda block: block["cachePoint"].get("ttl"),
         lambda block: None,
+        default_tools_point=default_tools_point,
     )
     if limited is None:
         return
@@ -868,7 +869,10 @@ class BedrockModel(Model):
             "inferenceConfig": inference_config,
         }
         # Before additional_args, whose objects belong to the caller and are sent as written.
-        _limit_cache_points(request)
+        cache_config = self.config.get("cache_config")
+        _limit_cache_points(
+            request, cache_config is not None and cache_config.tools_ttl is None and not self.config.get("cache_tools")
+        )
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
         return request

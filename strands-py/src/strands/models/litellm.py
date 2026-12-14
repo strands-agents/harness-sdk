@@ -465,7 +465,7 @@ class LiteLLMModel(OpenAIModel):
         )
         if takes_cache_points:
             _add_tools_cache_point(request, cache_config)
-            _limit_cache_points(request)
+            _limit_cache_points(request, cache_config is not None and cache_config.tools_ttl is None)
         self._drop_rejected_cache_key(request)
         return request
 
@@ -996,7 +996,7 @@ def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | 
     request["tools"] = [*request["tools"][:-1], marked]
 
 
-def _limit_cache_points(request: dict[str, Any]) -> None:
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
     """Drop cache points over the backend's limit, the earliest first."""
     messages = [message for message in request["messages"] if isinstance(message.get("content"), list)]
     system_messages = next((index for index, m in enumerate(messages) if m.get("role") != "system"), len(messages))
@@ -1006,6 +1006,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         lambda part: part.get("cache_control") is not None,
         lambda part: part["cache_control"].get("ttl"),
         lambda part: {key: value for key, value in part.items() if key != "cache_control"},
+        default_tools_point=default_tools_point,
     )
     if limited is None:
         return

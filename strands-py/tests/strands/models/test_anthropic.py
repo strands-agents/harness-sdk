@@ -2368,6 +2368,17 @@ class TestPromptCaching:
         assert [section for section, _, _ in breakpoints] == ["tools", "system", "system", "messages"]
         assert breakpoints[0][2] == {"type": "ephemeral", "ttl": "1h"}
 
+    def test_silently_drops_the_default_tools_point_over_the_limit(self, model, messages, tool_specs):
+        model.update_config(cache_config=CacheConfig())
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+
+        assert [section for section, _, _ in self._breakpoints(request)] == ["system", "system", "system", "messages"]
+
     def test_does_not_count_a_null_cache_control_as_a_cache_point(self, model):
         from strands.models.anthropic import _limit_cache_points
 

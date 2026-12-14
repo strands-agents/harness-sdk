@@ -252,7 +252,7 @@ def _with_native_output(
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
 
 
-def _limit_cache_points(request: dict[str, Any]) -> None:
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
     """Drop ``cache_control`` marks over the request's limit, the earliest first.
 
     A dropped mark leaves a copy of its block, so a block the caller passed in through ``params`` is never changed.
@@ -267,6 +267,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         lambda block: isinstance(block, dict) and block.get("cache_control") is not None,
         lambda block: block["cache_control"].get("ttl"),
         lambda block: {key: value for key, value in block.items() if key != "cache_control"},
+        default_tools_point=default_tools_point,
     )
     if limited is None:
         return
@@ -888,7 +889,10 @@ class AnthropicModel(Model):
             "tools": tools,
         }
 
-        _limit_cache_points(request)
+        cache_config = self.config.get("cache_config")
+        _limit_cache_points(
+            request, cache_config is not None and cache_config.tools_ttl is None and not self.config.get("cache_tools")
+        )
 
         if self.model_info.capabilities.server_side_summary is True and any(
             _is_compaction(block) for message in messages for block in message["content"]

@@ -137,6 +137,8 @@ def limit_cache_points(
     is_point: Callable[[_PartT], bool],
     point_ttl: Callable[[_PartT], str | None],
     without_point: Callable[[_PartT], _PartT | None],
+    *,
+    default_tools_point: bool = False,
 ) -> list[list[_PartT]] | None:
     """The sections with the cache points over ``MAX_CACHE_POINTS`` dropped, the earliest first.
 
@@ -152,6 +154,7 @@ def limit_cache_points(
         is_point: Whether a part carries a cache point.
         point_ttl: The TTL of a part's cache point, or None when it has none.
         without_point: The part without its cache point, or None to drop the whole part.
+        default_tools_point: Whether the tools point is one the caller never asked for, so dropping it is silent.
 
     Returns:
         The sections with the extra points dropped, or None when the request is within the limit.
@@ -171,12 +174,14 @@ def limit_cache_points(
     kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
     dropped = {point for point in points if point not in kept}
     dropped = set(sorted(dropped)[:excess])
-    # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
-    warnings.warn(
-        f"count=<{excess}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later"
-        " point caches their content",
-        stacklevel=1,
-    )
+    reported = len(dropped) - (default_tools_point and points[0][0] == 0 and points[0] in dropped)
+    if reported:
+        # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
+        warnings.warn(
+            f"count=<{reported}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a"
+            " later point caches their content",
+            stacklevel=1,
+        )
     limited: list[list[_PartT]] = []
     for index, parts in enumerate(sections):
         kept_parts: list[_PartT] = []
