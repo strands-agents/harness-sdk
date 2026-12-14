@@ -3783,12 +3783,11 @@ describe('toolUse stop without tool use blocks', () => {
     expect(meter.metrics.accumulatedUsage).toStrictEqual({ inputTokens: 30, outputTokens: 15, totalTokens: 45 })
     expect(meter.metrics.accumulatedMetrics.latencyMs).toBe(300)
     expect(afterModelCalls.map((event) => event.stopData?.stopReason)).toStrictEqual(['toolUse', 'toolUse', 'toolUse'])
-    // A re-ask is not a retry-strategy attempt, so the count does not advance.
-    expect(afterModelCalls.map((event) => event.attemptCount)).toStrictEqual([1, 1, 1])
+    expect(afterModelCalls.map((event) => event.attemptCount)).toStrictEqual([1, 2, 3])
     expect(beforeTools).not.toHaveBeenCalled()
   })
 
-  it('does not spend the retry strategy budget on re-asks', async () => {
+  it('counts re-asks toward the retry strategy budget', async () => {
     using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const replies: (ModelStreamEvent[] | Error)[] = [
       reply(glitch, 'toolUse'),
@@ -3803,21 +3802,16 @@ describe('toolUse stop without tool use blocks', () => {
       if (!next) throw new Error('Unexpected model call')
       yield* next
     })
-    const backoff = new ConstantBackoff({ delayMs: 0 })
-    const nextDelay = vi.spyOn(backoff, 'nextDelay')
     const agent = new Agent({
       model,
       printer: false,
-      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 2, backoff }),
+      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 3, backoff: new ConstantBackoff({ delayMs: 0 }) }),
     })
 
-    const result = await agent.invoke('test message')
+    // The throttle lands on attempt 3, so the budget is already spent.
+    await expect(agent.invoke('test message')).rejects.toThrow(ModelThrottledError)
 
-    expect(calls).toBe(4)
-    expect(result.lastMessage.content).toStrictEqual([new TextBlock('the vault code is 4417')])
-    // The throttle is the first real retry, so it backs off from attempt 1.
-    expect(nextDelay).toHaveBeenCalledOnce()
-    expect(nextDelay.mock.calls[0]![0]).toMatchObject({ attempt: 1 })
+    expect(calls).toBe(3)
   })
 
   it('does not count a hook-requested retry toward the re-asks', async () => {

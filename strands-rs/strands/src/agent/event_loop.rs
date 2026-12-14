@@ -1010,6 +1010,7 @@ impl Agent {
                         if !retry_empty_tool_use(&mut empty_tool_use_attempts) {
                             break;
                         }
+                        attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
                     return Ok(result);

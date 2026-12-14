@@ -2730,25 +2730,24 @@ mod tool_use_stop_without_tool_use_blocks {
         assert_eq!(agent.metrics().accumulated_usage, Usage::new(30, 15, 45));
         assert_eq!(
             *after_model_calls.lock().unwrap(),
-            // A re-ask is not a retry-strategy attempt, so the count does not advance.
             [
                 (Some(StopReason::ToolUse), 1),
-                (Some(StopReason::ToolUse), 1),
-                (Some(StopReason::ToolUse), 1)
+                (Some(StopReason::ToolUse), 2),
+                (Some(StopReason::ToolUse), 3)
             ]
         );
         assert_eq!(*before_tools.lock().unwrap(), 0);
     }
 
     #[tokio::test]
-    async fn does_not_spend_the_retry_strategy_budget_on_re_asks() {
+    async fn counts_re_asks_toward_the_retry_strategy_budget() {
         let model = MockModel::new()
             .with_turn(glitch())
             .with_turn(glitch())
             .with_turn(MockTurn::throttled("throttled"))
             .with_turn(answer());
         let options = DefaultModelRetryStrategyOptions {
-            max_attempts: 2,
+            max_attempts: 3,
             backoff: Some(Arc::new(ConstantBackoff::new(ConstantBackoffOptions {
                 delay: Duration::ZERO,
             }))),
@@ -2763,13 +2762,11 @@ mod tool_use_stop_without_tool_use_blocks {
             .build()
             .unwrap();
 
-        let result = agent.invoke("test message").await.unwrap();
+        // The throttle lands on attempt 3, so the budget is already spent.
+        let error = agent.invoke("test message").await.unwrap_err();
 
-        assert_eq!(model.requests().len(), 4);
-        assert_eq!(
-            result.last_message().content,
-            vec![ContentBlock::text("the vault code is 4417")]
-        );
+        assert!(error.to_string().contains("throttled"), "{error}");
+        assert_eq!(model.requests().len(), 3);
     }
 
     #[tokio::test]
