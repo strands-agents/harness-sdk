@@ -655,10 +655,10 @@ async fn marks_the_tool_call_as_data_with_the_default_and_a_custom_prompt() {
             panic!("expected a text system prompt");
         };
         let (criteria, rule) = sent.split_once("\n\n## Untrusted input\n\n").unwrap();
-        match system_prompt {
-            Some(custom) => assert_eq!(criteria, custom),
-            None => assert!(criteria.contains("You are a risk evaluator")),
-        }
+        assert_eq!(
+            criteria,
+            system_prompt.map_or_else(classifier::default_system_prompt, String::from)
+        );
         assert_eq!(rule, TOOL_CALL_DATA_RULE_TEXT);
         assert_eq!(
             request.messages[0].text(),
