@@ -44,6 +44,8 @@ export interface McpServerConfig {
   disabled?: boolean
   /** When true, skip config/connection failures and overlong prefixed names during tool listing with warnings. */
   continueOnError?: boolean
+  /** When true, a tool call that finds the session dropped reconnects and re-sends the call once (see `McpClientOptions.autoReconnect`). */
+  autoReconnect?: boolean
   /** Configuration for automatic execution of legacy (2025-11-25) MCP task tools. Experimental: subject to change. */
   tasksConfig?: TasksConfig
 }
