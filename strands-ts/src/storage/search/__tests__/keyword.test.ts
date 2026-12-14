@@ -98,6 +98,17 @@ describe('KeywordSearchStrategy', () => {
       expect(sectionOf(content, results[0]!.byteRanges![0]!)).toBe('the connection pool was exhausted')
     })
 
+    it('offsets into the stored bytes when they start with a BOM', async () => {
+      const storage = new InMemoryStorage()
+      const bytes = new TextEncoder().encode('\uFEFFheader\nthe connection pool was exhausted')
+      await storage.write('incident.csv', bytes)
+
+      const results = await new KeywordSearchStrategy({ sectionContextLines: 0 }).search(storage, 'connection pool')
+      const { start, end } = results[0]!.byteRanges![0]!
+
+      expect(new TextDecoder().decode(bytes.slice(start, end))).toBe('the connection pool was exhausted')
+    })
+
     it('reports no section when only the key matched', async () => {
       const storage = new InMemoryStorage()
       await storage.write('connection-pool.md', new TextEncoder().encode('unrelated body text'))

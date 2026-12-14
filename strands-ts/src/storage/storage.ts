@@ -83,7 +83,7 @@ export interface StorageSearchResult {
   data?: Uint8Array
   /**
    * The parts of the entry that matched, best-first, as byte offsets into the stored bytes:
-   * `start` inclusive, `end` exclusive.
+   * `start` inclusive, `end` exclusive. Offsets assume the bytes are UTF-8.
    *
    * Several rather than one, because a consumer showing as much of an entry as a budget allows
    * needs to know which part to drop next; given only the best it can only choose between that

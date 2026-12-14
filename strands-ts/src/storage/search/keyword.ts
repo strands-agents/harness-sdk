@@ -149,7 +149,11 @@ export const STOP_WORDS = new Set([
 /** Entries read concurrently per batch during a keyword scan, to avoid throttling remote backends such as S3. */
 const READ_BATCH_SIZE = 8
 
-/** The query tokens of `query`: lowercased, with stop words dropped so they cannot match on their own. */
+/**
+ * The query tokens of `query`: lowercased, with stop words dropped so they cannot match on their own.
+ *
+ * @internal
+ */
 export function queryTokensOf(query: string): Set<string> {
   return new Set([...tokenize(query)].filter((token) => !STOP_WORDS.has(token)))
 }
@@ -276,7 +280,8 @@ function scoreEntry(
   bytes: Uint8Array,
   sectionContextLines: number | undefined
 ): StorageSearchResult | null {
-  const content = new TextDecoder().decode(bytes)
+  // A BOM is kept so the byte offsets of the sections still index `bytes`.
+  const content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
   const score = tokenOverlapScore(queryTokens, `${stripExtension(key)} ${content}`)
   if (score === 0) return null
 
@@ -346,12 +351,14 @@ export function matchingSections(lines: string[], score: TextScorer, contextLine
   candidates.sort((left, right) => right.score - left.score)
 
   const sections: MatchingSection[] = []
+  const shown = new Uint8Array(lines.length)
   for (const candidate of candidates) {
     // Kept unless a better section already shows the matching line itself, so one passage is
     // reported once. Overlapping is not on its own enough to drop a candidate: two matches up to
     // `contextLines` apart have overlapping sections, and the better one need not reach the other's
     // match, which would then be left out of the results altogether.
-    if (sections.some((section) => candidate.match >= section.start && candidate.match <= section.end)) continue
+    if (shown[candidate.match]) continue
+    shown.fill(1, candidate.start, candidate.end + 1)
     sections.push({ start: candidate.start, end: candidate.end, score: candidate.score })
   }
   return sections
