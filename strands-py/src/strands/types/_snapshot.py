@@ -45,6 +45,21 @@ BIDI_SNAPSHOT_PRESETS: dict[str, tuple[SnapshotField, ...]] = {
     "session": ("messages", "state"),
 }
 
+_AGENT_SCOPE_CAMEL_KEYS: dict[str, str] = {
+    "systemPrompt": "system_prompt",
+    "modelState": "model_state",
+    "interrupts": "interrupt_state",
+}
+
+
+def _add_snake_case_data_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """Return ``data`` with this SDK's spelling added beside each camelCase key it carries."""
+    spelled = dict(data)
+    for camel_key, key in _AGENT_SCOPE_CAMEL_KEYS.items():
+        if camel_key in spelled and key not in spelled:
+            spelled[key] = spelled[camel_key]
+    return spelled
+
 
 @dataclass
 class Snapshot:
@@ -86,17 +101,20 @@ class Snapshot:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Snapshot:
-        """Reconstruct a Snapshot from a dict produced by to_dict().
+        """Reconstruct a Snapshot from a dict produced by to_dict() or by another Strands SDK.
+
+        Accepts either spelling of every key, adding this SDK's beside the one it finds. Keys are
+        only ever added, so a key this version does not recognize survives the read.
 
         Raises:
             SnapshotException: If schema_version is not "1.0".
         """
         snapshot = cls(
             scope=d.get("scope", "agent"),
-            schema_version=d.get("schema_version", ""),
-            created_at=d["created_at"],
-            data=d["data"],
-            app_data=d.get("app_data", {}),
+            schema_version=d.get("schema_version", d.get("schemaVersion", "")),
+            created_at=d.get("created_at", d.get("createdAt", "")),
+            data=_add_snake_case_data_keys(d["data"]),
+            app_data=d.get("app_data", d.get("appData", {})),
         )
         snapshot.validate()
         return snapshot

@@ -1,7 +1,7 @@
 """Human-in-the-loop interrupt system for agent workflows."""
 
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
@@ -36,6 +36,17 @@ class Interrupt:
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict for session management."""
         return asdict(self)
+
+
+_INTERRUPT_FIELD_NAMES = frozenset(interrupt_field.name for interrupt_field in fields(Interrupt))
+
+
+def _to_interrupt(data: dict[str, Any]) -> Interrupt:
+    """Build an Interrupt from serialized data, dropping keys this SDK has no field for.
+
+    strands-ts and strands-rs write a ``source`` on every interrupt.
+    """
+    return Interrupt(**{key: value for key, value in data.items() if key in _INTERRUPT_FIELD_NAMES})
 
 
 class InterruptException(Exception):
@@ -214,7 +225,8 @@ class _InterruptState:
         is migrated into the typed pending state.
         """
         activated = data["activated"]
-        context: dict[str, Any] = data["context"].copy()
+        # strands-ts and strands-rs omit context when it is empty.
+        context: dict[str, Any] = dict(data.get("context") or {})
         pending_tool_execution_data = data.get("pending_tool_execution")
         legacy_tool_use_message = context.pop("tool_use_message", None)
         legacy_tool_results = context.pop("tool_results", []) if legacy_tool_use_message is not None else []
@@ -232,7 +244,7 @@ class _InterruptState:
 
         return cls(
             interrupts={
-                interrupt_id: Interrupt(**interrupt_data)
+                interrupt_id: _to_interrupt(interrupt_data)
                 for interrupt_id, interrupt_data in data["interrupts"].items()
                 # Mirror to_dict's filter — don't revive a stale response as a standing approval.
                 if activated or not interrupt_id.startswith(_AGENT_STREAM_INTERRUPT_ID_PREFIX)

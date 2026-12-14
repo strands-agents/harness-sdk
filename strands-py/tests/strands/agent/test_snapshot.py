@@ -10,7 +10,7 @@ import pytest
 
 from strands import Agent
 from strands.agent.conversation_manager import SummarizingConversationManager
-from strands.interrupt import _InterruptState
+from strands.interrupt import Interrupt, _InterruptState
 from strands.types._snapshot import (
     ALL_SNAPSHOT_FIELDS,
     SNAPSHOT_PRESETS,
@@ -56,6 +56,27 @@ def test_snapshot_from_dict_bad_version_raises():
 def test_snapshot_to_dict_round_trip():
     s = _make_snapshot(data={"messages": []}, app_data={"x": 1})
     assert Snapshot.from_dict(s.to_dict()) == s
+
+
+def test_snapshot_from_dict_reads_the_camel_case_envelope_the_other_sdks_write():
+    """A snapshot written by strands-ts or strands-rs loads here."""
+    written_by_typescript = {
+        "scope": "agent",
+        "schemaVersion": "1.0",
+        "createdAt": "2026-11-11T12:00:00.000Z",
+        "data": {"messages": []},
+        "appData": {"k": 1},
+    }
+
+    snapshot = Snapshot.from_dict(written_by_typescript)
+
+    assert snapshot == Snapshot(
+        scope="agent",
+        schema_version=SNAPSHOT_SCHEMA_VERSION,
+        created_at="2026-11-11T12:00:00.000Z",
+        data={"messages": []},
+        app_data={"k": 1},
+    )
 
 
 def test_resolve_snapshot_fields_invalid_include_raises():
@@ -478,6 +499,72 @@ def test_load_snapshot_restores_system_prompt_only():
     agent.load_snapshot(snap)
 
     assert agent.system_prompt == "restored prompt"
+
+
+def test_load_snapshot_restores_the_data_keys_the_other_sdks_write():
+    """Every field of a snapshot written by strands-ts restores here."""
+    written_by_typescript = {
+        "scope": "agent",
+        "schemaVersion": "1.0",
+        "createdAt": "2026-11-11T12:00:00.000Z",
+        "data": {
+            "messages": [{"role": "user", "content": [{"text": "Hello"}]}],
+            "state": {"key": "value"},
+            "interrupts": {"interrupts": {}, "activated": False},
+            "systemPrompt": "Restored system prompt",
+            "modelState": {"responseId": "resp-1"},
+        },
+        "appData": {},
+    }
+    agent = _make_agent()
+    agent._interrupt_state.activated = True
+
+    agent.load_snapshot(Snapshot.from_dict(written_by_typescript))
+
+    assert len(agent.messages) == 1
+    assert agent.messages[0]["content"][0]["text"] == "Hello"
+    assert agent.state.get() == {"key": "value"}
+    assert agent.system_prompt == "Restored system prompt"
+    assert agent._model_state == {"responseId": "resp-1"}
+    assert not agent._interrupt_state.activated
+
+
+def test_load_snapshot_drops_the_interrupt_source_the_other_sdks_write():
+    """strands-ts and strands-rs write a source on every interrupt, which Interrupt has no field for."""
+    written_by_typescript = {
+        "scope": "agent",
+        "schemaVersion": "1.0",
+        "data": {
+            "messages": [],
+            "interrupts": {
+                "interrupts": {"i1": {"id": "i1", "name": "approve", "reason": "needs review", "source": "hook"}},
+                "activated": True,
+            },
+        },
+        "appData": {},
+    }
+    agent = _make_agent()
+
+    agent.load_snapshot(Snapshot.from_dict(written_by_typescript))
+
+    assert agent._interrupt_state.interrupts == {"i1": Interrupt(id="i1", name="approve", reason="needs review")}
+    assert agent._interrupt_state.activated
+
+
+def test_load_snapshot_skips_the_null_interrupt_state_the_other_sdks_write():
+    """The null interrupts payload strands-ts writes is skipped, not restored."""
+    written_by_typescript = {
+        "scope": "agent",
+        "schemaVersion": "1.0",
+        "data": {"messages": [], "interrupts": None},
+        "appData": {},
+    }
+    agent = _make_agent()
+    agent._interrupt_state.activated = True
+
+    agent.load_snapshot(Snapshot.from_dict(written_by_typescript))
+
+    assert agent._interrupt_state.activated
 
 
 def test_snapshot_json_string_round_trip():
