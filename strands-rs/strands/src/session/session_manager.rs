@@ -11,7 +11,7 @@ use super::snapshot_storage_adapter::{SnapshotLocation, SnapshotStorageAdapter};
 use super::types::{SnapshotTriggerCallback, SnapshotTriggerParams};
 use super::validation::validate_identifier;
 use crate::agent::{LocalAgent, TakeSnapshotOptions};
-use crate::context_manager::{AgentArchive, Archive};
+use crate::context_manager::Archive;
 use crate::error::{Error, Result};
 use crate::hooks::{AfterInvocationEvent, AfterModelCallEvent, InitializedEvent, MessageAddedEvent};
 use crate::plugins::Plugin;
@@ -347,7 +347,7 @@ impl Inner {
         let Some(data) = snapshot.data.get(ARCHIVE_KEY).filter(|data| is_truthy(data)) else {
             return Ok(());
         };
-        let Some(archive) = agent.context_archive().map(|agent_archive| &agent_archive.archive) else {
+        let Some(archive) = agent.context_archive() else {
             return Ok(());
         };
         match data.get("location").and_then(JsonValue::as_str) {
@@ -391,11 +391,11 @@ fn is_truthy(value: &JsonValue) -> bool {
 /// Adds the agent's archive to a snapshot: a reference to durable storage
 /// (`{"location":"external","storageType":..}`), or the entries inline when there are any.
 async fn include_archive_data(agent: &LocalAgent, snapshot: &mut Snapshot) -> Result<()> {
-    let Some(AgentArchive { archive, durable }) = agent.context_archive() else {
+    let Some(archive) = agent.context_archive() else {
         return Ok(());
     };
     let mut envelope = JsonObject::new();
-    if *durable {
+    if archive.is_durable() {
         envelope.insert("location".to_owned(), JsonValue::from("external"));
         envelope.insert("storageType".to_owned(), JsonValue::from(archive.storage_type_name()));
         snapshot
@@ -439,9 +439,7 @@ impl Plugin for SessionManager {
             let adapter = resolve_snapshot_storage(storage)?;
             *self.inner.storage.write().unwrap_or_else(PoisonError::into_inner) = Some(adapter);
         }
-        *self.inner.agent_archive.write().unwrap_or_else(PoisonError::into_inner) = agent
-            .context_archive()
-            .map(|agent_archive| agent_archive.archive.clone());
+        *self.inner.agent_archive.write().unwrap_or_else(PoisonError::into_inner) = agent.context_archive().cloned();
         let inner = self.inner.clone();
         agent.add_async_hook::<InitializedEvent<'_>>(move |event| {
             let inner = inner.clone();

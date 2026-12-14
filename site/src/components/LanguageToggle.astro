@@ -99,10 +99,22 @@ const languageOptions = [
   { slug: 'python', label: SDK_LANGUAGE_LABELS.python, icon: pythonIcon },
   { slug: 'rust', label: SDK_LANGUAGE_LABELS.rust, icon: rustIcon },
 ] as const
+
+interface Props {
+  /**
+   * Render the control with the `hidden` attribute. For pages that hide the
+   * toggle (see util/language-toggle-visibility.ts): the script still reads the
+   * page language, availability, and counterpart links from the hidden element.
+   */
+  hidden?: boolean
+}
+
+const { hidden = false } = Astro.props
 ---
 
 <language-toggle
   class="language-toggle"
+  hidden={hidden || undefined}
   role="radiogroup"
   aria-label="Preferred language"
   data-page-language={pageLanguage}
@@ -143,7 +155,11 @@ const languageOptions = [
      One control with identical sizing everywhere it appears — the header, the
      mobile menu, the "On this page" bar, and the homepage code cards. Each option shows the language's
      logo; the text label is kept for screen readers only. */
-  .language-toggle {
+  .language-toggle[hidden] {
+    display: none;
+  }
+
+  .language-toggle:not([hidden]) {
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -330,13 +346,18 @@ const languageOptions = [
     }
 
     document.addEventListener('click', function (e) {
-      var btn = e.target.closest('.lang-option');
+      // Toggle options, plus in-page shortcuts such as the "Switch to Python"
+      // buttons in LanguageSupportAside, which act like the matching option.
+      var btn = e.target.closest('.lang-option, [data-set-language]');
       if (!btn || btn.disabled) return;
-      var lang = btn.dataset.lang;
+      var lang = btn.dataset.lang || btn.dataset.setLanguage;
       if (!lang) return;
       applyLanguage(lang, true, true);
 
-      var switchHref = btn.dataset.switchHref;
+      var option = btn.classList.contains('lang-option')
+        ? btn
+        : document.querySelector('language-toggle .lang-option[data-lang="' + lang + '"]');
+      var switchHref = option && option.dataset.switchHref;
       if (switchHref) {
         window.location.href = switchHref;
       }

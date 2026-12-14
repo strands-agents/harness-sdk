@@ -1,7 +1,7 @@
 """Tests for StructuredOutputContext class."""
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from strands.tools.registry import ToolRegistry
 from strands.tools.structured_output._structured_output_context import (
@@ -28,6 +28,10 @@ class AnotherSampleModel(BaseModel):
 
     value: str
     count: int
+
+
+class SampleRootModel(RootModel[list[str]]):
+    """Test Pydantic root model."""
 
 
 class TestStructuredOutputContext:
@@ -352,11 +356,17 @@ def test_json_object_from_message(message, exp_data):
     assert tru_data == exp_data
 
 
-def test_result_from_text():
-    context = StructuredOutputContext(structured_output_model=SampleModel)
+@pytest.mark.parametrize(
+    ("structured_output_model", "text", "exp_result"),
+    [
+        (SampleModel, '{"name": "Alice", "age": 25}', SampleModel(name="Alice", age=25)),
+        (SampleRootModel, '{"root": ["Alice", "Bob"]}', SampleRootModel(["Alice", "Bob"])),
+    ],
+)
+def test_result_from_text(structured_output_model, text, exp_result):
+    context = StructuredOutputContext(structured_output_model=structured_output_model)
 
-    tru_result = context.result_from_text(_text_message('{"name": "Alice", "age": 25}'))
-    exp_result = SampleModel(name="Alice", age=25)
+    tru_result = context.result_from_text(_text_message(text))
 
     assert tru_result == exp_result
 

@@ -102,7 +102,7 @@ class BidiAgent(LocalAgent):
         agent_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
-        hooks: list[HookProvider] | None = None,
+        hooks: list[HookProvider | HookCallback] | None = None,
         state: AgentState | dict | None = None,
         session_manager: "SessionManager[LocalAgent] | None" = None,
         storage: Storage | None = None,
@@ -119,7 +119,8 @@ class BidiAgent(LocalAgent):
             agent_id: Optional ID for the agent, useful for connection management and multi-agent scenarios.
             name: Name of the Agent.
             description: Description of what the Agent does.
-            hooks: Optional list of hook providers to register for lifecycle events.
+            hooks: Hooks to be added to the agent hook registry. Accepts HookProvider instances
+                or plain callable hook callbacks (functions with typed event parameters).
             state: Stateful information for the agent. Can be either an AgentState object, or a json serializable dict.
             session_manager: Manager for handling agent sessions including conversation history and state.
                 If provided, enables session-based persistence and state management.
@@ -189,7 +190,14 @@ class BidiAgent(LocalAgent):
         self.hooks = HookRegistry()
         if hooks:
             for hook in hooks:
-                self.hooks.add_hook(hook)
+                if isinstance(hook, HookProvider):
+                    self.hooks.add_hook(hook)
+                elif callable(hook):
+                    self.hooks.add_callback(None, hook)
+                else:
+                    raise ValueError(
+                        f"Invalid hook: {hook!r}. Must be a HookProvider instance or a callable hook callback."
+                    )
 
         self._session_manager = session_manager
         if self._session_manager:

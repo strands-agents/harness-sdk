@@ -126,9 +126,22 @@ describe('AnthropicModel', () => {
         expect(Anthropic).toHaveBeenCalled()
       })
 
-      it('throws error when no API key is available', () => {
+      it('defers credential resolution to the SDK when none is set', () => {
         vi.stubEnv('ANTHROPIC_API_KEY', '')
-        expect(() => new AnthropicModel()).toThrow('Anthropic API key is required')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', '')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts ANTHROPIC_AUTH_TOKEN without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'tok-env')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts clientConfig.authToken without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        new AnthropicModel({ clientConfig: { authToken: 'tok-config' } })
+        expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ authToken: 'tok-config' }))
       })
     }
 
@@ -153,6 +166,38 @@ describe('AnthropicModel', () => {
       const mockClient = {} as Anthropic
       expect(() => new AnthropicModel({ client: mockClient, clientConfig: {} })).not.toThrow()
       expect(Anthropic).not.toHaveBeenCalled()
+    })
+
+    it('adds Strands to the SDK User-Agent and keeps the other default headers', async () => {
+      const { default: RealAnthropic } = await vi.importActual<typeof import('@anthropic-ai/sdk')>('@anthropic-ai/sdk')
+      const realClient = new RealAnthropic({ apiKey: 'sk-ant-test', dangerouslyAllowBrowser: true })
+      const sdkUserAgent = (realClient as unknown as { getUserAgent(): string }).getUserAgent()
+      const defaultHeaders = { 'anthropic-beta': 'b' }
+
+      new AnthropicModel({ apiKey: 'sk-ant-test', clientConfig: { defaultHeaders } })
+
+      expect(Anthropic).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultHeaders: { 'anthropic-beta': 'b', 'User-Agent': `${sdkUserAgent} strands-agents-ts-sdk` },
+        })
+      )
+      expect(defaultHeaders).toStrictEqual({ 'anthropic-beta': 'b' })
+    })
+
+    it('keeps a User-Agent set in clientConfig.defaultHeaders', () => {
+      const defaultHeaders = { 'user-agent': 'mine/1.0' }
+
+      new AnthropicModel({ apiKey: 'sk-ant-test', clientConfig: { defaultHeaders } })
+
+      expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ defaultHeaders }))
+    })
+
+    it.runIf(isNode)('keeps a User-Agent set in ANTHROPIC_CUSTOM_HEADERS', () => {
+      vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'X-Other: 1\nuser-agent: mine/1.0')
+
+      new AnthropicModel({ apiKey: 'sk-ant-test' })
+
+      expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ defaultHeaders: undefined }))
     })
 
     it('warns when maxTokens is not explicitly set', () => {
@@ -511,6 +556,7 @@ describe('AnthropicModel', () => {
       ['refusal', 'refusal'],
       ['max_tokens', 'maxTokens'],
       ['stop_sequence', 'stopSequence'],
+      ['model_context_window_exceeded', 'modelContextWindowExceeded'],
     ])('maps anthropic stop reason "%s" to "%s"', async (anthropicReason, expectedReason) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'message_start', message: { role: 'assistant', usage: { input_tokens: 1 } } }
@@ -725,6 +771,29 @@ describe('AnthropicModel', () => {
 
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow('Rate limit exceeded')
+    })
+
+    it.each([
+      { name: 'an HTTP 529', error: new Anthropic.InternalServerError(529, undefined, 'Overloaded', new Headers()) },
+      {
+        name: 'a mid-stream overloaded_error event',
+        error: new Anthropic.APIError(
+          undefined,
+          { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+          undefined,
+          new Headers(),
+          'overloaded_error'
+        ),
+      },
+    ])('maps $name to ModelThrottledError', async ({ error }) => {
+      const mockClient = createMockClient(async function* () {
+        yield { type: 'ping' }
+        throw error
+      })
+      const provider = new AnthropicModel({ client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
     })
 
     it.each(['throttlingException', 'serviceUnavailableException'])(
@@ -2618,6 +2687,51 @@ describe('AnthropicModel', () => {
       await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt: 'static prompt' }))
 
       expect(captured.request.system[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
+    })
+
+    it('keeps the 1h tools cache point and drops the first system point instead', async () => {
+      // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { toolsTTL: '1h' } })
+      const systemPrompt = [
+        new TextBlock('a'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('b'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('c'),
+        new CachePointBlock({ cacheType: 'default' }),
+      ]
+      const toolSpecs = [{ name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const } }]
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt, toolSpecs }))
+
+      const found = breakpoints(captured.request) as unknown[][]
+      expect(found.map((point) => point[0])).toEqual(['tools', 'system', 'system', 'messages'])
+      expect(found[0]![2]).toEqual({ type: 'ephemeral', ttl: '1h' })
+    })
+
+    it('drops the tools cache point when a request would carry more than four', async () => {
+      // Three caller-placed system points plus the tools and message points make five; the API accepts four.
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: {} })
+      const systemPrompt = [
+        new TextBlock('a'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('b'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('c'),
+        new CachePointBlock({ cacheType: 'default' }),
+      ]
+      const toolSpecs = [{ name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const } }]
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt, toolSpecs }))
+
+      expect(breakpoints(captured.request).map((point) => (point as unknown[])[0])).toEqual([
+        'system',
+        'system',
+        'system',
+        'messages',
+      ])
     })
 
     it('raises the system cache point to a longer messagesTTL behind it', async () => {

@@ -729,6 +729,67 @@ pub(crate) fn resolve_cache_section_of(config: &CacheConfig, section: CacheSecti
     })
 }
 
+/// The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+pub(crate) const MAX_CACHE_POINTS: usize = 4;
+
+/// Drops the cache points over [`MAX_CACHE_POINTS`], the earliest first, with a one-time warning.
+///
+/// A point caches everything ahead of it, so a dropped point's content stays in the prefix a later
+/// point caches. The last point ahead of the conversation (covering tools and system, which every
+/// call reads) and the last point in the conversation are always kept. So is the last `"1h"` point,
+/// which is often the earliest, so that a 1h TTL the caller set still caches its prefix for an hour.
+///
+/// `sections` are the request's parts in request order: tools, then system, then each message;
+/// those from `conversation_start` on belong to the conversation. `without_point` removes a part's
+/// point in place, returning `false` to drop the whole part instead.
+#[allow(dead_code, reason = "providers limit cache points with it")]
+pub(crate) fn limit_cache_points<T>(
+    sections: &mut [&mut Vec<T>],
+    conversation_start: usize,
+    is_point: impl Fn(&T) -> bool,
+    point_ttl: impl Fn(&T) -> Option<&str>,
+    without_point: impl Fn(&mut T) -> bool,
+) {
+    let points: Vec<(usize, usize)> = sections
+        .iter()
+        .enumerate()
+        .flat_map(|(index, parts)| {
+            let is_point = &is_point;
+            parts
+                .iter()
+                .enumerate()
+                .filter(move |(_, part)| is_point(part))
+                .map(move |(part_index, _)| (index, part_index))
+        })
+        .collect();
+    let excess = points.len().saturating_sub(MAX_CACHE_POINTS);
+    if excess == 0 {
+        return;
+    }
+    let kept = [
+        points.iter().rfind(|(index, _)| *index < conversation_start),
+        points.iter().rfind(|(index, _)| *index >= conversation_start),
+        points
+            .iter()
+            .rfind(|&&(index, part_index)| point_ttl(&sections[index][part_index]) == Some("1h")),
+    ];
+    let dropped: Vec<(usize, usize)> = points
+        .iter()
+        .filter(|point| !kept.contains(&Some(point)))
+        .take(excess)
+        .copied()
+        .collect();
+    warn_once(&format!(
+        "count=<{excess}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content"
+    ));
+    // In reverse, so removing a part leaves the indices of the earlier ones valid.
+    for &(index, part_index) in dropped.iter().rev() {
+        if !without_point(&mut sections[index][part_index]) {
+            sections[index].remove(part_index);
+        }
+    }
+}
+
 /// Wraps an error that is not a model error in a [`ModelError`] carrying it as the source.
 fn into_model_error(error: Error) -> Error {
     if error.is_model_error() {

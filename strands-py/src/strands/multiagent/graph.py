@@ -54,7 +54,7 @@ from ..types._events import (
     MultiAgentResultEvent,
 )
 from ..types.agent import Limits
-from ..types.content import ContentBlock, Messages
+from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.event_loop import _LIMIT_STOP_REASONS, Metrics, Usage, _limit_stop_message
 from ..types.multiagent import MultiAgentInput
 from ..types.session import decode_bytes_values, encode_bytes_values
@@ -248,6 +248,7 @@ class GraphNode:
     _initial_messages: Messages = field(default_factory=list, init=False)
     _initial_state: AgentState = field(default_factory=AgentState, init=False)
     _initial_model_state: dict[str, Any] = field(default_factory=dict, init=False)
+    _initial_system_prompt: list[SystemContentBlock] | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         """Capture initial executor state after initialization."""
@@ -260,6 +261,9 @@ class GraphNode:
 
         if hasattr(self.executor, "_model_state"):
             self._initial_model_state = copy.deepcopy(self.executor._model_state)
+
+        if isinstance(self.executor, Agent):
+            self._initial_system_prompt = copy.deepcopy(self.executor.system_prompt_content)
 
     def reset_executor_state(self) -> None:
         """Reset GraphNode executor state to initial state when graph was created.
@@ -275,6 +279,9 @@ class GraphNode:
 
         if hasattr(self.executor, "_model_state"):
             self.executor._model_state = copy.deepcopy(self._initial_model_state)
+
+        if isinstance(self.executor, Agent):
+            self.executor.system_prompt = copy.deepcopy(self._initial_system_prompt)
 
         # Reset execution status
         self.execution_status = Status.PENDING
@@ -922,7 +929,7 @@ class Graph(MultiAgentBase):
         if self._interrupt_state.activated:
             nodes = [node for node in nodes if node.execution_status == Status.INTERRUPTED]
 
-        event_queue: asyncio.Queue[Any | None | Exception] = asyncio.Queue()
+        event_queue: asyncio.Queue[Any | None | BaseException] = asyncio.Queue()
 
         # Mark nodes DISPATCHED before scheduling so a serialize in the pre-EXECUTING window sees them as in-flight.
         for node in nodes:
@@ -946,7 +953,7 @@ class Graph(MultiAgentBase):
                     continue
 
                 # Check if it's an exception - fail fast
-                if isinstance(event, Exception):
+                if isinstance(event, BaseException):
                     # Cancel all other tasks immediately
                     for task in tasks:
                         if not task.done():
@@ -959,7 +966,7 @@ class Graph(MultiAgentBase):
             # Process any remaining events in the queue after all tasks complete
             while not event_queue.empty():
                 event = await event_queue.get()
-                if isinstance(event, Exception):
+                if isinstance(event, BaseException):
                     raise event
                 if event is not None:
                     yield event
@@ -978,7 +985,7 @@ class Graph(MultiAgentBase):
     async def _stream_node_to_queue(
         self,
         node: GraphNode,
-        event_queue: asyncio.Queue[Any | None | Exception],
+        event_queue: asyncio.Queue[Any | None | BaseException],
         invocation_state: dict[str, Any],
     ) -> None:
         """Stream events from a node to the shared queue with optional timeout."""
@@ -1000,9 +1007,12 @@ class Graph(MultiAgentBase):
                 # No timeout - stream normally
                 async for event in self._execute_node(node, invocation_state):
                     await event_queue.put(event)
-        except Exception as e:
+        except asyncio.CancelledError as error:
+            await event_queue.put(error)
+            raise
+        except Exception as error:
             # Send exception through queue for fail-fast behavior
-            await event_queue.put(e)
+            await event_queue.put(error)
         finally:
             await event_queue.put(None)
 

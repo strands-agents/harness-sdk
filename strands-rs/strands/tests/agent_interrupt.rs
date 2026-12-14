@@ -442,6 +442,40 @@ async fn allows_pure_interrupt_response_arrays_without_error() {
 }
 
 #[tokio::test]
+async fn rejects_a_resume_for_an_interrupt_that_was_already_answered() {
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("confirmTool", "tool-1", json!({})))
+        .with_turn("Done")
+        // Consumed by a phantom call if the stale resume is accepted.
+        .with_turn("Next");
+    let tool = interrupting_tool(
+        "confirmTool",
+        InterruptParams::new("confirm").with_reason("Confirm?"),
+        |response| format!("Got: {response}"),
+    );
+    let mut agent = agent(&model, vec![tool.into()]);
+
+    let interrupted = agent.invoke("Test").await.unwrap();
+    assert_eq!(interrupted.stop_reason(), StopReason::Interrupt);
+
+    let response = respond(&interrupted.interrupts()[0].id, json!("approved"));
+    let result = agent.invoke(response.clone()).await.unwrap();
+    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+
+    let call_count_after_resume = model.call_count();
+    let message_count_after_resume = agent.messages().len();
+
+    let error = agent.invoke(response).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Received interrupt responses but agent is not in interrupt state. Ensure the agent instance is preserved between calls, or use session management to persist interrupt state across requests."
+    );
+
+    assert_eq!(model.call_count(), call_count_after_resume);
+    assert_eq!(agent.messages().len(), message_count_after_resume);
+}
+
+#[tokio::test]
 async fn rejects_a_response_to_an_unknown_interrupt() {
     let model = MockModel::new()
         .with_turn(tool_use_turn("confirmTool", "tool-1", json!({})))

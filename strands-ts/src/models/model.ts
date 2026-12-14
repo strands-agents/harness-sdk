@@ -271,6 +271,69 @@ export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSect
 }
 
 /**
+ * The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+ *
+ * @internal
+ */
+export const MAX_CACHE_POINTS = 4
+
+/**
+ * Drops the cache points over {@link MAX_CACHE_POINTS}, the earliest first, with a one-time warning.
+ *
+ * A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
+ * The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
+ * in the conversation are always kept. So is the last `'1h'` point, which is often the earliest, so that a 1h TTL the
+ * caller set still caches its prefix for an hour. Dropping points keeps the TTLs of the rest in order. Parts are never
+ * changed.
+ *
+ * @param sections - The request's parts in request order: tools, then system, then each message.
+ * @param conversationStart - The index of the first section that belongs to the conversation.
+ * @param isPoint - Whether a part carries a cache point.
+ * @param pointTTL - The TTL of a part's cache point, or `undefined` when it has none.
+ * @param withoutPoint - The part without its cache point, or `undefined` to drop the whole part.
+ * @returns The sections with the extra points dropped, or `undefined` when the request is within the limit.
+ *
+ * @internal
+ */
+export function limitCachePoints<T>(
+  sections: readonly (readonly T[])[],
+  conversationStart: number,
+  isPoint: (part: T) => boolean,
+  pointTTL: (part: T) => string | undefined,
+  withoutPoint: (part: T) => T | undefined
+): T[][] | undefined {
+  const points = sections.flatMap((parts, index) =>
+    parts.flatMap((part, partIndex) => (isPoint(part) ? [[index, partIndex, pointTTL(part)] as const] : []))
+  )
+  const excess = points.length - MAX_CACHE_POINTS
+  if (excess <= 0) return undefined
+
+  const kept = [
+    points.filter(([index]) => index < conversationStart).at(-1),
+    points.filter(([index]) => index >= conversationStart).at(-1),
+    points.filter(([, , ttl]) => ttl === '1h').at(-1),
+  ]
+  const dropped = new Set(
+    points
+      .filter((point) => !kept.includes(point))
+      .slice(0, excess)
+      .map(([index, partIndex]) => `${index}:${partIndex}`)
+  )
+  warnOnce(
+    logger,
+    `count=<${excess}>, limit=<${MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content`
+  )
+
+  return sections.map((parts, index) =>
+    parts.flatMap((part, partIndex) => {
+      if (!dropped.has(`${index}:${partIndex}`)) return [part]
+      const stripped = withoutPoint(part)
+      return stripped === undefined ? [] : [stripped]
+    })
+  )
+}
+
+/**
  * Base configuration interface for all model providers.
  *
  * This interface defines the common configuration properties that all
@@ -573,8 +636,9 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    * prompt. The base implementation sends that request closed by an instruction not to act on it or call tools,
    * followed by `instructions` (or default ones), and otherwise as given, so a caller that replays its own
    * conversation can share its prompt cache. The summary is the reply's text, including a reply cut off at the
-   * output limit or a stop sequence. A reply that ends for another reason, such as a tool call, a cancellation or a
-   * guardrail, or that holds no text, gives an empty result.
+   * output limit or a stop sequence. A reply that ends for another reason, such as a cancellation or a guardrail, or
+   * that holds no text, gives an empty result. A reply that ends with `toolUse` is asked for once more without the
+   * tool specs, and its tool call is never run.
    *
    * Every summary is a `summaryBlock`. The base implementation leaves its `provider` unset. A provider that reports
    * `modelInfo.capabilities.serverSideSummary` as `true` overrides this method to summarize server-side and sets

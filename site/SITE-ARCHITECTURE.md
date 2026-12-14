@@ -344,7 +344,7 @@ for every configured product, as above, to start the development server offline.
 
 ### 9. Docs Layout (`src/styles/custom.css`)
 
-**What it does:** Sets the docs text column to `--sl-content-width: 55rem` and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
+**What it does:** Sets the docs text column to `--sl-content-width: 55rem` (via `--docs-content-width`, which blog posts also use, because Starlight raises `--sl-content-width` to 67.5rem on splash pages) and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
 
 **Why:** Starlight gives the TOC a column of the TOC width plus half the spare width and pushes the text against it, so on wide screens the text sits off centre with the spare space on its left. Centring the text balances the page, and gives wide tables and images equal room on both sides.
 
@@ -354,14 +354,15 @@ for every configured product, as above, to start the development server offline.
 
 **What it does:** On large screens, a top-level table that doesn't fit the text column, or a Markdown image wider than it, grows into the spare room on both sides of the text, staying centred on it, up to `--wide-max` (72rem). Anything that fits keeps its normal width and position. Authors mark nothing, so imported product docs get it too. A component can opt in to the full wide width from its own styles with `--wide-grow` and `cqw`, as `FoundationComparison.astro` does, since the comparison wraps heavily at column width.
 
-**Why:** Tables with long cells wrap into tall rows at column width, and large screenshots are shrunk. A page-wide content width would make every paragraph harder to read, so only tables and images grow; prose and code blocks keep the column width.
+**Why:** Tables with long cells wrap into tall rows at column width, and large screenshots are shrunk. A page-wide content width would make every paragraph harder to read, so only tables and images grow; prose and code blocks keep the column width. Blog posts follow the same split with their own rule (see the last bullet below).
 
-**How the width is worked out:** Only pages with the left sidebar get wider elements, and only at 72rem and up. Each side has `(100vw - sidebar - TOC - column) / 2 - panel padding` of room with a TOC (the text is centred between the sidebar and the TOC, see [Docs Layout](#9-docs-layout-srcstylescustomcss)), or `(100vw - sidebar - column) / 2 - panel padding` without one. With a 55rem column there is no room up to about 1536px screens; at 1728px each side gains 100px, and the 136px-per-side cap is reached at about 1850px.
+**How the width is worked out:** On docs pages, only pages with the left sidebar get wider elements, and only at 72rem and up (blog posts follow their own rule, below). Each side has `(100vw - sidebar - TOC - column) / 2 - panel padding` of room with a TOC (the text is centred between the sidebar and the TOC, see [Docs Layout](#9-docs-layout-srcstylescustomcss)), or `(100vw - sidebar - column) / 2 - panel padding` without one. With a 55rem column there is no room up to about 1536px screens; at 1728px each side gains 100px, and the 136px-per-side cap is reached at about 1850px.
 
 - **Tables** get `width: max-content` with `min-width: 100%` and the cap as `max-width`, so a table grows only as far as its unwrapped cells need, and a table too wide even at the cap still scrolls inside itself.
 - **Images** get the cap as `max-width`, so only an image wider than the column grows.
 - **Centring:** `.sl-markdown-content` is an inline-size container (which stops its first child's top margin collapsing through it, so that margin is set to 0), and each element is moved by `translateX(min(0px, 50cqw - 50%))`. That is 0 for an element no wider than the column and half its overhang for a wider one.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
+- **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level tables and images the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code blocks keep the column width.
 
 ## Configuration (`astro.config.mjs`)
 
@@ -459,6 +460,29 @@ listed in `unsupportedLanguages`. The site preserves the reader's selected
 language and shows the unavailable state only for that language. The other
 SDKs' page body and table of contents remain hidden until the reader selects an
 available language.
+
+The availability note offers a "Switch to Python" button for each documented
+language. It changes the stored preference the same way the header toggle does.
+
+### `languageToggle`
+
+Shows or hides the header language toggle on one page.
+
+```yaml
+---
+title: Labs
+languageToggle: false
+---
+```
+
+Most pages don't need it. `src/util/language-toggle-visibility.ts` already hides
+the toggle on pages that read the same in every SDK language: the blog, the
+changelog (which has its own language filter), the FAQ, the single-example
+product pages, and the imported Box, Decider, and Stash docs. Two kinds of page
+keep it anyway: docs routes written for one SDK (a path segment such as
+`python/`), and blog posts with SDK language tabs. Set the field only when a page
+differs from its section. Hiding drops the visible control only; the language
+preference script still runs.
 
 ### `community`
 
@@ -1170,10 +1194,13 @@ date: 2026-02-20T00:00:00.000Z
 description: "Short description for cards and meta tags."
 authors: ["strands-team"]     # References author file IDs
 tags: ["Open Source"]
+product: ["harness-sdk"]      # Required. One or more product keys; the first sets the color
 draft: false                  # Excluded from production builds
 coverImage: "/path/to/image"  # Optional
 ---
 ```
+
+`product` drives the product pills and colored slugs on the blog index. Known keys come from `products` in `src/config/navigation.yml` (the slug without its slash, such as `harness-sdk` or `box`). `labs` and `community` are blog-only keys. Any other lowercase kebab-case key gets its own pill in the default color. A misspelled key is therefore not rejected: it shows up as a new pill, so check the pill row when reviewing a post.
 
 The `readingTime` field is injected automatically by the remark plugin (see below).
 
@@ -1198,6 +1225,8 @@ Helper functions used across all blog pages:
 | `resolveAuthors(ids)` | Looks up author collection entries by ID |
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
+| `postProducts(post)` | Resolves a post's `product` keys to label, slug and accent |
+| `CUSTOMER_STORY_TAG` | Tag that puts a post on the blog index "Built with Strands" shelf |
 
 ### Announcement Banner
 
@@ -1217,13 +1246,15 @@ blog post visible.
 
 **`BlogLayout.astro`** — Base layout for all blog pages. Uses Starlight's `<StarlightPage>` component to get the full page shell (head, styles, theme, header) for free. Passes `hasSidebar={false}` and `template: 'splash'` to suppress sidebar and doc-page chrome. Passes `hero: { actions: [] }` to collapse Starlight's two-panel layout into a single content panel (suppressing the auto-generated `PageTitle`). Extra head tags (canonical URL, OG/Twitter meta, RSS autodiscovery) are injected via the `frontmatter.head` array. A named `<slot name="head" />` is forwarded for page-specific head content (e.g. JSON-LD). The `Hero` component override (`src/components/overrides/Hero.astro`) suppresses the hero on `/blog/` paths so the dummy hero value has no visual effect.
 
-**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: title, date, reading time, description, author byline, tags, cover image. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
+**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: product labels that link to the blog index filtered by that product, title, date, reading time, description, author byline, and the cover image or, without one, a full-width hero: a tint and dot field in the lead product's color behind the whole header, with the product labels in large type. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
 
 ### Components (`src/components/blog/`)
 
 | Component | Purpose |
 |-----------|---------|
-| `BlogCard.astro` | Card for listing pages (cover, title, description, meta, tags). Glassmorphism styling matching landing page. |
+| `BlogCard.astro` | Card for listing pages (product slugs, title, description, date and first author). |
+| `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, followed by an "Also new" row of cards for up to three other posts from the 30 days before it. |
+| `BlogProductSlugs.astro` | Colored `/product` slugs for a post, resolved from its `product` frontmatter. |
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |
 | `BlogPostGrid.astro` | Reusable card grid (auto-fill, 320px min, 1200px max). Resolves authors for all posts. |
@@ -1232,7 +1263,7 @@ blog post visible.
 
 | Route | File | Description |
 |-------|------|-------------|
-| `/blog/` | `src/pages/blog/index.astro` | Index with tag filter bar + post grid |
+| `/blog/` | `src/pages/blog/index.astro` | Featured panel, product pills, search, posts grouped by month for the 12 months up to the newest post and by year before that, with "Show more", and a shelf of posts tagged `Customer Story`. The page wraps each card in an element carrying the filter data. Selection, grouping, matching and URL state live in `src/util/blog-index.ts`; the page script only toggles visibility. |
 | `/blog/[slug]` | `src/pages/blog/[slug].astro` | Individual post (via `getStaticPaths`) |
 | `/blog/tags/[tag]/` | `src/pages/blog/tags/[tag].astro` | Posts filtered by tag |
 | `/blog/authors/[author]/` | `src/pages/blog/authors/[author].astro` | Author page with bio + their posts |

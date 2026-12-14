@@ -10,7 +10,7 @@ use crate::logging::warn_once;
 use crate::models::model_info::{DeferredToolLoading, ModelInfo, PromptCaching};
 use crate::models::thinking_binding::{THINKING_BINDING_BETA, thinking_with_drop_block};
 use crate::models::tool_references::{has_tool_references, with_tool_reference_text};
-use crate::models::{CacheSection, CacheStrategy, ResolvedCacheSection, resolve_cache_section_of};
+use crate::models::{CacheSection, CacheStrategy, ResolvedCacheSection, limit_cache_points, resolve_cache_section_of};
 use crate::tools::LOAD_TOOLS_TOOL_NAME;
 use crate::types::media::base64_bytes;
 use crate::types::{
@@ -268,6 +268,7 @@ impl Formatter<'_> {
         } else {
             request.insert("tools".to_owned(), JsonValue::Array(tools));
         }
+        limit_request_cache_points(&mut request);
         Ok(request)
     }
 
@@ -661,6 +662,39 @@ fn format_tool_choice(choice: &ToolChoice) -> JsonValue {
         ToolChoice::Tool { name } => object([("type", "tool".into()), ("name", name.clone().into())]),
         other => object([("type", tool_choice_key(other).into())]),
     }
+}
+
+/// Drops `cache_control` marks over the request's limit, the earliest first, keeping their blocks.
+fn limit_request_cache_points(request: &mut JsonObject) {
+    let (mut tools, mut system, mut messages) = (None, None, None);
+    for (key, value) in request.iter_mut() {
+        match key.as_str() {
+            "tools" => tools = value.as_array_mut(),
+            "system" => system = value.as_array_mut(),
+            "messages" => messages = value.as_array_mut(),
+            _ => {}
+        }
+    }
+    let (mut no_tools, mut no_system) = (Vec::new(), Vec::new());
+    let mut sections = vec![tools.unwrap_or(&mut no_tools), system.unwrap_or(&mut no_system)];
+    sections.extend(
+        messages
+            .into_iter()
+            .flatten()
+            .filter_map(|message| message.get_mut("content").and_then(JsonValue::as_array_mut)),
+    );
+    limit_cache_points(
+        &mut sections,
+        2,
+        |block| block.get("cache_control").is_some_and(|control| !control.is_null()),
+        |block| block["cache_control"]["ttl"].as_str(),
+        |block| {
+            if let Some(block) = block.as_object_mut() {
+                block.shift_remove("cache_control");
+            }
+            true
+        },
+    );
 }
 
 /// An Anthropic `cache_control` value. An empty or absent TTL leaves the API default.

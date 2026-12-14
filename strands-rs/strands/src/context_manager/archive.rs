@@ -117,6 +117,13 @@ impl Archive {
         &self.inner.storage_type_name
     }
 
+    /// Whether the base storage outlives the process, so a session snapshot can point at it instead
+    /// of embedding its entries (`isDurable`).
+    #[must_use]
+    pub fn is_durable(&self) -> bool {
+        !self.inner.base_storage.is_ephemeral()
+    }
+
     /// Stores serialized data under `<id>_<blockIndex>` and returns that reference (`store`).
     ///
     /// # Errors
