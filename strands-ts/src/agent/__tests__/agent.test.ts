@@ -3682,7 +3682,7 @@ describe('toolUse stop without tool use blocks', () => {
       { type: 'modelMessageStartEvent', role: 'assistant' },
       ...blocks,
       { type: 'modelMessageStopEvent', stopReason },
-      { type: 'modelMetadataEvent', usage },
+      { type: 'modelMetadataEvent', usage, metrics: { latencyMs: 100 } },
     ]
   }
 
@@ -3752,12 +3752,13 @@ describe('toolUse stop without tool use blocks', () => {
 
     const calls = glitches.length + 1
     expect(model.calls).toBe(calls)
-    // Discarded attempts still count toward usage.
+    // Discarded attempts still count toward usage and latency.
     expect(result.metrics?.accumulatedUsage).toStrictEqual({
       inputTokens: 10 * calls,
       outputTokens: 5 * calls,
       totalTokens: 15 * calls,
     })
+    expect(result.metrics?.accumulatedMetrics.latencyMs).toBe(100 * calls)
     expect(result.lastMessage.content).toStrictEqual([new TextBlock('the vault code is 4417')])
     expect(agent.messages.map((message) => message.role)).toStrictEqual(['user', 'assistant'])
     expect(beforeTools).not.toHaveBeenCalled()
@@ -3778,6 +3779,7 @@ describe('toolUse stop without tool use blocks', () => {
     expect(model.calls).toBe(3)
     expect(agent.messages.map((message) => message.role)).toStrictEqual(['user'])
     expect(meter.metrics.accumulatedUsage).toStrictEqual({ inputTokens: 30, outputTokens: 15, totalTokens: 45 })
+    expect(meter.metrics.accumulatedMetrics.latencyMs).toBe(300)
     expect(afterModelCalls.map((event) => event.stopData?.stopReason)).toStrictEqual(['toolUse', 'toolUse', 'toolUse'])
     expect(afterModelCalls.map((event) => event.attemptCount)).toStrictEqual([1, 2, 3])
     expect(beforeTools).not.toHaveBeenCalled()

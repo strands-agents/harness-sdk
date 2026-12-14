@@ -1006,14 +1006,10 @@ impl Agent {
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
-                    if result.stop_reason == StopReason::ToolUse && tool_use_blocks(&result.message).is_empty() {
-                        empty_tool_use_attempts += 1;
-                        if empty_tool_use_attempts > MAX_EMPTY_TOOL_USE_RETRIES {
+                    if names_no_tool(&result) {
+                        if !retry_empty_tool_use(&mut empty_tool_use_attempts) {
                             break;
                         }
-                        tracing::warn!(
-                            "attempt=<{empty_tool_use_attempts}> | toolUse stop with no tool use blocks | retrying the model call"
-                        );
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
@@ -1611,6 +1607,21 @@ fn end_turn_content(end_turn: EndTurn) -> Option<Vec<ContentBlock>> {
         EndTurn::Content(content) if !content.is_empty() => Some(content),
         _ => None,
     }
+}
+
+/// Whether the model stopped for tool use without a tool use block.
+fn names_no_tool(result: &StreamAggregatedResult) -> bool {
+    result.stop_reason == StopReason::ToolUse && tool_use_blocks(&result.message).is_empty()
+}
+
+/// Counts a tool use stop without a tool use block; returns whether to re-ask the model.
+fn retry_empty_tool_use(attempts: &mut u32) -> bool {
+    *attempts += 1;
+    if *attempts > MAX_EMPTY_TOOL_USE_RETRIES {
+        return false;
+    }
+    tracing::warn!("attempt=<{attempts}> | toolUse stop with no tool use blocks | retrying the model call");
+    true
 }
 
 pub(crate) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {

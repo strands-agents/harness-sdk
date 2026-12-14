@@ -17,8 +17,8 @@ use futures::StreamExt;
 use serde_json::json;
 use strands::context_manager::ContextManagerStrategy;
 use strands::hooks::{
-    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent,
-    InterruptEvent,
+    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AfterToolsEvent, BeforeModelCallEvent,
+    BeforeToolsEvent, InterruptEvent,
 };
 use strands::models::{BaseModelConfig, BoxStream, CountTokensOptions, ModelRequest};
 use strands::storage::{InMemoryStorage, Storage};
@@ -2689,7 +2689,10 @@ mod tool_use_stop_without_tool_use_blocks {
 
     #[tokio::test]
     async fn fails_after_every_attempt_stops_for_tool_use_without_a_tool_use_block() {
-        let model = MockModel::new().with_turn(glitch()).with_turn(glitch()).with_turn(glitch());
+        let model = MockModel::new()
+            .with_turn(glitch())
+            .with_turn(glitch())
+            .with_turn(glitch());
         let mut agent = agent(model.clone());
         let after_model_calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = after_model_calls.clone();
@@ -2767,12 +2770,12 @@ mod tool_use_stop_without_tool_use_blocks {
                 .with_turn(glitch());
             let mut agent = so_agent(model.clone());
 
-            let error = agent
-                .invoke_with("test message", attempts(3))
-                .await
-                .unwrap_err();
+            let error = agent.invoke_with("test message", attempts(3)).await.unwrap_err();
 
-            assert!(error.to_string().contains("no tool use block in 3 attempts"), "{name}: {error}");
+            assert!(
+                error.to_string().contains("no tool use block in 3 attempts"),
+                "{name}: {error}"
+            );
             assert_eq!(model.requests().len(), 4, "{name}");
             let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
             assert_eq!(roles, history, "{name}");
@@ -2790,19 +2793,24 @@ mod tool_use_stop_without_tool_use_blocks {
             let mut agent = so_agent(model.clone());
 
             // A single attempt: the re-ask must not consume it.
-            let result = agent
-                .invoke_with("test message", attempts(1))
-                .await
-                .unwrap();
+            let result = agent.invoke_with("test message", attempts(1)).await.unwrap();
 
-            assert_eq!(result.structured_output_value(), Some(&json!({"name": "Ada"})), "{name}");
+            assert_eq!(
+                result.structured_output_value(),
+                Some(&json!({"name": "Ada"})),
+                "{name}"
+            );
             assert_eq!(model.requests().len(), 3, "{name}");
             // The glitch reply stays out of history.
             let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
             let expected: Vec<Role> = history.into_iter().chain([Role::Assistant, Role::User]).collect();
             assert_eq!(roles, expected, "{name}");
             let messages = agent.messages();
-            assert_eq!(messages[messages.len() - 2].content, vec![ContentBlock::from(output)], "{name}");
+            assert_eq!(
+                messages[messages.len() - 2].content,
+                vec![ContentBlock::from(output)],
+                "{name}"
+            );
         }
     }
 }

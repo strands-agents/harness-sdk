@@ -220,7 +220,8 @@ agent = Agent(
 
 The agent loop still re-asks the model, up to twice, when a response stops for tool use
 but contains no tool use block, then fails the invocation. That retry is part of the loop,
-not the retry strategy.
+not the retry strategy. In TypeScript and Rust each re-ask still advances the attempt count,
+so it counts toward the default strategy's attempt budget.
 
 ## When Retries Occur
 
