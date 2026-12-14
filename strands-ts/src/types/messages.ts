@@ -717,12 +717,12 @@ function parseToolResultContent(data: ToolResultContentData, onUnknown: OnUnknow
 }
 
 /**
- * Provider-private data a block carries, which goes back only to a model that takes the provider's format.
+ * Provider-native reasoning that only a model whose model info names its `provider` tag can replay.
  *
- * Written by an SDK model provider. A reasoning block replays to a model whose model info names its `provider` tag;
- * every other model receives only the block's text. For a signature that is every model of the signing vendor.
+ * Written by an SDK model provider; every other model receives only the block's text. For a signature that is
+ * every model of the signing vendor.
  */
-export interface ProviderData {
+export interface ReasoningProviderData {
   /**
    * The format tag of the provider that wrote it: `'openai_responses'`, or the vendor that signed it (`'anthropic'`,
    * `'google'`).
@@ -730,7 +730,7 @@ export interface ProviderData {
   provider: string
 
   /**
-   * The model that wrote it.
+   * The model that produced the reasoning.
    */
   modelId: string
 
@@ -742,10 +742,10 @@ export interface ProviderData {
 }
 
 /**
- * Provider-native reasoning that only a model whose model info names its `provider` tag can replay; see
- * {@link ProviderData}.
+ * Provider-private data a block carries, which goes back only to a model that takes the provider's format: the shape
+ * {@link ReasoningProviderData} has, under a name that isn't specific to reasoning.
  */
-export type ReasoningProviderData = ProviderData
+export type ProviderData = ReasoningProviderData
 
 /**
  * Data for a reasoning block.
