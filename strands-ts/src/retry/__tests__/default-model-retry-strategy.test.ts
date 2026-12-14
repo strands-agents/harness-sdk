@@ -82,6 +82,29 @@ describe('DefaultModelRetryStrategy', () => {
     expect(event.retry).toBe(true)
   })
 
+  // https://github.com/strands-agents/harness-sdk/issues/7036: a bad wait throws instead of retrying at once.
+  it.each([Number.NaN, -1, Number.POSITIVE_INFINITY])(
+    'throws without retrying when computeRetryDecision returns waitMs %s',
+    async (waitMs) => {
+      class BadWaitStrategy extends DefaultModelRetryStrategy {
+        override readonly name = 'test:bad-wait'
+        protected override computeRetryDecision(): RetryDecision {
+          return { retry: true, waitMs }
+        }
+      }
+
+      const strategy = new BadWaitStrategy()
+      const agent = createMockAgent()
+      strategy.initAgent(agent)
+
+      const event = makeErrorEvent(agent, new ModelThrottledError('rate limited'), 1)
+      await expect(invokeTrackedHook(agent, event)).rejects.toThrow(
+        `RetryDecision: waitMs must be a non-negative finite number (got ${waitMs})`
+      )
+      expect(event.retry).toBeUndefined()
+    }
+  )
+
   it('sets retry=true on ModelNetworkError', async () => {
     const strategy = new DefaultModelRetryStrategy({
       maxAttempts: 3,
