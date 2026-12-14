@@ -3202,6 +3202,33 @@ describe('normalizeToolUseNames', () => {
       ])
     })
 
+    it("applies each client's latest pending refresh in configured order", async () => {
+      const clientA = createMcpClient()
+      const clientB = createMcpClient()
+      vi.spyOn(clientA, 'listTools').mockResolvedValue([createMcpTool(clientA, 'a_tool')])
+      vi.spyOn(clientB, 'listTools').mockResolvedValue([createMcpTool(clientB, 'b_tool')])
+      const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+        this: McpClient,
+        callback
+      ) {
+        if (callback) callbacks.set(this, callback)
+      })
+      const localTool = createMockTool(
+        'local_tool',
+        () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
+      )
+      const agent = new Agent({ model: textModel(), tools: [localTool, clientA, clientB], printer: false })
+      await agent.initialize()
+
+      callbacks.get(clientB)!(['b_tool'], [createMcpTool(clientB, 'b_one')])
+      callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_one')])
+      callbacks.get(clientB)!(['b_tool'], [createMcpTool(clientB, 'b_two')])
+      await nextModelCall(agent)
+
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_one', 'b_two'])
+    })
+
     it('inserts tools from initially empty clients in configured order', async () => {
       const clientA = createMcpClient()
       const clientB = createMcpClient()
