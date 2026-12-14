@@ -20,6 +20,7 @@ from a2a.types import Message as A2AMessage
 
 from ...agent.agent_result import AgentResult
 from ...telemetry.metrics import EventLoopMetrics
+from ...types._mime import _MEDIA_MIME_TYPES
 from ...types.a2a import A2AResponse
 from ...types.agent import AgentInput
 from ...types.content import ContentBlock, Message
@@ -33,39 +34,6 @@ _STATE_TO_STOP_REASON: dict[TaskState, StopReason] = {
     TaskState.rejected: "end_turn",
     TaskState.input_required: "interrupt",
     TaskState.auth_required: "interrupt",
-}
-
-# Mapping from Strands image, video and document formats to MIME types
-_FORMAT_TO_MIME_TYPE: dict[str, str] = {
-    # Images
-    "png": "image/png",
-    "jpg": "image/jpeg",
-    "jpeg": "image/jpeg",
-    "gif": "image/gif",
-    "webp": "image/webp",
-    # Videos
-    "mkv": "video/x-matroska",
-    "mov": "video/quicktime",
-    "mp4": "video/mp4",
-    "webm": "video/webm",
-    "flv": "video/x-flv",
-    "mpeg": "video/mpeg",
-    "mpg": "video/mpeg",
-    "wmv": "video/x-ms-wmv",
-    "3gp": "video/3gpp",
-    "three_gp": "video/3gpp",
-    # Documents
-    "pdf": "application/pdf",
-    "csv": "text/csv",
-    "doc": "application/msword",
-    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "xls": "application/vnd.ms-excel",
-    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "html": "text/html",
-    "txt": "text/plain",
-    "md": "text/markdown",
-    "json": "application/json",
-    "xml": "application/xml",
 }
 
 
@@ -136,25 +104,28 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
         if "text" in block:
             parts.append(Part(TextPart(kind="text", text=block["text"])))
         elif "image" in block:
-            file_part = _media_to_file_part(block["image"]["format"], block["image"]["source"])
+            file_part = _media_to_file_part("image", block["image"]["format"], block["image"]["source"])
             if file_part:
                 parts.append(file_part)
         elif "video" in block:
-            file_part = _media_to_file_part(block["video"]["format"], block["video"]["source"])
+            file_part = _media_to_file_part("video", block["video"]["format"], block["video"]["source"])
             if file_part:
                 parts.append(file_part)
         elif "document" in block:
             document = block["document"]
-            file_part = _media_to_file_part(document["format"], document["source"], document.get("name"))
+            file_part = _media_to_file_part("document", document["format"], document["source"], document.get("name"))
             if file_part:
                 parts.append(file_part)
     return parts
 
 
-def _media_to_file_part(media_format: str, source: Mapping[str, Any], name: str | None = None) -> Part | None:
+def _media_to_file_part(
+    kind: str, media_format: str, source: Mapping[str, Any], name: str | None = None
+) -> Part | None:
     """Convert a media format and source to an A2A file part.
 
     Args:
+        kind: Block kind ("image", "video" or "document").
         media_format: Strands media format (e.g. "png", "pdf").
         source: The block's source.
         name: File name, set for documents.
@@ -167,7 +138,7 @@ def _media_to_file_part(media_format: str, source: Mapping[str, Any], name: str 
 
     file = FileWithBytes(
         bytes=base64.b64encode(source["bytes"]).decode("ascii"),
-        mime_type=_FORMAT_TO_MIME_TYPE.get(media_format.lower()),
+        mime_type=_MEDIA_MIME_TYPES[kind].get(media_format.lower()),
         name=name,
     )
     return Part(FilePart(kind="file", file=file))
