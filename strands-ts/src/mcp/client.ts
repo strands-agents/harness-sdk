@@ -701,11 +701,20 @@ export class McpClient {
     } catch (error) {
       if (error instanceof McpStartupTimeoutError) {
         void Promise.resolve(connecting).catch(() => undefined)
+        // Closed independently: a failed client close must not leave the transport's child process running.
         try {
           await this._client.close()
+        } catch (closeError) {
+          logger.debug(
+            `client=<${this._clientName}>, error=<${closeError}> | client close after startup timeout failed`
+          )
+        }
+        try {
           await this._transport.close()
         } catch (closeError) {
-          logger.debug(`client=<${this._clientName}>, error=<${closeError}> | cleanup after startup timeout failed`)
+          logger.debug(
+            `client=<${this._clientName}>, error=<${closeError}> | transport close after startup timeout failed`
+          )
         }
       }
       throw error

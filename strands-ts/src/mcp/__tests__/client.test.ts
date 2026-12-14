@@ -363,6 +363,18 @@ describe('MCP Integration', () => {
       expect(timeoutClient.connectionState).toBe('disconnected')
     })
 
+    // Guards https://github.com/strands-agents/harness-sdk/pull/7166: a failed client close must not
+    // skip the transport close, or the hung server's child process survives the startup timeout.
+    it('still closes the transport when the client close fails after a startup timeout', async () => {
+      const timeoutClient = new McpClient({ applicationName: 'TestApp', transport: mockTransport, startupTimeout: 20 })
+      const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      timeoutSdkClient.connect.mockReturnValue(new Promise<void>(() => {}))
+      timeoutSdkClient.close.mockRejectedValue(new Error('close failed'))
+
+      await expect(timeoutClient.connect()).rejects.toBeInstanceOf(McpStartupTimeoutError)
+      expect(vi.mocked(mockTransport.close)).toHaveBeenCalled()
+    })
+
     it('enters failed state instead of throwing on startup timeout with continueOnError', async () => {
       const timeoutClient = new McpClient({
         applicationName: 'TestApp',
