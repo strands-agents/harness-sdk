@@ -454,8 +454,9 @@ class Model(abc.ABC):
         system prompt. The base implementation sends that request closed by an instruction not to act on it or call
         tools, followed by ``instructions`` (or default ones), and otherwise as given, so a caller that replays its
         own conversation can share its prompt cache. The summary is the reply's text, including a reply cut off at the
-        output limit or a stop sequence. A reply that ends for another reason, such as a tool call, a cancellation or
-        a guardrail, or that holds no text, gives an empty result.
+        output limit or a stop sequence. A reply that ends for another reason, such as a cancellation or a guardrail,
+        or that holds no text, gives an empty result. A reply that ends with ``tool_use`` is asked for once more
+        without the tool specs, and its tool call is never run.
 
         Every summary is a ``summary`` block. The base implementation sets its ``provider`` to ``None``. A provider that
         reports ``model_info.capabilities.server_side_summary`` as True overrides this method to summarize

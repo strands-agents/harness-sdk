@@ -366,6 +366,31 @@ async def test_stream_resets_to_initial_state_when_preserve_context_false(fake_a
 
 
 @pytest.mark.asyncio
+async def test_stream_resets_system_prompt_when_preserve_context_false():
+    agent = Agent(
+        name="fake_agent",
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    tool = _AgentAsTool(agent, name="fake_agent", description="desc", preserve_context=False)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    agent.stream_async = lambda prompt, **kw: _mock_stream_async(
+        AgentResult(
+            stop_reason="end_turn",
+            message={"role": "assistant", "content": [{"text": "ok"}]},
+            metrics=EventLoopMetrics(),
+            state={},
+        )
+    )
+
+    async for _ in tool.stream({"toolUseId": "tool-123", "name": "fake_agent", "input": {"input": "hello"}}, {}):
+        pass
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
+
+
+@pytest.mark.asyncio
 async def test_stream_resets_on_every_invocation(fake_agent):
     """Each call should reset to the same initial snapshot, not to the previous call's state."""
     fake_agent.messages = [{"role": "user", "content": [{"text": "seed"}]}]
@@ -915,7 +940,8 @@ async def test_stream_pre_set_parent_cancel_signal_returns_error_without_model_r
     tool = _AgentAsTool(child, name="child", preserve_context=True)
 
     parent = Agent(name="parent", callback_handler=None)
-    parent.cancel()
+    # cancel() is a no-op while the parent is idle, so set the signal directly
+    parent._cancel_signal.set()
 
     events = [event async for event in tool.stream(tool_use, {"agent": parent})]
 
@@ -940,7 +966,8 @@ async def test_stream_sub_agent_cancel_does_not_clear_parent_signal(tool_use):
     tool = _AgentAsTool(child, name="child", preserve_context=True)
 
     parent = Agent(name="parent", callback_handler=None)
-    parent.cancel()
+    # cancel() is a no-op while the parent is idle, so set the signal directly
+    parent._cancel_signal.set()
 
     async for _ in tool.stream(tool_use, {"agent": parent}):
         pass

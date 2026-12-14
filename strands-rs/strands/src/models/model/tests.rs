@@ -1594,19 +1594,15 @@ fn latest_user_index_finds_the_last_user_message() {
 /// Cache points per section as `cacheConfig` portability compares them: one entry per enabled
 /// section, holding its TTL or `None`.
 fn cache_sections(config: &CacheConfig) -> (Vec<Option<String>>, Vec<Option<String>>) {
-    let ttl = config.ttl.as_deref();
-    let section = |setting: Option<&CacheSectionSetting>| {
-        let resolved = resolve_cache_section(setting, &[ttl]);
+    let [tools, _, messages] = resolve_cache_sections(config).unwrap();
+    let section = |resolved: ResolvedCacheSection| {
         if resolved.enabled {
             vec![resolved.ttl]
         } else {
             Vec::new()
         }
     };
-    (
-        section(config.tools_ttl.as_ref()),
-        section(config.messages_ttl.as_ref()),
-    )
+    (section(tools), section(messages))
 }
 
 #[test]
@@ -1648,10 +1644,159 @@ fn agrees_on_cache_sections_across_providers() {
             CacheConfig::builder().tools_ttl(false).messages_ttl(false).build(),
             (vec![], vec![]),
         ),
+        (
+            "a longer messagesTTL raising the tools ttl",
+            CacheConfig::builder().messages_ttl("1h").build(),
+            (vec![h()], vec![h()]),
+        ),
+        (
+            "a shorter toolsTTL lowering the shared ttl",
+            CacheConfig::builder().ttl("1h").tools_ttl("5m").build(),
+            (vec![Some("5m".to_owned())], vec![Some("5m".to_owned())]),
+        ),
     ];
     for (label, config, expected) in cases {
         assert_eq!(cache_sections(&config), expected, "{label}");
     }
+}
+
+/// Each section's TTL in checkpoint order: `Some(None)` for the provider default, `None` when
+/// disabled.
+fn section_ttls(config: &CacheConfig) -> Vec<Option<Option<String>>> {
+    resolve_cache_sections(config)
+        .unwrap()
+        .into_iter()
+        .map(|section| section.enabled.then_some(section.ttl))
+        .collect()
+}
+
+#[test]
+fn resolve_cache_sections_resolves() {
+    let default = || Some(None);
+    let set = |ttl: &str| Some(Some(ttl.to_owned()));
+    let cases = [
+        (
+            "the provider default everywhere",
+            CacheConfig::default(),
+            vec![default(), default(), default()],
+        ),
+        (
+            "one shared ttl",
+            CacheConfig::builder().ttl("1h").build(),
+            vec![set("1h"), set("1h"), set("1h")],
+        ),
+        (
+            "a shorter later section",
+            CacheConfig::builder().ttl("1h").messages_ttl("5m").build(),
+            vec![set("1h"), set("1h"), set("5m")],
+        ),
+        (
+            "an earlier default raised to a longer messagesTTL",
+            CacheConfig::builder().messages_ttl("1h").build(),
+            vec![set("1h"), set("1h"), set("1h")],
+        ),
+        (
+            "an earlier shared ttl raised to a longer systemPromptTTL",
+            CacheConfig::builder().ttl("5m").system_prompt_ttl("1h").build(),
+            vec![set("1h"), set("1h"), set("5m")],
+        ),
+        (
+            "a later shared ttl lowered to a shorter toolsTTL",
+            CacheConfig::builder().ttl("1h").tools_ttl("5m").build(),
+            vec![set("5m"), set("5m"), set("5m")],
+        ),
+        (
+            "a section between two set ttls",
+            CacheConfig::builder().tools_ttl("1h").messages_ttl("5m").build(),
+            vec![set("1h"), default(), set("5m")],
+        ),
+        (
+            "a disabled section left out of the order",
+            CacheConfig::builder().tools_ttl(false).messages_ttl("1h").build(),
+            vec![None, set("1h"), set("1h")],
+        ),
+        (
+            "an empty section ttl treated as unset",
+            CacheConfig::builder().ttl("1h").tools_ttl("").build(),
+            vec![set("1h"), set("1h"), set("1h")],
+        ),
+        (
+            "an unknown ttl left as written",
+            CacheConfig::builder().ttl("2h").messages_ttl("1h").build(),
+            vec![set("2h"), set("2h"), set("1h")],
+        ),
+    ];
+    for (label, config, expected) in cases {
+        assert_eq!(section_ttls(&config), expected, "{label}");
+    }
+}
+
+#[test]
+fn resolve_cache_sections_rejects() {
+    let cases = [
+        (
+            CacheConfig::builder().tools_ttl("5m").messages_ttl("1h").build(),
+            "cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h>",
+        ),
+        (
+            CacheConfig::builder()
+                .ttl("1h")
+                .system_prompt_ttl("5m")
+                .messages_ttl("1h")
+                .build(),
+            "cache_config.system_prompt_ttl=<5m> is shorter than cache_config.messages_ttl=<1h>",
+        ),
+    ];
+    for (config, error) in cases {
+        assert_eq!(
+            resolve_cache_sections(&config).unwrap_err().to_string(),
+            format!(
+                "{error} | cache checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one"
+            )
+        );
+    }
+}
+
+#[test]
+fn resolve_cache_sections_warns_when_it_changes_an_inherited_ttl() {
+    let cases = [
+        (
+            CacheConfig::builder()
+                .system_prompt_ttl("1h")
+                .messages_ttl(false)
+                .build(),
+            "section=<tools_ttl>, ttl=<default>, system_prompt_ttl=<1h> | raised the inherited cache ttl",
+        ),
+        (
+            CacheConfig::builder()
+                .ttl("1h")
+                .system_prompt_ttl("5m")
+                .tools_ttl(false)
+                .build(),
+            "section=<messages_ttl>, ttl=<1h>, system_prompt_ttl=<5m> | lowered the inherited cache ttl",
+        ),
+    ];
+    for (config, warning) in cases {
+        let warning = format!("{warning}, a longer ttl may not follow a shorter one");
+        crate::logging::forget_warning(&warning);
+        let (_, logs) = crate::test_support::capture_logs(|| resolve_cache_sections(&config).unwrap());
+        assert!(
+            logs.lines()
+                .any(|line| line.contains("WARN") && line.ends_with(&warning)),
+            "{logs}"
+        );
+    }
+}
+
+#[test]
+fn resolve_cache_sections_does_not_warn_when_every_inherited_ttl_already_fits() {
+    let config = CacheConfig::builder()
+        .ttl("1h")
+        .tools_ttl("1h")
+        .messages_ttl("5m")
+        .build();
+    let (_, logs) = crate::test_support::capture_logs(|| resolve_cache_sections(&config).unwrap());
+    assert!(!logs.contains("inherited cache ttl"), "{logs}");
 }
 
 #[test]
@@ -1684,4 +1829,110 @@ fn reports_deferred_tool_loading_for_a_model_whose_own_api_defers_natively_one_t
             "{model_id}"
         );
     }
+}
+
+/// `sections` after `limit_cache_points`, with `P…` parts as points and `…h` ones as 1h points.
+fn limited(mut sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+    let mut parts: Vec<&mut Vec<&str>> = sections.iter_mut().collect();
+    limit_cache_points(
+        &mut parts,
+        2,
+        |part| part.starts_with('P'),
+        |part| part.ends_with('h').then_some("1h"),
+        |_| false,
+    );
+    sections
+}
+
+fn points(sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+    sections
+        .into_iter()
+        .map(|parts| parts.into_iter().filter(|part| part.starts_with('P')).collect())
+        .collect()
+}
+
+#[test]
+fn limit_cache_points_drops() {
+    let cases = [
+        (
+            "the tools point, which the last system point covers",
+            vec![vec!["t", "P1"], vec!["s", "P2", "s", "P3", "s", "P4"], vec!["m", "P5"]],
+            vec![vec![], vec!["P2", "P3", "P4"], vec!["P5"]],
+        ),
+        (
+            "the earliest points, keeping the last ahead of the conversation and the last in it",
+            vec![vec!["P1"], vec!["P2"], vec!["P3"], vec!["P4"], vec!["P5"], vec!["P6"]],
+            vec![vec![], vec!["P2"], vec![], vec!["P4"], vec!["P5"], vec!["P6"]],
+        ),
+    ];
+    for (label, sections, expected) in cases {
+        assert_eq!(points(limited(sections)), expected, "{label}");
+    }
+}
+
+#[test]
+fn limit_cache_points_warns_once_per_count() {
+    // Seven points drop three: no other test drops that many, so none can take the one-time warning first.
+    let warning =
+        "count=<3>, limit=<4> | dropped the earliest cache points over the limit, a later point caches their content";
+    crate::logging::forget_warning(warning);
+    let sections = || {
+        vec![
+            vec!["P1"],
+            vec!["P2"],
+            vec!["P3"],
+            vec!["P4"],
+            vec!["P5"],
+            vec!["P6"],
+            vec!["P7"],
+        ]
+    };
+    let (_, logs) = crate::test_support::capture_logs(|| limited(sections()));
+    let (_, again) = crate::test_support::capture_logs(|| limited(sections()));
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.ends_with(warning)),
+        "{logs}"
+    );
+    assert!(!again.contains(warning), "{again}");
+}
+
+#[test]
+fn limit_cache_points_keeps_the_last_1h_point_so_a_1h_ttl_is_not_lost_to_the_5m_points_after_it() {
+    let sections = vec![vec!["t", "P1h"], vec!["s", "P2", "s", "P3", "s", "P4"], vec!["m", "P5"]];
+    assert_eq!(points(limited(sections)), [vec!["P1h"], vec!["P3", "P4"], vec!["P5"]]);
+}
+
+#[test]
+fn limit_cache_points_leaves_a_request_within_the_limit_alone() {
+    let sections = vec![vec!["P1"], vec!["P2", "P3"], vec!["P4"]];
+    assert_eq!(limited(sections.clone()), sections);
+}
+
+#[test]
+fn limit_cache_points_keeps_a_part_without_its_point() {
+    let mut sections = vec![
+        vec![json!({"p": 1})],
+        vec![json!({"p": 2}), json!({"p": 3}), json!({"p": 4})],
+        vec![json!({"p": 5})],
+    ];
+    let mut parts: Vec<&mut Vec<JsonValue>> = sections.iter_mut().collect();
+    limit_cache_points(
+        &mut parts,
+        2,
+        |part| part.get("p").is_some(),
+        |_| None,
+        |part| {
+            *part = json!({"stripped": part["p"]});
+            true
+        },
+    );
+    assert_eq!(
+        sections,
+        [
+            vec![json!({"stripped": 1})],
+            vec![json!({"p": 2}), json!({"p": 3}), json!({"p": 4})],
+            vec![json!({"p": 5})]
+        ]
+    );
 }

@@ -16,7 +16,7 @@ from typing_extensions import override
 from ..agent.state import AgentState
 from ..interrupt import _InterruptState
 from ..types._events import AgentAsToolStreamEvent, ToolInterruptEvent, ToolResultEvent
-from ..types.content import Messages
+from ..types.content import Messages, SystemContentBlock
 from ..types.tools import AgentTool, ToolGenerator, ToolResultContent, ToolSpec, ToolUse
 
 if TYPE_CHECKING:
@@ -100,6 +100,7 @@ class _AgentAsTool(AgentTool):
         # restore it before each invocation. This mirrors GraphNode.reset_executor_state().
         self._initial_messages: Messages = []
         self._initial_state: AgentState = AgentState()
+        self._initial_system_prompt: list[SystemContentBlock] | None = None
         # Serialize access so _reset_agent_state + stream_async are atomic.
         # threading.Lock (not asyncio.Lock) because run_async() may create
         # separate event loops in different threads.
@@ -114,6 +115,7 @@ class _AgentAsTool(AgentTool):
                 )
             self._initial_messages = copy.deepcopy(agent.messages)
             self._initial_state = AgentState(agent.state.get())
+            self._initial_system_prompt = copy.deepcopy(agent.system_prompt_content)
 
     @property
     def agent(self) -> Agent:
@@ -315,7 +317,7 @@ class _AgentAsTool(AgentTool):
     def _reset_agent_state(self, tool_use_id: str) -> None:
         """Reset the wrapped agent to its initial state.
 
-        Restores messages, state and interrupt state to the values captured at construction time.
+        Restores messages, state, system prompt and interrupt state to the values captured at construction time.
         This mirrors the pattern used by ``GraphNode.reset_executor_state()``.
 
         Args:
@@ -328,6 +330,7 @@ class _AgentAsTool(AgentTool):
         )
         self._agent.messages = copy.deepcopy(self._initial_messages)
         self._agent.state = AgentState(self._initial_state.get())
+        self._agent.system_prompt = copy.deepcopy(self._initial_system_prompt)
         self._agent._interrupt_state = _InterruptState()
 
     @override

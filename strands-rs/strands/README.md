@@ -92,7 +92,7 @@ For structured output, or tool parameters of your own types, also add `serde` (w
 
 The default model is Claude Sonnet 4.6 on Amazon Bedrock (`global.anthropic.claude-sonnet-4-6`). It needs AWS
 credentials from the default chain (environment variables, `~/.aws` profiles, SSO or an instance role), access to the
-model, and a region (`AWS_REGION`, `us-west-2` when unset).
+model, and a region (`AWS_REGION`, `us-west-2` when unset). Profiles signed in with `aws login` work too.
 
 ### Cargo features
 

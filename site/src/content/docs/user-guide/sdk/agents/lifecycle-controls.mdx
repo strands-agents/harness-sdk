@@ -168,9 +168,9 @@ finally:
 
 Pass the same event to a request-disconnect or "Stop" button handler when
 cancellation is user-driven. The agent never sets or clears the caller-owned
-event. `agent.cancel()` is thread-safe and idempotent, but only call it for a
-known-running invocation. Calling it while the agent is idle cancels the next
-invocation.
+event. `agent.cancel()` is thread-safe and idempotent. Calling it while the agent is
+idle is a no-op. A direct tool call (`agent.tool.my_tool()`) counts as running,
+so `agent.cancel()` reaches it through the tool's `cancel_signal`.
 
   </Tab>
   <Tab label="TypeScript">

@@ -814,6 +814,19 @@
         "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
+    "gpt-6.3-astra": {
+      "limits": {
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "chatCompletionsTools": "unsupported",
+        "systemPromptPlacement": "message",
+        "defaultEffort": "low",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+      }
+    },
     "gpt-6-astra": {
       "limits": {
         "contextWindow": 1050000

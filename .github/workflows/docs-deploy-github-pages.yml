@@ -3,8 +3,8 @@ name: "Docs: Deploy to GitHub Pages"
 on:
   workflow_dispatch:
     inputs:
-      skip_changelog_check:
-        description: 'Deploy even if a published release has no changelog entry yet'
+      skip_changelog_sync:
+        description: "Deploy without syncing the changelog first (for example while the GitHub API is down)"
         type: boolean
         default: false
       content_ref_overrides:
@@ -20,7 +20,18 @@ defaults:
     working-directory: site
 
 jobs:
+  # Generate any missing release files and push them to the data/changelog
+  # branch, which the build below fetches. See CHANGELOG-SYNC.md.
+  changelog:
+    if: ${{ !inputs.skip_changelog_sync }}
+    uses: ./.github/workflows/changelog-sync.yml
+    permissions:
+      contents: write
+
   deploy:
+    needs: changelog
+    # Runs after a successful sync, or without one when skip_changelog_sync is set.
+    if: ${{ !cancelled() && (needs.changelog.result == 'success' || needs.changelog.result == 'skipped') }}
     runs-on: strands-agents_ubuntu-latest_4-core
 
     steps:
@@ -54,27 +65,6 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install
         working-directory: .
-
-      # Releases must ship with their changelog: merge the open
-      # "docs(changelog): sync release notes" PR first (see CHANGELOG-SYNC.md).
-      - name: Check every release has a changelog entry
-        if: ${{ !inputs.skip_changelog_check }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          missing=0 unverified=0
-          for repo in strands-agents/harness-sdk strands-agents/evals strands-agents/box strands-agents/shell; do
-            code=0
-            npm run -s changelog:sync -- --check --source-repo "$repo" || code=$?
-            if [ "$code" = 1 ]; then missing=1; elif [ "$code" != 0 ]; then unverified=1; fi
-          done
-          if [ "$missing" = 1 ]; then
-            echo "::error::Merge the open changelog PR before deploying: https://github.com/strands-agents/harness-sdk/pulls?q=is%3Apr+is%3Aopen+head%3Achangelog%2Fsync"
-          fi
-          if [ "$unverified" = 1 ]; then
-            echo "::error::Could not list releases from GitHub; re-run the deploy, or check skip_changelog_check if the API is down."
-          fi
-          [ "$missing" = 0 ] && [ "$unverified" = 0 ]
 
       - name: Resolve samples revision
         id: samples_snapshot
@@ -111,6 +101,8 @@ jobs:
               return `${id}@${navigation.revision}`
             })
             revisions.push(`samples@${process.env.SAMPLES_REVISION}`)
+            const changelog = JSON.parse(fs.readFileSync(".build/changelog/.source.json", "utf8"))
+            revisions.push(`changelog@${changelog.revision}`)
             process.stdout.write(revisions.join(", "))
           ')"
           echo "snapshot=$content_snapshot" >> "$GITHUB_OUTPUT"

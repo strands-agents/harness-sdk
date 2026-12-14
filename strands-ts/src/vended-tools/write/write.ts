@@ -70,7 +70,7 @@ export function makeWrite(
       const sandbox = boundSandbox ?? context!.agent.sandbox
 
       await sandbox.writeText(input.path, input.content)
-      const lineCount = input.content === '' ? 0 : input.content.split('\n').length
+      const lineCount = input.content === '' ? 0 : input.content.replace(/\n$/, '').split('\n').length
       const noun = lineCount === 1 ? 'line' : 'lines'
       return `Wrote ${lineCount} ${noun} to ${input.path}.`
     },

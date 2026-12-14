@@ -69,7 +69,7 @@ The default tool, produced by `makeRead()`.
 
 - **Text files**: numbered lines, `     1\tfirst line` style (`cat -n`). When the window does not cover the whole file,
   a trailing `[Showing lines A-B of N. Use offset/limit to read more.]` line is appended. An `offset` past the end
-  returns `[File has N lines; offset X is past the end.]`.
+  returns `[File has N lines; offset X is past the end.]`, and an empty file returns `[File <path> is empty.]`.
 - **Images** (`media: true`): an `ImageBlock`. The format comes from the file's magic bytes, not its extension.
 - **Documents** (`media: true`): a `DocumentBlock` whose `name` is the filename sanitized to Bedrock's allowed
   characters.
