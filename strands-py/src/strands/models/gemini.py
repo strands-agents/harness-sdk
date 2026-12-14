@@ -36,11 +36,11 @@ from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import (
-    _CANCELLED,
-    _EXHAUSTED,
     BaseModelConfig,
     Model,
     _await_unless_cancelled,
+    _Cancelled,
+    _Exhausted,
     _read_unless_cancelled,
 )
 
@@ -817,7 +817,7 @@ class GeminiModel(Model):
 
         with _map_client_errors():
             response = await _await_unless_cancelled(client.models.generate_content_stream(**request), cancel_signal)
-            if response is _CANCELLED:
+            if isinstance(response, _Cancelled):
                 return
 
             try:
@@ -831,9 +831,9 @@ class GeminiModel(Model):
                 events = aiter(response)
                 while True:
                     nxt = await _read_unless_cancelled(events, cancel_signal)
-                    if nxt is _EXHAUSTED:
+                    if isinstance(nxt, _Exhausted):
                         break
-                    if nxt is _CANCELLED:
+                    if isinstance(nxt, _Cancelled):
                         return
                     event = nxt
                     candidates = event.candidates

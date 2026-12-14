@@ -2,7 +2,6 @@
 
 import abc
 import asyncio
-import enum
 import inspect
 import json
 import logging
@@ -40,20 +39,21 @@ _AwaitedT = TypeVar("_AwaitedT")
 _CANCEL_POLL_INTERVAL = 0.05
 
 
-class _RaceResult(enum.Enum):
-    """How a raced provider read ended when it did not return the next item."""
-
-    CANCELLED = enum.auto()
-    EXHAUSTED = enum.auto()
+class _Cancelled:
+    """The cancel signal won the race."""
 
 
-_CANCELLED = _RaceResult.CANCELLED
-_EXHAUSTED = _RaceResult.EXHAUSTED
+class _Exhausted:
+    """The provider stream ended."""
+
+
+_CANCELLED = _Cancelled()
+_EXHAUSTED = _Exhausted()
 
 
 async def _await_unless_cancelled(
     awaitable: Awaitable[_AwaitedT], cancel_signal: threading.Event | None
-) -> _AwaitedT | _RaceResult:
+) -> _AwaitedT | _Cancelled:
     """Await ``awaitable``, giving up and cancelling it once ``cancel_signal`` is set.
 
     Providers that read their response on the event loop use this. The signal is polled, and the await
@@ -94,7 +94,7 @@ async def _await_unless_cancelled(
 
 async def _read_unless_cancelled(
     iterator: AsyncIterator[_AwaitedT], cancel_signal: threading.Event | None
-) -> _AwaitedT | _RaceResult:
+) -> _AwaitedT | _Cancelled | _Exhausted:
     """Return the iterator's next item, ``_EXHAUSTED`` when it ends, or ``_CANCELLED``.
 
     Args:

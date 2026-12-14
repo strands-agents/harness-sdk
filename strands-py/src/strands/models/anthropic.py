@@ -65,12 +65,13 @@ from ._validation import (
 )
 from .model import (
     _CANCELLED,
-    _EXHAUSTED,
     BaseModelConfig,
     CacheConfig,
     CacheToolsConfig,
     Model,
     _await_unless_cancelled,
+    _Cancelled,
+    _Exhausted,
     _read_unless_cancelled,
 )
 
@@ -306,7 +307,7 @@ async def _open_unless_cancelled(manager: Any, cancel_signal: threading.Event | 
         The entered stream, or ``_CANCELLED`` when the signal won before enter completed.
     """
     stream = await _await_unless_cancelled(manager.__aenter__(), cancel_signal)
-    if stream is _CANCELLED:
+    if isinstance(stream, _Cancelled):
         yield _CANCELLED
         return
     try:
@@ -1426,7 +1427,7 @@ class AnthropicModel(Model):
                 if cancel_signal is not None and cancel_signal.is_set():
                     return
                 async with _open_unless_cancelled(self.client.messages.stream(**request), cancel_signal) as stream:
-                    if stream is _CANCELLED:
+                    if isinstance(stream, _Cancelled):
                         return
                     logger.debug("got response from model")
                     server_tool_block_indexes: set[int] = set()
@@ -1435,9 +1436,9 @@ class AnthropicModel(Model):
                     events = aiter(stream)
                     while True:
                         event = await _read_unless_cancelled(events, cancel_signal)
-                        if event is _EXHAUSTED:
+                        if isinstance(event, _Exhausted):
                             break
-                        if event is _CANCELLED:
+                        if isinstance(event, _Cancelled):
                             return
                         if event.type not in AnthropicModel.EVENT_TYPES:
                             continue
@@ -1474,7 +1475,7 @@ class AnthropicModel(Model):
                             "error=<%s> | failed to retrieve message snapshot, usage metadata unavailable", e
                         )
                     else:
-                        if snapshot is _CANCELLED:
+                        if isinstance(snapshot, _Cancelled):
                             return
                         message_snapshot = snapshot
                         for key, value in message_snapshot.usage.model_dump().items():
@@ -1678,10 +1679,10 @@ class AnthropicModel(Model):
 
         # The Bedrock/Vertex beta resources alias the first-party stream method, which mypy rejects as a self type.
         async with _open_unless_cancelled(self.client.beta.messages.stream(**request), cancel_signal) as stream:  # type: ignore[misc]
-            if stream is _CANCELLED:
+            if isinstance(stream, _Cancelled):
                 return SummarizeResult()
             final = await _await_unless_cancelled(stream.get_final_message(), cancel_signal)
-            if final is _CANCELLED:
+            if isinstance(final, _Cancelled):
                 return SummarizeResult()
             response = cast(dict[str, Any], final.to_dict())
         usage = _format_compaction_usage(response["usage"]) if response.get("usage") else None
