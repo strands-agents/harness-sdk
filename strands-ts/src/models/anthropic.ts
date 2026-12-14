@@ -8,8 +8,10 @@ import {
   type SummarizeOptions,
   resolveConfigMetadata,
   resolveMaxTokens,
-  resolveCacheSection,
+  resolveCacheSections,
+  limitCachePoints,
   type CacheConfig,
+  type CacheSection,
   type ResolvedCacheSection,
 } from '../models/model.js'
 import {
@@ -53,6 +55,8 @@ const CONTEXT_WINDOW_OVERFLOW_ERRORS = [
   'input is too long',
   'input length exceeds context window',
   'input and output tokens exceed your context limit',
+  'too much media',
+  'too many images and documents',
 ]
 // Content blocks for tools Anthropic executes server side. They have no toolUse/toolResult equivalent
 // (the agent never runs them), so they are not streamed.
@@ -116,6 +120,8 @@ const REMOVED_SAMPLING_PARAMS = ['temperature', 'top_p', 'top_k']
 // An `anthropic_version` set in `params` wins.
 const BEDROCK_INVOKE_MODEL_API_VERSION = 'bedrock-2023-05-31'
 const BEDROCK_THROTTLING_EVENTS = ['throttlingException', 'serviceUnavailableException']
+const THROTTLING_STATUSES = [429, 529]
+const THROTTLING_ERROR_TYPES = [...BEDROCK_THROTTLING_EVENTS, 'overloaded_error']
 
 // An `AnthropicBedrock` client (bedrock-runtime InvokeModel), found without importing the optional
 // `@anthropic-ai/bedrock-sdk`: by class name, or by its bedrock-runtime base URL when a bundler renamed the class.
@@ -219,6 +225,31 @@ function withNativeOutput(
   }
 }
 
+/**
+ * Drops `cache_control` marks over the request's limit, the earliest first. A dropped mark leaves a copy of its
+ * block, so a block the caller passed in through `params` is never changed.
+ *
+ * @param request - The formatted request, modified in place.
+ */
+function limitAnthropicCachePoints(request: Anthropic.MessageStreamParams): void {
+  type Part = { cache_control?: unknown }
+  const system = Array.isArray(request.system) ? request.system : []
+  const contents = request.messages.map((message) => (Array.isArray(message.content) ? message.content : []))
+  const limited = limitCachePoints<Part>(
+    [(request.tools ?? []) as Part[], system as Part[], ...(contents as Part[][])],
+    2,
+    (part) => part.cache_control !== undefined && part.cache_control !== null,
+    (part) => (part.cache_control as { ttl?: string }).ttl,
+    ({ cache_control: _dropped, ...rest }) => rest
+  )
+  if (!limited) return
+  if (request.tools) request.tools = limited[0] as NonNullable<Anthropic.MessageStreamParams['tools']>
+  if (Array.isArray(request.system)) request.system = limited[1] as Anthropic.TextBlockParam[]
+  request.messages = request.messages.map((message, index) =>
+    Array.isArray(message.content) ? ({ ...message, content: limited[index + 2] } as Anthropic.MessageParam) : message
+  )
+}
+
 /** Whether the request forces a tool call, which rules thinking out. */
 function isToolForced(request: Anthropic.MessageStreamParams): boolean {
   return request.tool_choice?.type === 'any' || request.tool_choice?.type === 'tool'
@@ -245,6 +276,25 @@ function headerValues(headers: ClientOptions['defaultHeaders'], name: string): s
     .filter(([key]) => typeof key === 'string' && key.toLowerCase() === name)
     .flatMap(([, value]) => (Array.isArray(value) ? value : [value]))
     .filter((value): value is string => typeof value === 'string')
+}
+
+/**
+ * Adds Strands to the SDK's `User-Agent`. A `User-Agent` set in `defaultHeaders` or in the `ANTHROPIC_CUSTOM_HEADERS`
+ * environment variable is kept, since the header set here would replace one from the environment variable. Headers
+ * given as a `Headers` instance or an array are passed through unchanged.
+ */
+function withStrandsUserAgent(headers: ClientOptions['defaultHeaders']): ClientOptions['defaultHeaders'] {
+  if (headers instanceof Headers || Array.isArray(headers)) return headers
+  const customHeaders = globalThis.process?.env?.ANTHROPIC_CUSTOM_HEADERS ?? ''
+  if (
+    Object.keys(headers ?? {}).some((name) => name.toLowerCase() === 'user-agent') ||
+    /^\s*user-agent\s*:/im.test(customHeaders)
+  ) {
+    return headers
+  }
+  // A default User-Agent header replaces the SDK's own, so this repeats the SDK's private getUserAgent() on purpose.
+  // A unit test compares the two, so an SDK release that changes the format fails it.
+  return { ...headers, 'User-Agent': `Anthropic/JS ${ANTHROPIC_SDK_VERSION} strands-agents-ts-sdk` }
 }
 
 /** Beta that enables on-demand compaction, and compaction blocks in later requests. */
@@ -389,8 +439,13 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
   /**
    * Pre-built client for any Anthropic Messages API endpoint, such as `Anthropic`, or
    * `AnthropicBedrock` / `AnthropicBedrockMantle` from `@anthropic-ai/bedrock-sdk`.
+   * Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: AnthropicMessagesClient
+  /**
+   * Options for the `Anthropic` client this model builds. The client's `User-Agent` gets a `strands-agents-ts-sdk`
+   * suffix unless `defaultHeaders` or `ANTHROPIC_CUSTOM_HEADERS` sets one.
+   */
   clientConfig?: ClientOptions
 }
 
@@ -406,6 +461,9 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   constructor(options?: AnthropicModelOptions) {
     super()
     const { apiKey, client, clientConfig, ...modelConfig } = options || {}
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
+    }
     this._clientBetas = headerBetas(clientConfig?.defaultHeaders)
 
     this._config = {
@@ -414,6 +472,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
 
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
@@ -430,18 +489,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     if (client) {
       this._client = client
     } else {
-      const hasEnvKey =
-        typeof process !== 'undefined' && typeof process.env !== 'undefined' && process.env.ANTHROPIC_API_KEY
-
-      if (!apiKey && !hasEnvKey) {
-        throw new Error(
-          "Anthropic API key is required. Provide it via the 'apiKey' option or set the ANTHROPIC_API_KEY environment variable."
-        )
-      }
-
       this._client = new Anthropic({
         ...(apiKey ? { apiKey } : {}),
         ...clientConfig,
+        defaultHeaders: withStrandsUserAgent(clientConfig?.defaultHeaders),
       })
       this._resolveApiVersion(clientConfig)
     }
@@ -474,6 +525,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   updateConfig(modelConfig: AnthropicModelConfig): void {
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     this._config = { ...this._config, ...modelConfig }
   }
@@ -568,7 +620,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       thinking = request.thinking
       requestMessages = request.messages
       toolForced = isToolForced(request)
-      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages))
+      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages), options?.cancelSignal)
       const usage = createEmptyUsage()
 
       while (true) {
@@ -787,12 +839,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
     const lowered = error.message.toLowerCase()
     if (CONTEXT_WINDOW_OVERFLOW_ERRORS.some((msg) => lowered.includes(msg))) {
-      return new ContextWindowOverflowError(error.message)
+      return new ContextWindowOverflowError(error.message, { cause: error })
     }
 
     const err = unknownError as Error & { status?: number; type?: string }
-    // Bedrock sends a throttle that arrives mid-stream as an exception frame, which has no status.
-    if (err.status === 429 || BEDROCK_THROTTLING_EVENTS.includes(err.type ?? '')) {
+    // A throttle that arrives mid-stream has no status: Bedrock sends an exception frame, Anthropic an error event.
+    if (THROTTLING_STATUSES.includes(err.status ?? 0) || THROTTLING_ERROR_TYPES.includes(err.type ?? '')) {
       const message = error.message ?? 'Request was throttled by the model provider'
       logger.debug(`throttled | error_message=<${message}>`)
       return new ModelThrottledError(message, { cause: err })
@@ -844,7 +896,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       ...rest,
       compaction: { type: 'summarize', ...(options?.instructions && { instructions: options.instructions }) },
     } as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming
-    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA])
+    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA], options?.cancelSignal)
 
     // On-demand compaction is only on the beta endpoint, which a narrower injected client may not have.
     const beta = (this._client as Partial<Pick<Anthropic, 'beta'>>).beta
@@ -857,6 +909,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       response = await beta.messages.stream(params, requestOptions).finalMessage()
     } catch (error) {
       if (!(error instanceof Anthropic.APIError)) throw this._translateError(error)
+      // A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+      if (options?.cancelSignal?.aborted) return { content: [] }
       logger.warn(
         `model_id=<${this._config.modelId}>, error=<${error.message}> | compaction request failed | summarizing client-side`
       )
@@ -907,7 +961,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   private _buildRequestOptions(
     request: Anthropic.MessageStreamParams,
-    extra: string[] = []
+    extra: string[] = [],
+    cancelSignal?: AbortSignal
   ): Anthropic.RequestOptions | undefined {
     const required = [
       ...extra,
@@ -918,8 +973,11 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     // Request headers replace client headers of the same name, so betas set on the client are carried over.
     if (required.length > 0 && betas.length === 0) betas = this._clientBetas
     betas = [...new Set([...betas, ...required])]
-    if (betas.length === 0) return undefined
-    return { headers: { 'anthropic-beta': betas.join(',') } }
+    if (betas.length === 0 && !cancelSignal) return undefined
+    return {
+      ...(betas.length > 0 && { headers: { 'anthropic-beta': betas.join(',') } }),
+      ...(cancelSignal && { signal: cancelSignal }),
+    }
   }
 
   /** The compaction beta when `messages` carry a compaction block this model sends as one. */
@@ -986,7 +1044,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   }
 
   /** Resolves a cache section, disabled when `cacheConfig` is unset or its strategy is unknown. */
-  private _cacheSection(section: 'toolsTTL' | 'messagesTTL' | 'systemPromptTTL'): ResolvedCacheSection {
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
     const cacheConfig = this._config.cacheConfig
     if (!cacheConfig) {
       return { enabled: false }
@@ -1005,7 +1063,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       return { enabled: false }
     }
 
-    return resolveCacheSection(cacheConfig[section], cacheConfig.ttl)
+    return resolveCacheSections(cacheConfig)[section]
   }
 
   /** Builds an Anthropic `cache_control` value. A falsy `ttl` leaves the API default. */
@@ -1168,6 +1226,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     // params.tools is already merged into tools above; never let it bypass the forced-turn rule.
     if (tools.length > 0) request.tools = tools
     else delete request.tools
+    limitAnthropicCachePoints(request)
 
     return request
   }
@@ -1550,6 +1609,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return 'pauseTurn'
       case 'refusal':
         return 'refusal'
+      case 'model_context_window_exceeded':
+        return 'modelContextWindowExceeded'
       default:
         logger.warn(`stop_reason=<${anthropicReason}> | unknown anthropic stop reason`)
         return anthropicReason

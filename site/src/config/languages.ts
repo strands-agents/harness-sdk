@@ -42,11 +42,16 @@ export function sdkLanguageFromLabel(label: string): SdkLanguage | undefined {
   return SDK_LANGUAGES.find((language) => SDK_LANGUAGE_LABELS[language].toLowerCase() === normalized)
 }
 
+/**
+ * The SDK language a page is written for, from a language segment in its path
+ * (e.g. `quickstart/python`). Changelog pages are left out: `/changelog/sdk/python/`
+ * names the release stream it lists, and reads the same whatever language the
+ * reader has picked.
+ */
 export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
-  return pathname
-    .split('/')
-    .map((segment) => segment.trim().toLowerCase())
-    .find(isSdkLanguage)
+  const segments = pathname.split('/').map((segment) => segment.trim().toLowerCase())
+  if (segments.includes('changelog')) return undefined
+  return segments.find(isSdkLanguage)
 }
 
 export function sdkLanguageAvailability(

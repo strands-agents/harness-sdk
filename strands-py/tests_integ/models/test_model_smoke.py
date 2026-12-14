@@ -42,6 +42,8 @@ SMOKE_MODELS = [
 TOOL_USE_MARKS: dict[str, list[pytest.MarkDecorator]] = {
     # Bedrock serves some grok-4.7 turns in 20-120 s instead of about 1 s, which ran past the 90 s default timeout.
     "us.xai.grok-4.7": [pytest.mark.timeout(240), pytest.mark.flaky(reruns=2, reruns_delay=10)],
+    # mistral-large-4-0 sometimes ends the turn with a text answer instead of calling the echo tool.
+    "mistral-large-4-0": [pytest.mark.flaky(reruns=2, reruns_delay=10)],
 }
 
 TOOL_USE_MODELS = [

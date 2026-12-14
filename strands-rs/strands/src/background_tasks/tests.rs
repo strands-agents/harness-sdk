@@ -2044,3 +2044,12 @@ async fn rejects_resuming_a_working_task() {
     gate.release(ExecutionOutcome::Completed(result("done")));
     engine.wait_for_idle().await;
 }
+
+#[test]
+fn names_a_not_found_task_error_in_spans() {
+    let error = super::types::not_found("missing");
+    assert_eq!(
+        crate::telemetry::SpanError::from(&error).name,
+        "BackgroundTaskNotFoundError"
+    );
+}

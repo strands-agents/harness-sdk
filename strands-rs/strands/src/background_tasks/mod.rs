@@ -36,6 +36,7 @@ use std::time::Duration;
 pub(crate) use engine::panic_message;
 pub(crate) use manager::{RunFailure, RunFn, ToolRun};
 pub(crate) use plugin::{BackgroundTasks, BackgroundTasksPlugin, Route};
+pub(crate) use types::BackgroundTaskNotFoundError;
 
 /// Background tool execution settings (`BackgroundTasksConfig`). Tools are named by
 /// [`Tool::name`](crate::Tool::name); `*` matches every tool without an exact entry.

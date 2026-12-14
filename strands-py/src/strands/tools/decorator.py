@@ -237,6 +237,11 @@ class FunctionToolMetadata:
             if self._is_special_parameter(name):
                 continue
 
+            # *args and **kwargs are not tool inputs; including them would add spurious
+            # required `args`/`kwargs` fields to the schema.
+            if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                continue
+
             # Handle PEP 563 (from __future__ import annotations):
             # - When PEP 563 is active, param.annotation is a string literal that needs resolution
             # - When PEP 563 is not active, param.annotation is the actual type object (may include Annotated)
@@ -666,24 +671,24 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
 
             # Note: "Too few arguments" expected for the _tool_func calls, hence the type ignore
 
-            # Async-generators, yield streaming events and final tool result
+            result: Any
             if inspect.isasyncgenfunction(self._tool_func):
-                sub_events = self._tool_func(**validated_input)  # type: ignore
-                async for sub_event in sub_events:
-                    yield ToolStreamEvent(tool_use, sub_event)
-
-                # The last event is the result
-                yield self._wrap_tool_result(tool_use_id, sub_event)
-
-            # Async functions, yield only the result
+                result = self._tool_func(**validated_input)  # type: ignore
             elif inspect.iscoroutinefunction(self._tool_func):
                 result = await self._tool_func(**validated_input)  # type: ignore
-                yield self._wrap_tool_result(tool_use_id, result)
-
-            # Other functions, yield only the result
             else:
                 result = await asyncio.to_thread(self._tool_func, **validated_input)  # type: ignore
-                yield self._wrap_tool_result(tool_use_id, result)
+                # A sync wrapper around an async tool returns a coroutine or async generator (#4410)
+                if inspect.isawaitable(result):
+                    result = await result
+
+            # Async generators stream events; the last event is the result
+            if inspect.isasyncgen(result):
+                async for sub_event in result:
+                    yield ToolStreamEvent(tool_use, sub_event)
+                result = sub_event
+
+            yield self._wrap_tool_result(tool_use_id, result)
 
         except InterruptException as e:
             yield ToolInterruptEvent(tool_use, [e.interrupt])

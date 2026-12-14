@@ -14,6 +14,7 @@ from ._discovery import discover_hooks, discover_tools
 
 if TYPE_CHECKING:
     from ..agent import Agent
+    from ..types.tools import AgentTool
 
 
 class Plugin(ABC):
@@ -95,6 +96,20 @@ class Plugin(ABC):
     def tools(self) -> list[DecoratedFunctionTool]:
         """List of tools the plugin provides, auto-discovered from @tool decorated methods."""
         return self._tools
+
+    def _tools_for(self, agent: "Agent") -> list["AgentTool"]:
+        """The tools to register with one agent.
+
+        A plugin that builds a tool per agent overrides this so that a single instance shared by
+        several agents gives each one its own; the default is :attr:`tools` for every agent.
+
+        Args:
+            agent: The agent the tools are being registered with.
+
+        Returns:
+            The tools to register with that agent.
+        """
+        return list(self.tools)
 
     def init_agent(self, agent: "Agent") -> None | Awaitable[None]:
         """Initialize the agent instance.

@@ -355,6 +355,18 @@ describe('retrieval tool', () => {
       expect((result.content[0] as TextBlock).text).toContain('cannot search non-text content')
     })
 
+    it.each([{}, { pattern: 'A' }])('refuses stored audio a tool result cannot carry (%j)', async (extraInput) => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const ref = await archive.store('msg-1', 1, encodeJSON({ audio: { format: 'mp3', source: { bytes: 'AAAA' } } }))
+
+      const result = await streamResult(createRetrievalTool(archive), { reference: ref, ...extraInput })
+
+      expect(result.status).toBe('error')
+      expect((result.content[0] as TextBlock).text).toBe(
+        `Error: content for reference ${ref} is audio, which a tool result cannot carry`
+      )
+    })
+
     it('reports an out-of-range line_range as an error', async () => {
       const { archive, refPromise } = makeArchiveWithTextBlock('only one line')
       const ref = await refPromise

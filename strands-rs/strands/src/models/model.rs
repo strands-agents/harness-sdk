@@ -523,9 +523,19 @@ pub struct CacheConfig {
     pub strategy: Option<CacheStrategy>,
     /// TTL for every cache point, overridden by a per-section TTL; the provider default when unset.
     ///
-    /// Bedrock requires checkpoint TTLs to be non-increasing across tools, system and messages, so
-    /// this TTL also fills in for a cache point placed by hand in the system prompt that carries
-    /// none. A TTL written on such a point is left as written.
+    /// Anthropic and Bedrock read checkpoints in the order tools, system prompt, messages, and
+    /// reject a longer TTL that follows a shorter one. A section that inherits this TTL (or the
+    /// provider default) therefore bends to fit the TTLs set on other sections, with a warning:
+    /// `messages_ttl("1h")` sends `"1h"` on the tools and system prompt checkpoints too, and
+    /// `ttl("1h")` with `tools_ttl("5m")` sends `"5m"` on every checkpoint. TTLs set on two
+    /// sections that put a longer one after a shorter one, such as `tools_ttl("5m")` with
+    /// `messages_ttl("1h")`, are an error when the model is configured: the Anthropic provider's
+    /// constructor and each provider's `update_config` return it, and a Bedrock provider built
+    /// with them logs it and fails every request with it before sending anything.
+    ///
+    /// The system prompt section's TTL also fills in for a cache point placed by hand in the
+    /// system prompt that carries none of its own. A TTL written on such a point is left as
+    /// written.
     #[builder(into)]
     pub ttl: Option<CacheTtl>,
     /// Cache the tool definitions. A TTL sets this section's duration; `false` disables it.
@@ -575,6 +585,209 @@ pub(crate) fn resolve_cache_section(
         .find(|ttl| !ttl.is_empty())
         .map(str::to_owned);
     ResolvedCacheSection { enabled, ttl }
+}
+
+/// A cache section of a [`CacheConfig`] (`CacheSection`), in the order providers read their
+/// checkpoints.
+#[allow(dead_code, reason = "providers place cache points with it")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheSection {
+    /// The tool definitions.
+    Tools,
+    /// The system prompt.
+    SystemPrompt,
+    /// The conversation prefix.
+    Messages,
+}
+
+#[allow(dead_code, reason = "providers place cache points with it")]
+impl CacheSection {
+    /// Every section, in checkpoint order.
+    const ALL: [Self; 3] = [Self::Tools, Self::SystemPrompt, Self::Messages];
+
+    /// The section's field on [`CacheConfig`].
+    fn field(self) -> &'static str {
+        match self {
+            Self::Tools => "tools_ttl",
+            Self::SystemPrompt => "system_prompt_ttl",
+            Self::Messages => "messages_ttl",
+        }
+    }
+
+    fn setting(self, config: &CacheConfig) -> Option<&CacheSectionSetting> {
+        match self {
+            Self::Tools => config.tools_ttl.as_ref(),
+            Self::SystemPrompt => config.system_prompt_ttl.as_ref(),
+            Self::Messages => config.messages_ttl.as_ref(),
+        }
+    }
+}
+
+/// The rank of a TTL with a known duration, shortest first; `None` for any other TTL. A point
+/// with no TTL takes the five-minute default.
+#[allow(dead_code, reason = "providers place cache points with it")]
+fn cache_ttl_rank(ttl: Option<&str>) -> Option<u8> {
+    match ttl.unwrap_or("5m") {
+        "5m" => Some(0),
+        "1h" => Some(1),
+        _ => None,
+    }
+}
+
+/// Resolves every cache section so that no checkpoint carries a longer TTL than one ahead of it
+/// (`resolveCacheSections`).
+///
+/// Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock
+/// reject a longer TTL after a shorter one. A TTL set on a section itself is kept as written. A
+/// section that only inherits `ttl` or the provider default bends to fit: it is raised to a longer
+/// TTL set on a later section, or lowered to a shorter TTL set on an earlier one, with a warning
+/// either way. TTLs other than `"5m"` and `"1h"` take no part in the ordering, and neither does a
+/// disabled section.
+///
+/// # Errors
+///
+/// Fails when TTLs set on two sections put a longer one after a shorter one.
+#[allow(dead_code, reason = "providers place cache points with it")]
+pub(crate) fn resolve_cache_sections(config: &CacheConfig) -> Result<[ResolvedCacheSection; 3]> {
+    let shared_ttl = config.ttl.as_deref();
+    let mut resolved = CacheSection::ALL.map(|section| resolve_cache_section(section.setting(config), &[shared_ttl]));
+    // An empty TTL is no TTL of the section's own, so it inherits like an unset one.
+    let own = CacheSection::ALL
+        .map(|section| matches!(section.setting(config), Some(CacheSectionSetting::Ttl(ttl)) if !ttl.is_empty()));
+    let ranks = resolved.each_ref().map(|section| {
+        if section.enabled {
+            cache_ttl_rank(section.ttl.as_deref())
+        } else {
+            None
+        }
+    });
+    let ranked: Vec<(usize, u8)> = ranks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, rank)| rank.filter(|_| own[index]).map(|rank| (index, rank)))
+        .collect();
+    let ttl_of = |index: usize, resolved: &[ResolvedCacheSection; 3]| {
+        resolved[index].ttl.clone().unwrap_or_else(|| "default".to_owned())
+    };
+
+    for (position, &(later, later_rank)) in ranked.iter().enumerate() {
+        if let Some(&(earlier, _)) = ranked[..position].iter().find(|(_, rank)| *rank < later_rank) {
+            return Err(Error::other(format!(
+                "cache_config.{}=<{}> is shorter than cache_config.{}=<{}> | cache checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one",
+                CacheSection::ALL[earlier].field(),
+                ttl_of(earlier, &resolved),
+                CacheSection::ALL[later].field(),
+                ttl_of(later, &resolved),
+            )));
+        }
+    }
+
+    for (index, rank) in ranks.into_iter().enumerate() {
+        let Some(rank) = rank.filter(|_| !own[index]) else {
+            continue;
+        };
+        let floor = ranked
+            .iter()
+            .find(|&&(other, other_rank)| other > index && other_rank > rank);
+        let cap = ranked
+            .iter()
+            .rev()
+            .find(|&&(other, other_rank)| other < index && other_rank < rank);
+        let (other, change) = match (floor, cap) {
+            (Some(&(other, _)), _) => (other, "raised"),
+            (None, Some(&(other, _))) => (other, "lowered"),
+            (None, None) => continue,
+        };
+        warn_once(&format!(
+            "section=<{}>, ttl=<{}>, {}=<{}> | {change} the inherited cache ttl, a longer ttl may not follow a shorter one",
+            CacheSection::ALL[index].field(),
+            ttl_of(index, &resolved),
+            CacheSection::ALL[other].field(),
+            ttl_of(other, &resolved),
+        ));
+        resolved[index] = ResolvedCacheSection {
+            enabled: true,
+            ttl: resolved[other].ttl.clone(),
+        };
+    }
+
+    Ok(resolved)
+}
+
+/// Resolves one cache section of `config` with [`resolve_cache_sections`].
+///
+/// # Errors
+///
+/// Fails when TTLs set on two sections put a longer one after a shorter one.
+#[allow(dead_code, reason = "providers place cache points with it")]
+pub(crate) fn resolve_cache_section_of(config: &CacheConfig, section: CacheSection) -> Result<ResolvedCacheSection> {
+    let [tools, system_prompt, messages] = resolve_cache_sections(config)?;
+    Ok(match section {
+        CacheSection::Tools => tools,
+        CacheSection::SystemPrompt => system_prompt,
+        CacheSection::Messages => messages,
+    })
+}
+
+/// The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+pub(crate) const MAX_CACHE_POINTS: usize = 4;
+
+/// Drops the cache points over [`MAX_CACHE_POINTS`], the earliest first, with a one-time warning.
+///
+/// A point caches everything ahead of it, so a dropped point's content stays in the prefix a later
+/// point caches. The last point ahead of the conversation (covering tools and system, which every
+/// call reads) and the last point in the conversation are always kept. So is the last `"1h"` point,
+/// which is often the earliest, so that a 1h TTL the caller set still caches its prefix for an hour.
+///
+/// `sections` are the request's parts in request order: tools, then system, then each message;
+/// those from `conversation_start` on belong to the conversation. `without_point` removes a part's
+/// point in place, returning `false` to drop the whole part instead.
+#[allow(dead_code, reason = "providers limit cache points with it")]
+pub(crate) fn limit_cache_points<T>(
+    sections: &mut [&mut Vec<T>],
+    conversation_start: usize,
+    is_point: impl Fn(&T) -> bool,
+    point_ttl: impl Fn(&T) -> Option<&str>,
+    without_point: impl Fn(&mut T) -> bool,
+) {
+    let points: Vec<(usize, usize)> = sections
+        .iter()
+        .enumerate()
+        .flat_map(|(index, parts)| {
+            let is_point = &is_point;
+            parts
+                .iter()
+                .enumerate()
+                .filter(move |(_, part)| is_point(part))
+                .map(move |(part_index, _)| (index, part_index))
+        })
+        .collect();
+    let excess = points.len().saturating_sub(MAX_CACHE_POINTS);
+    if excess == 0 {
+        return;
+    }
+    let kept = [
+        points.iter().rfind(|(index, _)| *index < conversation_start),
+        points.iter().rfind(|(index, _)| *index >= conversation_start),
+        points
+            .iter()
+            .rfind(|&&(index, part_index)| point_ttl(&sections[index][part_index]) == Some("1h")),
+    ];
+    let dropped: Vec<(usize, usize)> = points
+        .iter()
+        .filter(|point| !kept.contains(&Some(point)))
+        .take(excess)
+        .copied()
+        .collect();
+    warn_once(&format!(
+        "count=<{excess}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content"
+    ));
+    // In reverse, so removing a part leaves the indices of the earlier ones valid.
+    for &(index, part_index) in dropped.iter().rev() {
+        if !without_point(&mut sections[index][part_index]) {
+            sections[index].remove(part_index);
+        }
+    }
 }
 
 /// Wraps an error that is not a model error in a [`ModelError`] carrying it as the source.

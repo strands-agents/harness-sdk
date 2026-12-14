@@ -1,19 +1,22 @@
 """Tests for the cache point placement rules shared by providers."""
 
 import copy
+import warnings
 
 import pytest
 
 from strands.models._cache_points import (
     cache_control,
     cache_point,
+    limit_cache_points,
     messages_with_cache_point,
-    section_ttl,
+    section_ttls,
     step_back_over_documents,
     system_with_cache_point,
     with_placed_points_normalized,
     with_point_ttls,
 )
+from strands.models.model import CacheConfig, CacheToolsConfig
 
 POINT = {"cachePoint": {"type": "default"}}
 TXT = {"document": {"format": "txt", "name": "a", "source": {"bytes": b"a"}}}
@@ -21,10 +24,72 @@ PDF = {"document": {"format": "pdf", "name": "b", "source": {"bytes": b"b"}}}
 
 
 @pytest.mark.parametrize(
-    ("section", "ttl", "exp_ttl"), [("1h", "5m", "1h"), (True, "5m", "5m"), (None, None, None), (False, "1h", "1h")]
+    ("config", "cache_tools", "exp_ttls"),
+    [
+        ({}, None, (None, None, None)),
+        ({"ttl": "1h"}, None, ("1h", "1h", "1h")),
+        ({"ttl": "1h", "tools_ttl": True, "messages_ttl": "5m"}, None, ("1h", "1h", "5m")),
+        ({"ttl": "1h", "tools_ttl": False, "system_prompt_ttl": False}, None, ("1h", "1h", "1h")),
+        # An empty section TTL is no TTL of its own, so it inherits.
+        ({"ttl": "1h", "tools_ttl": ""}, None, ("1h", "1h", "1h")),
+        ({"ttl": "2h", "messages_ttl": "1h"}, None, ("2h", "2h", "1h")),
+        ({"tools_ttl": "1h", "messages_ttl": "5m"}, None, ("1h", None, "5m")),
+    ],
 )
-def test_section_ttl_prefers_the_sections_own_ttl(section, ttl, exp_ttl):
-    assert section_ttl(section, ttl) == exp_ttl
+def test_section_ttls_keeps_inherited_ttls_that_already_fit_without_a_warning(config, cache_tools, exp_ttls):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
+
+
+@pytest.mark.parametrize(
+    ("config", "cache_tools", "exp_ttls"),
+    [
+        ({"tools_ttl": True, "messages_ttl": "1h"}, None, ("1h", "1h", "1h")),
+        ({"messages_ttl": "1h"}, "default", ("1h", "1h", "1h")),
+        ({"ttl": "5m", "tools_ttl": True, "system_prompt_ttl": "1h"}, None, ("1h", "1h", "5m")),
+        # A disabled section takes no part in the order and keeps what it would inherit.
+        ({"messages_ttl": "1h"}, None, (None, "1h", "1h")),
+    ],
+)
+def test_section_ttls_raises_an_inherited_ttl_ahead_of_a_longer_one_with_a_warning(config, cache_tools, exp_ttls):
+    with pytest.warns(UserWarning, match="raised the inherited cache ttl"):
+        assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
+
+
+@pytest.mark.parametrize(
+    ("config", "cache_tools", "exp_ttls"),
+    [
+        ({"ttl": "1h", "tools_ttl": "5m"}, None, ("5m", "5m", "5m")),
+        ({"ttl": "1h"}, CacheToolsConfig(type="default", ttl="5m"), ("5m", "5m", "5m")),
+    ],
+)
+def test_section_ttls_lowers_an_inherited_ttl_behind_a_shorter_one_with_a_warning(config, cache_tools, exp_ttls):
+    with pytest.warns(UserWarning, match="lowered the inherited cache ttl"):
+        assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
+
+
+@pytest.mark.parametrize(
+    ("config", "exp_message"),
+    [
+        (
+            {"tools_ttl": "5m", "messages_ttl": "1h"},
+            "cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h>",
+        ),
+        (
+            {"system_prompt_ttl": "5m", "messages_ttl": "1h"},
+            "cache_config.system_prompt_ttl=<5m> is shorter than cache_config.messages_ttl=<1h>",
+        ),
+    ],
+)
+def test_cache_config_rejects_a_longer_ttl_set_after_a_shorter_one(config, exp_message):
+    with pytest.raises(ValueError, match=exp_message):
+        CacheConfig(**config)
+
+
+def test_section_ttls_rejects_a_deprecated_cache_tools_ttl_shorter_than_a_later_one():
+    with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+        section_ttls(CacheConfig(messages_ttl="1h"), CacheToolsConfig(type="default", ttl="5m"))
 
 
 @pytest.mark.parametrize(("ttl", "exp_point"), [("1h", {"type": "default", "ttl": "1h"}), (None, {"type": "default"})])
@@ -155,3 +220,48 @@ def test_with_placed_points_normalized_keeps_positions_and_ttls_without_step_bac
     tru_messages = with_placed_points_normalized(messages, None, step_back=False, align_ttl=False)
 
     assert tru_messages == [{"role": "user", "content": [{"text": "b"}, TXT, placed]}]
+
+
+def _points(sections):
+    return [[part for part in parts if part.startswith("P")] for parts in sections]
+
+
+def _ttl(part):
+    return "1h" if part.endswith("h") else None
+
+
+@pytest.mark.parametrize(
+    ("sections", "exp_points"),
+    [
+        # tools, system, then a conversation: the tools point goes first, the last system point covers it.
+        ([["t", "P1"], ["s", "P2", "s", "P3", "s", "P4"], ["m", "P5"]], [[], ["P2", "P3", "P4"], ["P5"]]),
+        # The last point ahead of the conversation and the last in it stay, even when the earliest are messages.
+        ([["P1"], ["P2"], ["P3"], ["P4"], ["P5"], ["P6"]], [[], ["P2"], [], ["P4"], ["P5"], ["P6"]]),
+        # The last 1h point stays too, so a 1h tools TTL is not lost to the 5m points after it.
+        ([["t", "P1h"], ["s", "P2", "s", "P3", "s", "P4"], ["m", "P5"]], [["P1h"], ["P3", "P4"], ["P5"]]),
+    ],
+)
+def test_limit_cache_points_drops_the_earliest_points_over_the_limit(sections, exp_points):
+    original = copy.deepcopy(sections)
+
+    with pytest.warns(UserWarning, match="dropped the earliest cache points over the limit"):
+        limited = limit_cache_points(sections, 2, lambda part: part.startswith("P"), _ttl, lambda part: None)
+
+    assert _points(limited) == exp_points
+    assert sections == original
+
+
+def test_limit_cache_points_leaves_a_request_within_the_limit_alone():
+    sections = [["P1"], ["P2", "P3"], ["P4"]]
+
+    assert limit_cache_points(sections, 2, lambda part: part.startswith("P"), _ttl, lambda part: None) is None
+
+
+def test_limit_cache_points_keeps_a_part_without_its_point():
+    sections = [[{"p": 1}], [{"p": 2}, {"p": 3}, {"p": 4}], [{"p": 5}]]
+
+    limited = limit_cache_points(
+        sections, 2, lambda part: "p" in part, lambda part: None, lambda part: {"stripped": part["p"]}
+    )
+
+    assert limited == [[{"stripped": 1}], [{"p": 2}, {"p": 3}, {"p": 4}], [{"p": 5}]]

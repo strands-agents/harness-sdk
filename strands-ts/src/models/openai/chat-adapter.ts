@@ -330,18 +330,24 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
       const userMessagesWithMedia: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = []
 
       for (const toolResult of toolResults) {
-        const [textContent, imageParts] = splitToolResultMedia(toolResult)
+        const [textContent, mediaParts] = splitToolResultMedia(toolResult)
+        const hasImage = mediaParts.some((p) => p.type === 'image_url')
+        const hasDocument = mediaParts.some((p) => p.type === 'file')
 
-        if (imageParts.length > 0) {
+        if (mediaParts.length > 0) {
+          const kinds = [hasDocument && 'documents', hasImage && 'images'].filter(Boolean).join(' and ')
           logger.warn(
-            `tool_call_id=<${toolResult.toolUseId}> | moving images from tool result to separate user message for openai compatibility`
+            `tool_call_id=<${toolResult.toolUseId}> | moving ${kinds} from tool result to separate user message for openai compatibility`
           )
         }
 
+        const placeholders = [
+          hasImage && 'Tool successfully returned an image. The image is being provided in the following user message.',
+          hasDocument &&
+            'Tool successfully returned a document. The document is being provided in the following user message.',
+        ].filter(Boolean)
         const effectiveTextContent =
-          textContent.trim().length === 0 && imageParts.length > 0
-            ? 'Tool successfully returned an image. The image is being provided in the following user message.'
-            : textContent
+          textContent.trim().length === 0 && mediaParts.length > 0 ? placeholders.join('\n') : textContent
 
         if (!effectiveTextContent || effectiveTextContent.trim().length === 0) {
           throw new Error(
@@ -358,8 +364,8 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
           content: finalContent,
         })
 
-        if (imageParts.length > 0) {
-          userMessagesWithMedia.push({ role: 'user', content: imageParts })
+        if (mediaParts.length > 0) {
+          userMessagesWithMedia.push({ role: 'user', content: mediaParts })
         }
       }
 
@@ -437,7 +443,7 @@ function splitToolResultMedia(
   toolResult: ToolResultBlock
 ): [string, OpenAI.Chat.Completions.ChatCompletionContentPart[]] {
   const textParts: string[] = []
-  const imageParts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = []
+  const mediaParts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = []
 
   for (const c of toolResult.content) {
     if (c.type === 'textBlock') {
@@ -456,15 +462,26 @@ function splitToolResultMedia(
       }
     } else if (c.type === 'imageBlock') {
       const formatted = formatImageContentPart(c as ImageBlock)
-      if (formatted) imageParts.push(formatted)
+      if (formatted) mediaParts.push(formatted)
+    } else if (c.type === 'documentBlock' && c.format === 'pdf' && c.source.type === 'documentSourceBytes') {
+      // Only PDF is accepted as a `file` part in the user role
+      mediaParts.push({
+        type: 'file',
+        file: {
+          file_data: `data:application/pdf;base64,${encodeBase64(c.source.bytes)}`,
+          filename: formatDocumentFilename(c as DocumentBlock),
+        },
+      })
     } else if (c.type === 'documentBlock') {
-      logger.warn('block_type=<documentBlock> | documents not supported in openai tool results, skipping')
+      logger.warn(
+        `block_type=<documentBlock>, format=<${c.format}>, source_type=<${c.source.type}> | only pdf byte documents are supported in openai tool results, skipping`
+      )
     } else if (c.type === 'videoBlock') {
       logger.warn('block_type=<videoBlock> | videos not supported in openai tool results, skipping')
     }
   }
 
-  return [textParts.join('\n'), imageParts]
+  return [textParts.join('\n'), mediaParts]
 }
 
 /**
@@ -494,7 +511,9 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
     events.push({ type: 'modelMessageStartEvent', role: delta.role as 'user' | 'assistant' })
   }
 
-  if (delta?.content && delta.content.length > 0) {
+  if (delta?.content && delta.content.length > 0 && state.inlineToolIndex !== undefined) {
+    state.deferredText.push(delta.content)
+  } else if (delta?.content && delta.content.length > 0) {
     if (!state.textContentBlockStarted) {
       state.textContentBlockStarted = true
       events.push({ type: 'modelContentBlockStartEvent' })
@@ -509,6 +528,33 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
     for (const toolCall of delta.tool_calls) {
       if (toolCall.index === undefined || typeof toolCall.index !== 'number') {
         logger.warn(`tool_call=<${JSON.stringify(toolCall)}> | received tool call with invalid index`)
+        continue
+      }
+
+      // Blocks accumulate one at a time in streamAggregated, so only the first call streams inline.
+      if (state.inlineToolIndex === undefined && !state.inlineToolBlocked) {
+        if (toolCall.id && toolCall.function?.name) {
+          if (state.textContentBlockStarted) {
+            events.push({ type: 'modelContentBlockStopEvent' })
+            state.textContentBlockStarted = false
+          }
+          events.push({
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', name: toolCall.function.name, toolUseId: toolCall.id },
+          })
+          state.inlineToolIndex = toolCall.index
+        } else {
+          state.inlineToolBlocked = true
+        }
+      }
+
+      if (state.inlineToolIndex === toolCall.index) {
+        if (toolCall.function?.arguments) {
+          events.push({
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'toolUseInputDelta', input: toolCall.function.arguments },
+          })
+        }
         continue
       }
 
@@ -528,27 +574,7 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
   }
 
   if (typedChoice.finish_reason) {
-    if (state.textContentBlockStarted) {
-      events.push({ type: 'modelContentBlockStopEvent' })
-      state.textContentBlockStarted = false
-    }
-
-    // Blocks accumulate one at a time in streamAggregated, so buffered parallel
-    // tool calls flush as sequential start/deltas/stop sequences.
-    for (const [, toolCall] of state.toolCalls) {
-      events.push({
-        type: 'modelContentBlockStartEvent',
-        start: { type: 'toolUseStart', name: toolCall.name, toolUseId: toolCall.toolUseId },
-      })
-      for (const input of toolCall.inputDeltas) {
-        events.push({
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'toolUseInputDelta', input },
-        })
-      }
-      events.push({ type: 'modelContentBlockStopEvent' })
-    }
-    state.toolCalls.clear()
+    events.push(...closeChatContentBlocks(state))
 
     const stopReasonMap: Record<string, StopReason> = {
       stop: 'endTurn',
@@ -565,6 +591,52 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
 
     events.push({ type: 'modelMessageStopEvent', stopReason })
   }
+
+  return events
+}
+
+/**
+ * Closes the open text or inline tool block, flushes text deferred while the tool block was open,
+ * then replays the buffered parallel tool calls.
+ * Mutates `state` as a side effect.
+ *
+ * @internal
+ */
+export function closeChatContentBlocks(state: ChatStreamState): ModelStreamEvent[] {
+  const events: ModelStreamEvent[] = []
+
+  if (state.textContentBlockStarted || state.inlineToolIndex !== undefined) {
+    events.push({ type: 'modelContentBlockStopEvent' })
+    state.textContentBlockStarted = false
+    state.inlineToolIndex = undefined
+  }
+
+  if (state.deferredText.length > 0) {
+    events.push({ type: 'modelContentBlockStartEvent' })
+    for (const text of state.deferredText) {
+      events.push({ type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text } })
+    }
+    events.push({ type: 'modelContentBlockStopEvent' })
+    state.deferredText = []
+  }
+
+  // Blocks accumulate one at a time in streamAggregated, so buffered parallel
+  // tool calls flush as sequential start/deltas/stop sequences.
+  for (const [, toolCall] of state.toolCalls) {
+    events.push({
+      type: 'modelContentBlockStartEvent',
+      start: { type: 'toolUseStart', name: toolCall.name, toolUseId: toolCall.toolUseId },
+    })
+    for (const input of toolCall.inputDeltas) {
+      events.push({
+        type: 'modelContentBlockDeltaEvent',
+        delta: { type: 'toolUseInputDelta', input },
+      })
+    }
+    events.push({ type: 'modelContentBlockStopEvent' })
+  }
+  state.toolCalls.clear()
+  state.inlineToolBlocked = false
 
   return events
 }

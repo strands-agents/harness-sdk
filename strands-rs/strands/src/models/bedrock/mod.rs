@@ -43,7 +43,9 @@ use self::transport::{BedrockError, BedrockTransport, ChunkStream, SdkTransport}
 use super::bedrock_cache::bedrock_cache_model_info;
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
 use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountTokensOptions, Model, ModelRequest};
-use super::model::{base_model_info, estimate_tokens, resolve_config_metadata, resolve_max_tokens};
+use super::model::{
+    base_model_info, estimate_tokens, resolve_cache_sections, resolve_config_metadata, resolve_max_tokens,
+};
 use super::model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, server_side_summary_off};
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
 use super::streaming::{ANTHROPIC_REASONING_PROVIDER, ModelStreamEvent, tag_signed_reasoning};
@@ -57,13 +59,16 @@ pub use aws_credential_types::provider::SharedCredentialsProvider;
 
 /// Error messages that indicate the input exceeded the model's context window
 /// (`BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES`).
-const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: [&str; 6] = [
+const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: [&str; 9] = [
     "Input is too long for requested model",
     "input length and `max_tokens` exceed context limit",
     "too many total text bytes",
     "prompt is too long",
     "This model's maximum context length is",
     "Input Tokens Exceeded",
+    "Too much media",
+    "too many images and documents",
+    "image inputs but this model supports at most",
 ];
 
 /// Default per-attempt and stream inactivity timeout (`DEFAULT_REQUEST_TIMEOUT_MS`). The AWS SDK
@@ -73,7 +78,8 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// TTL of a Bedrock prompt-cache checkpoint (`BedrockCacheTTL`), such as `"5m"` or `"1h"`.
 ///
 /// Bedrock validates the value server-side and requires checkpoint TTLs to be non-increasing
-/// across tools, system and messages.
+/// across tools, system and messages. See [`CacheConfig::ttl`] for how the cache sections are
+/// kept in that order.
 pub type BedrockCacheTtl = CacheTtl;
 
 /// Prompt-caching configuration for the Bedrock provider (`BedrockCacheConfig`).
@@ -572,6 +578,9 @@ impl From<BedrockModelOptions> for BedrockModel {
 impl BedrockModel {
     /// Creates the provider from options or a bare [`BedrockModelConfig`]. The AWS client is built
     /// on first use.
+    ///
+    /// A `cache_config` that sets a longer TTL on a section after a shorter one is logged as an
+    /// error here, and every request fails with that error before anything is sent.
     #[must_use]
     pub fn new(options: impl Into<BedrockModelOptions>) -> Self {
         let options = options.into();
@@ -588,6 +597,10 @@ impl BedrockModel {
     pub(crate) fn with_transport(config: BedrockModelConfig, transport: Arc<dyn BedrockTransport>) -> Self {
         for warning in construction_warnings(&config) {
             warn_once(&warning);
+        }
+        // `new` cannot fail, so a misordered cache config is reported here and fails every request.
+        if let Some(Err(error)) = config.cache_config.as_ref().map(resolve_cache_sections) {
+            tracing::error!("{error}");
         }
         let mut stored = config;
         stored
@@ -615,13 +628,18 @@ impl BedrockModel {
     ///
     /// # Errors
     ///
-    /// None today; the `Result` matches the other providers' `update_config`, which validate.
+    /// Fails, leaving the configuration unchanged, when `cache_config` sets a longer TTL on a
+    /// section after a shorter one.
     pub fn update_config(&self, config: impl Into<BedrockModelConfig>) -> Result<()> {
+        let config = config.into();
+        if let Some(cache_config) = &config.cache_config {
+            resolve_cache_sections(cache_config)?;
+        }
         self.inner
             .config
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .merge(config.into());
+            .merge(config);
         Ok(())
     }
 

@@ -28,8 +28,10 @@ jobs:
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
+      strands-cli-runtime: ${{ steps.filter.outputs.strands-cli-runtime }}
       pr-metrics: ${{ steps.filter.outputs.pr-metrics }}
       integ-metrics: ${{ steps.filter.outputs.integ-metrics }}
+      markdown: ${{ steps.filter.outputs.markdown }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -94,6 +96,17 @@ jobs:
               - 'strands-cli/**/!(*.md)'
               - '.github/workflows/harness-cli-*'
               - '.github/workflows/ci.yml'
+            # strands-cli minus the unit tests in test/<folder>/ (test/fixtures/ stays in), so a
+            # unit-test-only change skips the TUI and package jobs. picomatch's `!(test)` also
+            # drops test*-named folders, which `test?*` adds back. Keep in sync with the
+            # pull_request_target paths in harness-cli-integration-test.yml.
+            strands-cli-runtime:
+              - 'strands-cli/!(test)/**/!(*.md)'
+              - 'strands-cli/test?*/**/!(*.md)'
+              - 'strands-cli/test/!(*.md)'
+              - 'strands-cli/test/fixtures/**/!(*.md)'
+              - '.github/workflows/harness-cli-*'
+              - '.github/workflows/ci.yml'
             pr-metrics:
               - '.github/scripts/pr-metrics/**'
               - '.github/workflows/pr-metrics-*'
@@ -104,6 +117,10 @@ jobs:
               - '.github/scripts/upload-integ-test-metrics.py'
               - '.github/scripts/test_upload_integ_test_metrics.py'
               - 'test-infra/dashboards/**'
+              - '.github/workflows/ci.yml'
+            markdown:
+              - '**/*.md'
+              - '.markdownlint-cli2.jsonc'
               - '.github/workflows/ci.yml'
 
   dependency-review:
@@ -204,7 +221,7 @@ jobs:
   cli-tui-integration:
     name: Strands CLI TUI Integration
     needs: detect-changes
-    if: needs.detect-changes.outputs.strands-cli == 'true'
+    if: needs.detect-changes.outputs.strands-cli == 'true' && needs.detect-changes.outputs.strands-cli-runtime == 'true'
     uses: ./.github/workflows/harness-cli-tui-integration-test.yml
     permissions:
       contents: read
@@ -212,7 +229,7 @@ jobs:
   cli-package:
     name: Strands CLI Package
     needs: detect-changes
-    if: needs.detect-changes.outputs.strands-cli == 'true'
+    if: needs.detect-changes.outputs.strands-cli == 'true' && needs.detect-changes.outputs.strands-cli-runtime == 'true'
     uses: ./.github/workflows/harness-cli-test-package-pack.yml
     permissions:
       contents: read
@@ -264,6 +281,29 @@ jobs:
       - name: Check dashboards are up to date
         run: python test-infra/dashboards/generate.py --check
 
+  markdown:
+    name: Markdown Line Length
+    needs: detect-changes
+    if: needs.detect-changes.outputs.markdown == 'true'
+    runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # Keep in sync with the markdownlint-cli2 version in package.json.
+      - name: Check markdown line length
+        run: |
+          npx --yes markdownlint-cli2@0.22.1 || {
+            echo "::error::Markdown lines must be 250 characters or fewer (code blocks, tables, and headings are exempt). Run npm run format:md to fix; see CONTRIBUTING.md#markdown-line-length."
+            exit 1
+          }
+
   ci-gate:
     name: CI Gate
     if: always()
@@ -283,11 +323,12 @@ jobs:
         cli-package,
         pr-metrics,
         integ-metrics,
+        markdown,
       ]
     runs-on: strands-agents_ubuntu-latest_4-core
     permissions: {}
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown
           jobs: ${{ toJSON(needs) }}

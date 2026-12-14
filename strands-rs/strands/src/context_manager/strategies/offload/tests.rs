@@ -1293,6 +1293,24 @@ async fn leaves_a_dropped_result_alone() {
 }
 
 #[tokio::test]
+async fn leaves_an_empty_tool_result_alone() {
+    for method in METHODS {
+        let model = Arc::new(test_model(None));
+        let message = Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult(ToolResultBlock::success("tool-123", vec![]))],
+        );
+        let mut agent = agent_on(&model, vec![message]);
+        assert!(
+            !apply(method.bare(OffloadTarget::ToolResults).as_ref(), &mut agent, 0.5).await,
+            "{method:?}"
+        );
+        assert!(tool_result(&agent.messages()[0], 0).content.is_empty(), "{method:?}");
+        assert!(model.summarize_calls().is_empty(), "{method:?}");
+    }
+}
+
+#[tokio::test]
 async fn drop_replaces_a_tool_result_holding_a_truncate_placeholder() {
     let placeholder = offload_placeholder(OffloadMethod::Truncate, &large(), None, 0);
     let message = Message::new(

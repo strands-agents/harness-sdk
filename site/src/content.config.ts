@@ -9,6 +9,7 @@ import { pathToDocsSlug } from './util/links'
 import { TagSchema } from './config/tags'
 import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
 import { DEFAULT_DOC_LANGUAGES, SDK_LANGUAGES, normalizeSdkLanguage, normalizeSdkLanguages } from './config/languages'
+import { sampleWorkshopFamilyMetadataSchema, sampleWorkshopLessonReferenceSchema } from './config/samples'
 
 export const ALL_SDK_LANGUAGES = SDK_LANGUAGES
 
@@ -144,6 +145,13 @@ export const externalDocsSchema = z.object({
 })
 export type ExternalDocsProvenance = z.infer<typeof externalDocsSchema>
 
+// Release files come from the unreviewed data/changelog branch, so links must be
+// https: a javascript: or data: URL would otherwise reach the page.
+const httpsUrl = z
+  .string()
+  .url()
+  .refine((u) => u.startsWith('https://'), { message: 'must be an https:// URL' })
+
 export const changelogEntrySchema = z.object({
   type: z.enum(['feat', 'fix', 'breaking', 'chore', 'docs', 'perf', 'refactor', 'test', 'other']),
   breaking: z.boolean().default(false),
@@ -151,9 +159,9 @@ export const changelogEntrySchema = z.object({
   areas: z.array(z.string()).default([]),
   title: z.string(),
   pr: z.number().nullable().default(null),
-  prUrl: z.string().url().nullable().default(null),
+  prUrl: httpsUrl.nullable().default(null),
   commit: z.string().nullable().default(null),
-  commitUrl: z.string().url().nullable().default(null),
+  commitUrl: httpsUrl.nullable().default(null),
   author: z.string().nullable().default(null),
 })
 export type ChangelogEntry = z.infer<typeof changelogEntrySchema>
@@ -165,8 +173,8 @@ export const changelogFrontmatterSchema = z
     version: z.string(),
     tag: z.string(),
     date: z.coerce.date(),
-    releaseUrl: z.string().url(),
-    packageUrl: z.string().url(),
+    releaseUrl: httpsUrl,
+    packageUrl: httpsUrl,
     highlights: z.string().optional(),
     entries: z.array(changelogEntrySchema).default([]),
     newContributors: z.array(z.object({ login: z.string(), pr: z.number() })).default([]),
@@ -276,12 +284,16 @@ export const catalogEntrySchema = z
   })
 export type CatalogEntryData = z.infer<typeof catalogEntrySchema>
 
-const blogSchema = z.object({
+export const blogSchema = z.object({
   title: z.string(),
   date: z.coerce.date(),
   description: z.string(),
-  authors: z.array(z.string()),
+  authors: z.array(z.string()).min(1),
   tags: z.array(z.string()).default([]),
+  product: z
+    .array(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'product keys are lowercase kebab-case, e.g. harness-sdk'))
+    .min(1)
+    .refine((keys) => new Set(keys).size === keys.length, 'product keys must be unique'),
   draft: z.boolean().default(false),
   coverImage: z.string().optional(),
   // For syndicated posts: set to the original URL so search engines credit the source
@@ -374,6 +386,7 @@ export type Announcement = z.infer<typeof announcementSchema>
 const sampleGuideSchema = z
   .object({
     catalogMode: z.enum(['legacy', 'curated']),
+    guideKind: z.enum(['sample', 'workshop-overview', 'workshop-lesson']),
     title: z.string(),
     description: z.string(),
     slug: z.string(),
@@ -395,6 +408,8 @@ const sampleGuideSchema = z
       })
     ),
     family: z.string().optional(),
+    familyMetadata: sampleWorkshopFamilyMetadataSchema.optional(),
+    workshopLesson: sampleWorkshopLessonReferenceSchema.optional(),
     sourceUrl: z.string().url(),
     order: z.number().int().nonnegative(),
   })
@@ -405,6 +420,48 @@ const sampleGuideSchema = z
         code: z.ZodIssueCode.custom,
         path: ['slug'],
         message: `slug must begin with the guide language "${guide.language}/"`,
+      })
+    }
+    if (guide.familyMetadata && guide.family !== guide.familyMetadata.id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: `family metadata id "${guide.familyMetadata.id}" must match family "${guide.family ?? 'unset'}"`,
+      })
+    }
+    if (guide.guideKind !== 'workshop-overview' && guide.familyMetadata) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: 'only workshop-overview guides may include workshop family metadata',
+      })
+    }
+    if (guide.guideKind === 'workshop-overview' && !guide.familyMetadata) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: 'workshop-overview guides require workshop family metadata',
+      })
+    }
+    if (guide.guideKind !== 'sample' && !guide.family) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['family'],
+        message: `${guide.guideKind} guides require a workshop family id`,
+      })
+    }
+    if (guide.guideKind !== 'workshop-lesson' && guide.workshopLesson) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workshopLesson'],
+        message: 'only workshop-lesson guides may include a workshop lesson reference',
+      })
+    }
+    if (guide.guideKind === 'workshop-lesson' && !guide.workshopLesson) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workshopLesson'],
+        message: 'workshop-lesson guides require a workshop lesson reference',
       })
     }
   })
@@ -428,9 +485,11 @@ export const collections = {
     }),
     schema: catalogEntrySchema,
   }),
+  // Generated release notes, fetched from the changelog-data branch with
+  // curation applied (scripts/changelog/fetch.ts, run by prebuild/predev).
   changelog: defineCollection({
     loader: glob({
-      base: 'src/content/changelog',
+      base: '.build/changelog',
       pattern: '**/*.{md,mdx}',
     }),
     schema: changelogFrontmatterSchema,
@@ -474,7 +533,7 @@ export const collections = {
   sampleGuides: defineCollection({
     loader: glob({
       base: '.build/samples/pages',
-      pattern: '**/*.md',
+      pattern: '**/*.{md,mdx}',
     }),
     schema: sampleGuideSchema,
   }),
@@ -505,6 +564,9 @@ export const collections = {
         .object({
           languages: docsLanguagesSchema,
           unsupportedLanguages: docsUnsupportedLanguagesSchema,
+          // Shows (true) or hides (false) the header language toggle on this page,
+          // overriding the path rules in util/language-toggle-visibility.ts.
+          languageToggle: z.boolean().optional(),
           community: z.boolean().default(false),
           experimental: z.boolean().default(false),
           // Drives the derived "New" sidebar badge for NEW_BADGE_DAYS after this
