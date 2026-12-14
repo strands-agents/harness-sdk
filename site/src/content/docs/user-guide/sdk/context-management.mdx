@@ -100,7 +100,7 @@ owns all context reduction for the agent.
 
 The ContextManager runs strategies as an ordered pipeline. Each strategy sees the output of the previous one. The SDK always appends an emergency truncation strategy as the final step, which only fires when the window is still overflowing after all other strategies have run.
 
-An archive stores all message content on arrival, before any strategy
+An archive stores all message content on arrival as JSON, before any strategy
 acts. Truncated or summarized content is preserved and retrievable on demand
 through the `retrieve_context` tool, registered by default.
 
