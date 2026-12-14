@@ -76,6 +76,9 @@ export abstract class ModelRetryStrategy implements Plugin {
     const decision = await this.computeRetryDecision(event)
     if (!decision.retry) return
 
+    if (!Number.isFinite(decision.waitMs) || decision.waitMs < 0) {
+      throw new Error(`RetryDecision: waitMs must be a non-negative finite number (got ${decision.waitMs})`)
+    }
     await sleep(decision.waitMs, event.agent.cancelSignal)
     event.retry = true
   }
@@ -112,9 +115,6 @@ export abstract class ModelRetryStrategy implements Plugin {
 const MAX_TIMER_MS = 2 ** 31 - 1
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (!Number.isFinite(ms) || ms < 0) {
-    throw new Error(`RetryDecision: waitMs must be a non-negative finite number (got ${ms})`)
-  }
   if (signal?.aborted) return Promise.resolve()
 
   return new Promise((resolve) => {

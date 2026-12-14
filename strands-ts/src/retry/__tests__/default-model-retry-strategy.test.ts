@@ -82,7 +82,6 @@ describe('DefaultModelRetryStrategy', () => {
     expect(event.retry).toBe(true)
   })
 
-  // https://github.com/strands-agents/harness-sdk/issues/7036: a bad wait throws instead of retrying at once.
   it.each([Number.NaN, -1, Number.POSITIVE_INFINITY])(
     'throws without retrying when computeRetryDecision returns waitMs %s',
     async (waitMs) => {
