@@ -160,6 +160,42 @@ describe('MCP Integration', () => {
       )
     })
 
+    // Only stdio treats a probe timeout as the legacy fallback, so only a stdio-shaped
+    // transport gets a share of the startup budget; the quarter leaves the fallback's second
+    // launch and initialize handshake room inside the rest.
+    it('gives a stdio transport a quarter of the startup budget as the probe timeout', () => {
+      const stdioShapedTransport = {
+        connect: vi.fn(),
+        close: vi.fn(),
+        send: vi.fn(),
+        stderr: null,
+        pid: 1234,
+      } as unknown as Transport
+
+      new McpClient({ applicationName: 'TestApp', transport: stdioShapedTransport })
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto', probe: { timeoutMs: 7500 } } })
+      )
+
+      new McpClient({ applicationName: 'TestApp', transport: stdioShapedTransport, startupTimeout: 8000 })
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2000 } } })
+      )
+    })
+
+    // On HTTP a probe timeout is a hard error and the probe absorbs the server's cold start,
+    // so a url-configured client keeps the vendor default: the full request timeout.
+    it('gives a url-configured client no probe timeout', () => {
+      new McpClient({ applicationName: 'TestApp', url: 'https://example.com/mcp', startupTimeout: 8000 })
+
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto' } })
+      )
+    })
+
     it('passes listMaxPages to the SDK client when set', () => {
       new McpClient({ applicationName: 'TestApp', transport: mockTransport, listMaxPages: 5 })
 
@@ -356,11 +392,47 @@ describe('MCP Integration', () => {
       const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
       timeoutSdkClient.connect.mockReturnValue(new Promise<void>(() => {}))
 
-      await expect(timeoutClient.connect()).rejects.toBeInstanceOf(McpStartupTimeoutError)
+      await expect(timeoutClient.connect()).rejects.toThrow(
+        "MCP client 'TestApp' did not start in 20 ms (startupTimeout)"
+      )
       expect(timeoutSdkClient.connect).toHaveBeenCalledWith(mockTransport, { timeout: 20 })
       expect(timeoutSdkClient.close).toHaveBeenCalled()
       expect(vi.mocked(mockTransport.close)).toHaveBeenCalled()
       expect(timeoutClient.connectionState).toBe('disconnected')
+    })
+
+    // A missed clearTimeout would fire the expiry after the connect succeeded and surface as an
+    // unhandled rejection, which vitest turns into a failure.
+    it('clears the startup timer after a successful connect', async () => {
+      const timeoutClient = new McpClient({ applicationName: 'TestApp', transport: mockTransport, startupTimeout: 20 })
+      await timeoutClient.connect()
+
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+      expect(timeoutClient.connectionState).toBe('connected')
+    })
+
+    // Guards the retry race found on #7166: the abandoned vendor connect closes the transport
+    // again as it unwinds, so rethrowing before it settles lets that teardown kill the child a
+    // retry just spawned.
+    it('waits for the abandoned vendor connect to settle before failing', async () => {
+      const timeoutClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        startupTimeout: 20,
+      })
+      const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      let vendorConnectSettled = false
+      timeoutSdkClient.connect.mockReturnValue(
+        new Promise<void>((_, reject) =>
+          setTimeout(() => {
+            vendorConnectSettled = true
+            reject(new Error('late vendor failure'))
+          }, 60)
+        )
+      )
+
+      await expect(timeoutClient.connect()).rejects.toBeInstanceOf(McpStartupTimeoutError)
+      expect(vendorConnectSettled).toBe(true)
     })
 
     // Guards https://github.com/strands-agents/harness-sdk/pull/7166: a failed client close must not

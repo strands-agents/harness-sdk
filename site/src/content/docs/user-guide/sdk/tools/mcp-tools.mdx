@@ -399,9 +399,12 @@ and `toolFilters` too, where filter strings are regexes.
 
 **Startup Timeout**
 
-`startupTimeout` bounds the whole connect, from transport start through the MCP
-`initialize` handshake, in milliseconds (default 30000). When it expires the
-client and transport are closed and connect fails with `McpStartupTimeoutError`:
+`startupTimeout` bounds the whole connect, in milliseconds (default 30000): the
+transport start, the protocol version probe, and the MCP `initialize` handshake.
+On stdio the probe is a separate short-lived server launch that gets a quarter
+of the budget, so a slow-starting command needs headroom for two launches. When
+the budget expires the client and transport are closed and connect fails with
+`McpStartupTimeoutError`:
 
 ```typescript
 const client = new McpClient({

@@ -330,18 +330,24 @@ who shares data between the two.
 
 ### Decision
 
-Public timeout and duration parameters follow the idiom of their language instead of copying another SDK's units.
-TypeScript takes millisecond numbers (`startupTimeout: 30000`, `pollTimeout`). Python takes `timedelta`, or whole
-seconds where a parameter predates that convention (`startup_timeout=30`). Rust takes `Duration`. Serialized
-configuration follows the SDK that reads it, so the same `mcp.json`-style key can carry different units per SDK
-(`startup_timeout: 30` in Python, `startupTimeout: 30000` in TypeScript). Defaults MUST represent the same length of
-time across SDKs; only the representation differs.
+Public timeout and duration options follow the idiom of their language instead of copying another SDK's units.
+TypeScript takes millisecond numbers (`startupTimeout: 30000`, `pollTimeout`). Python takes seconds as `int` or `float`
+(`startup_timeout=30`, `Swarm(execution_timeout=900.0)`) or a `timedelta` (the MCP `TasksConfig` options). Rust takes
+`Duration`. Serialized configuration follows the SDK that reads it, so the same `mcp.json`-style key can carry
+different units per SDK (`startup_timeout: 30` in Python, `startupTimeout: 30000` in TypeScript). Defaults MUST
+represent the same length of time across SDKs; only the representation differs.
+
+Tool input fields the model fills in are outside this rule: they are seconds in every SDK (the `bash` and
+`http_request` timeouts), and an option whose only job is to default such a field keeps that field's units
+(`makeShell({ defaultTimeout })` is seconds in TypeScript).
 
 ### Rationale
 
-Within one SDK, consistency with the language's ecosystem prevents the likelier bug. Every JS timer API and every other
-timeout in the TypeScript SDK is milliseconds, so a single seconds-based option would be the odd one out, while
-Python's `timedelta` and Rust's `Duration` carry their units in the type. A bare number in config is already not
-portable across SDKs because keys re-case per language. This entry extends "Cross-SDK Parity Is Byte-Level Only Where
-It Is Observable": a timeout in a per-SDK config file does not cross an SDK boundary. Documenting the convention once
-here replaces a divergence record per parameter.
+Within one SDK, consistency with the language's ecosystem prevents the likelier bug. Every JS timer API and every
+programmatic timeout option in the TypeScript MCP client is milliseconds, so a single seconds-based option would be
+the odd one out, while Python's floats mirror `time.time()` arithmetic and Rust's `Duration` carries its units in the
+type. Model-facing fields are different: models read and write "seconds" more reliably than millisecond counts, and a
+defaulting option that disagreed with its field's units would be the worse trap. A bare number in config is already
+not portable across SDKs because keys re-case per language. This entry extends "Cross-SDK Parity Is Byte-Level Only
+Where It Is Observable": a timeout in a per-SDK config file does not cross an SDK boundary. Documenting the convention
+once here replaces a divergence record per parameter.
