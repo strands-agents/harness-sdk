@@ -479,7 +479,8 @@ impl McpClient {
     /// # Errors
     ///
     /// Both or neither of `transport` and `url`; `auth`, `auth_provider` or `headers` without
-    /// `url`; both `auth` and `auth_provider`; an invalid URL or header.
+    /// `url`; both `auth` and `auth_provider`; an invalid URL or header; a zero
+    /// `startup_timeout`.
     pub fn new(config: McpClientConfig) -> Result<Self> {
         Self::with_trace_carrier(config, current_trace_carrier)
     }
@@ -491,6 +492,9 @@ impl McpClient {
     }
 
     pub(crate) fn with_trace_carrier(config: McpClientConfig, trace_carrier: TraceCarrierFn) -> Result<Self> {
+        if config.options.startup_timeout == Some(Duration::ZERO) {
+            return Err(McpError::other("MCP startup timeout must be positive").into());
+        }
         let transport = resolve_transport(&config)?;
         Ok(Self::from_parts(transport, config.options, trace_carrier))
     }

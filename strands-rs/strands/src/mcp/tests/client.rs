@@ -396,6 +396,20 @@ async fn enters_failed_state_on_startup_timeout_with_continue_on_error() {
     assert_eq!(client.connection_state(), McpConnectionState::Failed);
 }
 
+#[test]
+fn rejects_a_zero_startup_timeout_option() {
+    let error = McpClient::new(McpClientConfig {
+        url: Some("https://example.com/mcp".to_owned()),
+        options: McpClientOptions {
+            startup_timeout: Some(std::time::Duration::ZERO),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "MCP startup timeout must be positive");
+}
+
 #[tokio::test]
 async fn fails_to_reconnect_a_transport_that_starts_once() {
     let client = McpClient::with_transport(McpTransport::new(serve_duplex(TestServer::new())));
