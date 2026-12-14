@@ -24,7 +24,7 @@ export function hasSdkLanguageTabs(source: string): boolean {
 }
 
 /** Standalone pages that are the same for every SDK language. */
-const HIDDEN_PAGES = new Set(['/box/', '/decider/', '/evals/', '/faq/', '/frogs/', '/shell/', '/stash/'])
+const HIDDEN_PAGES = new Set(['/box/', '/careers/', '/decider/', '/evals/', '/faq/', '/frogs/', '/shell/', '/stash/'])
 
 /** Sections whose pages are the same for every SDK language. */
 const HIDDEN_SECTIONS = [

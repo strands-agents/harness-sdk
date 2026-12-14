@@ -25,6 +25,7 @@ jobs:
       harness-py: ${{ steps.filter.outputs.harness-py }}
       harness-ts: ${{ steps.filter.outputs.harness-ts }}
       rust: ${{ steps.filter.outputs.rust }}
+      rust-ts-fixtures: ${{ steps.filter.outputs.rust-ts-fixtures }}
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
@@ -72,7 +73,6 @@ jobs:
             rust:
               - 'strands-rs/**/!(*.md)'
               - 'harness-rs/**/!(*.md)'
-              - 'strands-ts/src/**'
               - 'shared/model-info.json'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -82,6 +82,16 @@ jobs:
               - 'clippy.toml'
               - '.github/workflows/strands-rs-*'
               - '.github/workflows/ci.yml'
+            # TS sources and packages strands-rs/conformance/generate.ts writes the Rust fixtures from. On their
+            # own they run only the Rust "Conformance fixtures" job, not the Rust build and tests.
+            rust-ts-fixtures:
+              - 'strands-ts/src/**/!(*.md)'
+              - 'strands-ts/package.json'
+              - 'harness-ts/src/**/!(*.md)'
+              - 'harness-ts/package.json'
+              - 'harness-ts/package-lock.json'
+              - 'package-lock.json'
+              - 'shared/model-info.json'
             # SDK runtime sources: changes here also run the harness suites against the local SDK.
             strands-py-src:
               - 'strands-py/src/**/!(*.md)'
@@ -203,12 +213,13 @@ jobs:
   rust:
     name: Rust
     needs: detect-changes
-    if: needs.detect-changes.outputs.rust == 'true'
+    if: needs.detect-changes.outputs.rust == 'true' || needs.detect-changes.outputs.rust-ts-fixtures == 'true'
     uses: ./.github/workflows/strands-rs-test-lint.yml
     permissions:
       contents: read
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      rust-checks: ${{ needs.detect-changes.outputs.rust == 'true' }}
 
   cli:
     name: Strands CLI
