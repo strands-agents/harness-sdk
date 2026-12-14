@@ -405,13 +405,12 @@ async fn warns_with_the_tool_name_and_keyword_when_a_schema_keeps_an_open_additi
     assert!(logs.text().contains(warning), "{}", logs.text());
 }
 
-// Guards https://github.com/strands-agents/harness-sdk/issues/6102: zod's .int() emits bounds on every field.
 #[tokio::test]
 async fn sends_the_sdks_own_zod_integer_tools_without_bounds_or_a_warning() {
     let archive =
         crate::context_manager::Archive::new(Arc::new(crate::storage::InMemoryStorage::new()), "session", "agent")
             .unwrap();
-    let mut tools = vec![crate::context_manager::retrieval_tool::create_retrieval_tool(archive)];
+    let mut tools = vec![crate::context_manager::create_retrieval_tool(archive)];
     tools.extend(crate::context_manager::modes::agentic::AgenticContext::default().tools());
     let (logs, _guard) = crate::test_support::record_logs();
 

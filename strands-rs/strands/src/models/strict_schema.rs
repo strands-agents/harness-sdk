@@ -210,11 +210,10 @@ fn is_safe_integer_default(keyword: &str, value: &JsonValue) -> bool {
 }
 
 /// Appends `{key: value, ...}` for each entry to the node's `description`, after a blank line.
-/// Values are written as `JSON.stringify` writes them, so an integral float is `1`, not `1.0`.
 pub(crate) fn append_to_description(schema: &mut JsonObject, entries: &JsonObject) {
     let moved = entries
         .iter()
-        .map(|(key, value)| format!("{key}: {}", js_stringify(value)))
+        .map(|(key, value)| format!("{key}: {value}"))
         .collect::<Vec<_>>()
         .join(", ");
     let moved = format!("{{{moved}}}");
@@ -228,26 +227,6 @@ pub(crate) fn append_to_description(schema: &mut JsonObject, entries: &JsonObjec
         None => moved,
     };
     schema.insert("description".to_owned(), JsonValue::String(description));
-}
-
-fn js_stringify(value: &JsonValue) -> String {
-    let join = |items: Vec<String>| items.join(",");
-    match value {
-        JsonValue::Number(number) => match number.as_f64() {
-            Some(float) if number.is_f64() && float.fract() == 0.0 && float.abs() < 1e21 => format!("{float:.0}"),
-            _ => number.to_string(),
-        },
-        JsonValue::Array(items) => format!("[{}]", join(items.iter().map(js_stringify).collect())),
-        JsonValue::Object(map) => format!(
-            "{{{}}}",
-            join(
-                map.iter()
-                    .map(|(key, item)| format!("{}:{}", JsonValue::from(key.as_str()), js_stringify(item)))
-                    .collect()
-            )
-        ),
-        _ => value.to_string(),
-    }
 }
 
 /// The keywords in `schema` that Bedrock's strict mode rejects and the transform leaves in place,
@@ -780,15 +759,6 @@ mod tests {
     }
 
     #[test]
-    fn writes_an_integral_float_bound_without_a_fraction() {
-        let result = ensure_strict_json_schema(&json!({"type": "number", "minimum": 1.0, "maximum": 2.5}));
-        assert_eq!(
-            result,
-            json!({"type": "number", "description": "{minimum: 1, maximum: 2.5}"})
-        );
-    }
-
-    #[test]
     fn returns_nothing_for_a_closed_schema_without_bounds() {
         let strict = ensure_strict_json_schema(&json!({
             "type": "object",
@@ -803,7 +773,7 @@ mod tests {
             "type": "object",
             "properties": {
                 "headers": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 10}},
-                "count": {"type": "integer", "minimum": 0, "maximum": 100},
+                "count": {"type": "integer", "minimum": 0, "maximum": 5},
                 "timeout": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 60},
                 "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
             },

@@ -22,7 +22,7 @@ mod methods;
 pub(crate) mod modes;
 mod placeholder;
 mod presets;
-pub(crate) mod retrieval_tool;
+mod retrieval_tool;
 mod search;
 mod strategies;
 mod types;
@@ -31,6 +31,8 @@ pub use archive::Archive;
 pub use context_manager::{ContextManager, ContextManagerStrategy};
 pub use methods::truncate::{PreviewMode, TruncateConfig, TruncateConfigBuilder};
 pub use presets::{StrategyEntry, StrategyPresetName};
+#[cfg(test)]
+pub(crate) use retrieval_tool::create_retrieval_tool;
 pub use strategies::deferred_tool_loading::{DeferConditions, DeferConditionsBuilder, DeferStrategy, DeferTarget};
 pub use strategies::offload::{
     ConditionValue, DropStrategy, EmergencyTruncateStrategy, Offload, OffloadConditions, OffloadConditionsBuilder,
