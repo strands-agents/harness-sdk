@@ -346,6 +346,11 @@ const learnCategories = [
     gap: 93px;
   }
 
+  /* Declared before the width tiers below so their tighter gaps win. */
+  .strands-nav__links {
+    gap: 34px;
+  }
+
   @media (min-width: 64rem) {
     .strands-nav__inner {
       padding-inline-start: 0;
@@ -436,7 +441,6 @@ const learnCategories = [
   .strands-nav__links {
     display: flex;
     align-items: center;
-    gap: 40.507px;
     margin: 0;
     padding: 0;
     list-style: none;

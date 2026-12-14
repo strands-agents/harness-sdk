@@ -32,25 +32,21 @@ const head = [
       around them full time, these are the roles we're hiring for.
     </p>
 
-    {
-      jobs.length > 0 ? (
-        <ul class="careers-page__jobs" role="list">
-          {jobs.map((job) => (
-            <li class="careers-job">
-              <a href={job.data.href} target="_blank" rel="noopener">
-                <span class="careers-job__title">{job.data.title}</span>
-                <span class="careers-job__location">{job.data.location}</span>
-                <span class="careers-job__cta" aria-hidden="true">
-                  View on amazon.jobs ↗
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p class="careers-page__empty">We don't have any open roles right now. Check back soon.</p>
-      )
-    }
+    <ul class="careers-page__jobs" role="list">
+      {
+        jobs.map((job) => (
+          <li class="careers-job">
+            <a href={job.data.href} target="_blank" rel="noopener">
+              <span class="careers-job__title">{job.data.title}</span>{' '}
+              <span class="careers-job__location">{job.data.location}</span>{' '}
+              <span class="careers-job__cta">
+                View on amazon.jobs <span aria-hidden="true">↗</span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
   </div>
 </StarlightPage>
 
@@ -59,8 +55,7 @@ const head = [
     max-width: 58rem;
   }
 
-  .careers-page__intro,
-  .careers-page__empty {
+  .careers-page__intro {
     max-width: 48rem;
     margin: 0;
     font-size: var(--sl-text-lg);
