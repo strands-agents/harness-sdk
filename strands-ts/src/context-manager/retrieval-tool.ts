@@ -52,6 +52,9 @@ const DEFAULT_QUERY_TOKENS = 2_400
 /** Default lines of context kept on either side of a match, shared by `query` and `pattern`. */
 const CONTEXT_LINES = 5
 
+/** Bounds a query's cost, which scores a window of this many lines around every matching line. */
+const MAX_CONTEXT_LINES = 20
+
 const retrievalInputSchema = z.object({
   reference: z.string().describe('The <id> from the "[ref: <id>]" at the end of the offload placeholder.'),
   query: z
@@ -70,14 +73,18 @@ const retrievalInputSchema = z.object({
     .number()
     .int()
     .min(0)
+    .max(MAX_CONTEXT_LINES)
     .optional()
-    .describe(`Lines of context around each match (default: ${CONTEXT_LINES}).`),
+    .describe(`Lines of context around each match (default: ${CONTEXT_LINES}, max: ${MAX_CONTEXT_LINES}).`),
   max_tokens: z
     .number()
     .int()
     .min(100)
     .optional()
-    .describe('Cap on the result size. Raise it when the result says sections were withheld.'),
+    .describe(
+      `Cap on the result size (default ${DEFAULT_QUERY_TOKENS} for a query). Raise it when the result says ` +
+        'sections were withheld; values above the size limit are capped at it.'
+    ),
 })
 
 /**
@@ -144,7 +151,7 @@ async function retrieve(
   const fallback = input.query ? Math.min(DEFAULT_QUERY_TOKENS * CHARS_PER_TOKEN, maxChars) : maxChars
   const budget = input.max_tokens ? Math.min(input.max_tokens * CHARS_PER_TOKEN, maxChars) : fallback
   if (!input.query && !input.pattern && !input.line_range) return fullContent(entries, budget)
-  return searchEntries(entries, input, budget)
+  return searchEntries(entries, input, budget, budget >= maxChars)
 }
 
 /**
@@ -196,12 +203,18 @@ function clipText(blocks: ToolResultContent[], maxChars: number): ToolResultCont
 }
 
 /** The lines of the entries' text that answer `query`, match `pattern`, or fall in `line_range`. */
-function searchEntries(entries: ArchiveEntry[], input: z.infer<typeof retrievalInputSchema>, maxChars: number): string {
+function searchEntries(
+  entries: ArchiveEntry[],
+  input: z.infer<typeof retrievalInputSchema>,
+  maxChars: number,
+  atCeiling: boolean
+): string {
   const text = joinText(entries.map(entryText))
   // Actionable rather than terminal: the content is there, the search arguments are what cannot apply.
   if (!text) throw new Error('cannot search non-text content. Omit query/pattern/line_range to retrieve full content.')
   if (input.query) {
-    return searchByQuery(text, input.query, input.line_range, input.context_lines ?? CONTEXT_LINES, maxChars)
+    const contextLines = input.context_lines ?? CONTEXT_LINES
+    return searchByQuery(text, input.query, input.line_range, contextLines, maxChars, atCeiling)
   }
   return searchContent(
     text,
@@ -230,7 +243,8 @@ function searchByQuery(
   query: string,
   lineRange: { start: number; end: number } | undefined,
   contextLines: number,
-  maxChars: number
+  maxChars: number,
+  atCeiling: boolean
 ): string {
   const lines = text.split('\n')
   if (lines.length === 0 || (lines.length === 1 && lines[0] === '')) return 'Content is empty (0 lines).'
@@ -244,21 +258,36 @@ function searchByQuery(
 
   const header = (shown: number): string => {
     const withheld = ranked.length - shown
-    const note = withheld > 0 ? `, ${withheld} withheld by max_tokens — raise max_tokens to see them` : ''
+    const reason = atCeiling
+      ? 'by the size limit — narrow the query or line_range'
+      : 'by max_tokens — raise max_tokens to see them'
+    const note = withheld > 0 ? `, ${withheld} withheld ${reason}` : ''
     return `[showing ${shown} of ${ranked.length} relevant section${ranked.length > 1 ? 's' : ''} for '${label}'${scopeLabel}${note}]`
   }
 
   // Reserved against the widest header the body could end up under, so the header never overruns maxChars.
-  const room = maxChars - header(1).length - 2
+  const room = maxChars - header(1).length - String(ranked.length).length - 2
+  // Sized incrementally with an upper bound per line (widest gutter, one `---` per window), so fitting
+  // stays linear in the lines shown instead of re-formatting every prefix of the ranking.
+  const gutter = String(scope.end + 1).length + 5
+  const covered = new Uint8Array(lines.length)
   const taken: LineWindow[] = []
+  let used = 0
   for (const window of ranked) {
-    if (formatWindows(lines, [...taken, window]).length > room) break
+    let added = 4
+    for (let line = window.start; line <= window.end; line++) {
+      if (!covered[line]) added += gutter + lines[line]!.length
+    }
+    if (used + added > room) break
+    for (let line = window.start; line <= window.end; line++) covered[line] = 1
+    used += added
     taken.push(window)
   }
 
   // A single window wider than the whole budget is still returned, cut by render rather than dropped.
   const shown = taken.length > 0 ? taken : [ranked[0]!]
-  return render(header(shown.length), formatWindows(lines, shown), maxChars, 'output truncated, raise max_tokens')
+  const truncated = atCeiling ? 'output truncated at the size limit' : 'output truncated, raise max_tokens'
+  return render(header(shown.length), formatWindows(lines, shown), maxChars, truncated)
 }
 
 /** The 0-indexed inclusive bounds a query ranks within. */

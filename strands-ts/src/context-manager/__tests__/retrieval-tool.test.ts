@@ -3,7 +3,7 @@ import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from '../retrieval-tool.js'
 import { Archive } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { ImageBlock } from '../../types/media.js'
-import { JsonBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import type { JSONValue } from '../../types/json.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
@@ -329,6 +329,19 @@ describe('retrieval tool', () => {
       expect((result.content[0] as TextBlock).text).toContain('cannot search non-text content')
     })
 
+    it('rejects context_lines above its maximum', async () => {
+      const { archive, refPromise } = makeArchiveWithTextBlock('a connection pool line')
+      const ref = await refPromise
+
+      const result = await streamResult(createRetrievalTool(archive), {
+        reference: ref,
+        query: 'pool',
+        context_lines: 21,
+      })
+
+      expect(result.status).toBe('error')
+    })
+
     it('reports an out-of-range line_range as an error', async () => {
       const { archive, refPromise } = makeArchiveWithTextBlock('only one line')
       const ref = await refPromise
@@ -450,6 +463,64 @@ describe('retrieval tool', () => {
       // Lines from the top-ranked section, contiguous and in order, rather than a section boundary.
       expect(result).toMatch(/ 55\| line 55/)
       expect(result).not.toContain('---')
+    })
+
+    it('answers a query over text the archive stored as text', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const toolResult = new ToolResultBlock({
+        toolUseId: 'tool-1',
+        status: 'success',
+        content: [
+          new TextBlock(buriedAnswerLines().join('\n')),
+          new JsonBlock({ json: { cause: 'certificate expired' } }),
+        ],
+      })
+      await archive.storeMessage(new Message({ role: 'user', content: [toolResult], trackingId: 'track-1' }))
+
+      const result = (await invoke(createRetrievalTool(archive), {
+        reference: 'tool-1',
+        query: 'connection pool certificate expired',
+      })) as string
+
+      expect(result).toContain('62| line 62: the payment database connection pool was exhausted')
+      expect(result).toContain('"cause": "certificate expired"')
+    })
+
+    it('points at narrowing rather than max_tokens once the size limit is reached', async () => {
+      const lines = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}: checkout failed`)
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive, 1_000)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'checkout failed',
+        max_tokens: 999_999,
+      })) as string
+
+      expect(result).toContain('withheld by the size limit — narrow the query or line_range')
+      expect(result).not.toContain('raise max_tokens')
+    })
+
+    it('shows every section its header counts once ten or more fit', async () => {
+      const lines = Array.from({ length: 1000 }, (_, index) =>
+        index % 7 === 0 ? `row ${index}: timeout` : `filler ${index}`
+      )
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      for (let max_tokens = 100; max_tokens <= 140; max_tokens++) {
+        const result = (await invoke(retrievalTool, {
+          reference: ref,
+          query: 'timeout',
+          context_lines: 0,
+          max_tokens,
+        })) as string
+        const shown = Number(result.match(/^\[showing (\d+) of/)![1])
+
+        expect(result.match(/: timeout/g), `max_tokens=${max_tokens}`).toHaveLength(shown)
+      }
     })
 
     it('clamps max_tokens to the configured result budget', async () => {
