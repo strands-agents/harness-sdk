@@ -44,7 +44,10 @@ def ensure_strict_json_schema(
         A new schema dict with strict-mode constraints applied.
     """
     schema_copy = copy.deepcopy(schema)
-    _apply_strict(schema_copy, root=schema_copy, require_all_properties=require_all_properties)
+    # Resolve `$ref` pointers against the untouched input schema. Resolving against `schema_copy`
+    # would inline definitions that were already expanded earlier in the walk, so every further
+    # `$ref` to them copies the expanded result again and the output grows exponentially.
+    _apply_strict(schema_copy, root=schema, require_all_properties=require_all_properties)
     return schema_copy
 
 

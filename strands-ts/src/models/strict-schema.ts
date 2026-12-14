@@ -31,7 +31,12 @@ export function isRecord(value: JSONValue | undefined): value is SchemaNode {
  */
 export function ensureStrictJsonSchema(schema: JSONSchema): JSONSchema {
   const schemaCopy = JSON.parse(JSON.stringify(schema)) as SchemaNode
-  applyStrict(schemaCopy, schemaCopy)
+  // Resolve `$ref` pointers against an untouched copy of the input. Resolving against
+  // `schemaCopy` would inline definitions that were already expanded earlier in the walk, so
+  // every further `$ref` to them copies the expanded result again and the output grows
+  // exponentially.
+  const root = JSON.parse(JSON.stringify(schema)) as SchemaNode
+  applyStrict(schemaCopy, root)
   moveBoundsToDescription(schemaCopy)
   return schemaCopy as JSONSchema
 }
