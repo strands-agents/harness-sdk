@@ -510,7 +510,7 @@ async fn reset_call_counts_clears_counts_and_re_enables_rate_limited_tools() {
     sender.invoke().await;
     assert_eq!(sender.sent.get(), 1);
 
-    handler.reset_call_counts(sender.agent.app_state());
+    handler.reset_call_counts(Some(sender.agent.app_state()));
     assert_eq!(sender.counts(), Some(json!({})));
 
     sender.invoke().await;
@@ -560,7 +560,7 @@ async fn reset_call_counts_clears_only_the_given_agent() {
     child.invoke().await;
     parent.invoke().await;
 
-    handler.reset_call_counts(child.agent.app_state());
+    handler.reset_call_counts(Some(child.agent.app_state()));
     child.invoke().await;
     parent.invoke().await;
 
@@ -568,6 +568,24 @@ async fn reset_call_counts_clears_only_the_given_agent() {
     assert_eq!(parent.sent.get(), 2);
     assert_eq!(child.counts(), Some(json!({"send_email": 1})));
     assert_eq!(parent.counts(), Some(json!({"send_email": 2})));
+}
+
+#[tokio::test]
+async fn reset_call_counts_without_an_app_state_clears_every_tracked_agent() {
+    let handler = rate_limit(3);
+    let mut child = Sender::new(&handler, &[2, 2]);
+    let mut parent = Sender::new(&handler, &[2, 2]);
+    child.invoke().await;
+    parent.invoke().await;
+
+    handler.reset_call_counts(None);
+    assert_eq!(child.counts(), Some(json!({})));
+    assert_eq!(parent.counts(), Some(json!({})));
+
+    child.invoke().await;
+    parent.invoke().await;
+    assert_eq!(child.sent.get(), 4);
+    assert_eq!(parent.sent.get(), 4);
 }
 
 #[test]
