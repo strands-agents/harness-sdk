@@ -10,13 +10,14 @@ use super::compression::context_compression::{
     DEFAULT_SUMMARIZATION_PROMPT, MessageTypeFilter, adjust_split_point_for_tool_pairs, as_user_summary,
     find_valid_trim_point, generate_summary, matches_message_type,
 };
-use super::compression::pin_message::{is_pinned, partition_pinned, pin_message, unpin_message};
+use super::compression::pin_message::{is_pinned, pin_message, unpin_message};
 use super::compression::token_usage::add_token_usage;
 use super::sliding_window_conversation_manager::test_access::{
     find_oldest_message_with_tool_results, truncate_tool_results,
 };
 use super::*;
 use crate::agent::{Agent, AgentConfig, InvocationState, InvokeLimits};
+use crate::context_manager::ContextManagerStrategy;
 use crate::hooks::{AfterModelCallEvent, BeforeModelCallEvent};
 use crate::middleware::InvokeModelContext;
 use crate::models::BaseModelConfig;
@@ -120,12 +121,12 @@ fn overflow() -> ContextWindowOverflowError {
     ContextWindowOverflowError::new("Context overflow")
 }
 
-fn sliding(config: SlidingWindowConversationManagerConfig) -> SlidingWindowConversationManager {
+fn sliding(config: &SlidingWindowConversationManagerConfig) -> SlidingWindowConversationManager {
     SlidingWindowConversationManager::new(config).unwrap()
 }
 
 fn window(size: usize, truncate: bool) -> SlidingWindowConversationManager {
-    sliding(SlidingWindowConversationManagerConfig {
+    sliding(&SlidingWindowConversationManagerConfig {
         window_size: Some(size),
         should_truncate_results: Some(truncate),
         ..Default::default()
@@ -394,7 +395,7 @@ fn throws_on_compression_threshold_less_than_or_equal_0() {
 
 #[test]
 fn throws_on_compression_threshold_greater_than_1() {
-    let error = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
+    let error = SlidingWindowConversationManager::new(&SlidingWindowConversationManagerConfig {
         proactive_compression: Some(ProactiveCompression::Threshold(1.5)),
         ..Default::default()
     })
@@ -417,7 +418,7 @@ async fn propagates_context_window_overflow_error_out_of_the_agent_loop_when_red
     }));
     let mut agent = Agent::new(AgentConfig {
         model: Some(model.into()),
-        conversation_manager: Some(Arc::new(NullConversationManager::new())),
+        context_manager: Some(ContextManagerStrategy::Disabled),
         printer: Some(false),
         ..Default::default()
     })
@@ -1015,7 +1016,7 @@ fn pinned_prefix_history(first: Message, second: Message) -> Vec<Message> {
 }
 
 fn pinning(size: usize, pin_first: usize) -> SlidingWindowConversationManager {
-    sliding(SlidingWindowConversationManagerConfig {
+    sliding(&SlidingWindowConversationManagerConfig {
         window_size: Some(size),
         should_truncate_results: Some(false),
         pin_first: Some(pin_first),
@@ -1131,13 +1132,7 @@ async fn propagates_the_original_context_window_overflow_error_when_reduce_canno
     let model = MockModel::new().with_turn(MockTurn::error(|| {
         ContextWindowOverflowError::new("Context overflow").into()
     }));
-    let mut agent = Agent::new(AgentConfig {
-        model: Some(model.into()),
-        conversation_manager: Some(Arc::new(window(2, false))),
-        printer: Some(false),
-        ..Default::default()
-    })
-    .unwrap();
+    let mut agent = test_agent(model);
     let error = agent.invoke("only message").await.unwrap_err();
     assert_eq!(error.to_string(), "Context overflow");
     assert!(matches!(error, Error::ContextWindowOverflow(_)));
@@ -1184,7 +1179,7 @@ fn returns_false_when_no_tool_results_found() {
 
 #[tokio::test]
 async fn trims_oldest_messages_when_compression_threshold_is_exceeded() {
-    let manager = Arc::new(sliding(SlidingWindowConversationManagerConfig {
+    let manager = Arc::new(sliding(&SlidingWindowConversationManagerConfig {
         window_size: Some(4),
         proactive_compression: Some(ProactiveCompression::Threshold(0.5)),
         ..Default::default()
@@ -1196,7 +1191,7 @@ async fn trims_oldest_messages_when_compression_threshold_is_exceeded() {
 
 #[tokio::test]
 async fn does_not_trim_when_below_compression_threshold() {
-    let manager = Arc::new(sliding(SlidingWindowConversationManagerConfig {
+    let manager = Arc::new(sliding(&SlidingWindowConversationManagerConfig {
         window_size: Some(4),
         proactive_compression: Some(ProactiveCompression::Threshold(0.5)),
         ..Default::default()
@@ -1241,303 +1236,6 @@ async fn pinned_message_in_middle_of_window_survives_trimming() {
         texts(agent.messages()),
         ["Message 3", "Message 5", "Message 6", "Message 7", "Message 8"]
     );
-}
-
-// --- SummarizingConversationManager -------------------------------------------------------------
-
-fn summarizing(config: SummarizingConversationManagerConfig) -> SummarizingConversationManager {
-    SummarizingConversationManager::new(config).unwrap()
-}
-
-fn half_keep_two() -> SummarizingConversationManagerConfig {
-    SummarizingConversationManagerConfig {
-        summary_ratio: Some(0.5),
-        preserve_recent_messages: Some(2),
-        ..Default::default()
-    }
-}
-
-fn agent_with_aux(messages: Vec<Message>, aux: &MockModel) -> Agent {
-    let mut agent = agent_with(messages);
-    agent.set_aux_model(Some(Arc::new(aux.clone())));
-    agent
-}
-
-#[test]
-fn clamps_summary_ratio_to_0_1_0_8() {
-    let low = summarizing(SummarizingConversationManagerConfig {
-        summary_ratio: Some(0.0),
-        ..Default::default()
-    });
-    let high = summarizing(SummarizingConversationManagerConfig {
-        summary_ratio: Some(1.0),
-        ..Default::default()
-    });
-    assert!((low.summary_ratio() - 0.1).abs() < f64::EPSILON);
-    assert!((high.summary_ratio() - 0.8).abs() < f64::EPSILON);
-}
-
-#[tokio::test]
-async fn summarizes_oldest_messages_and_replaces_them_with_a_user_role_summary() {
-    let aux = MockModel::new().with_turn("Summary of conversation");
-    let messages = alternating(20);
-    let last_two = messages[18..].to_vec();
-    let mut agent = agent_with_aux(messages, &aux);
-    assert!(reduce(&summarizing(half_keep_two()), &mut agent, Some(overflow())).await);
-    assert_eq!(agent.messages().len(), 11);
-    assert_eq!(agent.messages()[0].role, Role::User);
-    assert_eq!(
-        agent.messages()[0].content,
-        [ContentBlock::text("Summary of conversation")]
-    );
-    assert_eq!(agent.messages()[9..], last_two);
-}
-
-#[tokio::test]
-async fn assigns_a_durable_tracking_id_to_the_generated_summary_message() {
-    let aux = MockModel::new().with_turn("Summary of conversation");
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    reduce(&summarizing(half_keep_two()), &mut agent, Some(overflow())).await;
-    assert!(!agent.messages()[0].tracking_id().is_empty());
-}
-
-#[tokio::test]
-async fn uses_the_config_model_over_agent_aux_model_when_provided() {
-    let config_model = MockModel::new().with_turn("Config model summary");
-    let aux = MockModel::new().with_turn("Aux model summary");
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        model: Some(Arc::new(config_model)),
-        ..half_keep_two()
-    });
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    reduce(&manager, &mut agent, Some(overflow())).await;
-    assert_eq!(agent.messages()[0].text(), "Config model summary");
-}
-
-#[tokio::test]
-async fn summarizes_with_agent_aux_model_not_the_triggering_model_when_no_config_model_is_set() {
-    let aux = MockModel::new().with_turn("Aux model summary");
-    let triggering = MockModel::new().with_turn("Triggering model summary");
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    let options =
-        ConversationManagerReduceOptions::new(agent.local_mut(), Arc::new(triggering.clone())).with_error(overflow());
-    assert!(summarizing(half_keep_two()).reduce(options).await.unwrap());
-    assert_eq!(agent.messages()[0].text(), "Aux model summary");
-    assert_eq!(triggering.call_count(), 0);
-}
-
-#[tokio::test]
-async fn returns_false_when_there_are_not_enough_messages_to_summarize() {
-    let aux = MockModel::new();
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        preserve_recent_messages: Some(10),
-        ..Default::default()
-    });
-    let mut agent = agent_with_aux(alternating(8), &aux);
-    assert!(!reduce(&manager, &mut agent, Some(overflow())).await);
-    assert_eq!(agent.messages().len(), 8);
-}
-
-#[tokio::test]
-async fn rethrows_model_errors_with_the_overflow_error_as_cause() {
-    let aux = MockModel::new().with_turn(MockTurn::error(|| Error::other("model failed")));
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    let options = ConversationManagerReduceOptions::new(agent.local_mut(), model())
-        .with_error(ContextWindowOverflowError::new("overflow"));
-    let error = summarizing(half_keep_two()).reduce(options).await.unwrap_err();
-    assert_eq!(error.to_string(), "model failed");
-    let cause = std::error::Error::source(&error).unwrap();
-    assert_eq!(cause.to_string(), "overflow");
-    assert!(cause.is::<ContextWindowOverflowError>());
-}
-
-#[tokio::test]
-async fn passes_the_correct_message_slice_and_system_prompt_to_the_model() {
-    let aux = MockModel::new().with_turn("Summary");
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        summarization_system_prompt: Some("Custom summarization prompt".into()),
-        ..half_keep_two()
-    });
-    let messages = alternating(10);
-    let mut agent = agent_with_aux(messages.clone(), &aux);
-    reduce(&manager, &mut agent, Some(overflow())).await;
-    let request = &aux.requests()[0];
-    assert_eq!(
-        request.system_prompt,
-        Some(SystemPrompt::from("Custom summarization prompt"))
-    );
-    assert_eq!(texts(&request.messages[..5]), texts(&messages[..5]));
-    assert_eq!(request.messages[5].text(), "Please summarize this conversation.");
-    assert_eq!(request.messages.len(), 6);
-}
-
-#[tokio::test]
-async fn preserve_recent_messages_dominates_when_larger_than_ratio_allows() {
-    let aux = MockModel::new().with_turn("Summary");
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        summary_ratio: Some(0.8),
-        preserve_recent_messages: Some(8),
-        ..Default::default()
-    });
-    let mut agent = agent_with_aux(alternating(10), &aux);
-    assert!(reduce(&manager, &mut agent, Some(overflow())).await);
-    assert_eq!(agent.messages().len(), 9);
-    assert_eq!(aux.requests()[0].messages.len(), 3);
-}
-
-#[tokio::test]
-async fn adds_the_summarization_usage_to_the_request_total_even_when_the_request_limit_is_used_up() {
-    let aux = MockModel::new().with_turn(MockTurn::text("Summary").with_usage(Usage::new(5, 7, 12)));
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    let request = InvocationContext::new(Some(InvokeLimits {
-        total_tokens: Some(1),
-        ..Default::default()
-    }));
-    request.record_usage(&Usage::new(1, 0, 1));
-    let options = ConversationManagerReduceOptions::new(agent.local_mut(), model())
-        .with_error(overflow())
-        .with_invocation_context(InvocationContext::auxiliary(Some(&request)));
-    assert!(summarizing(half_keep_two()).reduce(options).await.unwrap());
-    assert_eq!(request.usage().usage, Usage::new(6, 7, 13));
-}
-
-#[tokio::test]
-async fn advances_split_point_past_orphaned_tool_result_and_tool_use_boundaries() {
-    let aux = MockModel::new().with_turn("Summary");
-    let messages = vec![
-        user("Message 1"),
-        assistant("Response 1"),
-        tool_use("t", "id-1"),
-        tool_result("id-1", "Result"),
-        user("Message 2"),
-        assistant("Response 2"),
-        user("Message 3"),
-        assistant("Response 3"),
-    ];
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        summary_ratio: Some(0.4),
-        preserve_recent_messages: Some(2),
-        ..Default::default()
-    });
-    let mut agent = agent_with_aux(messages, &aux);
-    assert!(reduce(&manager, &mut agent, Some(overflow())).await);
-    assert_eq!(aux.requests()[0].messages.len(), 5);
-    assert_eq!(
-        texts(agent.messages()),
-        ["Summary", "Message 2", "Response 2", "Message 3", "Response 3"]
-    );
-}
-
-#[tokio::test]
-async fn throws_when_no_valid_split_point_exists() {
-    let aux = MockModel::new().with_turn("Summary");
-    let messages = vec![
-        tool_result("a", "r"),
-        tool_result("b", "r"),
-        tool_result("c", "r"),
-        tool_result("d", "r"),
-    ];
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        summary_ratio: Some(0.5),
-        preserve_recent_messages: Some(0),
-        ..Default::default()
-    });
-    let mut agent = agent_with_aux(messages, &aux);
-    let options = ConversationManagerReduceOptions::new(agent.local_mut(), model()).with_error(overflow());
-    let error = manager.reduce(options).await.unwrap_err();
-    assert_eq!(error.to_string(), "Unable to find valid split point for summarization");
-}
-
-#[tokio::test]
-async fn async_reduce_sets_retry_true_through_the_base_class_await() {
-    let aux = MockModel::new().with_turn("Summary");
-    let mut agent = installed(Arc::new(summarizing(half_keep_two())), alternating(20)).await;
-    agent.set_aux_model(Some(Arc::new(aux)));
-    let (retry, _) = fire_after_model_call(&mut agent, overflow().into()).await;
-    assert!(retry);
-    assert_eq!(agent.messages().len(), 11);
-}
-
-#[tokio::test]
-async fn a_failed_summary_during_overflow_recovery_fails_the_hook_with_its_error() {
-    let aux = MockModel::new().with_turn(MockTurn::error(|| Error::other("model failed")));
-    let mut agent = installed(Arc::new(summarizing(half_keep_two())), alternating(20)).await;
-    agent.set_aux_model(Some(Arc::new(aux)));
-    let hooks = agent.local.hooks().clone();
-    let mut event =
-        AfterModelCallEvent::new(&mut agent.local, InvocationState::new(), model(), 1).with_error(overflow().into());
-    let error = hooks.invoke(&mut event).await.unwrap_err();
-    assert!(!event.retry());
-    assert_eq!(error.to_string(), "model failed");
-}
-
-fn proactive_summarizing() -> Arc<SummarizingConversationManager> {
-    Arc::new(summarizing(SummarizingConversationManagerConfig {
-        proactive_compression: Some(ProactiveCompression::Threshold(0.5)),
-        ..half_keep_two()
-    }))
-}
-
-#[tokio::test]
-async fn summarizes_oldest_messages_when_compression_threshold_is_exceeded() {
-    let aux = MockModel::new().with_turn("Summary");
-    let mut agent = installed(proactive_summarizing(), alternating(20)).await;
-    agent.set_aux_model(Some(Arc::new(aux)));
-    fire_before_model_call(&mut agent, model_with_limit(1000), Some(600)).await;
-    assert_eq!(agent.messages().len(), 11);
-}
-
-#[tokio::test]
-async fn does_not_summarize_when_below_compression_threshold() {
-    let aux = MockModel::new().with_turn("Summary");
-    let mut agent = installed(proactive_summarizing(), alternating(20)).await;
-    agent.set_aux_model(Some(Arc::new(aux.clone())));
-    fire_before_model_call(&mut agent, model_with_limit(1000), Some(400)).await;
-    assert_eq!(agent.messages().len(), 20);
-    assert_eq!(aux.call_count(), 0);
-}
-
-#[tokio::test]
-async fn returns_false_and_does_not_throw_when_summarization_fails() {
-    let aux = MockModel::new().with_turn(MockTurn::error(|| Error::other("model failed")));
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    assert!(!reduce(&summarizing(half_keep_two()), &mut agent, None).await);
-    assert_eq!(agent.messages().len(), 20);
-}
-
-#[tokio::test]
-async fn protects_first_n_messages_from_summarization() {
-    let aux = MockModel::new().with_turn("Summary");
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        pin_first: Some(2),
-        ..half_keep_two()
-    });
-    let mut agent = agent_with_aux(alternating(20), &aux);
-    assert!(reduce(&manager, &mut agent, Some(overflow())).await);
-    assert_eq!(texts(&agent.messages()[..3]), ["Message 1", "Message 2", "Summary"]);
-    assert_eq!(agent.messages().len(), 13);
-    assert_eq!(aux.requests()[0].messages.len(), 9);
-}
-
-#[tokio::test]
-async fn returns_false_when_all_messages_in_summary_range_are_protected() {
-    let aux = MockModel::new();
-    let manager = summarizing(SummarizingConversationManagerConfig {
-        pin_first: Some(10),
-        ..half_keep_two()
-    });
-    let mut agent = agent_with_aux(alternating(10), &aux);
-    assert!(!reduce(&manager, &mut agent, Some(overflow())).await);
-}
-
-#[tokio::test]
-async fn pinned_message_in_middle_survives_summarization() {
-    let aux = MockModel::new().with_turn("Summary");
-    let mut messages = alternating(20);
-    pin_message(&mut messages, 3);
-    let mut agent = agent_with_aux(messages, &aux);
-    reduce(&summarizing(half_keep_two()), &mut agent, Some(overflow())).await;
-    assert_eq!(texts(&agent.messages()[..2]), ["Message 4", "Summary"]);
 }
 
 // --- context compression helpers ----------------------------------------------------------------
@@ -1647,24 +1345,6 @@ fn messages_matches_plain_text() {
 #[test]
 fn messages_does_not_match_tool_messages() {
     assert!(!matches_message_type(&tool_use("t", "x"), MessageTypeFilter::Messages));
-}
-
-#[test]
-fn separates_pinned_and_unpinned_messages() {
-    let mut messages = alternating(4);
-    pin_message(&mut messages, 1);
-    let (pinned, unpinned) = partition_pinned(&messages, 0, 4);
-    assert_eq!(texts(&pinned), ["Message 2"]);
-    assert_eq!(texts(&unpinned), ["Message 1", "Message 3", "Message 4"]);
-}
-
-#[test]
-fn respects_range_end() {
-    let mut messages = alternating(4);
-    pin_message(&mut messages, 3);
-    let (pinned, unpinned) = partition_pinned(&messages, 0, 2);
-    assert!(pinned.is_empty());
-    assert_eq!(unpinned.len(), 2);
 }
 
 async fn summary_with(model: &MockModel, prompt: Option<&str>) -> Result<Message> {
@@ -2120,20 +1800,6 @@ fn stateful_model() -> MockModel {
 }
 
 #[test]
-fn throws_when_a_conversation_manager_is_supplied_alongside_a_stateful_model() {
-    let error = Agent::new(AgentConfig {
-        model: Some(stateful_model().into()),
-        conversation_manager: Some(Arc::new(window(5, true))),
-        ..Default::default()
-    })
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "contextManager and conversationManager cannot be used with a stateful model. The model manages conversation state server-side."
-    );
-}
-
-#[test]
 fn assigns_null_conversation_manager_when_the_model_is_stateful() {
     let agent = Agent::new(AgentConfig {
         model: Some(stateful_model().into()),
@@ -2142,17 +1808,4 @@ fn assigns_null_conversation_manager_when_the_model_is_stateful() {
     })
     .unwrap();
     assert_eq!(agent.conversation_manager.name(), "strands:null-conversation-manager");
-}
-
-#[test]
-fn uses_the_caller_provided_conversation_manager() {
-    let manager: Arc<dyn ConversationManager> = Arc::new(window(7, true));
-    let agent = Agent::new(AgentConfig {
-        model: Some(MockModel::new().into()),
-        conversation_manager: Some(manager.clone()),
-        printer: Some(false),
-        ..Default::default()
-    })
-    .unwrap();
-    assert!(Arc::ptr_eq(&agent.conversation_manager, &manager));
 }

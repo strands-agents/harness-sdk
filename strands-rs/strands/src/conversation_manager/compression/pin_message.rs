@@ -83,15 +83,3 @@ pub(crate) fn apply_pin_first(messages: &mut [Message], count: usize) {
         pin_message(messages, index);
     }
 }
-
-/// Splits `messages[start..end]` into the pinned and the unpinned messages.
-pub(crate) fn partition_pinned(messages: &[Message], start: usize, end: usize) -> (Vec<Message>, Vec<Message>) {
-    (start..end).fold((Vec::new(), Vec::new()), |(mut pinned, mut unpinned), index| {
-        if is_pinned(messages, index) {
-            pinned.push(messages[index].clone());
-        } else {
-            unpinned.push(messages[index].clone());
-        }
-        (pinned, unpinned)
-    })
-}

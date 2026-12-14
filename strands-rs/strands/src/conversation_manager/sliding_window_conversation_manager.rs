@@ -26,19 +26,18 @@ const TRUNCATION_THRESHOLD: usize = 2 * PRESERVE_CHARS + MIN_TRUNCATION_GAIN;
 const DEFAULT_WINDOW_SIZE: usize = 40;
 
 /// Configuration for [`SlidingWindowConversationManager`] (`SlidingWindowConversationManagerConfig`).
-#[derive(Debug, Clone, Default, PartialEq, bon::Builder)]
-pub struct SlidingWindowConversationManagerConfig {
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct SlidingWindowConversationManagerConfig {
     /// The most messages kept in history. Defaults to 40.
-    pub window_size: Option<usize>,
+    pub(crate) window_size: Option<usize>,
     /// Whether overflow recovery truncates large tool results before trimming messages.
     /// Defaults to `true`.
-    pub should_truncate_results: Option<bool>,
+    pub(crate) should_truncate_results: Option<bool>,
     /// Proactive compression before model calls. Defaults to disabled.
-    #[builder(into)]
-    pub proactive_compression: Option<ProactiveCompression>,
+    pub(crate) proactive_compression: Option<ProactiveCompression>,
     /// How many messages at the start of the conversation to pin permanently, so reduction never
     /// removes them.
-    pub pin_first: Option<usize>,
+    pub(crate) pin_first: Option<usize>,
 }
 
 struct Inner {
@@ -54,7 +53,7 @@ struct Inner {
 /// tool result or trims the oldest messages. Trimming never starts history on a tool result or
 /// separates a tool use from its result.
 #[derive(Clone)]
-pub struct SlidingWindowConversationManager {
+pub(crate) struct SlidingWindowConversationManager {
     inner: Arc<Inner>,
 }
 
@@ -74,20 +73,6 @@ impl std::fmt::Debug for SlidingWindowConversationManager {
 }
 
 impl SlidingWindowConversationManager {
-    /// Creates the manager.
-    ///
-    /// # Errors
-    ///
-    /// A proactive compression threshold outside `(0, 1]`.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "configs are taken by value like every manager's, so fields that own data can join"
-    )]
-    pub fn new(config: SlidingWindowConversationManagerConfig) -> Result<Self> {
-        let threshold = config.proactive_compression.unwrap_or_default().threshold()?;
-        Ok(Self::with_inner(&config, threshold))
-    }
-
     fn with_inner(config: &SlidingWindowConversationManagerConfig, compression_threshold: Option<f64>) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -98,18 +83,6 @@ impl SlidingWindowConversationManager {
                 compression_threshold,
             }),
         }
-    }
-
-    /// The most messages kept in history.
-    #[must_use]
-    pub fn window_size(&self) -> usize {
-        self.inner.window_size
-    }
-
-    /// Whether overflow recovery truncates tool results first.
-    #[must_use]
-    pub fn should_truncate_results(&self) -> bool {
-        self.inner.should_truncate_results
     }
 }
 
@@ -389,10 +362,26 @@ pub(crate) fn truncate_tool_results(messages: &mut [Message], index: usize) -> b
 
 #[cfg(test)]
 pub(crate) mod test_access {
-    use super::{Inner, SlidingWindowConversationManager};
+    use super::{Inner, SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
     use crate::types::Message;
 
     impl SlidingWindowConversationManager {
+        /// # Errors
+        ///
+        /// A proactive compression threshold outside `(0, 1]`.
+        pub(crate) fn new(config: &SlidingWindowConversationManagerConfig) -> crate::error::Result<Self> {
+            let threshold = config.proactive_compression.unwrap_or_default().threshold()?;
+            Ok(Self::with_inner(config, threshold))
+        }
+
+        pub(crate) fn window_size(&self) -> usize {
+            self.inner.window_size
+        }
+
+        pub(crate) fn should_truncate_results(&self) -> bool {
+            self.inner.should_truncate_results
+        }
+
         pub(crate) fn reduce_messages(&self, messages: &mut Vec<Message>, overflow: bool) -> bool {
             self.inner.reduce_context(messages, overflow)
         }

@@ -1,4 +1,4 @@
-//! Conversation history management.
+//! The agent's built-in context-window fallback, used when `context_manager` is not set.
 //!
 //! A [`ConversationManager`] keeps the history within the model's context window. When the model
 //! reports a [`ContextWindowOverflowError`], the agent calls [`ConversationManager::reduce`] with
@@ -6,42 +6,26 @@
 //! the agent loop. With proactive compression enabled, the agent also calls `reduce` (without an
 //! error) before a model call whose projected input exceeds the threshold.
 //!
-//! The built-in managers are [`SlidingWindowConversationManager`] (the default, 40 messages),
-//! [`SummarizingConversationManager`] and [`NullConversationManager`].
+//! The managers are [`SlidingWindowConversationManager`] (the default, 40 messages) and
+//! [`NullConversationManager`], for a stateful model or when context management is disabled.
+//! [`ContextManager`](crate::context_manager::ContextManager) is the configurable surface; these
+//! are not user-selectable.
 //!
-//! ```
-//! use strands::Agent;
-//! use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
-//! use strands::testing::MockModel;
-//!
-//! let manager = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
-//!     window_size: Some(20),
-//!     ..Default::default()
-//! })?;
-//! let agent = Agent::builder()
-//!     .model(MockModel::new())
-//!     .conversation_manager(manager)
-//!     .printer(false)
-//!     .build()?;
-//! # let _ = agent;
-//! # Ok::<(), strands::Error>(())
-//! ```
+//! [`compression`] is shared with the context manager's summarize and agentic strategies.
 
 pub(crate) mod compression;
 mod null_conversation_manager;
 mod sliding_window_conversation_manager;
-mod summarizing_conversation_manager;
 
 use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
-pub use null_conversation_manager::NullConversationManager;
-pub use sliding_window_conversation_manager::{
-    SlidingWindowConversationManager, SlidingWindowConversationManagerConfig,
-};
-pub use summarizing_conversation_manager::{SummarizingConversationManager, SummarizingConversationManagerConfig};
+pub(crate) use null_conversation_manager::NullConversationManager;
+pub(crate) use sliding_window_conversation_manager::SlidingWindowConversationManager;
+#[cfg(test)]
+pub(crate) use sliding_window_conversation_manager::SlidingWindowConversationManagerConfig;
 
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::error::{ContextWindowOverflowError, Error, Result};
@@ -54,23 +38,23 @@ pub(crate) const DEFAULT_COMPRESSION_THRESHOLD: f64 = 0.7;
 
 /// What [`ConversationManager::reduce`] gets (`ConversationManagerReduceOptions`).
 #[non_exhaustive]
-pub struct ConversationManagerReduceOptions<'a> {
+pub(crate) struct ConversationManagerReduceOptions<'a> {
     /// The agent; reduce `agent.messages_mut()` in place.
-    pub agent: &'a mut LocalAgent,
+    pub(crate) agent: &'a mut LocalAgent,
     /// The model of the call that triggered the reduction. Use it to size the reduction;
     /// managers that reduce through a model call resolve their own, usually the aux model.
-    pub model: Arc<dyn Model>,
+    pub(crate) model: Arc<dyn Model>,
     /// The overflow that triggered the call, or `None` for proactive compression. When set,
     /// `reduce` must remove enough history for the next call to succeed.
-    pub error: Option<ContextWindowOverflowError>,
+    pub(crate) error: Option<ContextWindowOverflowError>,
     /// The request the reduction runs for; a nested model call adds to its usage, but its limits
     /// do not apply.
-    pub invocation_context: Option<InvocationContext>,
+    pub(crate) invocation_context: Option<InvocationContext>,
 }
 
 impl<'a> ConversationManagerReduceOptions<'a> {
     /// Options for a proactive reduction of `agent`'s history.
-    pub fn new(agent: &'a mut LocalAgent, model: Arc<dyn Model>) -> Self {
+    pub(crate) fn new(agent: &'a mut LocalAgent, model: Arc<dyn Model>) -> Self {
         Self {
             agent,
             model,
@@ -81,14 +65,14 @@ impl<'a> ConversationManagerReduceOptions<'a> {
 
     /// Marks the reduction as recovery from `error`.
     #[must_use]
-    pub fn with_error(mut self, error: ContextWindowOverflowError) -> Self {
+    pub(crate) fn with_error(mut self, error: ContextWindowOverflowError) -> Self {
         self.error = Some(error);
         self
     }
 
     /// Sets the request the reduction runs for.
     #[must_use]
-    pub fn with_invocation_context(mut self, invocation_context: Option<InvocationContext>) -> Self {
+    pub(crate) fn with_invocation_context(mut self, invocation_context: Option<InvocationContext>) -> Self {
         self.invocation_context = invocation_context;
         self
     }
@@ -106,7 +90,7 @@ impl fmt::Debug for ConversationManagerReduceOptions<'_> {
 /// When proactive compression runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[non_exhaustive]
-pub enum ProactiveCompression {
+pub(crate) enum ProactiveCompression {
     /// Only reactive overflow recovery (`false` or omitted).
     #[default]
     Disabled,
@@ -128,7 +112,7 @@ impl ProactiveCompression {
     /// # Errors
     ///
     /// A threshold outside `(0, 1]`.
-    pub fn threshold(self) -> Result<Option<f64>> {
+    pub(crate) fn threshold(self) -> Result<Option<f64>> {
         let threshold = match self {
             Self::Disabled => return Ok(None),
             Self::Enabled => DEFAULT_COMPRESSION_THRESHOLD,
@@ -150,32 +134,8 @@ impl ProactiveCompression {
 /// call it calls `reduce` without an error when [`compression_threshold`](Self::compression_threshold)
 /// is set and the projected input reaches it. [`init_agent`](Self::init_agent) adds any other
 /// hooks the strategy needs.
-///
-/// ```
-/// use strands::async_trait;
-/// use strands::conversation_manager::{ConversationManager, ConversationManagerReduceOptions};
-///
-/// struct LastTenMessages;
-///
-/// #[async_trait]
-/// impl ConversationManager for LastTenMessages {
-///     fn name(&self) -> &str {
-///         "my:last-10-messages"
-///     }
-///
-///     async fn reduce(&self, options: ConversationManagerReduceOptions<'_>) -> strands::Result<bool> {
-///         let messages = options.agent.messages_mut();
-///         if messages.len() <= 10 {
-///             return Ok(false);
-///         }
-///         let excess = messages.len() - 10;
-///         messages.drain(..excess);
-///         Ok(true)
-///     }
-/// }
-/// ```
 #[async_trait]
-pub trait ConversationManager: Send + Sync + 'static {
+pub(crate) trait ConversationManager: Send + Sync + 'static {
     /// A stable identifier, also the plugin name.
     fn name(&self) -> &str;
 

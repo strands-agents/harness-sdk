@@ -133,30 +133,18 @@ pub struct Agent {
     pub(crate) memory_manager: Option<MemoryManager>,
 }
 
-const STATEFUL_MANAGER_ERROR: &str = "contextManager and conversationManager cannot be used with a stateful model. The model manages conversation state server-side.";
+const STATEFUL_MANAGER_ERROR: &str = "contextManager cannot be used with a stateful model. The model manages conversation state server-side.";
 
-/// The conversation manager the agent uses: none for a stateful model, the configured one, or a
-/// 40-message sliding window.
+/// The history fallback the agent uses when no context manager owns reduction: a 40-message
+/// sliding window, or none for a stateful model, a context manager or `Disabled`.
 fn resolve_conversation_manager(
     model: &Arc<dyn Model>,
-    configured: Option<Arc<dyn ConversationManager>>,
     context_manager: Option<&ContextManagerStrategy>,
 ) -> Arc<dyn ConversationManager> {
-    if model.stateful() {
+    if model.stateful() || context_manager.is_some() {
         return Arc::new(NullConversationManager::new());
     }
-    match context_manager {
-        None => configured.unwrap_or_else(|| Arc::new(SlidingWindowConversationManager::default())),
-        Some(ContextManagerStrategy::Disabled) => {
-            configured.unwrap_or_else(|| Arc::new(NullConversationManager::new()))
-        }
-        Some(_) => {
-            if configured.is_some() {
-                tracing::warn!("contextManager is set, ignoring co-provided conversationManager");
-            }
-            Arc::new(NullConversationManager::new())
-        }
-    }
+    Arc::new(SlidingWindowConversationManager::default())
 }
 
 /// The plugins the agent registers itself, around the user's.
@@ -298,7 +286,7 @@ impl Agent {
             config.memory_manager = Some(MemoryManagerSource::Manager(source.resolve()?));
         }
         let has_context_manager = !matches!(config.context_manager, None | Some(ContextManagerStrategy::Disabled));
-        if (config.conversation_manager.is_some() || has_context_manager) && model.stateful() {
+        if has_context_manager && model.stateful() {
             return Err(Error::other(STATEFUL_MANAGER_ERROR));
         }
         let agentic = matches!(config.context_manager, Some(ContextManagerStrategy::Agentic));
@@ -376,8 +364,7 @@ impl Agent {
             .unwrap_or_else(|| vec![RetryStrategy::model(DefaultModelRetryStrategy::default())]);
         warn_on_duplicate_retry_strategy_types(&strategies);
         let model_router = model_router.map(|router| RouterAttachment::attach(router, &local));
-        let conversation_manager =
-            resolve_conversation_manager(&model, config.conversation_manager, config.context_manager.as_ref());
+        let conversation_manager = resolve_conversation_manager(&model, config.context_manager.as_ref());
         let context_manager = ContextManager::from_strategy(config.context_manager).unwrap_or_else(|error| {
             tracing::warn!("error=<{error}> | context manager did not resolve, continuing without it");
             None

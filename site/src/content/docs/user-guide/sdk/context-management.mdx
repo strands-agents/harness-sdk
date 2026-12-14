@@ -32,7 +32,7 @@ As conversations grow, your agent's context window fills with messages, tool res
 
 The SDK ships context management that works out of the box. Pick a mode and the SDK wires up an ordered strategy pipeline with tuned defaults.
 
-The older context-management options still work, but their status differs by SDK:
+The older context-management options differ by SDK:
 
 <Tabs>
 <Tab label="Python">
@@ -51,7 +51,9 @@ v2.0.0.
 </Tab>
 <Tab label="Rust">
 
-You can continue using [conversation managers](./agents/conversation-management).
+The Rust SDK has no conversation managers. `context_manager` is the only
+context-management surface. With it unset, the agent keeps history within the
+context window with a 40-message sliding window, which is not configurable.
 
 </Tab>
 </Tabs>
@@ -105,8 +107,25 @@ acts. Truncated or summarized content is preserved and retrievable on demand
 through the `retrieve_context` tool, registered by default.
 
 When <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> is set,
-any co-provided <Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
-is ignored. The ContextManager owns overflow recovery and proactive compression internally.
+the ContextManager owns overflow recovery and proactive compression internally.
+
+<Tabs>
+<Tab label="Python">
+
+Any co-provided `conversation_manager` is ignored.
+
+</Tab>
+<Tab label="TypeScript">
+
+Any co-provided `conversationManager` is ignored.
+
+</Tab>
+<Tab label="Rust">
+
+There is no `conversation_manager` parameter to co-provide.
+
+</Tab>
+</Tabs>
 
 ## Choosing a mode
 
@@ -192,7 +211,10 @@ Passing a conversation manager to `conversationManager`, or constructing a
 </Tab>
 <Tab label="Rust">
 
-Conversation managers remain supported. Migrating to `context_manager` is optional.
+The Rust SDK has no conversation managers and no `conversation_manager` parameter,
+so there is nothing to migrate from. Code that named a manager no longer compiles:
+drop the parameter, and set `context_manager` if you want more than the 40-message
+sliding window the agent falls back to.
 
 </Tab>
 </Tabs>
@@ -224,11 +246,12 @@ Use the matching migration path as a starting point:
 </Tab>
 <Tab label="Rust">
 
-| Before                                       | After                                                            |
-| -------------------------------------------- | ---------------------------------------------------------------- |
-| `SummarizingConversationManager::new(...)`   | `Offload::summarize(OffloadTarget::All, ...)`                    |
-| `SlidingWindowConversationManager::new(...)` | No exact equivalent. Use `Offload::drop` or `Offload::truncate`. |
-| `ContextManagerStrategy::Auto`               | Unchanged                                                        |
+| Before                             | After                                                            |
+| ---------------------------------- | ---------------------------------------------------------------- |
+| `SummarizingConversationManager`   | `Offload::summarize(OffloadTarget::All, ...)`                    |
+| `SlidingWindowConversationManager` | No exact equivalent. Use `Offload::drop` or `Offload::truncate`. |
+| `NullConversationManager`          | `ContextManagerStrategy::Disabled`                               |
+| `ContextManagerStrategy::Auto`     | Unchanged                                                        |
 
 </Tab>
 </Tabs>
@@ -274,7 +297,7 @@ does not invalidate a saved session.
 </Tab>
 <Tab label="Rust">
 
-Conversation managers hold no state in the session, so switching to `context_manager`
+Conversation managers held no state in the session, so setting `context_manager`
 does not invalidate a saved session.
 
 </Tab>

@@ -10,12 +10,12 @@ use crate::error::Result;
 /// keeps the history.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
-pub struct NullConversationManager;
+pub(crate) struct NullConversationManager;
 
 impl NullConversationManager {
     /// Creates the manager.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 }

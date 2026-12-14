@@ -185,9 +185,9 @@ agent = Agent(conversation_manager=conversation_manager)
 </Tab>
 <Tab label="Rust">
 
-```rust
---8<-- "user-guide/sdk/agents/state.rs:conversation_manager"
-```
+The Rust SDK has no `conversation_manager` parameter. With `context_manager`
+unset, the agent falls back to a fixed 40-message sliding window. See
+[Context management](../context-management) to configure reduction.
 
 </Tab>
 </Tabs>

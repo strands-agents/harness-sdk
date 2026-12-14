@@ -11,7 +11,6 @@ use super::invocation_state::InvocationState;
 use crate::background_tasks::BackgroundTasksConfig;
 use crate::cancel::CancelSignal;
 use crate::context_manager::ContextManagerStrategy;
-use crate::conversation_manager::ConversationManager;
 use crate::interventions::InterventionHandler;
 use crate::memory::MemoryManagerSource;
 use crate::models::Model;
@@ -129,8 +128,8 @@ pub struct AgentConfig {
     /// model is the router's default model.
     #[builder(into)]
     pub model: Option<ModelSource>,
-    /// The model for auxiliary side calls (conversation-manager summaries, memory extraction,
-    /// classification); defaults to `model`. The context manager's summarize strategy does not
+    /// The model for auxiliary side calls (memory extraction, classification); defaults to
+    /// `model`. The context manager's summarize strategy does not
     /// use it: it resolves its own model, then `model`. A router is rejected: side calls run outside the loop it
     /// attaches to.
     #[builder(into)]
@@ -175,17 +174,11 @@ pub struct AgentConfig {
     /// How the tool calls of one model turn run. Defaults to concurrent.
     #[builder(into)]
     pub tool_executor: Option<ToolExecutorStrategy>,
-    /// Keeps the history within the context window. Defaults to a
-    /// [`SlidingWindowConversationManager`](crate::conversation_manager::SlidingWindowConversationManager)
-    /// of 40 messages; a stateful model uses
-    /// [`NullConversationManager`](crate::conversation_manager::NullConversationManager) and
-    /// rejects one. The builder's `conversation_manager(..)` takes a manager by value or as an
-    /// `Arc`.
-    #[builder(with = |manager: impl ConversationManager| Arc::new(manager) as Arc<dyn ConversationManager>)]
-    pub conversation_manager: Option<Arc<dyn ConversationManager>>,
     /// Strategy-driven context management: a preset, a
     /// configuration, an instance, or `Disabled`. When set (except `Disabled`) it owns overflow
-    /// recovery and compression, and a co-provided `conversation_manager` is ignored.
+    /// recovery and compression. Unset, the agent keeps history within the context window with a
+    /// 40-message sliding window; a stateful model leaves the history alone, since the provider
+    /// keeps it.
     #[builder(into)]
     pub context_manager: Option<ContextManagerStrategy>,
     /// Background tool execution:

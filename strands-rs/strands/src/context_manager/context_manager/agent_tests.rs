@@ -4,7 +4,6 @@
 use super::*;
 use crate::Agent;
 use crate::context_manager::{OffloadConditions, OffloadTarget, SummarizeConfig};
-use crate::conversation_manager::SlidingWindowConversationManager;
 use crate::models::streaming::Usage;
 use crate::models::{BaseModelConfig, CountTokensOptions, Model, ModelInfo};
 use crate::testing::{MockModel, MockTurn};
@@ -78,18 +77,6 @@ async fn auto_registers_context_manager_as_a_plugin() {
 }
 
 #[test]
-fn ignores_user_provided_conversation_manager() {
-    let agent = Agent::builder()
-        .model(model())
-        .context_manager(ContextManagerStrategy::Auto)
-        .conversation_manager(Arc::new(SlidingWindowConversationManager::default()))
-        .printer(false)
-        .build()
-        .unwrap();
-    assert_eq!(manager_name(&agent), NULL);
-}
-
-#[test]
 fn agentic_uses_null_conversation_manager() {
     assert_eq!(manager_name(&agent(Some(ContextManagerStrategy::Agentic))), NULL);
 }
@@ -128,20 +115,8 @@ fn throws_when_used_with_a_stateful_model() {
 }
 
 #[test]
-fn uses_null_conversation_manager_when_no_conversation_manager_provided() {
+fn disabled_uses_null_conversation_manager() {
     assert_eq!(manager_name(&agent(Some(ContextManagerStrategy::Disabled))), NULL);
-}
-
-#[test]
-fn uses_user_provided_conversation_manager() {
-    let agent = Agent::builder()
-        .model(model())
-        .context_manager(ContextManagerStrategy::Disabled)
-        .conversation_manager(Arc::new(SlidingWindowConversationManager::default()))
-        .printer(false)
-        .build()
-        .unwrap();
-    assert_eq!(manager_name(&agent), SLIDING);
 }
 
 #[test]
