@@ -356,6 +356,12 @@ export const eventSchema = z
   })
 export type LearnEvent = z.infer<typeof eventSchema>
 
+export const jobSchema = z.object({
+  title: z.string(),
+  location: z.string(),
+  href: z.string().url(),
+})
+
 export const announcementSchema = z
   .object({
     title: z.string(),
@@ -522,6 +528,13 @@ export const collections = {
       pattern: '**/*.{yml,yaml}',
     }),
     schema: eventSchema,
+  }),
+  jobs: defineCollection({
+    loader: glob({
+      base: 'src/content/jobs',
+      pattern: '**/*.{yml,yaml}',
+    }),
+    schema: jobSchema,
   }),
   announcements: defineCollection({
     loader: optionalGlob({
