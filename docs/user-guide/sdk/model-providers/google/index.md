@@ -229,6 +229,7 @@ The Gemini provider handles several types of errors automatically:
 
 -   **Safety/Content Policy**: When content is blocked due to safety concerns, the model will return a safety message
 -   **Rate Limiting**: When quota limits are exceeded, a `ModelThrottledException` is raised
+-   **Network Failures**: When the connection to Gemini fails before or while the response is received, a `ModelNetworkException` is raised
 -   **Server Errors**: Temporary server issues are handled with appropriate error messages
 
 (( tab "Python" ))

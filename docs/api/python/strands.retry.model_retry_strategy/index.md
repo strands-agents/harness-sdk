@@ -10,9 +10,9 @@ class ModelRetryStrategy(HookProvider)
 
 Defined in: [src/strands/retry/model\_retry\_strategy.py:39](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L39)
 
-Default retry strategy for model throttling.
+Default retry strategy for model throttling and network failures.
 
-Retries model calls on retryable exceptions, waiting between attempts for the delay computed by `backoff`. Without `backoff`, delay doubles after each attempt: initial\_delay, initial\_delay*2, initial\_delay*4, etc., capped at max\_delay. State resets after successful calls.
+Retries model calls on retryable exceptions (`ModelThrottledException` and `ModelNetworkException` by default), waiting between attempts for the delay computed by `backoff`. Without `backoff`, delay doubles after each attempt: initial\_delay, initial\_delay*2, initial\_delay*4, etc., capped at max\_delay. State resets after successful calls.
 
 With defaults (initial\_delay=4, max\_delay=240, max\_attempts=6), delays are: 4s → 8s → 16s → 32s → 64s (5 retries before giving up on the 6th attempt).
 
@@ -43,7 +43,7 @@ def __init__(*,
              backoff: BackoffStrategy | None = None)
 ```
 
-Defined in: [src/strands/retry/model\_retry\_strategy.py:68](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L68)
+Defined in: [src/strands/retry/model\_retry\_strategy.py:69](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L69)
 
 Initialize the retry strategy.
 
@@ -64,7 +64,7 @@ Initialize the retry strategy.
 def is_retryable(exception: Exception) -> bool
 ```
 
-Defined in: [src/strands/retry/model\_retry\_strategy.py:110](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L110)
+Defined in: [src/strands/retry/model\_retry\_strategy.py:111](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L111)
 
 Whether the exception should be retried.
 
@@ -82,7 +82,7 @@ True if the exception should trigger a retry, False otherwise.
 async def compute_retry_decision(event: AfterModelCallEvent) -> RetryDecision
 ```
 
-Defined in: [src/strands/retry/model\_retry\_strategy.py:121](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L121)
+Defined in: [src/strands/retry/model\_retry\_strategy.py:122](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L122)
 
 Decide whether to retry the failed model call, and how long to wait first.
 
@@ -104,7 +104,7 @@ Each call for a retryable exception consumes one attempt from the `max_attempts`
 def register_hooks(registry: HookRegistry, **kwargs: Any) -> None
 ```
 
-Defined in: [src/strands/retry/model\_retry\_strategy.py:171](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L171)
+Defined in: [src/strands/retry/model\_retry\_strategy.py:172](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/retry/model_retry_strategy.py#L172)
 
 Register callbacks for AfterModelCallEvent and AfterInvocationEvent.
 

@@ -257,7 +257,7 @@ fn agent() -> strands::Result<strands::Agent> {
 The default strategy retries provider errors that are safe to repeat:
 
 (( tab "Python" ))
-The default strategy retries `ModelThrottledException`. Other errors propagate immediately unless you expand the retryable set.
+The default strategy retries `ModelThrottledException` and `ModelNetworkException`. Other errors propagate immediately unless you expand the retryable set.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
@@ -280,7 +280,7 @@ For more control over retry decisions, such as validating model responses or han
 ### Subclassing the Retry Strategy
 
 (( tab "Python" ))
-To extend or narrow which errors are retryable, subclass `ModelRetryStrategy` and override `is_retryable`. The default implementation retries `ModelThrottledException` only; `super().is_retryable(exception)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
+To extend or narrow which errors are retryable, subclass `ModelRetryStrategy` and override `is_retryable`. The default implementation retries `ModelThrottledException` and `ModelNetworkException`; `super().is_retryable(exception)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
 
 ```python
 from strands import Agent, ModelRetryStrategy

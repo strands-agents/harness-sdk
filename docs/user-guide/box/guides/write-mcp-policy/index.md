@@ -299,5 +299,5 @@ Read the startup warning as the signal that a rule went inert, then check it aga
 ## See also
 
 -   [The `[mcp.<name>]` table](/docs/user-guide/box/guides/add-an-mcp-server/index.md): the keys for a `stdio` and an `http` server.
--   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/design/mcp.md): how the box starts a server and decides each call.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/design/policy.md): how the engine decides, and what refuses to load.
+-   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/design/mcp.md): how the box starts a server and decides each call.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/design/policy.md): how the engine decides, and what refuses to load.

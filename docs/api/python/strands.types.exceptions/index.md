@@ -101,13 +101,39 @@ Initialize exception.
 
 -   `message` - The message from the service that describes the throttling.
 
+## ModelNetworkException
+
+```python
+class ModelNetworkException(Exception)
+```
+
+Defined in: [src/strands/types/exceptions.py:77](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L77)
+
+Exception raised when the connection to the model provider fails, before or while the response is received.
+
+Covers refused, reset and dropped connections and connect timeouts, but not read timeouts. Retrying the same request may succeed. The default model retry strategy retries it, like `ModelThrottledException`.
+
+#### \_\_init\_\_
+
+```python
+def __init__(message: str) -> None
+```
+
+Defined in: [src/strands/types/exceptions.py:84](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L84)
+
+Initialize exception.
+
+**Arguments**:
+
+-   `message` - The message that describes the network failure.
+
 ## SessionException
 
 ```python
 class SessionException(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:77](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L77)
+Defined in: [src/strands/types/exceptions.py:94](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L94)
 
 Exception raised when session operations fail.
 
@@ -117,7 +143,7 @@ Exception raised when session operations fail.
 class SnapshotException(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:83](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L83)
+Defined in: [src/strands/types/exceptions.py:100](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L100)
 
 Exception raised when snapshot operations fail (e.g., unsupported schema version).
 
@@ -127,7 +153,7 @@ Exception raised when snapshot operations fail (e.g., unsupported schema version
 class ProviderTokenCountError(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:89](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L89)
+Defined in: [src/strands/types/exceptions.py:106](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L106)
 
 Thrown when a model provider’s native token counting API fails.
 
@@ -139,7 +165,7 @@ This error is used as internal control flow within provider `count_tokens()` ove
 class ToolProviderException(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:99](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L99)
+Defined in: [src/strands/types/exceptions.py:116](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L116)
 
 Exception raised when a tool provider fails to load or cleanup tools.
 
@@ -149,7 +175,7 @@ Exception raised when a tool provider fails to load or cleanup tools.
 class StructuredOutputException(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:105](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L105)
+Defined in: [src/strands/types/exceptions.py:122](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L122)
 
 Exception raised when structured output validation fails after maximum retry attempts.
 
@@ -159,7 +185,7 @@ Exception raised when structured output validation fails after maximum retry att
 def __init__(message: str)
 ```
 
-Defined in: [src/strands/types/exceptions.py:108](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L108)
+Defined in: [src/strands/types/exceptions.py:125](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L125)
 
 Initialize the exception with details about the failure.
 
@@ -173,7 +199,7 @@ Initialize the exception with details about the failure.
 class ConcurrencyException(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:118](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L118)
+Defined in: [src/strands/types/exceptions.py:135](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L135)
 
 Exception raised when concurrent invocations are attempted on an agent instance.
 
@@ -185,7 +211,7 @@ Agent instances maintain internal state that cannot be safely accessed concurren
 class IdempotencyAbortedError(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:129](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L129)
+Defined in: [src/strands/types/exceptions.py:146](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L146)
 
 Exception raised to duplicate invocations when the primary invocation was aborted.
 
@@ -197,7 +223,7 @@ When a caller provides an idempotency\_token and another invocation with the sam
 class CheckpointException(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:139](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L139)
+Defined in: [src/strands/types/exceptions.py:156](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L156)
 
 Exception raised when checkpoint operations fail (e.g., incompatible schema version).
 
@@ -207,7 +233,7 @@ Exception raised when checkpoint operations fail (e.g., incompatible schema vers
 class StorageError(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:145](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L145)
+Defined in: [src/strands/types/exceptions.py:162](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L162)
 
 Raised when a storage operation fails.
 
@@ -219,7 +245,7 @@ Wraps backend-specific errors (filesystem, S3, network) with a uniform type that
 class AggregateMemoryError(Exception)
 ```
 
-Defined in: [src/strands/types/exceptions.py:155](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L155)
+Defined in: [src/strands/types/exceptions.py:172](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L172)
 
 Raised when one or more memory store operations fail.
 
@@ -233,7 +259,7 @@ Raised when one or more memory store operations fail.
 def __init__(message: str, errors: list[BaseException]) -> None
 ```
 
-Defined in: [src/strands/types/exceptions.py:162](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L162)
+Defined in: [src/strands/types/exceptions.py:179](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/exceptions.py#L179)
 
 Initialize the aggregate error.
 

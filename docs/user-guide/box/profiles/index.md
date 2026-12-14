@@ -90,7 +90,7 @@ Add its pack to `packs`, or delete it. `@box/npm` brings `@box/node` with it, be
 box: skipped tool cargo (@box/cargo): cargo is not on PATH
 ```
 
-Be choosy. A toolchain runs code from your project (git hooks, `build.rs`, npm scripts) that the agent can write, so whatever a toolchain can reach, the agent can too. [Packs](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/cli/README.md#packs) lists the tool packs that Box ships.
+Be choosy. A toolchain runs code from your project (git hooks, `build.rs`, npm scripts) that the agent can write, so whatever a toolchain can reach, the agent can too. [Packs](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/cli/README.md#packs) lists the tool packs that Box ships.
 
 ### Change a toolchain’s settings
 
@@ -149,7 +149,7 @@ Then `git push` and `git pull` work in the box, over HTTPS and for a `git@github
 
 ### Read a token from your vault
 
-If the token lives in a password manager, the box can read it for you when it starts, so there’s nothing to export. A plugin does the reading: it runs your vault’s own command-line program on your machine, outside the box, with your sign-in. [Use a plugin](/docs/user-guide/box/plugins/index.md#use-a-plugin) shows how to list one and name the item on a route, and [Plugins](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/cli/README.md#plugins) lists the ones that `box` ships. You sign in to your vault before `box run`, and the plugin’s README says how.
+If the token lives in a password manager, the box can read it for you when it starts, so there’s nothing to export. A plugin does the reading: it runs your vault’s own command-line program on your machine, outside the box, with your sign-in. [Use a plugin](/docs/user-guide/box/plugins/index.md#use-a-plugin) shows how to list one and name the item on a route, and [Plugins](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/cli/README.md#plugins) lists the ones that `box` ships. You sign in to your vault before `box run`, and the plugin’s README says how.
 
 ## Files and folders
 

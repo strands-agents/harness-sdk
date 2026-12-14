@@ -7,7 +7,7 @@ Every way of consuming a Strands stream yields the same set of events: [async it
 (( tab "Python" ))
 -   **`init_event_loop`**: True at the start of agent invocation initializing
 -   **`start_event_loop`**: True when the event loop is starting
--   **`event_loop_throttled_delay`**: Delay, in seconds, that the agent loop waited before retrying a model call after a retryable failure (by default only throttling, see [Retry Strategies](/docs/user-guide/sdk/agents/retry-strategies/index.md))
+-   **`event_loop_throttled_delay`**: Delay, in seconds, that the agent loop waited before retrying a model call after a retryable failure (by default throttling and network failures, see [Retry Strategies](/docs/user-guide/sdk/agents/retry-strategies/index.md))
 -   **`message`**: Present when a new message is created
 -   **`event`**: Raw event from the model stream
 -   **`force_stop`**: True if the event loop was forced to stop

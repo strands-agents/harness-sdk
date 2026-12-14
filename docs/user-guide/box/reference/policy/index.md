@@ -653,7 +653,7 @@ Two other host spellings each get their own refusal:
 -   **A host that carries a port**, such as `api.example.com:443`. Write the name alone, and compare `context.input.port` for the port.
 -   **An internationalized domain**, such as `bücher.example`. The gateway sees the punycode form, so write `xn--bcher-kva.example`.
 
-An MCP resource URI reaches policy in its [normalized form](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/design/mcp.md#policy-levels), so an `mcp:call` rule spells its `uri` literal that way:
+An MCP resource URI reaches policy in its [normalized form](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/design/mcp.md#policy-levels), so an `mcp:call` rule spells its `uri` literal that way:
 
 ```text
 @id("no_secret")
@@ -667,7 +667,7 @@ policy compares an inert literal: rule @id("no_secret") compares context.input.u
 
 A URI that Box refuses to read, such as a `file:` URI with a query, is refused as a literal too. A `like` pattern is judged by its text before the first `*`, up to the last `/`: `"file:/data/*"` is refused, and the refusal names `"file:///data/*"`. A pattern that names its scheme before the first `*` and holds a space, a control character, or a backslash anywhere is refused too, because Box reads no such URI; write a space as `%20`. Nothing else after the first `*` is judged.
 
-The normalized spelling makes the rule match, but an exact `file:///…` literal names one host spelling. A `forbid` on a `file:` resource needs the pattern form in [the MCP design page](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/design/mcp.md#policy-levels), `like "file://*/data/secret.txt"`, to cover a server that ignores the host.
+The normalized spelling makes the rule match, but an exact `file:///…` literal names one host spelling. A `forbid` on a `file:` resource needs the pattern form in [the MCP design page](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/design/mcp.md#policy-levels), `like "file://*/data/secret.txt"`, to cover a server that ignores the host.
 
 A pinned address reaches policy as two fields, one per address family. `ip4` holds the IPv4 address, as a dotted quad. `ip6` holds the IPv6 address, compressed and in lowercase. Each needs its own `has` guard, so a rule that covers both families gives each one its own clause:
 
@@ -952,4 +952,4 @@ Correct the system clock, or remove the box directory to start again, as [gettin
 -   [Write a policy and read what it decided](/docs/user-guide/box/guides/write-a-policy/index.md): a first policy, a denial, and the decision log.
 -   [The action vocabulary](/docs/user-guide/box/reference/policy-actions/index.md): every action, its fields, and which part of the box raises it.
 -   [Security](/docs/user-guide/box/security/index.md): what `box.toml` governs, what `policy.dw` governs, and what a policy cannot do today.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/design/policy.md): how one engine per box decides, and why.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/7ef9bc688ea820305fe2c21febae72bee0e3d7f7/docs/design/policy.md): how one engine per box decides, and why.

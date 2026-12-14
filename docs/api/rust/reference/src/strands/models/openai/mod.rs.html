@@ -486,7 +486,7 @@
 <a href=#486 id=486 data-nosnippet>486</a>    api: OpenAIApi,
 <a href=#487 id=487 data-nosnippet>487</a>    config: RwLock&lt;OpenAIModelConfig&gt;,
 <a href=#488 id=488 data-nosnippet>488</a>    client: RwLock&lt;Arc&lt;<span class="kw">dyn </span>OpenAIClient&gt;&gt;,
-<a href=#489 id=489 data-nosnippet>489</a>    <span class="doccomment">/// The model id whose replayed reasoning the endpoint rejected; it is not replayed again.
+<a href=#489 id=489 data-nosnippet>489</a>    <span class="doccomment">/// The model id whose encrypted reasoning the endpoint rejected; it is not requested or replayed again.
 <a href=#490 id=490 data-nosnippet>490</a>    </span>rejected_reasoning_model_id: RwLock&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;,
 <a href=#491 id=491 data-nosnippet>491</a>    <span class="attr">#[cfg(feature = <span class="string">"mantle"</span>)]
 <a href=#492 id=492 data-nosnippet>492</a>    </span>mantle: <span class="prelude-ty">Option</span>&lt;RwLock&lt;mantle::MantleRoute&gt;&gt;,
@@ -915,7 +915,7 @@
 <a href=#915 id=915 data-nosnippet>915</a>                        <span class="kw">if let </span><span class="prelude-val">Some</span>(retry) = retry {
 <a href=#916 id=916 data-nosnippet>916</a>                            <span class="comment">// History keeps the reasoning for another model or a new instance; this one stops replaying it.
 <a href=#917 id=917 data-nosnippet>917</a>                            </span><span class="macro">tracing::warn!</span>(
-<a href=#918 id=918 data-nosnippet>918</a>                                <span class="string">"error=&lt;{error}&gt; | endpoint rejected replayed reasoning | retrying and no longer replaying it"
+<a href=#918 id=918 data-nosnippet>918</a>                                <span class="string">"error=&lt;{error}&gt; | endpoint rejected encrypted reasoning | retrying and no longer requesting or replaying it"
 <a href=#919 id=919 data-nosnippet>919</a>                            </span>);
 <a href=#920 id=920 data-nosnippet>920</a>                            <span class="self">self</span>.stop_replaying_reasoning(<span class="kw-2">&amp;</span>model_id);
 <a href=#921 id=921 data-nosnippet>921</a>                            started = <span class="bool-val">true</span>;

@@ -190,11 +190,11 @@ Total input token count
 summarize(messages, options?): Promise<SummarizeResult>;
 ```
 
-Defined in: [src/models/model.ts:653](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L653)
+Defined in: [src/models/model.ts:654](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L654)
 
 Summarizes `messages`.
 
-`messages` is a request as the caller would send it to `stream()`, along with its tool specs and system prompt. The base implementation sends that request closed by an instruction not to act on it or call tools, followed by `instructions` (or default ones), and otherwise as given, so a caller that replays its own conversation can share its prompt cache. The summary is the reply’s text, including a reply cut off at the output limit or a stop sequence. A reply that ends for another reason, such as a tool call, a cancellation or a guardrail, or that holds no text, gives an empty result.
+`messages` is a request as the caller would send it to `stream()`, along with its tool specs and system prompt. The base implementation sends that request closed by an instruction not to act on it or call tools, followed by `instructions` (or default ones), and otherwise as given, so a caller that replays its own conversation can share its prompt cache. The summary is the reply’s text, including a reply cut off at the output limit or a stop sequence. A reply that ends for another reason, such as a cancellation or a guardrail, or that holds no text, gives an empty result. A reply that ends with `toolUse` is asked for once more without the tool specs, and its tool call is never run.
 
 Every summary is a `summaryBlock`. The base implementation leaves its `provider` unset. A provider that reports `modelInfo.capabilities.serverSideSummary` as `true` overrides this method to summarize server-side and sets `provider` to its own name, using the base implementation when the capability is off or the server-side summary fails, as `AnthropicModel` does. A summary with a `provider` can stand in for the messages it summarized only when they start at the conversation’s first message; a caller that summarizes anything else uses only its text.
 
@@ -219,7 +219,7 @@ The summary and the token usage of the calls made for it
 estimateUtilization(inputTokens): number;
 ```
 
-Defined in: [src/models/model.ts:666](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L666)
+Defined in: [src/models/model.ts:667](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L667)
 
 Estimate the fraction of the model’s context window consumed by the given input token count.
 
@@ -247,7 +247,7 @@ streamAggregated(messages, options?): AsyncGenerator<
 | ModelStreamEvent, StreamAggregatedResult, undefined>;
 ```
 
-Defined in: [src/models/model.ts:733](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L733)
+Defined in: [src/models/model.ts:734](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L734)
 
 Streams a conversation with aggregated content blocks and messages. Returns an async generator that yields streaming events and content blocks, and returns the final message with stop reason and optional metadata.
 

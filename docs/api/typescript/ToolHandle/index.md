@@ -37,9 +37,9 @@ The tool result
 stream: (input?, options?) => AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined>;
 ```
 
-Defined in: [src/agent/tool-caller.ts:57](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/tool-caller.ts#L57)
+Defined in: [src/agent/tool-caller.ts:59](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/tool-caller.ts#L59)
 
-Stream the tool execution, yielding intermediate events and returning the final result.
+Stream the tool execution, yielding intermediate events and returning the final result. Consume the generator fully or close it with `return()`; until then the agent counts the call as running, so `agent.cancel()` still targets it.
 
 #### Parameters
 

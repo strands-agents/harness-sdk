@@ -241,6 +241,7 @@ Formatted message chunks from the model.
 **Raises**:
 
 -   `ModelThrottledException` - When the model service is throttling requests from the client.
+-   `ModelNetworkException` - When the connection to the model service fails before or while the response is received.
 
 #### count\_tokens
 
@@ -252,7 +253,7 @@ async def count_tokens(
         system_prompt_content: list[SystemContentBlock] | None = None) -> int
 ```
 
-Defined in: [src/strands/models/model.py:410](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L410)
+Defined in: [src/strands/models/model.py:412](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L412)
 
 Estimate token count for the given input before sending to the model.
 
@@ -286,7 +287,7 @@ async def summarize(messages: Messages,
                     **kwargs: Any) -> SummarizeResult
 ```
 
-Defined in: [src/strands/models/model.py:439](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L439)
+Defined in: [src/strands/models/model.py:441](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L441)
 
 Summarize `messages`.
 
@@ -315,7 +316,7 @@ The summary and the token usage of the calls made for it.
 def estimate_utilization(input_tokens: int) -> float
 ```
 
-Defined in: [src/strands/models/model.py:494](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L494)
+Defined in: [src/strands/models/model.py:496](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L496)
 
 Estimate the fraction of the model’s context window consumed by the given input token count.
 
@@ -335,7 +336,7 @@ Token usage ratio (0–1+; above 1.0 means overflow).
 class _ModelPlugin(Plugin)
 ```
 
-Defined in: [src/strands/models/model.py:520](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L520)
+Defined in: [src/strands/models/model.py:522](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L522)
 
 Plugin that manages model-related lifecycle hooks.
 
@@ -346,7 +347,7 @@ Plugin that manages model-related lifecycle hooks.
 def name() -> str
 ```
 
-Defined in: [src/strands/models/model.py:524](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L524)
+Defined in: [src/strands/models/model.py:526](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L526)
 
 A stable string identifier for this plugin.
 
@@ -356,7 +357,7 @@ A stable string identifier for this plugin.
 def init_agent(agent: "Agent") -> None
 ```
 
-Defined in: [src/strands/models/model.py:542](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L542)
+Defined in: [src/strands/models/model.py:544](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L544)
 
 Register model lifecycle hooks with the agent.
 
