@@ -772,8 +772,7 @@ describe('createHarness', () => {
       location: 'external',
       storageType: 'LocalFileStorage',
     })
-    // Text is stored as its own bytes under a suffixed key; the reference the placeholder quotes carries no suffix.
-    expect(existsSync(join(dir, 'retrieval', 'context', 'retrieval', agentScope, 'tooluse-0_0.txt'))).toBe(true)
+    expect(existsSync(join(dir, 'retrieval', 'context', 'retrieval', agentScope, 'tooluse-0_0'))).toBe(true)
     // Every folder under the session dir is read as a session, so the archive stays inside this one.
     expect(readdirSync(dir)).toEqual(['retrieval'])
   })
