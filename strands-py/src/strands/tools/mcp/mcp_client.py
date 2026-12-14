@@ -1828,7 +1828,7 @@ class MCPClient(ToolProvider):
                         if self._refresh_enabled():
                             # Bounded so a server that accepts the listen request but never
                             # acknowledges it cannot hold start() past its startup timeout.
-                            subscription_timeout = self._startup_timeout
+                            subscription_timeout: float = self._startup_timeout
                             if self._on_tools_changed is None:
                                 # Optional here, so give up while start() still has time to see the session ready.
                                 subscription_timeout = max(self._startup_deadline - time.monotonic(), 0) / 2
