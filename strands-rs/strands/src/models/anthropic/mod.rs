@@ -60,7 +60,8 @@ use self::anthropic_model_options_builder::IsComplete;
 #[cfg(feature = "bedrock")]
 pub use self::bedrock::AnthropicBedrockConfig;
 use self::client::{
-    AnthropicClient, ApiVersion, ClientRequest, Credential, HttpAnthropicClient, header_values, resolve_api_version,
+    AnthropicClient, ApiVersion, ClientRequest, Credential, EventStream, HttpAnthropicClient, header_values,
+    resolve_api_version,
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
@@ -79,6 +80,7 @@ use super::{
     SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_cache_sections,
     resolve_config_metadata, resolve_max_tokens, summarize_client_side,
 };
+use crate::cancel::CancelSignal;
 use crate::error::{ContextWindowOverflowError, Error, ModelError, ModelNetworkError, ModelThrottledError, Result};
 use crate::logging::warn_once;
 use crate::types::{ContentBlock, JsonObject, JsonValue, Message, StopReason, SummaryBlock, ToolChoice};
@@ -746,6 +748,21 @@ fn with_native_output(request: &mut JsonObject, schema: &JsonValue) -> Result<()
     Ok(())
 }
 
+/// The next event, or `None` once `cancel` fires, which drops the in-flight request.
+async fn next_event(
+    events: &mut EventStream,
+    cancel: Option<&CancelSignal>,
+) -> Option<Option<std::result::Result<JsonValue, HttpError>>> {
+    let Some(cancel) = cancel else {
+        return Some(events.next().await);
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        event = events.next() => Some(event),
+    }
+}
+
 impl Inner {
     fn config(&self) -> AnthropicModelConfig {
         self.config.read().unwrap_or_else(PoisonError::into_inner).clone()
@@ -856,7 +873,7 @@ impl Inner {
             let mut latched_over = None;
             loop {
                 let mechanism = self.structured_output_mechanism(&request);
-                let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism);
+                let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism, request.cancel_signal.clone());
                 let mut failure = None;
                 while let Some(item) = attempt.next().await {
                     match item {
@@ -924,6 +941,7 @@ impl Inner {
         self: Arc<Self>,
         request: ModelRequest,
         mechanism: Option<StructuredOutputMechanism>,
+        cancel: Option<CancelSignal>,
     ) -> BoxStream<'static, std::result::Result<ModelStreamEvent, AttemptFailure>> {
         Box::pin(async_stream::stream! {
             let model_id = model_id_of(&self.config()).to_owned();
@@ -942,7 +960,10 @@ impl Inner {
                 let client_request = ClientRequest { body: JsonValue::Object(body.clone()), beta: beta.clone() };
                 let mut events = self.client.stream(client_request);
                 let mut state = ResponseState::default();
-                while let Some(event) = events.next().await {
+                while let Some(event) = next_event(&mut events, cancel.as_ref()).await {
+                    let Some(event) = event else {
+                        break;
+                    };
                     let event = match event {
                         Ok(event) => event,
                         Err(error) => {
@@ -1080,16 +1101,22 @@ impl Inner {
             return Ok(SummarizeResult::new(Vec::new()));
         };
         let mut response = MessageAccumulator::default();
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(event) => response.apply(&event),
-                Err(error) if error.is_api_error() => {
+        loop {
+            match next_event(&mut events, options.cancel_signal.as_ref()).await {
+                // A cancel drops the request. The base implementation then sends nothing, so this is no failure.
+                None => {
+                    drop(events);
+                    return Ok(SummarizeResult::new(Vec::new()));
+                }
+                Some(None) => break,
+                Some(Some(Ok(event))) => response.apply(&event),
+                Some(Some(Err(error))) if error.is_api_error() => {
                     tracing::warn!(
                         "model_id=<{model_id}>, error=<{error}> | compaction request failed | summarizing client-side"
                     );
                     return Ok(SummarizeResult::new(Vec::new()));
                 }
-                Err(error) => return Err(translate_error(AttemptError::Http(error))),
+                Some(Some(Err(error))) => return Err(translate_error(AttemptError::Http(error))),
             }
         }
         let usage = response.usage().map(|usage| format_compaction_usage(&usage));
