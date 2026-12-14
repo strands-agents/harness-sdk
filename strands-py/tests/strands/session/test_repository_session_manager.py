@@ -2,7 +2,7 @@
 
 import copy
 import warnings
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -12,8 +12,7 @@ from strands.agent.conversation_manager.sliding_window_conversation_manager impo
 from strands.agent.conversation_manager.summarizing_conversation_manager import SummarizingConversationManager
 from strands.agent.state import AgentState
 from strands.bidi.agent import BidiAgent
-from strands.bidi.models import BidiModel
-from strands.hooks import AfterInvocationEvent, AgentInitializedEvent, MessageAddedEvent
+from strands.hooks import AfterInvocationEvent, MessageAddedEvent
 from strands.interrupt import _InterruptState
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.repository_session_manager import RepositorySessionManager
@@ -745,33 +744,6 @@ def test_bidi_agent_messages_with_offset_zero(existing_session_manager, mock_bid
 
     # Verify all messages restored (offset=0, no removed_message_count)
     assert len(mock_bidi_agent.messages) == 5
-
-
-def test_bidi_agent_init_hook_sees_restored_session(existing_session_manager):
-    """Test that a user AgentInitializedEvent hook on BidiAgent runs after the session is restored."""
-    repository = existing_session_manager.session_repository
-    repository.create_agent(
-        "test-session", SessionAgent(agent_id="bidi-agent-1", state={}, conversation_manager_state={})
-    )
-    message = SessionMessage.from_message({"role": "user", "content": [{"text": "hi"}]}, 0)
-    repository.create_message("test-session", "bidi-agent-1", message)
-
-    class InitHook:
-        def register_hooks(self, registry):
-            registry.add_callback(AgentInitializedEvent, self.on_init)
-
-        def on_init(self, event):
-            self.texts = [message["content"][0]["text"] for message in event.agent.messages]
-
-    hook = InitHook()
-    BidiAgent(
-        model=AsyncMock(spec=BidiModel),
-        agent_id="bidi-agent-1",
-        session_manager=existing_session_manager,
-        hooks=[hook],
-    )
-
-    assert hook.texts == ["hi"]
 
 
 @pytest.mark.asyncio

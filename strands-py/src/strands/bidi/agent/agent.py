@@ -187,16 +187,18 @@ class BidiAgent(LocalAgent):
 
         # Initialize hooks registry
         self.hooks = HookRegistry()
-        if hooks:
-            for hook in hooks:
-                self.hooks.add_hook(hook)
 
+        # Register the session manager before user hooks, as Agent does, so user hooks see the restored session
         self._session_manager = session_manager
         if self._session_manager:
             self._session_id: str = getattr(self._session_manager, "session_id", uuid.uuid4().hex[:8])
             self.hooks.add_hook(self._session_manager)
         else:
             self._session_id = uuid.uuid4().hex[:8]
+
+        if hooks:
+            for hook in hooks:
+                self.hooks.add_hook(hook)
 
         self._loop = _AgentLoop(self)
 

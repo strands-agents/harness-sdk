@@ -14,7 +14,7 @@ from ..hooks.events import (
     MessageAddedEvent,
     MultiAgentInitializedEvent,
 )
-from ..hooks.registry import HookOrder, HookProvider, HookRegistry
+from ..hooks.registry import HookProvider, HookRegistry
 from ..types.content import Message
 
 if TYPE_CHECKING:
@@ -45,10 +45,7 @@ class SessionManager(HookProvider, ABC, Generic[_SessionAgentT]):
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
         """Register hooks for persisting the agent to the session."""
         # After the normal Agent initialization behavior, call the session initialize function to restore the agent
-        # SDK_FIRST so user init hooks see the restored agent regardless of registration order.
-        registry.add_callback(
-            AgentInitializedEvent, lambda event: self.initialize(event.agent), order=HookOrder.SDK_FIRST
-        )
+        registry.add_callback(AgentInitializedEvent, lambda event: self.initialize(event.agent))
 
         # For each message appended to the Agents messages, store that message in the session
         registry.add_callback(MessageAddedEvent, lambda event: self.append_message(event.message, event.agent))
