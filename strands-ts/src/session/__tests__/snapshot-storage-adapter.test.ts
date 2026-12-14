@@ -91,6 +91,66 @@ describe('SnapshotStorageAdapter', () => {
 
       expect(result).toBeNull()
     })
+
+    it('loads the snake_case snapshot strands-py writes', async () => {
+      const location = createLocation()
+      const writtenByPython = {
+        scope: 'agent',
+        schema_version: '1.0',
+        created_at: '2026-11-11T12:00:00.000Z',
+        data: { messages: [], system_prompt: 'From Python', model_state: { responseId: 'resp-1' } },
+        app_data: { k: 1 },
+      }
+      await backend.write(
+        `session/test-session/scopes/agent/${SCOPE_ID}/snapshots/snapshot_latest.json`,
+        new TextEncoder().encode(JSON.stringify(writtenByPython))
+      )
+
+      const loaded = await adapter.loadSnapshot({ location })
+
+      expect(loaded).toEqual({
+        scope: 'agent',
+        schemaVersion: '1.0',
+        createdAt: '2026-11-11T12:00:00.000Z',
+        data: {
+          messages: [],
+          system_prompt: 'From Python',
+          systemPrompt: 'From Python',
+          model_state: { responseId: 'resp-1' },
+          modelState: { responseId: 'resp-1' },
+        },
+        appData: { k: 1 },
+      })
+    })
+
+    it('re-saves a snapshot written by strands-py with one spelling of each envelope key', async () => {
+      const location = createLocation()
+      const writtenByPython = {
+        scope: 'agent',
+        schema_version: '1.0',
+        created_at: '2026-11-11T12:00:00.000Z',
+        data: { messages: [] },
+        app_data: { k: 1 },
+      }
+      await backend.write(
+        `session/test-session/scopes/agent/${SCOPE_ID}/snapshots/snapshot_latest.json`,
+        new TextEncoder().encode(JSON.stringify(writtenByPython))
+      )
+
+      const loaded = await adapter.loadSnapshot({ location })
+      await adapter.saveSnapshot({ location, snapshotId: uuidV7(1), isLatest: false, snapshot: loaded! })
+
+      const written = await backend.read(
+        `session/test-session/scopes/agent/${SCOPE_ID}/snapshots/immutable_history/snapshot_${uuidV7(1)}.json`
+      )
+      expect(JSON.parse(new TextDecoder().decode(written!))).toEqual({
+        scope: 'agent',
+        schemaVersion: '1.0',
+        createdAt: '2026-11-11T12:00:00.000Z',
+        data: { messages: [] },
+        appData: { k: 1 },
+      })
+    })
   })
 
   describe('listSnapshotIds', () => {
