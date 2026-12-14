@@ -68,6 +68,31 @@ const MANAGED_PARAMS: ReadonlySet<string> = new Set(['model', 'input', 'stream',
 export const REASONING_PROVIDER = 'openai_responses'
 const ENCRYPTED_REASONING = 'reasoning.encrypted_content'
 
+type TimingItemType = 'reasoning_deadline' | 'current_time_reminder' | 'clock_call' | 'clock_call_output'
+
+const TIMING_ITEM_FIELDS: Readonly<Record<TimingItemType, readonly string[]>> = {
+  reasoning_deadline: ['id', 'deadline', 'reason'],
+  current_time_reminder: ['id', 'current_time'],
+  clock_call: ['id', 'call_id'],
+  clock_call_output: ['id', 'call_id', 'output'],
+}
+const REPLAYED_ITEM_TYPES: ReadonlySet<string> = new Set(['reasoning', ...Object.keys(TIMING_ITEM_FIELDS)])
+const DEADLINE_EXCEEDED = 'reasoning_deadline_exceeded'
+
+const isTimingItemType = (type: unknown): type is TimingItemType =>
+  typeof type === 'string' && Object.hasOwn(TIMING_ITEM_FIELDS, type)
+
+const isReplayedItem = (item: { type?: unknown }): boolean =>
+  typeof item.type === 'string' && REPLAYED_ITEM_TYPES.has(item.type)
+
+const timingItem = (type: TimingItemType, data: Record<string, JSONValue>): Record<string, JSONValue> => {
+  const item: Record<string, JSONValue> = { type }
+  for (const key of TIMING_ITEM_FIELDS[type]) {
+    if (data[key] !== undefined) item[key] = data[key]
+  }
+  return item
+}
+
 /**
  * Logs a warning for each responses-managed key present in `params`.
  *
@@ -418,10 +443,10 @@ export function withoutRejectedReasoning(
 ): ResponseCreateParamsStreaming | undefined {
   const message = error instanceof Error ? error.message.toLowerCase() : ''
   const input = Array.isArray(request.input) ? request.input : []
-  const replayed = input.some((item) => item.type === 'reasoning')
+  const replayed = input.some(isReplayedItem)
   if ((error as { status?: number }).status !== 400 || !replayed) return undefined
   if (!message.includes('reasoning') && !message.includes('encrypted')) return undefined
-  return { ...request, input: input.filter((item) => item.type !== 'reasoning') }
+  return { ...request, input: input.filter((item) => !isReplayedItem(item)) }
 }
 
 /** The reasoning input item for a block this adapter captured from `modelId`, else undefined. */
@@ -429,6 +454,7 @@ function formatReasoningItem(block: ReasoningBlock, modelId: string | undefined)
   const providerData = block.providerData
   if (providerData?.provider !== REASONING_PROVIDER || providerData.modelId !== modelId) return undefined
   const data = providerData.data
+  if (isTimingItemType(data.type)) return timingItem(data.type, data) as unknown as ResponseInputItem
   // A fixed key order keeps the replayed prefix byte-identical across requests, so it stays cached.
   const item: Record<string, JSONValue> = { type: 'reasoning', summary: data.summary ?? [] }
   for (const key of ['id', 'content', 'encrypted_content']) {
@@ -746,6 +772,11 @@ export function mapResponsesEventToSDK(
         state.stopReason = 'maxTokens'
       } else if (resp.incomplete_details?.reason === 'content_filter') {
         state.stopReason = 'contentFiltered'
+      } else if ((resp.incomplete_details?.reason as string | undefined) === DEADLINE_EXCEEDED) {
+        throw createResponsesStreamError(
+          'The persistent reasoning deadline passed before the response finished',
+          DEADLINE_EXCEEDED
+        )
       }
       events.push(...captureReasoning(resp.output, state))
       break
@@ -826,6 +857,11 @@ function captureReasoning(items: ResponseOutputItem[] | undefined, state: Respon
   const events: ModelStreamEvent[] = []
   if (state.reasoningModelId === undefined || !Array.isArray(items)) return events
   for (const item of items) {
+    const untyped = item as unknown as Record<string, JSONValue>
+    if (isTimingItemType(untyped.type)) {
+      events.push(...captureTimingItem(untyped.type, untyped, state.reasoningModelId, state))
+      continue
+    }
     if (item.type !== 'reasoning' || state.capturedReasoning.has(item.id)) continue
     if (item.id) state.capturedReasoning.add(item.id)
     const data: { [key: string]: JSONValue } = {}
@@ -855,6 +891,26 @@ function captureReasoning(items: ResponseOutputItem[] | undefined, state: Respon
     state.dataType = null
   }
   return events
+}
+
+const captureTimingItem = (
+  type: TimingItemType,
+  item: Record<string, JSONValue>,
+  modelId: string,
+  state: ResponsesStreamState
+): ModelStreamEvent[] => {
+  const id = typeof item.id === 'string' ? item.id : undefined
+  if (id !== undefined && state.capturedReasoning.has(id)) return []
+  if (id) state.capturedReasoning.add(id)
+  const providerData: ReasoningProviderData = { provider: REASONING_PROVIDER, modelId, data: timingItem(type, item) }
+  const closed: ModelStreamEvent[] = state.dataType === null ? [] : [{ type: 'modelContentBlockStopEvent' }]
+  state.dataType = null
+  return [
+    ...closed,
+    { type: 'modelContentBlockStartEvent' },
+    { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', providerData } },
+    { type: 'modelContentBlockStopEvent' },
+  ]
 }
 
 function switchContent(newType: string, prevType: string | null): ModelStreamEvent[] {

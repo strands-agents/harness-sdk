@@ -1647,6 +1647,16 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
     ],
     ['plain text reasoning', new ReasoningBlock({ text: 'plain', signature: 'sig' })],
     ['redacted reasoning', new ReasoningBlock({ redactedContent: new Uint8Array([1]) })],
+    [
+      'a timing item of another model',
+      new ReasoningBlock({
+        providerData: {
+          provider: 'openai_responses',
+          modelId: 'gpt-5',
+          data: { type: 'reasoning_deadline', id: 'rd_1' },
+        },
+      }),
+    ],
   ])('drops reasoning from %s', async (_label, block) => {
     const warn = vi.spyOn(logger, 'warn')
     const req = await request([user('hi'), new Message({ role: 'assistant', content: [block, new TextBlock('a')] })])
@@ -1710,5 +1720,224 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
   it('keeps provider data through a JSON round trip', () => {
     const block = tagged('rs_1')
     expect(ReasoningBlock.fromJSON(JSON.parse(JSON.stringify(block)))).toEqual(block)
+  })
+})
+
+describe('OpenAIModel (api: responses) persistent reasoning timing items', () => {
+  const astra = 'openai.gpt-6.3-astra'
+  const user = (text: string): Message => new Message({ role: 'user', content: [new TextBlock(text)] })
+  const persistentParams = (): Record<string, unknown> => ({
+    reasoning: { experimental: { persistent: { deadline: '24h' } } },
+    tools: [{ type: 'clock' }],
+  })
+  const timingItems = (): Record<string, unknown>[] => [
+    { type: 'reasoning_deadline', id: 'rd_1', deadline: '2026-12-08T14:00:00Z', reason: 'activated' },
+    { type: 'current_time_reminder', id: 'ctr_1', current_time: '2026-12-07T14:00:00Z' },
+    { type: 'clock_call', id: 'cc_1', call_id: 'call_1' },
+    { type: 'clock_call_output', id: 'cco_1', call_id: 'call_1', output: '2026-12-07T14:20:00Z' },
+  ]
+  const timingBlock = (item: Record<string, unknown>, modelId = astra): ReasoningBlock =>
+    new ReasoningBlock({ providerData: { provider: 'openai_responses', modelId, data: item as any } })
+  const encryptedBlock = (id: string, modelId = astra): ReasoningBlock =>
+    new ReasoningBlock({
+      providerData: { provider: 'openai_responses', modelId, data: { id, encrypted_content: 'enc' } },
+    })
+  const reasoningItem = (id: string): Record<string, unknown> => ({
+    type: 'reasoning',
+    id,
+    summary: [],
+    content: [],
+    encrypted_content: 'enc',
+  })
+  const itemDone = (item: unknown): Record<string, unknown> => ({ type: 'response.output_item.done', item })
+
+  async function stream(
+    events: unknown[],
+    config: Record<string, unknown> = {}
+  ): Promise<{ message: Message; request: any }> {
+    const capture: { request?: any } = {}
+    const client = createMockClient(async function* () {
+      yield { type: 'response.created', response: { id: 'resp_1' } }
+      yield* events
+    }, capture)
+    const model = new OpenAIModel({ api: 'responses', client, modelId: astra, params: persistentParams(), ...config })
+    const { result } = await collectGenerator(model.streamAggregated([user('go')]))
+    return { message: result.message, request: capture.request }
+  }
+
+  async function request(messages: Message[]): Promise<any> {
+    const capture: { request?: any } = {}
+    const client = createMockClient(async function* () {
+      yield { type: 'response.completed', response: { output: [] } }
+    }, capture)
+    const model = new OpenAIModel({ api: 'responses', client, modelId: astra, params: persistentParams() })
+    await collectIterator(model.stream(messages))
+    return capture.request
+  }
+
+  it('captures each timing item as its own block, in output order', async () => {
+    const items = timingItems()
+    const { message, request: sent } = await stream([
+      ...items.slice(0, 2).map(itemDone),
+      { type: 'response.output_text.delta', delta: 'checking the time' },
+      ...items.slice(2).map(itemDone),
+      itemDone(reasoningItem('rs_1')),
+      { type: 'response.output_text.delta', delta: 'done' },
+      { type: 'response.completed', response: { output: [...items, reasoningItem('rs_1')] } },
+    ])
+    expect(message.content).toEqual([
+      ...items.slice(0, 2).map((item) => timingBlock(item)),
+      new TextBlock('checking the time'),
+      ...items.slice(2).map((item) => timingBlock(item)),
+      encryptedBlock('rs_1'),
+      new TextBlock('done'),
+    ])
+    expect(sent.tools).toEqual([{ type: 'clock' }])
+    expect(sent.reasoning).toEqual({ experimental: { persistent: { deadline: '24h' } } })
+  })
+
+  it('captures timing items found only in the terminal output', async () => {
+    const items = timingItems().slice(2)
+    const { message } = await stream([
+      { type: 'response.output_text.delta', delta: 'done' },
+      { type: 'response.completed', response: { output: items } },
+    ])
+    expect(message.content).toEqual([new TextBlock('done'), ...items.map((item) => timingBlock(item))])
+  })
+
+  it('does not capture timing items when stateful', async () => {
+    const items = timingItems()
+    const { message } = await stream(
+      [
+        ...items.map(itemDone),
+        { type: 'response.output_text.delta', delta: 'done' },
+        { type: 'response.completed', response: { output: items } },
+      ],
+      { stateful: true }
+    )
+    expect(message.content).toEqual([new TextBlock('done')])
+  })
+
+  it('replays timing items in output order ahead of their turn, in a fixed key order', async () => {
+    const items = timingItems()
+    const messages = [
+      user('migrate'),
+      new Message({
+        role: 'assistant',
+        content: [
+          ...items.map((item) => timingBlock(item)),
+          encryptedBlock('rs_1'),
+          new ToolUseBlock({ name: 'run', toolUseId: 'c1', input: {} }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'c1', status: 'success', content: [new TextBlock('ok')] })],
+      }),
+    ]
+    const sent = await request(messages)
+    expect(sent.input.slice(1)).toEqual([
+      ...items,
+      { type: 'reasoning', summary: [], id: 'rs_1', encrypted_content: 'enc' },
+      { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+    ])
+    expect(sent.input.slice(1, 5).map(Object.keys)).toEqual(items.map(Object.keys))
+  })
+
+  it('replays only the fields of a timing item', async () => {
+    const item = timingItems()[3]!
+    const stored = timingBlock({ ...item, status: 'completed' })
+    const sent = await request([
+      user('go'),
+      new Message({ role: 'assistant', content: [stored, new TextBlock('done')] }),
+    ])
+    expect(sent.input.slice(1)).toEqual([item, { role: 'assistant', content: 'done' }])
+  })
+
+  it('throws when the persistent reasoning deadline passes', async () => {
+    const incomplete = {
+      type: 'response.incomplete',
+      response: { incomplete_details: { reason: 'reasoning_deadline_exceeded' }, output: [] },
+    }
+    const client = createMockClient(async function* () {
+      yield { type: 'response.created', response: { id: 'resp_1' } }
+      yield incomplete
+    })
+    const model = new OpenAIModel({ api: 'responses', client, modelId: astra, params: persistentParams() })
+    await expect(collectIterator(model.stream([user('go')]))).rejects.toMatchObject({
+      message: 'The persistent reasoning deadline passed before the response finished',
+      code: 'reasoning_deadline_exceeded',
+    })
+  })
+
+  it.each([
+    [
+      'with reasoning',
+      [timingBlock(timingItems()[0]!, 'gpt-4o'), encryptedBlock('rs_1', 'gpt-4o')],
+      'The encrypted content for item rs_1 could not be verified.',
+    ],
+    ['alone', [timingBlock(timingItems()[0]!, 'gpt-4o')], 'Unsupported input item type: reasoning_deadline.'],
+  ])('retries without a replayed timing item %s that the endpoint rejects', async (_label, replayed, message) => {
+    const requests: any[] = []
+    const create = vi.fn(async (req: any) => {
+      requests.push(req)
+      if (requests.length === 1) throw Object.assign(new Error(message), { status: 400 })
+      return (async function* () {
+        yield { type: 'response.completed', response: {} }
+      })()
+    })
+    const model = new OpenAIModel({ api: 'responses', client: { responses: { create } } as any, modelId: 'gpt-4o' })
+    const history = [
+      user('go'),
+      new Message({ role: 'assistant', content: [...replayed, new TextBlock('ok')] }),
+      user('next'),
+    ]
+    await collectIterator(model.stream(history))
+    const types = requests.map((req) => new Set(req.input.map((item: any) => item.type)))
+    expect(types[0]!.has('reasoning_deadline')).toBe(true)
+    expect(types[1]!.has('reasoning_deadline') || types[1]!.has('reasoning')).toBe(false)
+  })
+
+  it('replays timing items on the next tool turn of an agent', async () => {
+    const items = timingItems()
+    const requests: any[] = []
+    const turns = [
+      [
+        ...items.map(itemDone),
+        { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_1', call_id: 'c1', name: 'run' } },
+        { type: 'response.function_call_arguments.done', item_id: 'fc_1', arguments: '{"command":"ls"}' },
+        { type: 'response.completed', response: {} },
+      ],
+      [
+        { type: 'response.output_text.delta', delta: 'done' },
+        { type: 'response.completed', response: {} },
+      ],
+    ]
+    const client = {
+      responses: {
+        create: vi.fn(async (req: any) => {
+          requests.push(req)
+          const events = turns[requests.length - 1]!
+          return (async function* () {
+            yield* events
+          })()
+        }),
+      },
+    } as any
+    const run = tool({
+      name: 'run',
+      description: 'Run a command.',
+      inputSchema: z.object({ command: z.string() }),
+      callback: () => 'ok',
+    })
+    const model = new OpenAIModel({ api: 'responses', client, modelId: astra, params: persistentParams() })
+    await new Agent({ model, tools: [run], printer: false }).invoke('migrate the repo')
+    expect(requests[1].input.slice(1)).toEqual([
+      ...items,
+      { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{"command":"ls"}' },
+      { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+    ])
+    expect(requests[1].tools[0]).toEqual({ type: 'clock' })
   })
 })

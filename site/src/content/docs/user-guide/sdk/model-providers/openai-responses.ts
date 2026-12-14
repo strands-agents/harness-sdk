@@ -143,6 +143,24 @@ import { OpenAIModel } from '@strands-agents/sdk/models/openai'
   // --8<-- [end:stateful]
 }
 
+{
+  // --8<-- [start:persistent_reasoning]
+  const model = new OpenAIModel({
+    modelId: 'gpt-6.3-astra',
+    apiKey: '<KEY>',
+    params: {
+      reasoning: { experimental: { persistent: { deadline: '24h' } } },
+      tools: [{ type: 'clock' }],
+    },
+  })
+
+  const agent = new Agent({ model })
+  const response = await agent.invoke(
+    'Port the test suite to the new runner and keep going until it passes.'
+  )
+  // --8<-- [end:persistent_reasoning]
+}
+
 // Prompt caching
 {
   // --8<-- [start:prompt_caching]

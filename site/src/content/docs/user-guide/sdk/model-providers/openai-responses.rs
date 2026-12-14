@@ -194,6 +194,31 @@ mod stateful {
     // --8<-- [end:stateful]
 }
 
+mod persistent_reasoning {
+    // --8<-- [start:persistent_reasoning]
+    use serde_json::json;
+    use strands::models::openai::OpenAIModel;
+    use strands::Agent;
+
+    fn main() -> strands::Result<()> {
+        let model = OpenAIModel::builder()
+            .model_id("gpt-6.3-astra")
+            .api_key("<KEY>")
+            .params(json!({
+                "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}},
+                "tools": [{"type": "clock"}]
+            }))
+            .build()?;
+        let agent = Agent::builder()
+            .model(model)
+            .printer(false)
+            .build()?;
+        let _ = agent;
+        Ok(())
+    }
+    // --8<-- [end:persistent_reasoning]
+}
+
 mod prompt_caching {
     // --8<-- [start:prompt_caching]
     use strands::models::openai::OpenAIModel;

@@ -383,6 +383,46 @@ response = agent("What is my name?")
 
 When using a stateful model, the agent automatically uses a null conversation manager and throws an error if a conversation manager is also supplied.
 
+## Persistent reasoning
+
+GPT-6.3 Astra has a beta persistent reasoning mode: the model keeps working on one long task, across many tool calls, until a deadline. Turn it on through `params`. Set `reasoning.experimental.persistent.deadline` to `"24h"`, add the hosted `clock` tool, and leave `reasoning.effort` unset.
+
+<Tabs>
+<Tab label="Python">
+
+```python
+model = OpenAIResponsesModel(
+    model_id="gpt-6.3-astra",
+    params={
+        "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}},
+        "tools": [{"type": "clock"}],
+    },
+    client_args={"api_key": "<KEY>"},
+)
+
+agent = Agent(model=model)
+response = agent("Port the test suite to the new runner and keep going until it passes.")
+```
+</Tab>
+<Tab label="TypeScript">
+
+```typescript
+--8<-- "user-guide/sdk/model-providers/openai-responses.ts:persistent_reasoning"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/openai-responses.rs:persistent_reasoning"
+```
+
+</Tab>
+</Tabs>
+
+In this mode the model also returns timing items: `reasoning_deadline`, `current_time_reminder`, `clock_call`, and `clock_call_output`. The API needs them back, in order, on the next request. In the default stateless mode the provider keeps them in the assistant message as reasoning content and sends them back for you. A [stateful](#server-side-conversation-state) model leaves them on the server.
+
+If the deadline passes before a response finishes, the model call fails with the error code `reasoning_deadline_exceeded`.
+
 ## Prompt caching
 
 OpenAI caches prompt prefixes automatically server-side. Set a cache configuration to route reads on a stable `prompt_cache_key`: the configured `cache_key` (`cacheKey`), or `strands-<session id>` when the agent has a session manager.

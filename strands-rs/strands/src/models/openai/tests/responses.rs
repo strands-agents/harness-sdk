@@ -1285,6 +1285,33 @@ mod stateless_reasoning_replay {
             .any(|item| item["type"] == "reasoning")
     }
 
+    const ASTRA: &str = "openai.gpt-6.3-astra";
+
+    fn timing_items() -> [JsonValue; 4] {
+        [
+            json!({"type": "reasoning_deadline", "id": "rd_1", "deadline": "2026-12-08T14:00:00Z", "reason": "activated"}),
+            json!({"type": "current_time_reminder", "id": "ctr_1", "current_time": "2026-12-07T14:00:00Z"}),
+            json!({"type": "clock_call", "id": "cc_1", "call_id": "call_1"}),
+            json!({"type": "clock_call_output", "id": "cco_1", "call_id": "call_1", "output": "2026-12-07T14:20:00Z"}),
+        ]
+    }
+
+    fn timing(item: &JsonValue, model_id: &str) -> ReasoningBlock {
+        ReasoningBlock::new().with_provider_data(ReasoningProviderData::new(
+            "openai_responses",
+            model_id,
+            data(item.clone()),
+        ))
+    }
+
+    fn has_item(body: &JsonValue, item_type: &str) -> bool {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == item_type)
+    }
+
     #[tokio::test]
     async fn merges_reasoning_encrypted_content_into_include() {
         let cases = [
@@ -1534,6 +1561,7 @@ mod stateless_reasoning_replay {
                 "redacted reasoning",
                 ReasoningBlock::new().with_redacted_content(vec![1]),
             ),
+            ("a timing item of another model", timing(&timing_items()[0], "gpt-5")),
         ];
         for (label, block) in cases {
             let (logs, _guard) = record_logs();
@@ -1606,6 +1634,29 @@ mod stateless_reasoning_replay {
                 assert_eq!(run(messages, message, 1).await.len(), 1, "{message}");
             }
         }
+
+        #[tokio::test]
+        async fn retries_without_the_timing_items_too() {
+            let deadline = || reasoning_block(timing(&timing_items()[0], "gpt-4o"));
+            let cases = [
+                (
+                    vec![deadline(), reasoning_block(tagged("rs_1"))],
+                    "The encrypted content for item rs_1 could not be verified.",
+                ),
+                (vec![deadline()], "Unsupported input item type: reasoning_deadline."),
+            ];
+            for (mut turn, message) in cases {
+                turn.push(ContentBlock::text("ok"));
+                let messages = vec![Message::user("go"), assistant(turn), Message::user("next")];
+
+                let requests = run(messages, message, 1).await;
+
+                assert_eq!(requests.len(), 2, "{message}");
+                assert!(has_item(&requests[0], "reasoning_deadline"), "{message}");
+                assert!(!has_item(&requests[1], "reasoning_deadline"), "{message}");
+                assert!(!has_reasoning(&requests[1]), "{message}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1642,5 +1693,224 @@ mod stateless_reasoning_replay {
         let block = reasoning_block(tagged("rs_1"));
         let json = serde_json::to_string(&block).unwrap();
         assert_eq!(serde_json::from_str::<ContentBlock>(&json).unwrap(), block);
+    }
+
+    mod persistent_reasoning_timing_items {
+        use super::*;
+
+        fn persistent(extra: OpenAIModelOptions) -> OpenAIModelOptions {
+            OpenAIModelOptions {
+                api: OpenAIApi::Responses,
+                model_id: Some(ASTRA.to_owned()),
+                params: Some(json!({
+                    "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}},
+                    "tools": [{"type": "clock"}]
+                })),
+                ..extra
+            }
+        }
+
+        fn item_done(item: &JsonValue) -> JsonValue {
+            json!({"type": "response.output_item.done", "item": item})
+        }
+
+        fn timing_blocks(items: &[JsonValue]) -> impl Iterator<Item = ContentBlock> + '_ {
+            items.iter().map(|item| reasoning_block(timing(item, ASTRA)))
+        }
+
+        fn keys(item: &JsonValue) -> Vec<String> {
+            item.as_object().unwrap().keys().cloned().collect()
+        }
+
+        async fn stream(events: Vec<JsonValue>, extra: OpenAIModelOptions) -> (Message, JsonValue) {
+            let mut script = vec![created("resp_1")];
+            script.extend(events);
+            let client = MockClient::replying(script);
+            let model = model_with(&client, persistent(extra));
+            let (_, result) = aggregate(&model, request(vec![Message::user("go")])).await.unwrap();
+            (result.message, client.last())
+        }
+
+        async fn replayed(messages: Vec<Message>) -> Vec<JsonValue> {
+            let client = MockClient::replying(vec![completed(None)]);
+            let model = model_with(&client, persistent(OpenAIModelOptions::default()));
+            collect(&model, request(messages)).await.unwrap();
+            client.last()["input"].as_array().unwrap()[1..].to_vec()
+        }
+
+        #[tokio::test]
+        async fn captures_each_timing_item_as_its_own_block_in_output_order() {
+            let items = timing_items();
+            let reasoning = reasoning_item("rs_1", json!({}));
+            let mut events: Vec<JsonValue> = items[..2].iter().map(item_done).collect();
+            events.push(text_delta("checking the time"));
+            events.extend(items[2..].iter().map(item_done));
+            events.extend([item_done(&reasoning), text_delta("done")]);
+            let output: Vec<JsonValue> = items.iter().cloned().chain([reasoning]).collect();
+            events.push(json!({"type": "response.completed", "response": {"output": output}}));
+
+            let (message, body) = stream(events, OpenAIModelOptions::default()).await;
+
+            let mut expected: Vec<ContentBlock> = timing_blocks(&items[..2]).collect();
+            expected.push(ContentBlock::text("checking the time"));
+            expected.extend(timing_blocks(&items[2..]));
+            expected.extend([
+                reasoning_block(tagged_with("rs_1", ASTRA, json!({}))),
+                ContentBlock::text("done"),
+            ]);
+            assert_eq!(message.content, expected);
+            assert_eq!(body["tools"], json!([{"type": "clock"}]));
+            assert_eq!(
+                body["reasoning"],
+                json!({"experimental": {"persistent": {"deadline": "24h"}}})
+            );
+        }
+
+        #[tokio::test]
+        async fn captures_timing_items_found_only_in_the_terminal_output() {
+            let items = timing_items();
+            let events = vec![
+                text_delta("done"),
+                json!({"type": "response.completed", "response": {"output": &items[2..]}}),
+            ];
+
+            let (message, _) = stream(events, OpenAIModelOptions::default()).await;
+
+            let mut expected = vec![ContentBlock::text("done")];
+            expected.extend(timing_blocks(&items[2..]));
+            assert_eq!(message.content, expected);
+        }
+
+        #[tokio::test]
+        async fn does_not_capture_timing_items_when_stateful() {
+            let items = timing_items();
+            let mut events: Vec<JsonValue> = items.iter().map(item_done).collect();
+            events.extend([
+                text_delta("done"),
+                json!({"type": "response.completed", "response": {"output": items}}),
+            ]);
+            let stateful = OpenAIModelOptions {
+                stateful: Some(true),
+                ..Default::default()
+            };
+
+            let (message, _) = stream(events, stateful).await;
+
+            assert_eq!(message.content, vec![ContentBlock::text("done")]);
+        }
+
+        #[tokio::test]
+        async fn replays_timing_items_in_order_ahead_of_their_turn_in_a_fixed_key_order() {
+            let items = timing_items();
+            let mut turn: Vec<ContentBlock> = timing_blocks(&items).collect();
+            turn.extend([
+                reasoning_block(tagged_with("rs_1", ASTRA, json!({}))),
+                ToolUseBlock::new("run", "c1", json!({})).into(),
+            ]);
+            let messages = vec![
+                Message::user("migrate"),
+                assistant(turn),
+                user(vec![ToolResultBlock::success("c1", vec!["ok".into()]).into()]),
+            ];
+
+            let input = replayed(messages).await;
+
+            let mut expected = items.to_vec();
+            expected.extend([
+                json!({"type": "reasoning", "summary": [], "id": "rs_1", "encrypted_content": "enc"}),
+                json!({"type": "function_call", "call_id": "c1", "name": "run", "arguments": "{}"}),
+                json!({"type": "function_call_output", "call_id": "c1", "output": "ok"}),
+            ]);
+            assert_eq!(input, expected);
+            assert_eq!(
+                input[..4].iter().map(keys).collect::<Vec<_>>(),
+                items.iter().map(keys).collect::<Vec<_>>()
+            );
+        }
+
+        #[tokio::test]
+        async fn replays_only_the_fields_of_a_timing_item() {
+            let [.., clock_output] = timing_items();
+            let mut stored = clock_output.clone();
+            stored["status"] = json!("completed");
+            let messages = vec![
+                Message::user("go"),
+                assistant(vec![
+                    reasoning_block(timing(&stored, ASTRA)),
+                    ContentBlock::text("done"),
+                ]),
+            ];
+
+            let input = replayed(messages).await;
+
+            assert_eq!(input, [clock_output, json!({"role": "assistant", "content": "done"})]);
+        }
+
+        #[tokio::test]
+        async fn fails_with_the_deadline_code_when_the_persistent_reasoning_deadline_passes() {
+            let client = MockClient::replying(vec![
+                created("r"),
+                json!({"type": "response.incomplete", "response": {
+                    "incomplete_details": {"reason": "reasoning_deadline_exceeded"}, "output": []
+                }}),
+            ]);
+            let model = model_with(&client, persistent(OpenAIModelOptions::default()));
+
+            let error = collect_error(&model, x()).await;
+
+            assert!(matches!(error, Error::Model(_)), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                "The persistent reasoning deadline passed before the response finished"
+            );
+            let source = std::error::Error::source(&error)
+                .unwrap()
+                .downcast_ref::<crate::models::openai::responses::ResponsesStreamError>()
+                .unwrap();
+            assert_eq!(source.code.as_deref(), Some("reasoning_deadline_exceeded"));
+        }
+
+        #[tokio::test]
+        async fn replays_timing_items_on_the_next_tool_turn_of_an_agent() {
+            let items = timing_items();
+            let mut first: Vec<JsonValue> = items.iter().map(item_done).collect();
+            first.extend([
+                json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "run"}}),
+                json!({"type": "response.function_call_arguments.done", "item_id": "fc_1", "arguments": "{\"command\":\"ls\"}"}),
+                completed(None),
+            ]);
+            let turns = [first, vec![text_delta("done"), completed(None)]];
+            let client = MockClient::new(move |index| {
+                turns
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Ok)
+                    .collect()
+            });
+            let run: Arc<dyn crate::tools::Tool> = Arc::new(
+                crate::tools::FunctionTool::builder("run", "Run a command.").callback(|_, _| async { Ok(json!("ok")) }),
+            );
+            let mut agent = crate::Agent::builder()
+                .model(model_with(&client, persistent(OpenAIModelOptions::default())))
+                .tools([run])
+                .printer(false)
+                .build()
+                .unwrap();
+
+            agent.invoke("migrate the repo").await.unwrap();
+
+            let second = &client.requests()[1].body;
+            let input = &second["input"].as_array().unwrap()[1..];
+            assert_eq!(input[..4], items);
+            let types: Vec<&str> = input[4..].iter().map(|item| item["type"].as_str().unwrap()).collect();
+            assert_eq!(types, ["function_call", "function_call_output"]);
+            assert_eq!(second["tools"][0], json!({"type": "clock"}));
+            assert_eq!(
+                second["reasoning"],
+                json!({"experimental": {"persistent": {"deadline": "24h"}}})
+            );
+        }
     }
 }

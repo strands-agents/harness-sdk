@@ -99,6 +99,15 @@ _CACHEABLE_INPUT_TYPES = frozenset({"input_text", "input_image", "input_file"})
 # The ``providerData.provider`` tag of the reasoning items this adapter captures: their format, not the endpoint.
 _REASONING_PROVIDER = "openai_responses"
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
+_TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
+    "reasoning_deadline": ("id", "deadline", "reason"),
+    "current_time_reminder": ("id", "current_time"),
+    "clock_call": ("id", "call_id"),
+    "clock_call_output": ("id", "call_id", "output"),
+}
+_REPLAYED_ITEM_TYPES = frozenset({"reasoning", *_TIMING_ITEM_FIELDS})
+_CONTENTLESS_ITEM_TYPES = frozenset({"function_call", "function_call_output", *_REPLAYED_ITEM_TYPES})
+_DEADLINE_EXCEEDED = "reasoning_deadline_exceeded"
 
 
 class _OpenAIResponsesStreamError(RuntimeError):
@@ -163,6 +172,11 @@ def _format_input_image(image: ImageContent) -> dict[str, Any]:
     if image.get("detail") is not None:
         input_image["detail"] = image["detail"]
     return input_image
+
+
+def _timing_item(item: dict[str, Any]) -> dict[str, Any]:
+    fields = _TIMING_ITEM_FIELDS[item["type"]]
+    return {"type": item["type"], **{key: item[key] for key in fields if key in item}}
 
 
 class _ToolCallInfo(TypedDict):
@@ -447,7 +461,7 @@ class OpenAIResponsesModel(Model):
                     self._rejected_reasoning_model_id = str(self.config["model_id"])
                     request = {
                         **request,
-                        "input": [item for item in request["input"] if item.get("type") != "reasoning"],
+                        "input": [item for item in request["input"] if item.get("type") not in _REPLAYED_ITEM_TYPES],
                     }
                     response = await client.responses.create(**request)
 
@@ -584,6 +598,11 @@ class OpenAIResponsesModel(Model):
                                         stop_reason = "length"
                                     elif incomplete_reason == "content_filter":
                                         stop_reason = "content_filter"
+                                    elif incomplete_reason == _DEADLINE_EXCEEDED:
+                                        raise _OpenAIResponsesStreamError(
+                                            "The persistent reasoning deadline passed before the response finished",
+                                            _DEADLINE_EXCEEDED,
+                                        )
                                     if capture_reasoning:
                                         output = getattr(event.response, "output", None)
                                         chunks, data_type = self._capture_reasoning(output, captured, data_type)
@@ -1045,7 +1064,7 @@ class OpenAIResponsesModel(Model):
         return [
             message
             for message in formatted_messages
-            if message.get("content") or message.get("type") in ["function_call", "function_call_output", "reasoning"]
+            if message.get("content") or message.get("type") in _CONTENTLESS_ITEM_TYPES
         ]
 
     @staticmethod
@@ -1059,6 +1078,8 @@ class OpenAIResponsesModel(Model):
         ):
             return None
         data = provider_data["data"]
+        if data.get("type") in _TIMING_ITEM_FIELDS:
+            return _timing_item(data)
         # A fixed key order keeps the replayed prefix byte-identical across requests, so it stays cached.
         item: dict[str, Any] = {"type": "reasoning", "summary": data.get("summary", [])}
         for key in ("id", "content", "encrypted_content"):
@@ -1203,7 +1224,7 @@ class OpenAIResponsesModel(Model):
     def _rejects_replayed_reasoning(request: dict[str, Any], error: openai.BadRequestError) -> bool:
         """Whether a request that replayed reasoning failed because the endpoint would not take that reasoning."""
         message = str(error).lower()
-        replayed = any(isinstance(item, dict) and item.get("type") == "reasoning" for item in request["input"])
+        replayed = any(isinstance(item, dict) and item.get("type") in _REPLAYED_ITEM_TYPES for item in request["input"])
         return replayed and ("reasoning" in message or "encrypted" in message)
 
     def _capture_reasoning(
@@ -1225,10 +1246,14 @@ class OpenAIResponsesModel(Model):
         chunks: list[StreamEvent] = []
         for item in items if isinstance(items, list) else []:
             data = item.model_dump(exclude_none=True) if isinstance(item, BaseModel) else item
-            if not isinstance(data, dict) or data.get("type") != "reasoning" or data.get("id") in captured:
+            if not isinstance(data, dict) or data.get("type") not in _REPLAYED_ITEM_TYPES or data.get("id") in captured:
                 continue
             if data.get("id"):
                 captured.add(data["id"])
+            if data["type"] in _TIMING_ITEM_FIELDS:
+                chunks.extend(self._timing_item_chunks(data, data_type))
+                data_type = None
+                continue
             replay = {key: data[key] for key in ("id", "summary", "content", "encrypted_content") if data.get(key)}
             text = "\n".join(part.get("text", "") for part in data.get("content") or data.get("summary") or [])
             replayable = "content" in replay or "encrypted_content" in replay
@@ -1253,6 +1278,20 @@ class OpenAIResponsesModel(Model):
             chunks.append(self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"}))
             data_type = None
         return chunks, data_type
+
+    def _timing_item_chunks(self, item: dict[str, Any], data_type: str | None) -> list[StreamEvent]:
+        provider_data: ReasoningProviderData = {
+            "provider": _REASONING_PROVIDER,
+            "modelId": str(self.config["model_id"]),
+            "data": _timing_item(item),
+        }
+        closed = [self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})] if data_type else []
+        return [
+            *closed,
+            self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"}),
+            {"contentBlockDelta": {"delta": {"reasoningContent": {"providerData": provider_data}}}},
+            self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"}),
+        ]
 
     def _format_chunk(self, event: dict[str, Any]) -> StreamEvent:
         """Format an OpenAI response event into a standardized message chunk.

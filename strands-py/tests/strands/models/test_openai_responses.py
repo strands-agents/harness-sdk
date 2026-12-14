@@ -3306,6 +3306,27 @@ def _reasoning_block(item_id, model_id="gpt-4o", text=None, **data):
     return {"reasoningContent": block}
 
 
+_ASTRA = "openai.gpt-6.3-astra"
+_TIMING_ITEMS = [
+    {"type": "reasoning_deadline", "id": "rd_1", "deadline": "2026-12-08T14:00:00Z", "reason": "activated"},
+    {"type": "current_time_reminder", "id": "ctr_1", "current_time": "2026-12-07T14:00:00Z"},
+    {"type": "clock_call", "id": "cc_1", "call_id": "call_1"},
+    {"type": "clock_call_output", "id": "cco_1", "call_id": "call_1", "output": "2026-12-07T14:20:00Z"},
+]
+
+
+def _timing_block(item, model_id=_ASTRA):
+    return {"reasoningContent": {"providerData": {"provider": "openai_responses", "modelId": model_id, "data": item}}}
+
+
+def _persistent_params():
+    return {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}, "tools": [{"type": "clock"}]}
+
+
+def _item_done(item):
+    return SimpleNamespace(type="response.output_item.done", item=item)
+
+
 def _completed(output=None):
     usage = SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2, input_tokens_details=None)
     return SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=usage, output=output or []))
@@ -3456,6 +3477,7 @@ def test_format_request_messages_replays_reasoning_ahead_of_its_turn():
         {"reasoningContent": {"providerData": {"provider": "other", "modelId": "gpt-4o", "data": {"id": "rs_1"}}}},
         {"reasoningContent": {"reasoningText": {"text": "plain", "signature": "sig"}}},
         {"reasoningContent": {"redactedContent": b"opaque"}},
+        _timing_block(_TIMING_ITEMS[0], model_id="gpt-5"),
     ],
 )
 def test_format_request_messages_drops_reasoning_it_did_not_capture_from_this_model(block, caplog):
@@ -3573,3 +3595,172 @@ async def test_stream_captures_reasoning_from_an_incomplete_response_and_skips_e
     message, _ = await _stream_message(model, [incomplete], agenerator, alist)
 
     assert message["content"] == [_reasoning_block("rs_1", encrypted_content="enc")]
+
+
+@pytest.mark.asyncio
+async def test_stream_captures_persistent_reasoning_timing_items_in_output_order(agenerator, alist):
+    model = OpenAIResponsesModel(model_id=_ASTRA, params=_persistent_params())
+    reasoning = _reasoning_item("rs_1")
+    events = [
+        *(_item_done(item) for item in _TIMING_ITEMS[:2]),
+        SimpleNamespace(type="response.output_text.delta", delta="checking the time"),
+        *(_item_done(item) for item in _TIMING_ITEMS[2:]),
+        _item_done(reasoning),
+        SimpleNamespace(type="response.output_text.delta", delta="done"),
+        _completed([*_TIMING_ITEMS, reasoning]),
+    ]
+
+    message, request = await _stream_message(model, events, agenerator, alist)
+
+    assert message["content"] == [
+        *(_timing_block(item) for item in _TIMING_ITEMS[:2]),
+        {"text": "checking the time"},
+        *(_timing_block(item) for item in _TIMING_ITEMS[2:]),
+        _reasoning_block("rs_1", model_id=_ASTRA, encrypted_content="enc"),
+        {"text": "done"},
+    ]
+    assert request["tools"] == [{"type": "clock"}]
+    assert request["reasoning"] == {"experimental": {"persistent": {"deadline": "24h"}}}
+
+
+@pytest.mark.asyncio
+async def test_stream_captures_timing_items_only_in_the_terminal_output(agenerator, alist):
+    model = OpenAIResponsesModel(model_id=_ASTRA, params=_persistent_params())
+    events = [SimpleNamespace(type="response.output_text.delta", delta="done"), _completed(_TIMING_ITEMS[2:])]
+
+    message, _ = await _stream_message(model, events, agenerator, alist)
+
+    assert message["content"] == [{"text": "done"}, *(_timing_block(item) for item in _TIMING_ITEMS[2:])]
+
+
+@pytest.mark.asyncio
+async def test_stream_stateful_keeps_timing_items_out_of_the_message(agenerator, alist):
+    model = OpenAIResponsesModel(model_id=_ASTRA, stateful=True, params=_persistent_params())
+    events = [
+        *(_item_done(item) for item in _TIMING_ITEMS),
+        SimpleNamespace(type="response.output_text.delta", delta="done"),
+        _completed(_TIMING_ITEMS),
+    ]
+
+    message, _ = await _stream_message(model, events, agenerator, alist)
+
+    assert message["content"] == [{"text": "done"}]
+
+
+def test_format_request_messages_replays_timing_items_in_order_ahead_of_their_turn():
+    messages = [
+        {"role": "user", "content": [{"text": "migrate"}]},
+        {
+            "role": "assistant",
+            "content": [
+                *(_timing_block(item) for item in _TIMING_ITEMS),
+                _reasoning_block("rs_1", model_id=_ASTRA, encrypted_content="enc"),
+                {"toolUse": {"toolUseId": "c1", "name": "run", "input": {}}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "c1", "status": "success", "content": [{"text": "ok"}]}}],
+        },
+    ]
+
+    items = OpenAIResponsesModel._format_request_messages(messages, reasoning_model_id=_ASTRA)
+
+    assert items[1:] == [
+        *_TIMING_ITEMS,
+        {"type": "reasoning", "summary": [], "id": "rs_1", "encrypted_content": "enc"},
+        {"type": "function_call", "call_id": "c1", "name": "run", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+    ]
+    assert [list(item) for item in items[1:5]] == [list(item) for item in _TIMING_ITEMS]
+
+
+def test_format_request_messages_replays_only_the_fields_of_a_timing_item():
+    stored = {**_TIMING_ITEMS[3], "status": "completed"}
+    messages = [{"role": "assistant", "content": [_timing_block(stored), {"text": "done"}]}]
+
+    items = OpenAIResponsesModel._format_request_messages(messages, reasoning_model_id=_ASTRA)
+
+    assert items == [_TIMING_ITEMS[3], {"role": "assistant", "content": "done"}]
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_when_the_persistent_reasoning_deadline_passes(agenerator, alist):
+    model = OpenAIResponsesModel(model_id=_ASTRA, params=_persistent_params())
+    incomplete = SimpleNamespace(
+        type="response.incomplete",
+        response=SimpleNamespace(
+            usage=None, incomplete_details=SimpleNamespace(reason="reasoning_deadline_exceeded"), output=[]
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="persistent reasoning deadline passed") as raised:
+        await _stream_message(model, [incomplete], agenerator, alist)
+
+    assert raised.value.code == "reasoning_deadline_exceeded"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replayed", "message"),
+    [
+        (
+            [_timing_block(_TIMING_ITEMS[0], model_id="gpt-4o"), _reasoning_block("rs_1", encrypted_content="enc")],
+            "The encrypted content for item rs_1 could not be verified.",
+        ),
+        ([_timing_block(_TIMING_ITEMS[0], model_id="gpt-4o")], "Unsupported input item type: reasoning_deadline."),
+    ],
+)
+async def test_stream_retries_without_timing_items_when_the_endpoint_rejects_replayed_reasoning(
+    openai_client, agenerator, alist, replayed, message
+):
+    history = [
+        {"role": "user", "content": [{"text": "go"}]},
+        {"role": "assistant", "content": [*replayed, {"text": "ok"}]},
+        {"role": "user", "content": [{"text": "next"}]},
+    ]
+    openai_client.responses.create = unittest.mock.AsyncMock(
+        side_effect=[_bad_request(message), agenerator([_completed()])]
+    )
+
+    await alist(OpenAIResponsesModel(model_id="gpt-4o").stream(history))
+
+    calls = openai_client.responses.create.call_args_list
+    first, retry = ({item.get("type") for item in call.kwargs["input"]} for call in calls)
+    assert "reasoning_deadline" in first
+    assert not retry & {"reasoning", "reasoning_deadline"}
+
+
+@pytest.mark.asyncio
+async def test_agent_replays_persistent_reasoning_timing_items_on_the_next_tool_turn(openai_client, agenerator):
+    def run(command: str) -> str:
+        """Run a command.
+
+        Args:
+            command: The command.
+        """
+        return "ok"
+
+    first = [
+        *(_item_done(item) for item in _TIMING_ITEMS),
+        SimpleNamespace(
+            type="response.output_item.added",
+            item=SimpleNamespace(type="function_call", call_id="c1", name="run", id="fc_1"),
+        ),
+        SimpleNamespace(type="response.function_call_arguments.done", item_id="fc_1", arguments='{"command": "ls"}'),
+        _completed(),
+    ]
+    second = [SimpleNamespace(type="response.output_text.delta", delta="done"), _completed()]
+    openai_client.responses.create = unittest.mock.AsyncMock(side_effect=[agenerator(first), agenerator(second)])
+    model = OpenAIResponsesModel(model_id=_ASTRA, params=_persistent_params())
+
+    strands.Agent(model=model, tools=[strands.tool(run)], callback_handler=None)("migrate the repo")
+
+    replayed = openai_client.responses.create.call_args_list[1].kwargs
+    assert replayed["input"][1:] == [
+        *_TIMING_ITEMS,
+        {"type": "function_call", "call_id": "c1", "name": "run", "arguments": '{"command": "ls"}'},
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+    ]
+    assert replayed["tools"][0] == {"type": "clock"}
+    assert replayed["reasoning"] == {"experimental": {"persistent": {"deadline": "24h"}}}

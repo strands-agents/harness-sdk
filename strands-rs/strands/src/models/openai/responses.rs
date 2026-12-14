@@ -54,6 +54,42 @@ const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
 /// The fields of a reasoning output item that replaying it needs, in capture order.
 const REASONING_FIELDS: [&str; 4] = ["id", "summary", "content", "encrypted_content"];
 
+const TIMING_ITEM_FIELDS: [(&str, &[&str]); 4] = [
+    ("reasoning_deadline", &["id", "deadline", "reason"]),
+    ("current_time_reminder", &["id", "current_time"]),
+    ("clock_call", &["id", "call_id"]),
+    ("clock_call_output", &["id", "call_id", "output"]),
+];
+
+const DEADLINE_EXCEEDED: &str = "reasoning_deadline_exceeded";
+
+const DEADLINE_EXCEEDED_MESSAGE: &str = "The persistent reasoning deadline passed before the response finished";
+
+fn timing_item_fields(item_type: &str) -> Option<&'static [&'static str]> {
+    TIMING_ITEM_FIELDS
+        .iter()
+        .find(|(name, _)| *name == item_type)
+        .map(|(_, fields)| *fields)
+}
+
+fn is_replayed_item(item: &JsonValue) -> bool {
+    item.get("type")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|item_type| item_type == "reasoning" || timing_item_fields(item_type).is_some())
+}
+
+fn timing_item(source: &JsonObject, item_type: &str) -> Option<JsonObject> {
+    let fields = timing_item_fields(item_type)?;
+    let mut item = JsonObject::new();
+    item.insert("type".to_owned(), item_type.into());
+    for key in fields {
+        if let Some(value) = source.get(*key) {
+            item.insert((*key).to_owned(), value.clone());
+        }
+    }
+    Some(item)
+}
+
 /// Logs a warning for each Responses managed key in `params`.
 pub(super) fn warn_responses_managed_params(params: Option<&JsonObject>) {
     warn_managed_params(params, &MANAGED_PARAMS);
@@ -198,8 +234,7 @@ fn include_encrypted_reasoning(body: &mut JsonObject) {
 /// the reasoning; otherwise `None`.
 pub(super) fn without_rejected_reasoning(body: &JsonObject, error: &HttpError) -> Option<JsonObject> {
     let input = body.get("input").and_then(JsonValue::as_array)?;
-    let is_reasoning = |item: &JsonValue| item.get("type").and_then(JsonValue::as_str) == Some("reasoning");
-    if error.status_code() != Some(400) || !input.iter().any(is_reasoning) {
+    if error.status_code() != Some(400) || !input.iter().any(is_replayed_item) {
         return None;
     }
     let message = error.message().to_lowercase();
@@ -207,7 +242,7 @@ pub(super) fn without_rejected_reasoning(body: &JsonObject, error: &HttpError) -
         return None;
     }
     let mut retry = body.clone();
-    let kept: Vec<JsonValue> = input.iter().filter(|item| !is_reasoning(item)).cloned().collect();
+    let kept: Vec<JsonValue> = input.iter().filter(|item| !is_replayed_item(item)).cloned().collect();
     retry.insert("input".to_owned(), JsonValue::Array(kept));
     Some(retry)
 }
@@ -436,6 +471,13 @@ fn format_reasoning_item(block: &ReasoningBlock, model_id: Option<&str>) -> Opti
         return None;
     }
     let data = &provider_data.data;
+    if let Some(timing) = data
+        .get("type")
+        .and_then(JsonValue::as_str)
+        .and_then(|item_type| timing_item(data, item_type))
+    {
+        return Some(JsonValue::Object(timing));
+    }
     // A fixed key order keeps the replayed prefix byte-identical across requests, so it stays cached.
     let mut item = JsonObject::new();
     item.insert("type".to_owned(), "reasoning".into());
@@ -712,6 +754,12 @@ pub(super) fn map_responses_event(
             match reason {
                 Some("max_output_tokens") => state.stop_reason = StopReason::MaxTokens,
                 Some("content_filter") => state.stop_reason = StopReason::ContentFiltered,
+                Some(DEADLINE_EXCEEDED) => {
+                    return Err(ResponsesStreamError {
+                        message: DEADLINE_EXCEEDED_MESSAGE.to_owned(),
+                        code: Some(DEADLINE_EXCEEDED.to_owned()),
+                    });
+                }
                 _ => {}
             }
             capture_reasoning(response_output(response), state, &mut events);
@@ -752,7 +800,7 @@ fn capture_reasoning<'a>(
         return;
     };
     for item in items {
-        if item.get("type").and_then(JsonValue::as_str) != Some("reasoning") {
+        if !is_replayed_item(item) {
             continue;
         }
         let id = item.get("id").and_then(JsonValue::as_str);
@@ -762,8 +810,28 @@ fn capture_reasoning<'a>(
         if let Some(id) = id.filter(|id| !id.is_empty()) {
             state.captured_reasoning.insert(id.to_owned());
         }
-        capture_reasoning_item(item, &model_id, state, events);
+        let timing = item.as_object().zip(item.get("type").and_then(JsonValue::as_str));
+        match timing.and_then(|(source, item_type)| timing_item(source, item_type)) {
+            Some(timing) => capture_timing_item(timing, &model_id, state, events),
+            None => capture_reasoning_item(item, &model_id, state, events),
+        }
     }
+}
+
+fn capture_timing_item(
+    timing: JsonObject,
+    model_id: &str,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<ModelStreamEvent>,
+) {
+    if state.data_type.take().is_some() {
+        events.push(ModelContentBlockStopEvent::new().into());
+    }
+    events.push(ModelContentBlockStartEvent::new().into());
+    let provider_data = ReasoningProviderData::new(REASONING_PROVIDER, model_id, timing);
+    let delta = ReasoningContentDelta::new().with_provider_data(provider_data);
+    events.push(ModelContentBlockDeltaEvent::new(delta).into());
+    events.push(ModelContentBlockStopEvent::new().into());
 }
 
 fn capture_reasoning_item(
