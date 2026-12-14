@@ -382,21 +382,23 @@ describe('web_fetch', () => {
     [
       'times out',
       () => Promise.reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' })),
-      /gave up after \d+s\.$/,
+      'Failed to fetch https://example.com: web_fetch gave up after 30s.',
     ],
-    ['cannot connect', () => Promise.reject(new TypeError('fetch failed')), /: fetch failed$/],
+    [
+      'cannot connect',
+      () => Promise.reject(new TypeError('fetch failed')),
+      'Failed to fetch https://example.com: fetch failed',
+    ],
     [
       'gets an error status',
       () => Promise.resolve(new Response('down', { status: 503, statusText: 'Service Unavailable' })),
-      /HTTP 503 Service Unavailable$/,
+      'Failed to fetch https://example.com: HTTP 503 Service Unavailable',
     ],
   ])('reports a direct-transport fetch that %s', async (_case, fetchStub, expected) => {
     vi.stubGlobal('fetch', fetchStub)
     try {
       const tool = makeWebFetch({ model, transport: 'direct' })
-      const answer = await invoke(tool, { url: 'https://example.com' }, new FakeSandbox())
-      expect(answer).toMatch(/^Failed to fetch https:\/\/example\.com: /)
-      expect(answer).toMatch(expected)
+      expect(await invoke(tool, { url: 'https://example.com' }, new FakeSandbox())).toBe(expected)
     } finally {
       vi.unstubAllGlobals()
     }
