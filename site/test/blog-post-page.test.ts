@@ -27,11 +27,12 @@ describe('blog post page', () => {
   })
 
   // No post sets coverImage today, so the branch that shows the image and omits the band has no page to assert.
-  it('opens with a decorative dot band in the lead product color', () => {
-    const band = post.querySelector('.blog-post-header .blog-post-band.blog-dots')
+  it('opens with a full-width hero in the lead product color behind the header', () => {
+    const header = post.querySelector('.blog-post-header')
 
-    expect(post.querySelector('.blog-post-header')?.getAttribute('data-accent')).toBe('orange')
-    expect(band?.getAttribute('aria-hidden')).toBe('true')
+    expect(header?.classList.contains('blog-post-header--hero')).toBe(true)
+    expect(header?.getAttribute('data-accent')).toBe('orange')
+    expect(header?.querySelector(':scope > .blog-post-hero')?.getAttribute('aria-hidden')).toBe('true')
   })
 
   it('shares the dot pattern with the index featured cover', () => {

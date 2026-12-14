@@ -79,12 +79,15 @@ const extraHead: HeadEntry[] = [
 
   <div class="blog-wrapper">
     <article class="blog-post">
-      <header class="blog-post-header" data-accent={products[0]?.accent}>
+      <header
+        class:list={['blog-post-header', { 'blog-post-header--hero': !coverImage }]}
+        data-accent={products[0]?.accent}
+      >
+        {!coverImage && <div class="blog-post-hero" aria-hidden="true" />}
         <a href={pathWithBase('/blog/')} class="blog-back-link">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
           All posts
         </a>
-        {!coverImage && <div class="blog-post-band blog-dots" aria-hidden="true" />}
         <div class="blog-post-products">
           <BlogProductSlugs products={products} linked />
         </div>
@@ -224,14 +227,102 @@ const extraHead: HeadEntry[] = [
     color: var(--sl-color-white);
   }
 
-  .blog-post-band {
-    height: 5.5rem;
-    margin-bottom: 1.5rem;
-    border-radius: 12px;
-  }
-
   .blog-post-products {
     margin-bottom: 0.5rem;
+  }
+
+  /* A post without a cover image opens with a full-width hero: a tint and dot
+     field in the lead product's color behind the whole header, like the home
+     page banner. The text stays in the reading column. */
+  :global(.content-panel:has(.blog-post-header--hero)) {
+    padding-top: 0;
+  }
+
+  /* The hero layer is 100vw wide, which includes a classic scrollbar's width;
+     clip that sliver so it never adds a horizontal scrollbar. */
+  :global(.main-frame:has(.blog-post-header--hero)) {
+    overflow-x: clip;
+  }
+
+  .blog-wrapper:has(.blog-post-header--hero) {
+    padding-top: 0;
+  }
+
+  .blog-post:has(.blog-post-header--hero) {
+    margin-top: 0;
+  }
+
+  .blog-post-header--hero {
+    position: relative;
+    isolation: isolate;
+    padding: 3rem 0 3.5rem;
+    margin-bottom: 1rem;
+    border-bottom: none;
+  }
+
+  .blog-post-hero {
+    position: absolute;
+    z-index: -1;
+    inset: 0 auto 0 50%;
+    width: 100vw;
+    transform: translateX(-50%);
+    background: color-mix(in srgb, var(--post-accent, var(--accent-green)) 9%, var(--bg));
+    -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent);
+    mask-image: linear-gradient(to bottom, black 55%, transparent);
+  }
+
+  /* Dots run strongest at the page edges and fade behind the text column. */
+  .blog-post-hero::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(var(--post-accent, var(--accent-green)) 1.3px, transparent 1.7px);
+    background-size: 11px 11px;
+    opacity: 0.6;
+    -webkit-mask-image:
+      linear-gradient(100deg, black 0%, transparent 30%, transparent 70%, black 100%),
+      linear-gradient(to bottom, black 35%, transparent);
+    -webkit-mask-composite: source-in;
+    mask-image:
+      linear-gradient(100deg, black 0%, transparent 30%, transparent 70%, black 100%),
+      linear-gradient(to bottom, black 35%, transparent);
+    mask-composite: intersect;
+  }
+
+  .blog-post-header--hero .blog-post-products {
+    margin-bottom: 1rem;
+  }
+
+  .blog-post-header--hero .blog-post-products :global(.blog-product-slugs) {
+    gap: 0.25rem 1.25rem;
+  }
+
+  /* In the hero the labels are the header's title line, sized like the
+     index's featured cover. */
+  .blog-post-header--hero .blog-post-products :global(a.blog-product-slug) {
+    font-family: 'Pixelify Sans', var(--sl-font-mono);
+    font-size: clamp(1.75rem, 4vw, 2.5rem);
+    line-height: 1.1;
+  }
+
+  .blog-post-header--hero h1 {
+    font-size: clamp(2rem, 5vw, 3.25rem);
+  }
+
+  /* Over the tint, gray-2 is a little faint in dark mode. */
+  .blog-post-header--hero .blog-post-description {
+    color: var(--sl-color-gray-1);
+  }
+
+  @media (max-width: 768px) {
+    .blog-post-header--hero {
+      padding: 2rem 0 2.5rem;
+    }
+
+    /* On a phone the text spans the full width, so the dots sit behind it. */
+    .blog-post-hero::before {
+      opacity: 0.35;
+    }
   }
 
   .blog-post-products :global(a.blog-product-slug) {
