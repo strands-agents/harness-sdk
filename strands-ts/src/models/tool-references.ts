@@ -4,9 +4,11 @@ import {
   TextBlock,
   ToolResultBlock,
   type ContentBlock,
+  type ServerToolBlock,
   type ToolResultContent,
 } from '../types/messages.js'
 import type { ToolSpec } from '../tools/types.js'
+import type { ModelInfo } from './model-info.js'
 import type { JSONValue } from '../types/json.js'
 
 /**
@@ -135,6 +137,58 @@ export function referenceText(name: string, spec: ToolSpec | undefined): string 
 export function stub(spec: ToolSpec, loader: string): ToolSpec {
   const description = `${spec.description}\nCall ${loader} with this name for its parameters first.`
   return { name: spec.name, description, inputSchema: { type: 'object' } }
+}
+
+/**
+ * Whether a model takes a server tool block back as it is: a model that defers tools natively and takes the format of
+ * the provider that wrote it, as its reasoning does. Every other model gets the block's loads as text.
+ *
+ * @param block - The server tool block
+ * @param modelInfo - The model's model info
+ * @returns Whether the model owns the block
+ * @internal
+ */
+export function ownsServerTool(block: ServerToolBlock, modelInfo: ModelInfo): boolean {
+  const capabilities = modelInfo.capabilities
+  return (
+    capabilities?.deferredToolLoading === 'native' && block.providerData.provider === capabilities.reasoningProvider
+  )
+}
+
+/**
+ * Puts the tools each server tool block a model doesn't own loaded in its place, as the text a tool reference becomes,
+ * so the model gets those loads whichever provider made them. A block that loaded none is left out.
+ *
+ * @param messages - The messages of a model call
+ * @param toolSpecs - The tool specs of the call
+ * @param modelInfo - The call's model info
+ * @returns The messages to send; the input is never changed
+ * @internal
+ */
+export function withForeignServerToolLoads(
+  messages: Message[],
+  toolSpecs: ToolSpec[],
+  modelInfo: ModelInfo
+): Message[] {
+  const foreign = (block: ContentBlock): block is ServerToolBlock =>
+    block.type === 'serverToolBlock' && !ownsServerTool(block, modelInfo)
+  if (!messages.some((message) => message.content.some(foreign))) return messages
+  const specs = new Map(toolSpecs.map((spec) => [spec.name, spec]))
+  return messages.map((message) => {
+    if (!message.content.some(foreign)) return message
+    const content = message.content.flatMap((block) => {
+      if (!foreign(block)) return [block]
+      if (block.loadedTools.length === 0) return []
+      return [new TextBlock(block.loadedTools.map((name) => referenceText(name, specs.get(name))).join('\n'))]
+    })
+    return new Message({
+      role: message.role,
+      // A turn that held only such blocks gets the placeholder an empty assistant turn gets.
+      content: content.length > 0 ? content : [new TextBlock('[blank text]')],
+      trackingId: message.trackingId,
+      ...(message.metadata !== undefined && { metadata: message.metadata }),
+    })
+  })
 }
 
 function hasToolReference(block: ContentBlock): block is ToolResultBlock {

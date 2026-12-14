@@ -524,7 +524,18 @@ describe('DeferredToolLoadingStrategy', () => {
       expect(callback).toHaveBeenCalledTimes(1)
     })
 
-    it("answers a call to a tool the provider's search loaded when the call's model only got its stub", async () => {
+    it.each([
+      [
+        'runs the call of a model that takes stubs, which gets the load as text',
+        { deferredToolLoading: 'stubs' as const },
+        1,
+      ],
+      [
+        "answers the call of another provider's native model with the schema, since it never loaded the tool",
+        { deferredToolLoading: 'native' as const, reasoningProvider: 'openai_responses' },
+        0,
+      ],
+    ])("after Claude's search loaded a tool, %s", async (_name, capabilities, runs) => {
       const callback = vi.fn(() => 'ok')
       const searched = tool({
         name: 'shell',
@@ -532,11 +543,14 @@ describe('DeferredToolLoadingStrategy', () => {
         inputSchema: z.object({ value: z.string() }),
         callback,
       })
-      const native = new MockMessageModel()
-      native.updateConfig({ modelInfo: { capabilities: { deferredToolLoading: 'native' } } })
-      const stubs = new MockMessageModel()
-      stubs.updateConfig({ modelInfo: { capabilities: { deferredToolLoading: 'stubs' } } })
-      native.addTurn([
+      const claude = new MockMessageModel()
+      claude.updateConfig({
+        modelInfo: { capabilities: { deferredToolLoading: 'native', reasoningProvider: 'anthropic' } },
+      })
+      const other = new MockMessageModel()
+      other.updateConfig({ modelInfo: { capabilities } })
+      vi.spyOn(other, 'stream')
+      claude.addTurn([
         {
           type: 'serverToolBlock',
           loadedTools: ['shell'],
@@ -548,12 +562,12 @@ describe('DeferredToolLoadingStrategy', () => {
         },
         { type: 'textBlock', text: 'Which directory?' },
       ])
-      stubs
+      other
         .addTurn({ type: 'toolUseBlock', name: 'shell', toolUseId: 'shell-1', input: { value: 'ls' } })
         .addTurn({ type: 'textBlock', text: 'done' })
       let call = 0
       const agent = new Agent({
-        model: new ModelRouter([native, stubs], {
+        model: new ModelRouter([claude, other], {
           strategy: { select: async (context) => context.candidates[call++ === 0 ? 0 : 1] },
         }),
         tools: [searched, read, write],
@@ -564,10 +578,12 @@ describe('DeferredToolLoadingStrategy', () => {
       await agent.invoke('List the files.')
       await agent.invoke('The current one.')
 
-      expect(callback).not.toHaveBeenCalled()
-      expect((agent.messages[4]!.content[0] as ToolResultBlock).content.at(-1)).toEqual(
-        new ToolReferenceBlock({ name: 'shell' })
-      )
+      const [messages] = vi.mocked(other.stream).mock.calls[0]!
+      expect(messages[1]!.content).toEqual([
+        new TextBlock(`shell parameters: ${JSON.stringify(searched.toolSpec.inputSchema)}`),
+        new TextBlock('Which directory?'),
+      ])
+      expect(callback).toHaveBeenCalledTimes(runs)
     })
 
     it.each([
@@ -975,16 +991,24 @@ describe('DeferredToolLoadingStrategy', () => {
   })
 
   it.each([
-    ['in full on a native model', 'native' as const, shell.toolSpec],
+    ['in full on a native model of the provider that searched', 'native' as const, 'anthropic', shell.toolSpec],
+    [
+      "as still deferred on another provider's native model",
+      'native' as const,
+      'openai_responses',
+      { name: 'shell', description: 'Run shell.', inputSchema: { type: 'object' } },
+    ],
     [
       'as its stub on a model that only got the stub',
       'stubs' as const,
+      'anthropic',
       expect.objectContaining({ inputSchema: { type: 'object' } }),
     ],
   ])(
     "counts a tool the provider's search loaded %s when the context manager measures the next request",
-    async (_name, deferredToolLoading, counted) => {
+    async (_name, deferredToolLoading, reasoningProvider, counted) => {
       const { agent, model } = makeAgent(deferredToolLoading)
+      model.updateConfig({ modelInfo: { capabilities: { deferredToolLoading, reasoningProvider } } })
       model.addTurn([
         {
           type: 'serverToolBlock',

@@ -20,6 +20,7 @@ import {
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from '../../models/defaults.js'
 import { heuristicJson, type Model, type StreamOptions } from '../../models/model.js'
 import { lookupModel, type DeferredToolLoading } from '../../models/model-info.js'
+import { ownsServerTool } from '../../models/tool-references.js'
 import { createLoadTools, isLoadTools, LOAD_TOOLS_TOOL_NAME } from '../../tools/load-tools.js'
 import {
   createSearchTools,
@@ -375,15 +376,20 @@ export class DeferredToolLoadingStrategy implements DeferStrategy {
 
   /**
    * The tools the agent's conversation loaded for this model, those of the latest batch's response included. A load by
-   * the provider's tool search in the messages counts only for a model that defers tools natively, since no other model
-   * gets its block back. One in the latest batch's response always counts: the model that loaded the tool made its
-   * calls.
+   * the provider's tool search in the messages counts for a model that owns its block, and for a model that doesn't
+   * defer natively, which gets the load as text; a native model of another provider loads the tool only through a
+   * reference, so it doesn't count there. One in the latest batch's response always counts: the model that loaded the
+   * tool made its calls.
    */
   private _loads(agent: LocalAgent, model: Model): Set<string> {
-    const native = deferredToolLoading(model) === 'native'
+    const modelInfo = model.modelInfo
+    const counts = (block: ContentBlock): boolean =>
+      block.type !== 'serverToolBlock' ||
+      ownsServerTool(block, modelInfo) ||
+      modelInfo.capabilities?.deferredToolLoading !== 'native'
     return new Set([
       ...agent.messages.flatMap((message) =>
-        message.content.flatMap((block) => (native || block.type !== 'serverToolBlock' ? blockLoads(block) : []))
+        message.content.flatMap((block) => (counts(block) ? blockLoads(block) : []))
       ),
       ...(this._running.get(agent)?.content.flatMap(blockLoads) ?? []),
     ])

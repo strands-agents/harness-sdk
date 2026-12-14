@@ -10,7 +10,14 @@ import {
 } from '../types/messages.js'
 import { loaderFor } from '../tools/search-tools.js'
 import { latestUserIndex } from './model.js'
-import { hasToolReferences, stub, withToolReferenceSchemas, withToolReferenceText } from './tool-references.js'
+import {
+  hasToolReferences,
+  ownsServerTool,
+  stub,
+  withForeignServerToolLoads,
+  withToolReferenceSchemas,
+  withToolReferenceText,
+} from './tool-references.js'
 import type { ToolSpec } from '../tools/types.js'
 import type { CountTokensOptions, Model, StreamAggregatedResult, StreamOptions } from './model.js'
 import type { ModelStreamEvent, Usage } from './streaming.js'
@@ -145,7 +152,11 @@ export class ModelProxy {
   private _prepare(messages: Message[], toolSpecs: ToolSpec[] = []): RenderedMessages {
     messages = withUnknownOnlyToolResultsFilled(
       this._withToolReferenceText(
-        this._withSummaryText(this._withUnacceptedMediaOmitted(this._withoutForeignReasoning(messages))),
+        withForeignServerToolLoads(
+          this._withSummaryText(this._withUnacceptedMediaOmitted(this._withoutForeignReasoning(messages))),
+          toolSpecs,
+          this._model.modelInfo
+        ),
         toolSpecs
       )
     )
@@ -275,14 +286,16 @@ export function latestCallTools(
 }
 
 /**
- * The tools the provider's tool search loaded in these messages, which a model that defers tools natively has in full.
- * No other model gets the search's blocks back.
+ * The tools the provider's tool search loaded in these messages, which a model that owns the search's block has in
+ * full. Every other model gets the loads as text in the messages.
  */
 function searchedTools(messages: Message[], model: Model): Set<string> {
-  if (model.modelInfo.capabilities?.deferredToolLoading !== 'native') return new Set()
+  const modelInfo = model.modelInfo
   return new Set(
     messages.flatMap((message) =>
-      message.content.flatMap((block) => (block.type === 'serverToolBlock' ? block.loadedTools : []))
+      message.content.flatMap((block) =>
+        block.type === 'serverToolBlock' && ownsServerTool(block, modelInfo) ? block.loadedTools : []
+      )
     )
   )
 }
