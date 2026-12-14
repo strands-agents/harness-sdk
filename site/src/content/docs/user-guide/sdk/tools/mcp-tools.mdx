@@ -120,6 +120,8 @@ with mcp_client:
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:direct_integration"
 ```
 
+When the server announces that its tool list changed, the agent picks up the new tools before its next model call, in the same position in its tool list.
+
 Tools can also be listed explicitly if needed:
 
 ```typescript

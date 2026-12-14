@@ -2981,8 +2981,12 @@ describe('normalizeToolUseNames', () => {
       new McpClient({ transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() } as never })
     const createMcpTool = (client: McpClient, name: string): McpTool =>
       new McpTool({ name, description: name, inputSchema: {}, client })
+    const textModel = (): MockMessageModel => new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
+    const nextModelCall = async (agent: Agent): Promise<void> => {
+      await agent.invoke('go')
+    }
 
-    it('removes old tools and adds new tools when onToolsChanged fires', async () => {
+    it('applies a refresh at the start of the next model call', async () => {
       const mcpClient = new McpClient({
         transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() } as never,
       })
@@ -3011,11 +3015,87 @@ describe('normalizeToolUseNames', () => {
       ]
 
       capturedCallback!(['tool_a', 'tool_b'], newTools)
+      expect(agent.tools.map((t) => t.name)).toEqual(['tool_a', 'tool_b'])
 
+      const streamOptions: (StreamOptions | undefined)[] = []
+      const originalStream = model.stream.bind(model)
+      vi.spyOn(model, 'stream').mockImplementation((messages, options) => {
+        streamOptions.push(options)
+        return originalStream(messages, options)
+      })
+      await nextModelCall(agent)
+
+      expect(streamOptions[0]?.toolSpecs?.map((spec) => spec.name)).toEqual(['tool_b', 'tool_c'])
       expect(agent.tools.map((t) => t.name)).toEqual(['tool_b', 'tool_c'])
       expect(agent.tools.find((t) => t.name === 'tool_b')!.description).toBe('B-updated')
 
       setterSpy.mockRestore()
+    })
+
+    it('keeps the tool list a running tool batch started with', async () => {
+      const mcpClient = createMcpClient()
+      const mcpTool = createMcpTool(mcpClient, 'mcp_tool')
+      vi.spyOn(mcpClient, 'listTools').mockResolvedValue([mcpTool])
+      const callTool = vi.spyOn(mcpClient, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'ran' }] })
+      let refresh!: (oldTools: string[], newTools: McpTool[]) => void
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation((cb) => {
+        if (cb) refresh = cb
+      })
+      const dropMcpTool = createMockTool('drop_mcp_tool', () => {
+        refresh(['mcp_tool'], [])
+        return new ToolResultBlock({ toolUseId: 'drop', status: 'success', content: [] })
+      })
+      const model = new MockMessageModel()
+        .addTurn([
+          { type: 'toolUseBlock', name: 'drop_mcp_tool', toolUseId: 'drop', input: {} },
+          { type: 'toolUseBlock', name: 'mcp_tool', toolUseId: 'mcp', input: {} },
+        ])
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const streamOptions: (StreamOptions | undefined)[] = []
+      const originalStream = model.stream.bind(model)
+      vi.spyOn(model, 'stream').mockImplementation((messages, options) => {
+        streamOptions.push(options)
+        return originalStream(messages, options)
+      })
+      const agent = new Agent({ model, tools: [dropMcpTool, mcpClient], toolExecutor: 'sequential', printer: false })
+
+      await agent.invoke('go')
+
+      expect(callTool).toHaveBeenCalledTimes(1)
+      expect(streamOptions.map((options) => options?.toolSpecs?.map((spec) => spec.name))).toEqual([
+        ['drop_mcp_tool', 'mcp_tool'],
+        ['drop_mcp_tool'],
+      ])
+    })
+
+    it('sends the tool list the BeforeModelCallEvent hooks saw', async () => {
+      const mcpClient = createMcpClient()
+      vi.spyOn(mcpClient, 'listTools').mockResolvedValue([createMcpTool(mcpClient, 'old_tool')])
+      let refresh!: (oldTools: string[], newTools: McpTool[]) => void
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation((cb) => {
+        if (cb) refresh = cb
+      })
+      const model = textModel()
+      const streamOptions: (StreamOptions | undefined)[] = []
+      const originalStream = model.stream.bind(model)
+      vi.spyOn(model, 'stream').mockImplementation((messages, options) => {
+        streamOptions.push(options)
+        return originalStream(messages, options)
+      })
+      const agent = new Agent({ model, tools: [mcpClient], printer: false })
+      const hookToolNames: string[][] = []
+      agent.addHook(BeforeModelCallEvent, () => {
+        hookToolNames.push(agent.tools.map((tool) => tool.name))
+        if (hookToolNames.length === 1) refresh(['old_tool'], [createMcpTool(mcpClient, 'new_tool')])
+      })
+
+      await agent.invoke('go')
+      await agent.invoke('go')
+
+      expect({
+        hooks: hookToolNames,
+        sent: streamOptions.map((options) => options?.toolSpecs?.map((spec) => spec.name)),
+      }).toEqual({ hooks: [['old_tool'], ['new_tool']], sent: [['old_tool'], ['new_tool']] })
     })
 
     it('registers clients in configured order when listTools resolves out of order', async () => {
@@ -3100,7 +3180,7 @@ describe('normalizeToolUseNames', () => {
         () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
       )
       const agent = new Agent({
-        model: new MockMessageModel(),
+        model: textModel(),
         tools: [localTool, clientA, clientB],
         contextManager: 'auto',
         printer: false,
@@ -3108,9 +3188,11 @@ describe('normalizeToolUseNames', () => {
       await agent.initialize()
 
       callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_tool')])
+      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_tool', 'b_tool', 'retrieve_context'])
 
       callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_one'), createMcpTool(clientA, 'a_two')])
+      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual([
         'local_tool',
         'a_one',
@@ -3137,7 +3219,7 @@ describe('normalizeToolUseNames', () => {
         () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
       )
       const agent = new Agent({
-        model: new MockMessageModel(),
+        model: textModel(),
         tools: [localTool, clientA, clientB],
         contextManager: 'auto',
         printer: false,
@@ -3151,13 +3233,17 @@ describe('normalizeToolUseNames', () => {
       ])
 
       callbacks.get(clientB)!([], [createMcpTool(clientB, 'b_tool')])
+      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'b_tool', 'retrieve_context'])
 
       callbacks.get(clientA)!([], [createMcpTool(clientA, 'a_tool')])
+      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_tool', 'b_tool', 'retrieve_context'])
 
       callbacks.get(clientA)!(['a_tool'], [])
+      await nextModelCall(agent)
       callbacks.get(clientA)!([], [createMcpTool(clientA, 'a_next')])
+      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_next', 'b_tool', 'retrieve_context'])
     })
 
@@ -3165,7 +3251,7 @@ describe('normalizeToolUseNames', () => {
       /** An agent with one MCP tool, a user tool and the context manager's retrieval tool, plus its refresh callback. */
       async function setup(): Promise<{
         agent: Agent
-        refresh: (oldTools: string[], newTools: McpTool[]) => void
+        refresh: (oldTools: string[], newTools: McpTool[]) => Promise<void>
         mcpTool: (name: string) => McpTool
         initial: McpTool
       }> {
@@ -3179,7 +3265,7 @@ describe('normalizeToolUseNames', () => {
           refresh = cb
         })
         const agent = new Agent({
-          model: new MockMessageModel(),
+          model: textModel(),
           tools: [
             mcpClient,
             createMockTool('shell', () => new ToolResultBlock({ toolUseId: 'shell', status: 'success', content: [] })),
@@ -3189,7 +3275,11 @@ describe('normalizeToolUseNames', () => {
         })
         await agent.initialize()
         setterSpy.mockRestore()
-        return { agent, refresh: refresh!, mcpTool, initial }
+        const refreshAndCallModel = async (oldTools: string[], newTools: McpTool[]): Promise<void> => {
+          refresh!(oldTools, newTools)
+          await nextModelCall(agent)
+        }
+        return { agent, refresh: refreshAndCallModel, mcpTool, initial }
       }
 
       it.each(['retrieve_context', 'shell'])(
@@ -3201,7 +3291,7 @@ describe('normalizeToolUseNames', () => {
           expect(before).toBeDefined()
           const [toolA, toolC] = [mcpTool('tool_a'), mcpTool('tool_c')]
 
-          refresh(['tool_a'], [toolA, toolC, mcpTool(name)])
+          await refresh(['tool_a'], [toolA, toolC, mcpTool(name)])
 
           expect(agent.toolRegistry.get(name)).toBe(before)
           expect(agent.toolRegistry.get('tool_a')).toBe(toolA)
@@ -3217,7 +3307,7 @@ describe('normalizeToolUseNames', () => {
         const { agent, refresh, mcpTool } = await setup()
         const toolC = mcpTool('tool_c')
 
-        refresh(['tool_a'], [toolC, mcpTool('bad name!')])
+        await refresh(['tool_a'], [toolC, mcpTool('bad name!')])
 
         expect(agent.toolRegistry.get('tool_a')).toBeUndefined()
         expect(agent.toolRegistry.get('tool_c')).toBe(toolC)
@@ -3229,9 +3319,9 @@ describe('normalizeToolUseNames', () => {
         const { agent, refresh, mcpTool } = await setup()
         const retrieval = agent.toolRegistry.get('retrieve_context')
         expect(retrieval).toBeDefined()
-        refresh(['tool_a'], [mcpTool('tool_a'), mcpTool('retrieve_context')])
+        await refresh(['tool_a'], [mcpTool('tool_a'), mcpTool('retrieve_context')])
 
-        refresh(['tool_a', 'retrieve_context'], [mcpTool('tool_d')])
+        await refresh(['tool_a', 'retrieve_context'], [mcpTool('tool_d')])
 
         expect(agent.toolRegistry.get('retrieve_context')).toBe(retrieval)
         expect(agent.toolRegistry.get('tool_a')).toBeUndefined()
