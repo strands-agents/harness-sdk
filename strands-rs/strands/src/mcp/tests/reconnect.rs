@@ -1,6 +1,5 @@
 //! `auto_reconnect`: rebuilding a dropped session around a tool call and resending it once, with
-//! per-call cancellation. Ports strands-py `test_mcp_client_reconnect.py` and
-//! `test_mcp_client_reconnect_cancellation.py`.
+//! per-call cancellation. Ports strands-ts `src/mcp/__tests__/client-reconnect.test.ts`.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -168,7 +167,7 @@ async fn connected(restartable: &Restartable) -> McpClient {
 }
 
 #[tokio::test(start_paused = true)]
-async fn dropped_session_raises_without_auto_reconnect() {
+async fn fails_a_call_on_a_dropped_session_without_auto_reconnect() {
     let restartable = Restartable::new(TestServer::new());
     let client = restartable.client_with(McpClientOptions::default());
     client.connect(false).await.unwrap();
@@ -181,7 +180,7 @@ async fn dropped_session_raises_without_auto_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn never_connected_client_is_not_rebuilt_even_with_auto_reconnect() {
+async fn does_not_rebuild_a_client_that_never_connected() {
     let restartable = Restartable::new(TestServer::new());
     restartable.refuse(usize::MAX);
     let client = restartable.client();
@@ -195,7 +194,7 @@ async fn never_connected_client_is_not_rebuilt_even_with_auto_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_reconnects_when_session_dropped_between_calls() {
+async fn reconnects_when_the_session_dropped_between_calls() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -210,7 +209,7 @@ async fn call_tool_reconnects_when_session_dropped_between_calls() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_retries_once_after_mid_call_drop() {
+async fn retries_once_after_the_connection_drops_mid_call() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -228,31 +227,19 @@ async fn call_tool_retries_once_after_mid_call_drop() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn typescript_server_session_not_found_triggers_reconnect() {
-    let server = TestServer::new();
-    server.script_calls([CallScript::Fail(-32001, "Session not found")]);
-    let restartable = Restartable::new(server.clone());
-    let client = connected(&restartable).await;
+async fn replaces_a_session_the_server_no_longer_knows() {
+    for (code, message) in [(-32001, "Session not found"), (-32600, "Session terminated")] {
+        let server = TestServer::new();
+        server.script_calls([CallScript::Fail(code, message)]);
+        let restartable = Restartable::new(server.clone());
+        let client = connected(&restartable).await;
 
-    let result = call(&client).await.unwrap();
+        let result = call(&client).await.unwrap();
 
-    assert_eq!(first_text(&result), "hi");
-    assert_eq!(server.calls().len(), 2);
-    assert_eq!(restartable.starts(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn session_terminated_error_triggers_reconnect() {
-    let server = TestServer::new();
-    server.script_calls([CallScript::Fail(-32600, "Session terminated")]);
-    let restartable = Restartable::new(server.clone());
-    let client = connected(&restartable).await;
-
-    let result = call(&client).await.unwrap();
-
-    assert_eq!(first_text(&result), "hi");
-    assert_eq!(server.calls().len(), 2);
-    assert_eq!(restartable.starts(), 2);
+        assert_eq!(first_text(&result), "hi", "{message}");
+        assert_eq!(server.calls().len(), 2, "{message}");
+        assert_eq!(restartable.starts(), 2, "{message}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -271,7 +258,23 @@ async fn retries_at_most_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn tool_errors_are_not_retried() {
+async fn does_not_retry_a_call_that_already_rebuilt_the_session() {
+    let server = TestServer::new();
+    let restartable = Restartable::new(server.clone());
+    let client = connected(&restartable).await;
+    restartable.drop_sessions(&client).await;
+    let terminated = CallScript::Fail(-32600, "Session terminated");
+    server.script_calls([terminated.clone(), terminated]);
+
+    let error = call(&client).await.unwrap_err();
+
+    assert_eq!(error.to_string(), "Session terminated");
+    assert_eq!(server.calls().len(), 1);
+    assert_eq!(restartable.starts(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn does_not_retry_tool_errors() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -294,7 +297,7 @@ async fn tool_errors_are_not_retried() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn closed_connection_on_a_live_session_is_not_rebuilt() {
+async fn resends_without_rebuilding_when_a_closed_connection_leaves_the_session_ready() {
     let server = TestServer::new();
     let closed = CallScript::Fail(-32000, "Connection closed");
     server.script_calls([closed.clone(), closed]);
@@ -311,10 +314,11 @@ async fn closed_connection_on_a_live_session_is_not_rebuilt() {
         logs.text()
             .contains("tool_name=<echo>, error=<Connection closed> | mcp session lost, retrying tool call once")
     );
+    assert!(!logs.text().contains("reconnecting"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn failed_reconnect_returns_error_result_and_next_call_tries_again() {
+async fn keeps_listed_tools_usable_after_a_failed_reconnect_and_the_next_call_tries_again() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -336,7 +340,7 @@ async fn failed_reconnect_returns_error_result_and_next_call_tries_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reconnect_backs_off_while_server_is_still_restarting() {
+async fn backs_off_while_the_server_is_still_restarting() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -353,7 +357,7 @@ async fn reconnect_backs_off_while_server_is_still_restarting() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reconnect_gives_up_after_max_attempts() {
+async fn gives_up_after_the_maximum_number_of_attempts() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -371,7 +375,7 @@ async fn reconnect_gives_up_after_max_attempts() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn callers_queued_behind_a_failed_reconnect_fail_fast() {
+async fn fails_callers_queued_behind_a_failed_reconnect_fast() {
     let restartable = Restartable::new(TestServer::new());
     let client = connected(&restartable).await;
     restartable.drop_sessions(&client).await;
@@ -383,33 +387,30 @@ async fn callers_queued_behind_a_failed_reconnect_fail_fast() {
         assert_eq!(pending.await.unwrap().unwrap_err().to_string(), "connection refused");
     }
 
-    assert_eq!(started.elapsed(), Duration::from_millis(3500));
-    assert_eq!(restartable.starts(), 1 + 4);
-
-    // Within the cooldown a rebuild makes a single attempt.
-    call(&client).await.unwrap_err();
-    assert_eq!(restartable.starts(), 1 + 4 + 1);
-    assert_eq!(started.elapsed(), Duration::from_millis(3500));
+    // The first caller backs off through 4 attempts; each queued caller then makes one.
+    assert_eq!(started.elapsed(), Duration::from_millis(500 + 1000 + 2000));
+    assert_eq!(restartable.starts(), 1 + 4 + 3);
 
     // Once the cooldown has passed the next call backs off again.
     tokio::time::sleep(Duration::from_secs(5)).await;
     let later = Instant::now();
     call(&client).await.unwrap_err();
-    assert_eq!(restartable.starts(), 1 + 4 + 1 + 4);
+    assert_eq!(restartable.starts(), 1 + 4 + 3 + 4);
     assert_eq!(later.elapsed(), Duration::from_millis(3500));
 
-    // A successful connect (here a manual one) disarms the cooldown.
+    // A successful connect, here a manual one, disarms the cooldown.
     restartable.refuse(0);
     client.connect(true).await.unwrap();
     restartable.drop_sessions(&client).await;
     restartable.refuse(usize::MAX);
     let disarmed = Instant::now();
     call(&client).await.unwrap_err();
+    assert_eq!(restartable.starts(), 1 + 4 + 3 + 4 + 1 + 4);
     assert_eq!(disarmed.elapsed(), Duration::from_millis(3500));
 }
 
 #[tokio::test(start_paused = true)]
-async fn concurrent_calls_share_one_reconnect() {
+async fn shares_one_reconnect_between_concurrent_calls() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -425,7 +426,7 @@ async fn concurrent_calls_share_one_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_waits_for_another_callers_reconnect() {
+async fn waits_for_another_callers_reconnect_that_is_still_starting() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -443,7 +444,7 @@ async fn call_tool_waits_for_another_callers_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stop_during_reconnect_leaves_client_stopped() {
+async fn leaves_the_client_disconnected_when_disconnect_lands_during_a_reconnect() {
     let restartable = Restartable::new(TestServer::new());
     let client = connected(&restartable).await;
     restartable.drop_sessions(&client).await;
@@ -464,7 +465,27 @@ async fn stop_during_reconnect_leaves_client_stopped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn user_stop_is_not_undone_by_reconnect() {
+async fn leaves_the_client_disconnected_when_disconnect_lands_during_the_backoff() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = connected(&restartable).await;
+    restartable.drop_sessions(&client).await;
+    restartable.refuse(usize::MAX);
+    let pending = spawn_call(&client, None);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    client.disconnect().await.unwrap();
+    restartable.refuse(0);
+
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().to_string(),
+        "MCP client disconnected"
+    );
+    assert_eq!(client.connection_state(), McpConnectionState::Disconnected);
+    assert_eq!(restartable.starts(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn does_not_treat_an_explicit_disconnect_as_a_dropped_session() {
     let restartable = Restartable::new(TestServer::new());
     let client = connected(&restartable).await;
     client.disconnect().await.unwrap();
@@ -479,7 +500,22 @@ async fn user_stop_is_not_undone_by_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn concurrent_session_terminated_failures_share_one_reconnect() {
+async fn does_not_rebuild_after_a_failed_manual_reconnect() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = connected(&restartable).await;
+    restartable.refuse(usize::MAX);
+    client.connect(true).await.unwrap_err();
+    let started = Instant::now();
+
+    let error = call(&client).await.unwrap_err();
+
+    assert_eq!(error.to_string(), "connection refused");
+    assert_eq!(restartable.starts(), 3);
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replaces_a_terminated_session_once_for_concurrent_calls_that_fail_on_it() {
     let terminated = TestServer::new();
     terminated.script_calls((0..8).map(|_| CallScript::Fail(-32600, "Session terminated")));
     let server = TestServer::new();
@@ -498,7 +534,7 @@ async fn concurrent_session_terminated_failures_share_one_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn tool_error_mentioning_session_is_not_treated_as_lost_session() {
+async fn does_not_treat_a_tool_error_mentioning_a_session_as_a_lost_session() {
     let server = TestServer::new();
     server.script_calls([CallScript::Fail(-32603, "browser session not found")]);
     let restartable = Restartable::new(server.clone());
@@ -512,7 +548,7 @@ async fn tool_error_mentioning_session_is_not_treated_as_lost_session() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn in_flight_call_survives_another_callers_reconnect() {
+async fn fails_an_in_flight_call_over_to_the_session_another_caller_rebuilt() {
     let first_session = TestServer::new();
     first_session.script_calls([CallScript::Hold, CallScript::Fail(-32600, "Session terminated")]);
     let restartable = Restartable::new(TestServer::new());
@@ -532,7 +568,7 @@ async fn in_flight_call_survives_another_callers_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn lists_tools_during_a_rebuild() {
+async fn lists_tools_while_a_reconnect_is_in_flight() {
     let restartable = Restartable::new(TestServer::new());
     let client = restartable.client_with(McpClientOptions {
         auto_reconnect: true,
@@ -552,7 +588,44 @@ async fn lists_tools_during_a_rebuild() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn rebuilds_a_failed_session_under_continue_on_error() {
+async fn rebuilds_a_connection_that_failed_under_continue_on_error() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = restartable.client_with(McpClientOptions {
+        auto_reconnect: true,
+        continue_on_error: true,
+        ..McpClientOptions::default()
+    });
+    client.connect(false).await.unwrap();
+    restartable.drop_sessions(&client).await;
+    restartable.refuse(1);
+    let started = Instant::now();
+
+    assert_eq!(first_text(&call(&client).await.unwrap()), "hi");
+
+    assert_eq!(started.elapsed(), Duration::from_millis(500));
+    assert_eq!(restartable.starts(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rebuilds_a_client_whose_first_connect_failed_under_continue_on_error() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = restartable.client_with(McpClientOptions {
+        auto_reconnect: true,
+        continue_on_error: true,
+        ..McpClientOptions::default()
+    });
+    restartable.refuse(1);
+    client.connect(false).await.unwrap();
+    assert_eq!(client.connection_state(), McpConnectionState::Failed);
+
+    assert_eq!(first_text(&call(&client).await.unwrap()), "hi");
+
+    assert_eq!(client.connection_state(), McpConnectionState::Connected);
+    assert_eq!(restartable.starts(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rebuilds_from_the_failed_state_on_the_next_call_under_continue_on_error() {
     let restartable = Restartable::new(TestServer::new());
     let client = restartable.client_with(McpClientOptions {
         auto_reconnect: true,
@@ -594,10 +667,10 @@ async fn one_shot_transport_cannot_be_rebuilt() {
     assert_eq!(error.to_string(), manual);
 }
 
-// test_mcp_client_reconnect_cancellation.py
+// describe('cancellation')
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_presignalled_cancellation_skips_reconnect() {
+async fn skips_the_reconnect_for_a_call_cancelled_before_it_starts_leaving_recovery_to_a_later_call() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -618,7 +691,7 @@ async fn call_tool_presignalled_cancellation_skips_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_cancellation_during_failed_reconnect() {
+async fn does_not_let_a_failed_attempt_mask_cancellation() {
     for session_dropped in [false, true] {
         let server = TestServer::new();
         let restartable = Restartable::new(server.clone());
@@ -655,7 +728,7 @@ async fn call_tool_cancellation_during_failed_reconnect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_cancellation_interrupts_reconnect_backoff() {
+async fn interrupts_the_reconnect_backoff() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;
@@ -682,7 +755,7 @@ async fn call_tool_cancellation_interrupts_reconnect_backoff() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_cancellation_during_successful_reconnect_preserves_session() {
+async fn keeps_a_connection_completed_during_cancellation_without_replaying_the_call() {
     for session_dropped in [false, true] {
         let server = TestServer::new();
         let restartable = Restartable::new(server.clone());
@@ -719,7 +792,7 @@ async fn call_tool_cancellation_during_successful_reconnect_preserves_session() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_tool_cancellation_while_waiting_preserves_other_callers_reconnect() {
+async fn lets_a_cancelled_waiter_leave_while_another_callers_reconnect_continues() {
     let server = TestServer::new();
     let restartable = Restartable::new(server.clone());
     let client = connected(&restartable).await;

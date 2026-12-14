@@ -97,7 +97,7 @@ pub struct McpClientOptions {
     /// the server reports the session terminated or not found) opens a fresh connection, up to
     /// four attempts with a 0.5 s, 1 s and 2 s backoff (one attempt within 5 s of a failed
     /// rebuild), and sends the call again. Concurrent calls share one rebuild. Tool errors are not
-    /// retried, and a client that never connected or was disconnected is not rebuilt. A one-shot
+    /// retried, and a client that has not tried to connect or was disconnected is not rebuilt. A one-shot
     /// [`McpTransport::new`] cannot restart, so its rebuild fails. A call that already reached the
     /// server may run twice; leave this off for tools that are not safe to repeat or servers that
     /// keep per-session state.
@@ -215,8 +215,9 @@ struct Conn {
     attempts: u64,
     /// Counts stored connections, naming the current session.
     session: u64,
-    /// Whether a session was established since the last `disconnect`, so `auto_reconnect` may rebuild it.
-    rebuildable: bool,
+    /// Set when a rebuild starts and cleared by a successful connect or `disconnect`, so a call
+    /// after a failed or cancelled rebuild rebuilds again instead of connecting lazily.
+    session_lost: bool,
     /// Held weakly so the rebuild stops once every waiting caller is gone.
     rebuild: Option<(u64, WeakShared<ConnectFuture>)>,
     rebuilds: u64,
@@ -227,6 +228,12 @@ impl Conn {
     fn usable_session(&self) -> Option<u64> {
         let open = self.peer.as_ref().is_some_and(|peer| !peer.is_transport_closed());
         (self.state == McpConnectionState::Connected && open).then_some(self.session)
+    }
+
+    /// Whether `auto_reconnect` may rebuild: the client connected or tried to, and was not
+    /// disconnected on purpose.
+    fn can_rebuild(&self) -> bool {
+        self.state != McpConnectionState::Disconnected || self.session_lost
     }
 }
 
@@ -556,7 +563,7 @@ impl McpClient {
                     attempt: None,
                     attempts: 0,
                     session: 0,
-                    rebuildable: false,
+                    session_lost: false,
                     rebuild: None,
                     rebuilds: 0,
                     rebuild_failed_at: None,
@@ -746,7 +753,7 @@ impl McpClient {
             conn.peer = None;
             conn.router = None;
             conn.attempt = None;
-            conn.rebuildable = false;
+            conn.session_lost = false;
             conn.rebuild = None;
             conn.service.take()
         };
@@ -1073,7 +1080,7 @@ impl McpClient {
         let mut retry_allowed = true;
         let needs_rebuild = {
             let conn = lock(&self.inner.conn);
-            conn.rebuildable && conn.usable_session().is_none()
+            conn.can_rebuild() && conn.usable_session().is_none()
         };
         if needs_rebuild {
             retry_allowed = !self.rebuild(None, signal).await?;
@@ -1083,7 +1090,7 @@ impl McpClient {
             Err(Error::Mcp(error)) if retry_allowed && error.is_session_lost() => error,
             result => return result,
         };
-        if !lock(&self.inner.conn).rebuildable {
+        if !lock(&self.inner.conn).can_rebuild() {
             return Err(error.into());
         }
         tracing::warn!(
@@ -1096,28 +1103,33 @@ impl McpClient {
     }
 
     /// Rebuilds the connection unless a usable session other than `broken` is up, and returns
-    /// whether this caller started the rebuild. Concurrent callers share one rebuild.
+    /// whether this caller ran the rebuild. Concurrent callers share one rebuild; when it fails each
+    /// caller waiting on it tries once more on its own.
     async fn rebuild(&self, broken: Option<u64>, signal: Option<&CancelSignal>) -> std::result::Result<bool, McpError> {
         if let Some(signal) = signal
             && signal.is_cancelled()
         {
             return Err(aborted(signal));
         }
-        let (rebuild, started) = {
-            let mut conn = lock(&self.inner.conn);
-            if conn.usable_session().is_some_and(|session| Some(session) != broken) {
-                return Ok(false);
+        loop {
+            let (rebuild, started) = {
+                let mut conn = lock(&self.inner.conn);
+                if conn.usable_session().is_some_and(|session| Some(session) != broken) {
+                    return Ok(false);
+                }
+                if !conn.can_rebuild() {
+                    return Err(McpError::disconnected());
+                }
+                match conn.rebuild.as_ref().and_then(|(_, weak)| weak.upgrade()) {
+                    Some(pending) => (pending, false),
+                    None => (self.start_rebuild(&mut conn), true),
+                }
+            };
+            let result = race(rebuild, signal).await;
+            if started || signal.is_some_and(CancelSignal::is_cancelled) {
+                return result.map(|()| started);
             }
-            if !conn.rebuildable {
-                return Err(McpError::disconnected());
-            }
-            match conn.rebuild.as_ref().and_then(|(_, weak)| weak.upgrade()) {
-                Some(rebuild) => (rebuild, false),
-                None => (self.start_rebuild(&mut conn), true),
-            }
-        };
-        race(rebuild, signal).await?;
-        Ok(started)
+        }
     }
 
     fn start_rebuild(&self, conn: &mut Conn) -> Attempt {
@@ -1128,6 +1140,7 @@ impl McpClient {
             .is_some_and(|failed_at| failed_at.elapsed() < RECONNECT_FAILURE_COOLDOWN);
         let max_attempts = if recently_failed { 1 } else { RECONNECT_MAX_ATTEMPTS };
         let generation = conn.generation;
+        conn.session_lost = true;
         tracing::warn!("session=<{}> | mcp session lost, reconnecting", conn.session);
         let client = self.clone();
         let rebuild = async move {
@@ -1136,7 +1149,7 @@ impl McpClient {
             if conn.rebuild.as_ref().is_some_and(|(current, _)| *current == id) {
                 conn.rebuild = None;
             }
-            if result.is_err() {
+            if result.is_err() && conn.generation == generation {
                 conn.rebuild_failed_at = Some(Instant::now());
             }
             result
@@ -1150,6 +1163,7 @@ impl McpClient {
     async fn reconnect_with_backoff(&self, generation: u64, max_attempts: u32) -> std::result::Result<(), McpError> {
         let mut delay = RECONNECT_INITIAL_DELAY;
         for attempt in 1..=max_attempts {
+            self.assert_current(generation)?;
             // An attempt left by a cancelled rebuild may already bring the session back.
             let pending = lock(&self.inner.conn)
                 .attempt
@@ -1395,7 +1409,7 @@ fn store_connection(
             conn.service = Some(service);
             conn.state = McpConnectionState::Connected;
             conn.session += 1;
-            conn.rebuildable = true;
+            conn.session_lost = false;
             conn.rebuild_failed_at = None;
             (Ok(()), None)
         }

@@ -401,14 +401,26 @@ async fn per_server_continue_on_error_overrides_defaults() {
 }
 
 #[tokio::test]
-async fn auto_reconnect_passed() {
+async fn passes_auto_reconnect_from_a_server_entry_over_the_defaults() {
+    let defaults = McpClientOptions {
+        auto_reconnect: true,
+        ..McpClientOptions::default()
+    };
     let source = json_source(json!({
-        "default-server": {"command": "node"},
-        "reconnecting-server": {"command": "node", "autoReconnect": true}
+        "enabled": {"command": "node", "autoReconnect": true},
+        "disabled": {"command": "node", "autoReconnect": false},
+        "inherited": {"command": "node"}
     }));
-    let servers = resolve(source).await.unwrap();
+    let servers = resolve_with(source, defaults, McpLoadServersOptions::default(), &Env::new(&[]))
+        .await
+        .unwrap();
+    let flags: Vec<_> = servers.iter().map(|server| server.options.auto_reconnect).collect();
+    assert_eq!(flags, [true, false, true]);
+
+    let servers = resolve(json_source(json!({"server": {"command": "node"}})))
+        .await
+        .unwrap();
     assert!(!servers[0].options.auto_reconnect);
-    assert!(servers[1].options.auto_reconnect);
 }
 
 #[tokio::test]

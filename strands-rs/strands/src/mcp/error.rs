@@ -200,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn session_lost_is_decided_by_the_error_not_the_client_state() {
+    fn decides_a_lost_session_by_the_error() {
         let cases = [
             (McpError::protocol(-32000, "Connection closed", None), true, false),
             (McpError::protocol(-32600, "Session terminated", None), true, true),
