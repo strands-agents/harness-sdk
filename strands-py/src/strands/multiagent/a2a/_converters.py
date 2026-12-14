@@ -1,10 +1,22 @@
 """Conversion functions between Strands and A2A types."""
 
-from typing import cast
+import base64
+from collections.abc import Mapping
+from typing import Any, cast
 from uuid import uuid4
 
+from a2a.types import (
+    FilePart,
+    FileWithBytes,
+    Part,
+    Role,
+    Task,
+    TaskArtifactUpdateEvent,
+    TaskState,
+    TaskStatusUpdateEvent,
+    TextPart,
+)
 from a2a.types import Message as A2AMessage
-from a2a.types import Part, Role, Task, TaskArtifactUpdateEvent, TaskState, TaskStatusUpdateEvent, TextPart
 
 from ...agent.agent_result import AgentResult
 from ...telemetry.metrics import EventLoopMetrics
@@ -21,6 +33,39 @@ _STATE_TO_STOP_REASON: dict[TaskState, StopReason] = {
     TaskState.rejected: "end_turn",
     TaskState.input_required: "interrupt",
     TaskState.auth_required: "interrupt",
+}
+
+# Mapping from Strands image, video and document formats to MIME types
+_FORMAT_TO_MIME_TYPE: dict[str, str] = {
+    # Images
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    # Videos
+    "mkv": "video/x-matroska",
+    "mov": "video/quicktime",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "flv": "video/x-flv",
+    "mpeg": "video/mpeg",
+    "mpg": "video/mpeg",
+    "wmv": "video/x-ms-wmv",
+    "3gp": "video/3gpp",
+    "three_gp": "video/3gpp",
+    # Documents
+    "pdf": "application/pdf",
+    "csv": "text/csv",
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xls": "application/vnd.ms-excel",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "html": "text/html",
+    "txt": "text/plain",
+    "md": "text/markdown",
+    "json": "application/json",
+    "xml": "application/xml",
 }
 
 
@@ -77,6 +122,9 @@ def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
 def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[Part]:
     """Convert Strands ContentBlocks to A2A Parts.
 
+    Image, video and document blocks with a byte source become base64 file parts. Blocks of other types, and media
+    blocks with any other source, are skipped.
+
     Args:
         content_blocks: List of Strands content blocks.
 
@@ -87,7 +135,42 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
     for block in content_blocks:
         if "text" in block:
             parts.append(Part(TextPart(kind="text", text=block["text"])))
+        elif "image" in block:
+            file_part = _media_to_file_part(block["image"]["format"], block["image"]["source"])
+            if file_part:
+                parts.append(file_part)
+        elif "video" in block:
+            file_part = _media_to_file_part(block["video"]["format"], block["video"]["source"])
+            if file_part:
+                parts.append(file_part)
+        elif "document" in block:
+            document = block["document"]
+            file_part = _media_to_file_part(document["format"], document["source"], document.get("name"))
+            if file_part:
+                parts.append(file_part)
     return parts
+
+
+def _media_to_file_part(media_format: str, source: Mapping[str, Any], name: str | None = None) -> Part | None:
+    """Convert a media format and source to an A2A file part.
+
+    Args:
+        media_format: Strands media format (e.g. "png", "pdf").
+        source: The block's source.
+        name: File name, set for documents.
+
+    Returns:
+        A2A file part carrying the base64-encoded bytes, or None if the source has no bytes.
+    """
+    if "bytes" not in source:
+        return None
+
+    file = FileWithBytes(
+        bytes=base64.b64encode(source["bytes"]).decode("ascii"),
+        mime_type=_FORMAT_TO_MIME_TYPE.get(media_format.lower()),
+        name=name,
+    )
+    return Part(FilePart(kind="file", file=file))
 
 
 def _extract_text_parts(parts: list[Part]) -> list[ContentBlock]:
