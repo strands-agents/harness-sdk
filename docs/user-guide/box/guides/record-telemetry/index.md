@@ -351,4 +351,4 @@ Set `STRANDS_BOX_TELEMETRY_DEBUG` to also print each failed export as it happens
 ## See also
 
 -   [Getting started](/docs/user-guide/box/core/quickstart/index.md): install Box, then run Claude Code or Codex in a box.
--   [How telemetry works](https://github.com/strands-agents/box/blob/d989775f26fddcd3e36d62eac1f2f673a8ff0369/docs/design/telemetry.md): which process records, what a workload cannot forge, and where a record can be lost.
+-   [How telemetry works](https://github.com/strands-agents/box/blob/b725ecbfbfd7b30e33ccb0ce14dd37c85f40a351/docs/design/telemetry.md): which process records, what a workload cannot forge, and where a record can be lost.

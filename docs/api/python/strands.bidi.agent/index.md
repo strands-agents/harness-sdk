@@ -23,7 +23,7 @@ def __init__(model: BidiModel | str | None = None,
              agent_id: str | None = None,
              name: str | None = None,
              description: str | None = None,
-             hooks: list[HookProvider] | None = None,
+             hooks: list[HookProvider | HookCallback] | None = None,
              state: AgentState | dict | None = None,
              session_manager: "SessionManager[LocalAgent] | None" = None,
              storage: Storage | None = None)
@@ -43,7 +43,7 @@ Initialize bidirectional agent.
 -   `agent_id` - Optional ID for the agent, useful for connection management and multi-agent scenarios.
 -   `name` - Name of the Agent.
 -   `description` - Description of what the Agent does.
--   `hooks` - Optional list of hook providers to register for lifecycle events.
+-   `hooks` - Hooks to be added to the agent hook registry. Accepts HookProvider instances or plain callable hook callbacks (functions with typed event parameters).
 -   `state` - Stateful information for the agent. Can be either an AgentState object, or a json serializable dict.
 -   `session_manager` - Manager for handling agent sessions including conversation history and state. If provided, enables session-based persistence and state management.
 -   `storage` - Default storage backend for agent subsystems. When provided, subsystems that do not have their own explicit storage (e.g., SessionManager) resolve from this value. Each subsystem auto-namespaces under its own prefix to avoid key collisions. Storage specified directly on a subsystem always takes precedence over this agent-level default. Defaults to None.
@@ -60,7 +60,7 @@ Initialize bidirectional agent.
 def tool() -> _ToolCaller
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:219](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L219)
+Defined in: [src/strands/bidi/agent/agent.py:227](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L227)
 
 Call tool as a function.
 
@@ -82,7 +82,7 @@ agent.tool.calculator(expression="2+2")
 def tool_names() -> list[str]
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:234](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L234)
+Defined in: [src/strands/bidi/agent/agent.py:242](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L242)
 
 Get a list of all registered tool names.
 
@@ -97,7 +97,7 @@ Names of all tools available to this agent.
 def system_prompt() -> str | None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:244](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L244)
+Defined in: [src/strands/bidi/agent/agent.py:252](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L252)
 
 Get the system prompt as a string.
 
@@ -108,7 +108,7 @@ Get the system prompt as a string.
 def system_prompt(value: str | list[SystemContentBlock] | None) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:249](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L249)
+Defined in: [src/strands/bidi/agent/agent.py:257](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L257)
 
 Set the system prompt and retain its structured content representation.
 
@@ -119,7 +119,7 @@ Set the system prompt and retain its structured content representation.
 def system_prompt_content() -> list[SystemContentBlock] | None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:254](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L254)
+Defined in: [src/strands/bidi/agent/agent.py:262](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L262)
 
 Get the system prompt as structured content blocks.
 
@@ -130,7 +130,7 @@ Get the system prompt as structured content blocks.
 def session_id() -> str
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:259](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L259)
+Defined in: [src/strands/bidi/agent/agent.py:267](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L267)
 
 Get the conversation session identifier.
 
@@ -141,7 +141,7 @@ Get the conversation session identifier.
 def storage() -> Storage | None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:264](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L264)
+Defined in: [src/strands/bidi/agent/agent.py:272](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L272)
 
 Default storage backend for agent subsystems.
 
@@ -152,7 +152,7 @@ Default storage backend for agent subsystems.
 def sandbox() -> Sandbox
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:269](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L269)
+Defined in: [src/strands/bidi/agent/agent.py:277](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L277)
 
 Execution environment for tool code: the host, with no isolation.
 
@@ -163,7 +163,7 @@ Execution environment for tool code: the host, with no isolation.
 def context_manager() -> "ContextManager | None"
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:274](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L274)
+Defined in: [src/strands/bidi/agent/agent.py:282](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L282)
 
 The ContextManager plugin; always None because bidirectional agents do not support plugins.
 
@@ -174,7 +174,7 @@ The ContextManager plugin; always None because bidirectional agents do not suppo
 def event_loop_metrics() -> "EventLoopMetrics"
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:279](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L279)
+Defined in: [src/strands/bidi/agent/agent.py:287](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L287)
 
 Raise because bidirectional agents do not collect event loop metrics yet.
 
@@ -187,7 +187,7 @@ def cancel(*,
            cancel_background_tasks: bool = False) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:287](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L287)
+Defined in: [src/strands/bidi/agent/agent.py:295](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L295)
 
 Request cancellation of the current conversation.
 
@@ -206,7 +206,7 @@ Thread-safe and idempotent. Cancellation takes effect only after a tool group co
 def cancel_signal() -> threading.Event
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:313](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L313)
+Defined in: [src/strands/bidi/agent/agent.py:321](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L321)
 
 The cancellation signal for the current conversation.
 
@@ -221,7 +221,7 @@ def add_hook(callback: HookCallback[TEvent],
              order: float = HookOrder.DEFAULT) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:320](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L320)
+Defined in: [src/strands/bidi/agent/agent.py:328](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L328)
 
 Register a callback function for a specific event type.
 
@@ -251,7 +251,7 @@ Callbacks can be either synchronous or asynchronous functions.
 async def start(invocation_state: dict[str, Any] | None = None) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:355](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L355)
+Defined in: [src/strands/bidi/agent/agent.py:363](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L363)
 
 Start a persistent bidirectional conversation connection.
 
@@ -281,7 +281,7 @@ await agent.start(invocation_state=\{
 async def send(input_data: BidiAgentInput) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:386](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L386)
+Defined in: [src/strands/bidi/agent/agent.py:394](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L394)
 
 Send user content to the model.
 
@@ -313,7 +313,7 @@ await agent.send(“Hello”) await agent.send(AudioDelta(format=“pcm”, sour
 async def receive() -> AsyncGenerator[BidiOutputEvent, None]
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:448](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L448)
+Defined in: [src/strands/bidi/agent/agent.py:456](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L456)
 
 Receive events from the model including audio, text, and tool calls.
 
@@ -335,7 +335,7 @@ Model output events processed by background tasks including audio output, text r
 async def stop() -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:471](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L471)
+Defined in: [src/strands/bidi/agent/agent.py:479](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L479)
 
 End the conversation connection and clean up background tasks.
 
@@ -351,7 +351,7 @@ def take_snapshot(*,
                   app_data: dict[str, Any] | None = None) -> Snapshot
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:485](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L485)
+Defined in: [src/strands/bidi/agent/agent.py:493](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L493)
 
 Capture current agent state as an in-memory snapshot.
 
@@ -378,7 +378,7 @@ A Snapshot containing the captured agent state.
 def load_snapshot(snapshot: Snapshot) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:536](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L536)
+Defined in: [src/strands/bidi/agent/agent.py:544](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L544)
 
 Restore agent state from a previously captured snapshot.
 
@@ -400,7 +400,7 @@ async def __aenter__(
         invocation_state: dict[str, Any] | None = None) -> "BidiAgent"
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:565](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L565)
+Defined in: [src/strands/bidi/agent/agent.py:573](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L573)
 
 Async context manager entry point.
 
@@ -424,7 +424,7 @@ Self for use in the context.
 async def __aexit__(*_: Any) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:593](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L593)
+Defined in: [src/strands/bidi/agent/agent.py:601](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L601)
 
 Async context manager exit point.
 
@@ -438,7 +438,7 @@ async def run(inputs: list[InputStream],
               invocation_state: dict[str, Any] | None = None) -> None
 ```
 
-Defined in: [src/strands/bidi/agent/agent.py:602](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L602)
+Defined in: [src/strands/bidi/agent/agent.py:610](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/agent/agent.py#L610)
 
 Run the agent using provided I/O streams for bidirectional communication.
 

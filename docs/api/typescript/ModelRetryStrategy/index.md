@@ -101,7 +101,7 @@ Called when `event.attemptCount === 1`, at the start of a fresh retry budget. Th
 initAgent(agent): void;
 ```
 
-Defined in: [src/retry/model-retry-strategy.ts:95](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/retry/model-retry-strategy.ts#L95)
+Defined in: [src/retry/model-retry-strategy.ts:98](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/retry/model-retry-strategy.ts#L98)
 
 Initialize the retry strategy with the agent instance.
 
