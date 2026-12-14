@@ -398,6 +398,16 @@ the agent-facing name without changing the server-side name:
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:client_configuration"
 ```
 
+**Reconnecting Dropped Sessions**
+
+Set `auto_reconnect: true` to have a tool call that hits a dropped session open a fresh connection and retry once:
+
+```rust
+--8<-- "user-guide/sdk/tools/mcp-tools.rs:auto_reconnect"
+```
+
+If the server is still restarting and refuses the connection, the client retries it with exponential backoff (0.5s, 1s, 2s) before giving up on that call. The retry re-sends the tool call, so a call that already reached the server may run twice. Leave this off for servers whose tools are not safe to repeat or that keep per-session state. The built-in stdio, SSE and streamable HTTP transports start afresh on every connect, so a stdio server that exits is respawned (with none of its earlier state); a one-shot `McpTransport::new` cannot restart. In `load_servers` config, set `"autoReconnect": true` on the server entry.
+
 </Tab>
 </Tabs>
 
