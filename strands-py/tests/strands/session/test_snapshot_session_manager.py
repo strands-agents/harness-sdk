@@ -1790,8 +1790,9 @@ async def test_bidi_agent_restores_across_instances_before_start(storage):
 @pytest.mark.asyncio
 async def test_bidi_agent_init_hook_sees_restored_session(storage):
     agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
-    await agent._append_messages({"role": "user", "content": [{"text": "hi"}]})
-    await agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=agent))
+    await agent.start()
+    await agent.send("hi")
+    await agent.stop()
 
     class InitHook:
         def register_hooks(self, registry):

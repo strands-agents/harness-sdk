@@ -748,20 +748,20 @@ def test_bidi_agent_messages_with_offset_zero(existing_session_manager, mock_bid
 
 
 def test_bidi_agent_init_hook_sees_restored_session(existing_session_manager):
+    """Test that a user AgentInitializedEvent hook on BidiAgent runs after the session is restored."""
     repository = existing_session_manager.session_repository
     repository.create_agent(
         "test-session", SessionAgent(agent_id="bidi-agent-1", state={}, conversation_manager_state={})
     )
-    for index, role in enumerate(["user", "assistant"]):
-        message = SessionMessage.from_message({"role": role, "content": [{"text": role}]}, index)
-        repository.create_message("test-session", "bidi-agent-1", message)
+    message = SessionMessage.from_message({"role": "user", "content": [{"text": "hi"}]}, 0)
+    repository.create_message("test-session", "bidi-agent-1", message)
 
     class InitHook:
         def register_hooks(self, registry):
             registry.add_callback(AgentInitializedEvent, self.on_init)
 
         def on_init(self, event):
-            self.roles = [message["role"] for message in event.agent.messages]
+            self.texts = [message["content"][0]["text"] for message in event.agent.messages]
 
     hook = InitHook()
     BidiAgent(
@@ -771,7 +771,7 @@ def test_bidi_agent_init_hook_sees_restored_session(existing_session_manager):
         hooks=[hook],
     )
 
-    assert hook.roles == ["user", "assistant"]
+    assert hook.texts == ["hi"]
 
 
 @pytest.mark.asyncio
