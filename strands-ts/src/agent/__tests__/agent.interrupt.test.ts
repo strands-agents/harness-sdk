@@ -1648,7 +1648,7 @@ describe('Agent interrupt system', () => {
       const tool = createMockTool('recordTool', () => 'recorded')
       const agent = await createAgentFromSession(
         {
-          interrupts: { 'interrupt-1': { id: 'interrupt-1', name: 'approval', source: 'hook' } },
+          interrupts: { 'interrupt-1': { id: 'interrupt-1', name: 'approval' } },
           activated: true,
           pendingToolExecution: {
             assistantMessageData: { role: 'assistant', content: [{ text: 'thinking' }] },
