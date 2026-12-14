@@ -460,12 +460,22 @@ def test_bounds_inside_nested_objects_array_items_any_of_and_defs():
     }
     result = ensure_strict_json_schema(schema)
 
-    assert result["properties"]["lines"]["properties"]["end"] == {"type": "integer", "description": "{minimum: 1}"}
-    assert result["properties"]["indices"]["items"] == {"type": "integer", "description": "{minimum: 0}"}
-    assert result["properties"]["last"]["anyOf"][0] == {"type": "integer", "description": "{minimum: 1}"}
-    assert result["properties"]["step"] == {"$ref": "#/$defs/Step"}
-    assert result["$defs"]["Step"] == {"type": "number", "description": "{multipleOf: 2}"}
-    assert result["properties"]["by_name"]["additionalProperties"] == {"type": "integer", "description": "{maximum: 9}"}
+    assert result == {
+        "type": "object",
+        "properties": {
+            "lines": {
+                "type": "object",
+                "properties": {"end": {"type": "integer", "description": "{minimum: 1}"}},
+                "additionalProperties": False,
+            },
+            "indices": {"type": "array", "items": {"type": "integer", "description": "{minimum: 0}"}},
+            "last": {"anyOf": [{"type": "integer", "description": "{minimum: 1}"}, {"type": "null"}]},
+            "step": {"$ref": "#/$defs/Step"},
+            "by_name": {"type": "object", "additionalProperties": {"type": "integer", "description": "{maximum: 9}"}},
+        },
+        "$defs": {"Step": {"type": "number", "description": "{multipleOf: 2}"}},
+        "additionalProperties": False,
+    }
 
 
 def test_a_ref_with_its_own_description_keeps_the_targets_bounds():

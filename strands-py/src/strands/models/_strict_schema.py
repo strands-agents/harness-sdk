@@ -56,12 +56,8 @@ def ensure_strict_json_schema(
        schema-valued ``additionalProperties``, and ``$ref``
     4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
        ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
-       into each field's ``description``, where the model can still follow them. A ``minimum`` of
-       -(2**53 - 1) or a ``maximum`` of 2**53 - 1, which zod adds to every ``.int()``, is dropped. A ``@tool``
-       function still enforces the bounds declared with ``Field(...)``, on a parameter or inside a Pydantic model
-       it takes, when it validates its input. Bounds that only a JSON schema carries, such as a tool's explicit
-       ``inputSchema`` or an MCP tool's schema, are not validated by the SDK, so for those they are only a hint to
-       the model.
+       into each field's ``description``, and drops the ``minimum``/``maximum`` pair zod adds to every ``.int()``.
+       See ``BedrockModel``'s ``strict_tools`` for which tools still enforce the moved bounds.
 
     Args:
         schema: The JSON schema to process. A deep copy is made internally so the original is not mutated.
