@@ -387,6 +387,11 @@ describe('InterruptState', () => {
         pending: { ...pendingToolExecution, completedToolResults: { 't-0': { toolResult: { toolUseId: 't-0' } } } },
         message: 'field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-0>',
       },
+      {
+        description: 'an unparseable completed tool result for an unknown tool use',
+        pending: { ...pendingToolExecution, completedToolResults: { 't-9': { toolResult: { toolUseId: 't-9' } } } },
+        message: 'field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9>',
+      },
     ])('throws SessionError when the restored pending tool execution has $description', ({ pending, message }) => {
       const restore = (): InterruptState =>
         InterruptState.fromJSON({
@@ -406,7 +411,8 @@ describe('InterruptState', () => {
           assistantMessageData: { role: 'assistant', content: [{ text: 'hello' }] },
           completedToolResults: {},
         },
-        message: 'field=<pendingToolExecution.assistantMessageData.content>',
+        message:
+          'field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses, dropping it',
       },
       {
         description: 'a completed tool result for an unknown tool use',
@@ -414,7 +420,8 @@ describe('InterruptState', () => {
           ...pendingToolExecution,
           completedToolResults: { 't-9': { toolResult: { toolUseId: 't-9', status: 'success', content: [] } } },
         },
-        message: 'field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9>',
+        message:
+          'field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9> | does not match a tool use in the pending assistant message, dropping it',
       },
     ])('drops the restored pending tool execution with a warning when it has $description', ({ pending, message }) => {
       using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})

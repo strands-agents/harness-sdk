@@ -946,6 +946,13 @@ mod tests {
                 ),
                 "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-0>",
             ),
+            (
+                with(
+                    "completedToolResults",
+                    json!({"t-9": {"toolResult": {"toolUseId": "t-9"}}}),
+                ),
+                "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9> | failed to parse",
+            ),
         ];
         for (pending, message) in cases {
             let error = InterruptStateData::from_json(
@@ -968,11 +975,11 @@ mod tests {
                     "assistantMessageData": {"role": "assistant", "content": [{"text": "hello"}]},
                     "completedToolResults": {}
                 }),
-                "field=<pendingToolExecution.assistantMessageData.content>",
+                "field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses, dropping it",
             ),
             (
                 unknown_result,
-                "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9>",
+                "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9> | does not match a tool use in the pending assistant message, dropping it",
             ),
         ];
         for (pending, message) in cases {
