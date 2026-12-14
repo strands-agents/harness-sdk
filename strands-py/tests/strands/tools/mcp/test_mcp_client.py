@@ -1939,6 +1939,23 @@ def test_call_tool_sync_elicitation_error(mock_transport, mock_session):
         assert "elicit-123" in result["content"][0]["text"]
 
 
+def test_call_tool_sync_elicitation_error_uses_protocol_key_names(mock_transport, mock_session):
+    """Elicitation data is serialized with MCP wire names (elicitationId) on every mcp major."""
+    wire_data = {
+        "elicitations": [
+            {"mode": "url", "message": "Authorize", "elicitationId": "e-1", "url": "https://example.com/auth"}
+        ]
+    }
+    mock_session.call_tool.side_effect = make_mcp_error(code=-32042, data=wire_data)
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="test-123", name="test_tool", arguments={})
+
+    text = result["content"][0]["text"]
+    assert '"elicitationId": "e-1"' in text
+    assert "elicitation_id" not in text
+
+
 def test_call_tool_sync_elicitation_error_multiple_urls(mock_transport, mock_session):
     """Test that call_tool_sync correctly handles elicitation errors with multiple elicitations."""
     from mcp.types import ElicitationRequiredErrorData, ElicitRequestURLParams

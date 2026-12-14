@@ -1692,7 +1692,7 @@ class MCPClient(ToolProvider):
         if isinstance(exception, MCPError) and exception.error.code == -32042:
             try:
                 error_data = ElicitationRequiredErrorData.model_validate(exception.error.data)
-                elicitations = [e.model_dump(exclude_none=True) for e in error_data.elicitations]
+                elicitations = [e.model_dump(exclude_none=True, by_alias=True) for e in error_data.elicitations]
 
                 return MCPToolResult(
                     status="error",
