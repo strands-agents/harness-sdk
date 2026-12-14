@@ -63,9 +63,27 @@ describe('optimize objective', () => {
   it('shouldRefuseAMisspelledEvaluatorInsideAWeightedSumAsAnUnscaledDerivedMetric', () => {
     const expression = 'WeightedSum(Maximize(Contain), Minimize(cost, scale=0.01))'
 
-    expect(checkEvalsObjective({ expression, constraints: '' }, EVALUATORS, true).problem).toContain(
-      'strands dev takes Contain as derived, since no evaluator of this experiment has that name'
+    expect(checkEvalsObjective({ expression, constraints: '' }, EVALUATORS, true).problem).toBe(
+      'strands dev takes Contain as derived, since no evaluator of this experiment has that name, so it needs a ' +
+        'scale= inside WeightedSum: the size of a change in Contain that matters, such as Maximize(Contain, scale=0.01).'
     )
+  })
+
+  it.each([
+    [
+      'AUsageGoalAndADerivedConstraint',
+      'Minimize(tokens)',
+      'cost <= 0.05',
+      'Every goal is a usage number, so a broken agent can look best. strands dev takes cost as derived',
+    ],
+    [
+      'ADerivedGoal',
+      'Maximize(quality_per_dollar)',
+      '',
+      'Every goal is a usage or derived number, so a broken agent can look best, unless a derived metric reads an evaluator score. strands dev takes quality_per_dollar as derived',
+    ],
+  ])('shouldSayWhatKindOfNumberEachGoalIsWhenThereIs%s', (_case, expression, constraints, warning) => {
+    expect(checkEvalsObjective({ expression, constraints }, EVALUATORS, true).warning).toContain(warning)
   })
 
   it('shouldNameTheGoalTakenAsDerivedWhenAMisspelledEvaluatorIsTheOnlyGoal', () => {

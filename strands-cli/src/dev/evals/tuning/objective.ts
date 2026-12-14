@@ -210,19 +210,19 @@ const checkGoals = ({ combination, goals }: Goals, evaluators: readonly string[]
     throw new ObjectiveProblem(
       'weight= and scale= count only inside WeightedSum or Pareto. Remove them from a single goal.'
     )
-  if (combination) {
-    const unscaled = metrics.find(
-      (metric, index) => !evaluators.includes(metric) && !goals[index]?.settings.has('scale')
-    )
-    if (unscaled)
-      throw new ObjectiveProblem(
-        EVALS_USAGE_METRICS.includes(unscaled)
-          ? `${unscaled} needs a scale= inside ${combination}, such as Minimize(${unscaled}, scale=${TOKEN_SCALE}).`
-          : `strands dev takes ${unscaled} as derived, since no evaluator of this experiment has that name, so it needs a scale= inside ${combination}: the size of a change in ${unscaled} that matters, such as Minimize(${unscaled}, scale=0.01).`
-      )
-  }
+  const unscaled = metrics.findIndex(
+    (metric, index) => !evaluators.includes(metric) && !goals[index]?.settings.has('scale')
+  )
+  if (combination && unscaled >= 0) throw scaleProblem(metrics[unscaled]!, goals[unscaled]!.direction, combination)
   return metrics
 }
+
+const scaleProblem = (metric: string, direction: Direction, combination: Combination): ObjectiveProblem =>
+  new ObjectiveProblem(
+    EVALS_USAGE_METRICS.includes(metric)
+      ? `${metric} needs a scale= inside ${combination}, such as ${direction}(${metric}, scale=${TOKEN_SCALE}).`
+      : `strands dev takes ${metric} as derived, since no evaluator of this experiment has that name, so it needs a scale= inside ${combination}: the size of a change in ${metric} that matters, such as ${direction}(${metric}, scale=0.01).`
+  )
 
 const usageOnlyWarning = (
   goalMetrics: readonly string[],
@@ -240,7 +240,10 @@ const usageOnlyWarning = (
     derivedMetrics.length > 0
       ? ` strands dev takes ${derivedMetrics.join(', ')} as derived, since no evaluator of this experiment has that name.`
       : ''
-  return `Every goal is a usage${taken ? ' or derived' : ''} number, so a broken agent can look best.${taken} Add an evaluator to the objective, or a constraint such as ${example}.`
+  const derivedGoal = goalMetrics.some((metric) => !EVALS_USAGE_METRICS.includes(metric))
+  const kind = derivedGoal ? 'a usage or derived number' : 'a usage number'
+  const unless = derivedGoal ? ', unless a derived metric reads an evaluator score' : ''
+  return `Every goal is ${kind}, so a broken agent can look best${unless}.${taken} Add an evaluator to the objective, or a constraint such as ${example}.`
 }
 
 export const checkEvalsObjective = (
