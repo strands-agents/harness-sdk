@@ -1208,6 +1208,7 @@ describe('condition resolution', () => {
   it.each([
     [100_000, 100_000],
     [100_000, '100%'],
+    [undefined, '80%'],
     [undefined, 0.8],
   ] as [number | undefined, number | Percent][])(
     'inits with a %s-token window and utilization %s',

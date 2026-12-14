@@ -1232,9 +1232,10 @@ fn warns_and_skips_the_window_check_on_init_when_the_model_has_no_context_window
 
 #[test]
 fn inits_with_a_window_and_utilization() {
-    let cases: [(Option<u64>, ConditionValue); 3] = [
+    let cases: [(Option<u64>, ConditionValue); 4] = [
         (Some(100_000), 100_000.into()),
         (Some(100_000), "100%".into()),
+        (None, "80%".into()),
         (None, 0.8.into()),
     ];
     for (window, value) in cases {
