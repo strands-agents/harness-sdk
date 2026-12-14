@@ -1940,11 +1940,18 @@ def test_call_tool_sync_elicitation_error(mock_transport, mock_session):
         assert "elicit-123" in result["content"][0]["text"]
 
 
-def test_call_tool_sync_elicitation_error_uses_protocol_key_names(mock_transport, mock_session):
-    """Elicitation data is serialized with MCP wire names (elicitationId) on every mcp major."""
+def test_call_tool_sync_elicitation_error_passes_wire_data_through(mock_transport, mock_session):
+    """Elicitation data is serialized exactly as the server sent it on every mcp major."""
     wire_data = {
         "elicitations": [
-            {"mode": "url", "message": "Authorize", "elicitationId": "e-1", "url": "https://example.com/auth"}
+            {
+                "mode": "url",
+                "message": "Authorize",
+                "elicitationId": "e-1",
+                "url": "https://example.com/auth",
+                "_meta": {"k": "v"},
+                "vendorField": None,
+            }
         ]
     }
     mock_session.call_tool.side_effect = make_mcp_error(code=-32042, data=wire_data)
@@ -1952,9 +1959,7 @@ def test_call_tool_sync_elicitation_error_uses_protocol_key_names(mock_transport
     with MCPClient(mock_transport["transport_callable"]) as client:
         result = client.call_tool_sync(tool_use_id="test-123", name="test_tool", arguments={})
 
-    text = result["content"][0]["text"]
-    assert '"elicitationId": "e-1"' in text
-    assert json.loads(text.split(" with data ", 1)[1]) == wire_data["elicitations"]
+    assert result["content"][0]["text"].endswith(f" with data {json.dumps(wire_data['elicitations'])}")
 
 
 def test_call_tool_sync_elicitation_error_multiple_urls(mock_transport, mock_session):
