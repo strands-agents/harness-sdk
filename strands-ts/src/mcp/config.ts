@@ -44,7 +44,6 @@ export interface McpServerConfig {
   disabled?: boolean
   /** When true, skip config/connection failures and overlong prefixed names during tool listing with warnings. */
   continueOnError?: boolean
-
   /** Timeout in milliseconds for the whole connect (transport start plus the `initialize` handshake). Defaults to 30000. */
   startupTimeout?: number
   /** Configuration for automatic execution of legacy (2025-11-25) MCP task tools. Experimental: subject to change. */

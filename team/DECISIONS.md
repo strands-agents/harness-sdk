@@ -323,3 +323,25 @@ Users mix SDKs on the same sessions and dashboards, so data that crosses SDKs mu
 copying another language's internals makes each SDK worse for its own users. For example, TypeScript slices strings by
 UTF-16 code unit and Rust by `char`; matching TypeScript there would make the Rust API surprising without helping anyone
 who shares data between the two.
+
+## Timeouts Follow Each Language's Native Duration Idiom
+
+**Date**: Dec 14, 2026
+
+### Decision
+
+Public timeout and duration parameters follow the idiom of their language instead of copying another SDK's units.
+TypeScript takes millisecond numbers (`startupTimeout: 30000`, `pollTimeout`). Python takes `timedelta`, or whole
+seconds where a parameter predates that convention (`startup_timeout=30`). Rust takes `Duration`. Serialized
+configuration follows the SDK that reads it, so the same `mcp.json`-style key can carry different units per SDK
+(`startup_timeout: 30` in Python, `startupTimeout: 30000` in TypeScript). Defaults MUST represent the same length of
+time across SDKs; only the representation differs.
+
+### Rationale
+
+Within one SDK, consistency with the language's ecosystem prevents the likelier bug. Every JS timer API and every other
+timeout in the TypeScript SDK is milliseconds, so a single seconds-based option would be the odd one out, while
+Python's `timedelta` and Rust's `Duration` carry their units in the type. A bare number in config is already not
+portable across SDKs because keys re-case per language. This entry extends "Cross-SDK Parity Is Byte-Level Only Where
+It Is Observable": a timeout in a per-SDK config file does not cross an SDK boundary. Documenting the convention once
+here replaces a divergence record per parameter.
