@@ -1153,6 +1153,25 @@ async fn ends_the_stream_with_content_filtered_on_a_mid_stream_content_filter_er
 }
 
 #[tokio::test]
+async fn does_not_stop_a_closed_text_block_again_on_a_content_filter_error() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    transport.push_chunks(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        json!({"contentBlockDelta": {"delta": {"text": "done"}}}),
+        json!({"contentBlockStop": {}}),
+        content_filter_error(),
+    ]);
+    let events = events_json(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        events[2..],
+        [
+            json!({"type": "modelContentBlockStopEvent"}),
+            json!({"type": "modelMessageStopEvent", "stopReason": "contentFiltered"}),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn keeps_the_partial_text_on_a_content_filter_error() {
     let (stop_reason, content) = aggregated(vec![
         json!({"messageStart": {"role": "assistant"}}),
