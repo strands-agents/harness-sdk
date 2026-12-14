@@ -2740,14 +2740,14 @@ mod tool_use_stop_without_tool_use_blocks {
     }
 
     #[tokio::test]
-    async fn counts_re_asks_toward_the_retry_strategy_budget() {
+    async fn does_not_spend_the_retry_strategy_budget_on_re_asks() {
         let model = MockModel::new()
             .with_turn(glitch())
             .with_turn(glitch())
             .with_turn(MockTurn::throttled("throttled"))
             .with_turn(answer());
         let options = DefaultModelRetryStrategyOptions {
-            max_attempts: 3,
+            max_attempts: 2,
             backoff: Some(Arc::new(ConstantBackoff::new(ConstantBackoffOptions {
                 delay: Duration::ZERO,
             }))),
@@ -2761,12 +2761,19 @@ mod tool_use_stop_without_tool_use_blocks {
             .printer(false)
             .build()
             .unwrap();
+        let attempt_counts = Arc::new(Mutex::new(Vec::new()));
+        let recorded = attempt_counts.clone();
+        agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| recorded.lock().unwrap().push(event.attempt_count()));
 
-        // The throttle lands on attempt 3, so the budget is already spent.
-        let error = agent.invoke("test message").await.unwrap_err();
+        let result = agent.invoke("test message").await.unwrap();
 
-        assert!(error.to_string().contains("throttled"), "{error}");
-        assert_eq!(model.requests().len(), 3);
+        assert_eq!(model.requests().len(), 4);
+        assert_eq!(
+            result.last_message().content,
+            vec![ContentBlock::text("the vault code is 4417")]
+        );
+        // Hooks still see every attempt, but the throttle is the strategy's first failure.
+        assert_eq!(*attempt_counts.lock().unwrap(), [1, 2, 3, 4]);
     }
 
     #[tokio::test]

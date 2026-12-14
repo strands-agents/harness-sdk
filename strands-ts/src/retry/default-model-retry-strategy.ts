@@ -41,10 +41,11 @@ export interface DefaultModelRetryStrategyOptions {
  * retryable — subclass and override {@link isRetryable} to expand or narrow
  * that set without reimplementing the rest of the retry policy.
  *
- * State is per retry budget: timing state resets in {@link onFirstModelAttempt}, which the base class
- * calls when `event.attemptCount === 1`. A new turn and a router candidate switch each start a fresh
- * budget. The attempt counter itself is owned by the agent loop and read from
- * {@link AfterModelCallEvent.attemptCount}.
+ * State is per retry budget: the strategy counts the retryable failures it sees and resets that count
+ * and its timing state in {@link onFirstModelAttempt}, which the base class calls when
+ * `event.attemptCount === 1`. A new turn and a router candidate switch each start a fresh budget.
+ * The budget and backoff use this count, not {@link AfterModelCallEvent.attemptCount}, so loop
+ * re-asks and hook-requested retries do not use it up.
  *
  * Hook precedence: {@link AfterModelCallEvent} fires hooks in reverse registration
  * order, so user-registered hooks run before this strategy. If a user hook sets
@@ -68,6 +69,7 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
   private readonly _maxAttempts: number
   private readonly _backoff: BackoffStrategy
 
+  private _failures = 0
   private _lastDelayMs: number | undefined
   private _firstFailureAt: number | undefined
 
@@ -96,10 +98,9 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
       return { retry: false }
     }
 
-    if (event.attemptCount >= this._maxAttempts) {
-      logger.debug(
-        `attempt_count=<${event.attemptCount}> max_attempts=<${this._maxAttempts}> | max retry attempts reached`
-      )
+    this._failures++
+    if (this._failures >= this._maxAttempts) {
+      logger.debug(`failures=<${this._failures}> max_attempts=<${this._maxAttempts}> | max retry attempts reached`)
       return { retry: false }
     }
 
@@ -107,10 +108,10 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
       this._firstFailureAt = Date.now()
     }
 
-    const waitMs = this._backoff.nextDelay(this._buildContext(event.attemptCount))
+    const waitMs = this._backoff.nextDelay(this._buildContext(this._failures))
 
     logger.debug(
-      `retry_delay_ms=<${waitMs}> attempt_count=<${event.attemptCount}> max_attempts=<${this._maxAttempts}> ` +
+      `retry_delay_ms=<${waitMs}> failures=<${this._failures}> max_attempts=<${this._maxAttempts}> ` +
         `| retryable model error, delaying before retry`
     )
 
@@ -119,6 +120,7 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
   }
 
   protected override onFirstModelAttempt(): void {
+    this._failures = 0
     this._lastDelayMs = undefined
     this._firstFailureAt = undefined
   }

@@ -220,10 +220,9 @@ agent = Agent(
 
 The agent loop still re-asks the model, up to twice, when a response stops for tool use
 but contains no tool use block, then fails the invocation. That retry is part of the loop,
-not the retry strategy. Each re-ask advances the attempt count in every SDK. In TypeScript
-and Rust the default strategy derives its attempt budget and backoff delay from that count,
-so re-asks use up attempts and lengthen the next backoff. Python's strategy counts only the
-failures it retried.
+not the retry strategy. Each re-ask advances the attempt count that hooks see, but the default
+strategy budgets and backs off on the retryable failures it counts itself, so re-asks do not use
+up its attempts.
 
 ## When Retries Occur
 

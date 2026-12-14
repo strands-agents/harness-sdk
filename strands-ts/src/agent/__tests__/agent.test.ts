@@ -3787,7 +3787,7 @@ describe('toolUse stop without tool use blocks', () => {
     expect(beforeTools).not.toHaveBeenCalled()
   })
 
-  it('counts re-asks toward the retry strategy budget', async () => {
+  it('does not spend the retry strategy budget on re-asks', async () => {
     using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const replies: (ModelStreamEvent[] | Error)[] = [
       reply(glitch, 'toolUse'),
@@ -3802,16 +3802,23 @@ describe('toolUse stop without tool use blocks', () => {
       if (!next) throw new Error('Unexpected model call')
       yield* next
     })
+    const backoff = new ConstantBackoff({ delayMs: 0 })
+    const nextDelay = vi.spyOn(backoff, 'nextDelay')
     const agent = new Agent({
       model,
       printer: false,
-      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 3, backoff: new ConstantBackoff({ delayMs: 0 }) }),
+      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 2, backoff }),
     })
+    const attemptCounts: number[] = []
+    agent.addHook(AfterModelCallEvent, (event) => void attemptCounts.push(event.attemptCount))
 
-    // The throttle lands on attempt 3, so the budget is already spent.
-    await expect(agent.invoke('test message')).rejects.toThrow(ModelThrottledError)
+    const result = await agent.invoke('test message')
 
-    expect(calls).toBe(3)
+    expect(calls).toBe(4)
+    expect(result.lastMessage.content).toStrictEqual([new TextBlock('the vault code is 4417')])
+    // Hooks still see every attempt, but the throttle is the strategy's first failure.
+    expect(attemptCounts).toStrictEqual([1, 2, 3, 4])
+    expect(nextDelay.mock.calls.map(([context]) => context.attempt)).toStrictEqual([1])
   })
 
   it('does not count a hook-requested retry toward the re-asks', async () => {

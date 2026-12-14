@@ -63,6 +63,7 @@ impl fmt::Debug for DefaultModelRetryStrategyOptions {
 
 #[derive(Debug, Default)]
 struct BudgetState {
+    failures: u32,
     last_delay: Option<Duration>,
     first_failure_at: Option<Instant>,
 }
@@ -72,9 +73,11 @@ struct BudgetState {
 ///
 /// [`ModelThrottledError`](crate::ModelThrottledError) and
 /// [`ModelNetworkError`](crate::ModelNetworkError) are retryable; set
-/// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. Backoff state belongs to
-/// a retry budget and resets on each budget's first attempt. One instance tracks its own state, so
-/// give each agent its own instance.
+/// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. The budget and
+/// backoff count the retryable failures this strategy sees, not the loop's `attempt_count`, so loop
+/// re-asks and hook-requested retries do not use them up. That count and the backoff state reset on
+/// each budget's first attempt. One instance tracks its own state, so give each agent its own
+/// instance.
 ///
 /// ```
 /// use strands::{DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions};
@@ -140,10 +143,10 @@ impl DefaultModelRetryStrategy {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn context(&self, attempt_count: u32) -> BackoffContext {
+    fn context(&self, failures: u32) -> BackoffContext {
         let mut state = self.lock();
         let first_failure_at = *state.first_failure_at.get_or_insert_with(Instant::now);
-        let attempt = NonZeroU32::new(attempt_count).unwrap_or(NonZeroU32::MIN);
+        let attempt = NonZeroU32::new(failures).unwrap_or(NonZeroU32::MIN);
         let mut context = BackoffContext::new(attempt).with_elapsed(first_failure_at.elapsed());
         context.last_delay = state.last_delay;
         context
@@ -176,20 +179,24 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
     }
 
     async fn compute_retry_decision(&self, context: &ModelRetryContext<'_>) -> Result<RetryDecision> {
-        let attempt_count = context.attempt_count;
         if !self.is_retryable(context.error) {
             return Ok(RetryDecision::NoRetry);
         }
-        if attempt_count >= self.max_attempts {
+        let failures = {
+            let mut state = self.lock();
+            state.failures += 1;
+            state.failures
+        };
+        if failures >= self.max_attempts {
             tracing::debug!(
-                "attempt_count=<{attempt_count}> max_attempts=<{}> | max retry attempts reached",
+                "failures=<{failures}> max_attempts=<{}> | max retry attempts reached",
                 self.max_attempts
             );
             return Ok(RetryDecision::NoRetry);
         }
-        let wait = self.backoff.next_delay(&self.context(attempt_count));
+        let wait = self.backoff.next_delay(&self.context(failures));
         tracing::debug!(
-            "retry_delay_ms=<{}> attempt_count=<{attempt_count}> max_attempts=<{}> | retryable model error, delaying before retry",
+            "retry_delay_ms=<{}> failures=<{failures}> max_attempts=<{}> | retryable model error, delaying before retry",
             wait.as_secs_f64() * 1000.0,
             self.max_attempts
         );
@@ -470,7 +477,23 @@ mod tests {
         };
         run(&strategy, already, &sleeper).await;
         run(&strategy, failed(&error, 2), &sleeper).await;
-        assert_eq!(contexts(&backoff)[1], (2, None));
+        // Turn 2's first counted failure: the hook-requested retry is not one.
+        assert_eq!(contexts(&backoff)[1], (1, None));
+    }
+
+    #[tokio::test]
+    async fn budgets_and_backs_off_on_its_own_failure_count_not_the_attempt_count() {
+        let (backoff, strategy) = recording(3);
+        let sleeper = RecordingSleeper::default();
+        let error = throttled("x");
+        // Attempt counts 1, 4, 5: successful re-asks in between advanced the loop's count.
+        let mut retries = Vec::new();
+        for attempt_count in [1, 4, 5] {
+            retries.push(run(&strategy, failed(&error, attempt_count), &sleeper).await);
+        }
+        assert_eq!(retries, [true, true, false]);
+        let attempts: Vec<u32> = contexts(&backoff).into_iter().map(|(attempt, _)| attempt).collect();
+        assert_eq!(attempts, [1, 2]);
     }
 
     #[tokio::test]

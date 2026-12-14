@@ -285,11 +285,29 @@ describe('DefaultModelRetryStrategy', () => {
     await vi.advanceTimersByTimeAsync(5)
     await p3
 
-    // Second call is turn 2 attempt 2; must not carry turn 1's lastDelayMs.
+    // Turn 2's first counted failure (the hook retry is not one); no lastDelayMs from turn 1.
     expect(nextDelay.mock.calls[1]![0]).toEqual({
-      attempt: 2,
+      attempt: 1,
       elapsedMs: expect.any(Number),
     })
+  })
+
+  it('budgets and backs off on its own failure count, not event.attemptCount', async () => {
+    const nextDelay = vi.fn<BackoffStrategy['nextDelay']>().mockReturnValue(1)
+    const strategy = new DefaultModelRetryStrategy({ maxAttempts: 3, backoff: { nextDelay } })
+    const agent = createMockAgent()
+    strategy.initAgent(agent)
+
+    // Attempt counts 1, 4, 5: successful re-asks in between advanced the loop's count.
+    const events = [1, 4, 5].map((attemptCount) => makeErrorEvent(agent, new ModelThrottledError('x'), attemptCount))
+    for (const event of events) {
+      const pending = invokeTrackedHook(agent, event)
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+    }
+
+    expect(events.map((event) => event.retry)).toStrictEqual([true, true, undefined])
+    expect(nextDelay.mock.calls.map(([context]) => context.attempt)).toStrictEqual([1, 2])
   })
 
   it('lets subclasses expand the retryable set by overriding isRetryable', async () => {
