@@ -26,7 +26,7 @@ describe('blog post page', () => {
     ])
   })
 
-  // No post sets coverImage today, so the branch that shows the image and omits the band has no page to assert.
+  // No post sets coverImage today, so the branch that shows the image and omits the hero has no page to assert.
   it('opens with a full-width hero in the lead product color behind the header', () => {
     const header = post.querySelector('.blog-post-header')
 
@@ -36,6 +36,7 @@ describe('blog post page', () => {
   })
 
   it('shares the dot pattern with the index featured cover', () => {
+    expect(post.querySelector('.blog-post-header > .blog-post-hero.blog-dots')).not.toBeNull()
     expect(page('').querySelector('.blog-featured-cover--generated.blog-dots')).not.toBeNull()
   })
 })
