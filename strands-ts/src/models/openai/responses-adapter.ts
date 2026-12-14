@@ -81,7 +81,7 @@ export function warnManagedParams(params: Record<string, unknown> | undefined): 
  * Builds a Responses API streaming request body.
  *
  * @param modelInfo - What the SDK knows about the model; decides whether durable message checkpoints are placed
- * @param replayReasoning - Whether captured reasoning is replayed; false once the endpoint has rejected it
+ * @param replayReasoning - Whether encrypted reasoning is requested and replayed; false once the endpoint has rejected it
  * @internal
  */
 export function formatResponsesRequest(
@@ -126,7 +126,7 @@ export function formatResponsesRequest(
   } else if (request.include === null) {
     // An explicit null opts out of the SDK default.
     delete request.include
-  } else if (!request.include?.includes(ENCRYPTED_REASONING)) {
+  } else if (replayReasoning && !request.include?.includes(ENCRYPTED_REASONING)) {
     // The encrypted reasoning is what lets the next stateless request continue from it.
     request.include = [...(request.include ?? []), ENCRYPTED_REASONING]
   }
@@ -407,8 +407,8 @@ function formatResponsesMessages(messages: Message[], reasoningModelId?: string)
 }
 
 /**
- * The request without its replayed reasoning, when the endpoint rejected the request because of that reasoning;
- * otherwise undefined.
+ * The request without its replayed reasoning and its encrypted reasoning `include`, when the endpoint rejected the
+ * request because of either; otherwise undefined.
  *
  * @internal
  */
@@ -419,9 +419,16 @@ export function withoutRejectedReasoning(
   const message = error instanceof Error ? error.message.toLowerCase() : ''
   const input = Array.isArray(request.input) ? request.input : []
   const replayed = input.some((item) => item.type === 'reasoning')
-  if ((error as { status?: number }).status !== 400 || !replayed) return undefined
-  if (!message.includes('reasoning') && !message.includes('encrypted')) return undefined
-  return { ...request, input: input.filter((item) => item.type !== 'reasoning') }
+  const requested = request.include?.includes(ENCRYPTED_REASONING) ?? false
+  if ((error as { status?: number }).status !== 400) return undefined
+  const encrypted = message.includes('encrypted')
+  // Non-reasoning models reject the `include` itself: "Encrypted content is not supported with this model."
+  if (!(replayed && (encrypted || message.includes('reasoning'))) && !(requested && encrypted)) return undefined
+  const retry = { ...request, input: input.filter((item) => item.type !== 'reasoning') }
+  const include = request.include?.filter((value) => value !== ENCRYPTED_REASONING)
+  if (include?.length) retry.include = include
+  else delete retry.include
+  return retry
 }
 
 /** The reasoning input item for a block this adapter captured from `modelId`, else undefined. */

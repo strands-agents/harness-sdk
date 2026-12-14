@@ -486,7 +486,7 @@ struct Inner {
     api: OpenAIApi,
     config: RwLock<OpenAIModelConfig>,
     client: RwLock<Arc<dyn OpenAIClient>>,
-    /// The model id whose replayed reasoning the endpoint rejected; it is not replayed again.
+    /// The model id whose encrypted reasoning the endpoint rejected; it is not requested or replayed again.
     rejected_reasoning_model_id: RwLock<Option<String>>,
     #[cfg(feature = "mantle")]
     mantle: Option<RwLock<mantle::MantleRoute>>,
@@ -915,7 +915,7 @@ impl Inner {
                         if let Some(retry) = retry {
                             // History keeps the reasoning for another model or a new instance; this one stops replaying it.
                             tracing::warn!(
-                                "error=<{error}> | endpoint rejected replayed reasoning | retrying and no longer replaying it"
+                                "error=<{error}> | endpoint rejected encrypted reasoning | retrying and no longer requesting or replaying it"
                             );
                             self.stop_replaying_reasoning(&model_id);
                             started = true;

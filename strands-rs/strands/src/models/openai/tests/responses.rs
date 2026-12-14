@@ -1567,6 +1567,15 @@ mod stateless_reasoning_replay {
         }
 
         async fn run(messages: Vec<Message>, message: &'static str, calls: usize) -> Vec<JsonValue> {
+            run_with(messages, message, calls, OpenAIModelOptions::default()).await
+        }
+
+        async fn run_with(
+            messages: Vec<Message>,
+            message: &'static str,
+            calls: usize,
+            extra: OpenAIModelOptions,
+        ) -> Vec<JsonValue> {
             let client = MockClient::new(move |index| {
                 if index == 0 {
                     vec![Err(status_error(400, message, None))]
@@ -1574,7 +1583,7 @@ mod stateless_reasoning_replay {
                     vec![Ok(completed(None))]
                 }
             });
-            let model = model_with(&client, options(OpenAIModelOptions::default()));
+            let model = model_with(&client, options(extra));
             for _ in 0..calls {
                 let _ = collect(&model, request(messages.clone())).await;
             }
@@ -1594,6 +1603,31 @@ mod stateless_reasoning_replay {
             assert!(has_reasoning(&requests[0]));
             assert!(!requests[1..].iter().any(has_reasoning));
             assert_eq!(messages[1].content[0], reasoning_block(tagged("rs_1")));
+        }
+
+        #[tokio::test]
+        async fn retries_once_without_the_encrypted_reasoning_include_and_stops_requesting_it() {
+            let cases = [
+                (OpenAIModelOptions::default(), None),
+                (
+                    params(json!({"include": ["web_search_call.results"]})),
+                    Some(json!(["web_search_call.results"])),
+                ),
+            ];
+            for (extra, expected) in cases {
+                let message = "Encrypted content is not supported with this model.";
+                let requests = run_with(vec![Message::user("next")], message, 2, extra).await;
+                assert_eq!(requests.len(), 3);
+                assert!(
+                    requests[0]["include"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("reasoning.encrypted_content"))
+                );
+                for sent in &requests[1..] {
+                    assert_eq!(sent.get("include").cloned(), expected, "{sent}");
+                }
+            }
         }
 
         #[tokio::test]

@@ -1663,7 +1663,12 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
     ]
     const badRequest = (message: string): Error => Object.assign(new Error(message), { status: 400 })
 
-    async function run(messages: Message[], error: Error, calls = 1): Promise<{ requests: any[]; model: OpenAIModel }> {
+    async function run(
+      messages: Message[],
+      error: Error,
+      calls = 1,
+      params?: Record<string, unknown>
+    ): Promise<{ requests: any[]; model: OpenAIModel }> {
       const requests: any[] = []
       const create = vi.fn(async (req: any) => {
         requests.push(req)
@@ -1672,7 +1677,8 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
           yield { type: 'response.completed', response: {} }
         })()
       })
-      const model = new OpenAIModel({ api: 'responses', client: { responses: { create } } as any, modelId: 'gpt-4o' })
+      const client = { responses: { create } } as any
+      const model = new OpenAIModel({ api: 'responses', client, modelId: 'gpt-4o', ...(params && { params }) })
       for (let i = 0; i < calls; i++) await collectIterator(model.stream(messages)).catch(() => undefined)
       return { requests, model }
     }
@@ -1686,6 +1692,20 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
       expect(requests.slice(1).some((req) => req.input.some((item: any) => item.type === 'reasoning'))).toBe(false)
       expect(messages[1]!.content[0]).toEqual(tagged('rs_1'))
     })
+
+    it.each([
+      ['no other include', undefined, undefined],
+      ['another include', { include: ['web_search_call.results'] }, ['web_search_call.results']],
+    ])(
+      'retries once without the encrypted reasoning include and stops requesting it, with %s',
+      async (_label, params, expInclude) => {
+        const rejection = badRequest('Encrypted content is not supported with this model.')
+        const { requests } = await run([user('next')], rejection, 2, params)
+        expect(requests).toHaveLength(3)
+        expect(requests[0].include).toContain('reasoning.encrypted_content')
+        expect(requests.slice(1).map((req) => req.include)).toEqual([expInclude, expInclude])
+      }
+    )
 
     it.each([
       ['an unrelated bad request', history(), badRequest('Invalid value for temperature.')],
