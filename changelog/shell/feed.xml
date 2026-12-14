@@ -1,4 +1,8 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Shell changelog</title><description>Shell releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Shell v0.7.2</title><link>https://strandsagents.com/changelog/shell/v0.7.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.2/</guid><description>• follow relative redirects from a URL with no path
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Shell changelog</title><description>Shell releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Shell v0.7.3</title><link>https://strandsagents.com/changelog/shell/v0.7.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.3/</guid><description>• add rev, reversing lines by UTF-8 character
+• run automated Strands reviews on Shell pull requests
+• fail -p when the operand exists but isn&apos;t a directory
+• standardize pull request descriptions
+• strip IFS whitespace around the value when a name is given</description><pubDate>Mon, 14 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Shell v0.7.2</title><link>https://strandsagents.com/changelog/shell/v0.7.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.2/</guid><description>• follow relative redirects from a URL with no path
 • honor redirects on command -v and command -V
 • reject an unparseable -n count and accept a leading -
 • match quoted parts of a pattern literally

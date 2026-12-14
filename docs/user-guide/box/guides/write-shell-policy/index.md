@@ -188,5 +188,5 @@ permit  shell:spawn  /Library/Developer/CommandLineTools/usr/bin/git add todo.tx
 ## See also
 
 -   [Strands Shell reference](/docs/user-guide/box/reference/shell/index.md): every field, action, and exit status.
--   [How Box runs shell commands and programs](https://github.com/strands-agents/box/blob/16d93002a155c1b37066a09a2f5b6369207afd19/docs/design/shell.md): the order of the checks.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/16d93002a155c1b37066a09a2f5b6369207afd19/docs/design/policy.md): how the engine decides, and what refuses to load.
+-   [How Box runs shell commands and programs](https://github.com/strands-agents/box/blob/d989775f26fddcd3e36d62eac1f2f673a8ff0369/docs/design/shell.md): the order of the checks.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/d989775f26fddcd3e36d62eac1f2f673a8ff0369/docs/design/policy.md): how the engine decides, and what refuses to load.

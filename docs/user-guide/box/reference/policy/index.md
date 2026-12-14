@@ -38,7 +38,7 @@ From the top:
 -   **`resource`** is always the same fixed resource. Write it as `resource`, with no condition.
 -   **`when { … }`** is the condition. It reads the request’s `context.input` fields, and `path` is one of the fields `fs:read` carries.
 
-`@id` and `@description` are the only annotations a rule may carry. [Any other annotation refuses to load](#an-annotation-the-box-does-not-know).
+`@id` and `@description` are the only annotations a rule may carry, each at most once. [Any other annotation](#an-annotation-the-box-does-not-know) and [a repeated one](#an-annotation-written-twice-on-one-rule) refuse to load.
 
 A rule with a `when temporal { … }` clause also reads the box’s recorded history, so it can count earlier events or require one. [A budget over time](#a-budget-over-time) and [commit only after the tests passed](#commit-only-after-the-tests-passed) show the two shapes.
 
@@ -653,7 +653,7 @@ Two other host spellings each get their own refusal:
 -   **A host that carries a port**, such as `api.example.com:443`. Write the name alone, and compare `context.input.port` for the port.
 -   **An internationalized domain**, such as `bücher.example`. The gateway sees the punycode form, so write `xn--bcher-kva.example`.
 
-An MCP resource URI reaches policy in its [normalized form](https://github.com/strands-agents/box/blob/16d93002a155c1b37066a09a2f5b6369207afd19/docs/design/mcp.md#policy-levels), so an `mcp:call` rule spells its `uri` literal that way:
+An MCP resource URI reaches policy in its [normalized form](https://github.com/strands-agents/box/blob/d989775f26fddcd3e36d62eac1f2f673a8ff0369/docs/design/mcp.md#policy-levels), so an `mcp:call` rule spells its `uri` literal that way:
 
 ```text
 @id("no_secret")
@@ -667,7 +667,7 @@ policy compares an inert literal: rule @id("no_secret") compares context.input.u
 
 A URI that Box refuses to read, such as a `file:` URI with a query, is refused as a literal too. A `like` pattern is judged by its text before the first `*`, up to the last `/`: `"file:/data/*"` is refused, and the refusal names `"file:///data/*"`. A pattern that names its scheme before the first `*` and holds a space, a control character, or a backslash anywhere is refused too, because Box reads no such URI; write a space as `%20`. Nothing else after the first `*` is judged.
 
-The normalized spelling makes the rule match, but an exact `file:///…` literal names one host spelling. A `forbid` on a `file:` resource needs the pattern form in [the MCP design page](https://github.com/strands-agents/box/blob/16d93002a155c1b37066a09a2f5b6369207afd19/docs/design/mcp.md#policy-levels), `like "file://*/data/secret.txt"`, to cover a server that ignores the host.
+The normalized spelling makes the rule match, but an exact `file:///…` literal names one host spelling. A `forbid` on a `file:` resource needs the pattern form in [the MCP design page](https://github.com/strands-agents/box/blob/d989775f26fddcd3e36d62eac1f2f673a8ff0369/docs/design/mcp.md#policy-levels), `like "file://*/data/secret.txt"`, to cover a server that ignores the host.
 
 A pinned address reaches policy as two fields, one per address family. `ip4` holds the IPv4 address, as a dotted quad. `ip6` holds the IPv6 address, compressed and in lowercase. Each needs its own `has` guard, so a rule that covers both families gives each one its own clause:
 
@@ -857,6 +857,23 @@ policy uses an unknown annotation: rule @id("no_new_dependencies") (rule 1) carr
 
 The refusal suggests `@id` for `id` written in another case, such as `@ID`, and `@description` for every other name. A note that is not the denial message, such as `@owner("team-a")` or a bare `@reviewed`, belongs in a `//` comment: renamed to `@description` on a `forbid`, it becomes the text the agent reads on a denial.
 
+### An annotation written twice on one rule
+
+A rule carries one `@id` and one `@description`. A rule that writes either twice could keep only one of the two values, and the author would not learn which, so the load refuses the rule and lists both values:
+
+```text
+@id("no_secrets")
+@description("Secrets stay unread.")
+@description("Ask the team before you read a secret.")
+forbid (principal, action == Box::Action::"fs:read", resource);
+```
+
+```text
+policy repeats an annotation on one rule: rule @id("no_secrets") (rule 1) carries `@description` 2 times ("Secrets stay unread.", "Ask the team before you read a secret."); a rule carries `@id` and `@description` at most once each, so keep one
+```
+
+A rule with two `@id` values is named by its position alone, such as `rule 2`, because neither value is its name.
+
 ### A rule that names only the reserved action
 
 `fs:other` loads beside an action that some operation raises, as `action in [Box::Action::"fs:read", Box::Action::"fs:other"]`:
@@ -935,4 +952,4 @@ Correct the system clock, or remove the box directory to start again, as [gettin
 -   [Write a policy and read what it decided](/docs/user-guide/box/guides/write-a-policy/index.md): a first policy, a denial, and the decision log.
 -   [The action vocabulary](/docs/user-guide/box/reference/policy-actions/index.md): every action, its fields, and which part of the box raises it.
 -   [Security](/docs/user-guide/box/security/index.md): what `box.toml` governs, what `policy.dw` governs, and what a policy cannot do today.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/16d93002a155c1b37066a09a2f5b6369207afd19/docs/design/policy.md): how one engine per box decides, and why.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/d989775f26fddcd3e36d62eac1f2f673a8ff0369/docs/design/policy.md): how one engine per box decides, and why.

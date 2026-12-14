@@ -24,7 +24,7 @@ async def event_loop_cycle(
 ) -> AsyncGenerator[TypedEvent, None]
 ```
 
-Defined in: [src/strands/event\_loop/event\_loop.py:171](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/event_loop/event_loop.py#L171)
+Defined in: [src/strands/event\_loop/event\_loop.py:172](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/event_loop/event_loop.py#L172)
 
 Execute a single cycle of the event loop.
 
@@ -84,7 +84,7 @@ async def recurse_event_loop(
 ) -> AsyncGenerator[TypedEvent, None]
 ```
 
-Defined in: [src/strands/event\_loop/event\_loop.py:539](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/event_loop/event_loop.py#L539)
+Defined in: [src/strands/event\_loop/event\_loop.py:540](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/event_loop/event_loop.py#L540)
 
 Make a recursive call to event\_loop\_cycle with the current state.
 

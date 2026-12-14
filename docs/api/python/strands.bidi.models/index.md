@@ -452,7 +452,7 @@ Initialize Nova Sonic bidirectional model.
 def update_config(**model_config: Unpack[ModelUpdateConfig]) -> None
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:295](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L295)
+Defined in: [src/strands/bidi/models/bedrock.py:296](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L296)
 
 Update the model configuration with the provided arguments.
 
@@ -474,7 +474,7 @@ Update the model configuration with the provided arguments.
 def get_config() -> ModelConfig
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:311](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L311)
+Defined in: [src/strands/bidi/models/bedrock.py:312](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L312)
 
 Return the model configuration by reference.
 
@@ -485,7 +485,7 @@ Return the model configuration by reference.
 def get_audio_config() -> AudioConfig
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:316](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L316)
+Defined in: [src/strands/bidi/models/bedrock.py:317](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L317)
 
 Get the resolved audio configuration.
 
@@ -498,7 +498,7 @@ async def start(system_prompt: str | None = None,
                 **kwargs: Any) -> None
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:339](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L339)
+Defined in: [src/strands/bidi/models/bedrock.py:340](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L340)
 
 Establish bidirectional connection to Nova Sonic.
 
@@ -519,13 +519,14 @@ Establish bidirectional connection to Nova Sonic.
 async def receive() -> AsyncGenerator[BidiOutputEvent, None]
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:476](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L476)
+Defined in: [src/strands/bidi/models/bedrock.py:478](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L478)
 
 Receive Nova Sonic events and convert to provider-agnostic format.
 
 **Raises**:
 
 -   `RuntimeError` - If start has not been called.
+-   `ConnectionError` - If the event stream closes unexpectedly while the connection is active.
 
 #### send
 
@@ -533,7 +534,7 @@ Receive Nova Sonic events and convert to provider-agnostic format.
 async def send(content: BidiMessage | BidiContentDelta) -> None
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:526](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L526)
+Defined in: [src/strands/bidi/models/bedrock.py:534](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L534)
 
 Unified send method for all content types. Sends the given content to Nova Sonic.
 
@@ -553,7 +554,7 @@ Dispatches to appropriate internal handler based on content type.
 async def stop() -> None
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:720](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L720)
+Defined in: [src/strands/bidi/models/bedrock.py:728](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L728)
 
 Close Nova Sonic connection with proper cleanup sequence.
 
@@ -566,7 +567,7 @@ async def restart(system_prompt: str | None = None,
                   **restart_kwargs: Any) -> None
 ```
 
-Defined in: [src/strands/bidi/models/bedrock.py:761](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L761)
+Defined in: [src/strands/bidi/models/bedrock.py:770](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/bidi/models/bedrock.py#L770)
 
 Restart by closing the connection and starting a new one, replaying messages.
 

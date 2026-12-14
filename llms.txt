@@ -1286,6 +1286,20 @@
 ## Changelog
 
 - [Changelog](https://strandsagents.com/changelog/index.md): All releases across the SDK, Harness, Harness CLI, Evals, and Box
+- Shell
+  - [v0.7.3](https://strandsagents.com/changelog/shell/v0.7.3/index.md): Shell v0.7.3 (2026-12-14)
+  - [v0.7.2](https://strandsagents.com/changelog/shell/v0.7.2/index.md): Shell v0.7.2 (2026-12-02)
+  - [v0.7.1](https://strandsagents.com/changelog/shell/v0.7.1/index.md): Shell v0.7.1 (2026-11-26)
+  - [v0.7.0](https://strandsagents.com/changelog/shell/v0.7.0/index.md): Shell v0.7.0 (2026-11-25)
+  - [v0.6.0](https://strandsagents.com/changelog/shell/v0.6.0/index.md): Shell v0.6.0 (2026-11-04)
+  - [v0.5.0](https://strandsagents.com/changelog/shell/v0.5.0/index.md): Shell v0.5.0 (2026-10-14)
+  - [v0.4.0](https://strandsagents.com/changelog/shell/v0.4.0/index.md): Shell v0.4.0 (2026-10-08)
+  - [v0.3.3](https://strandsagents.com/changelog/shell/v0.3.3/index.md): Shell v0.3.3 (2026-08-07)
+  - [v0.3.2](https://strandsagents.com/changelog/shell/v0.3.2/index.md): Shell v0.3.2 (2026-07-23)
+  - [v0.3.1](https://strandsagents.com/changelog/shell/v0.3.1/index.md): Shell v0.3.1 (2026-07-17)
+  - [v0.3.0](https://strandsagents.com/changelog/shell/v0.3.0/index.md): Shell v0.3.0 (2026-07-17)
+  - [v0.2.0](https://strandsagents.com/changelog/shell/v0.2.0/index.md): Shell v0.2.0 (2026-06-25)
+  - [v0.1.0](https://strandsagents.com/changelog/shell/v0.1.0/index.md): Shell v0.1.0 (2026-06-16)
 - Box
   - [v0.4.1](https://strandsagents.com/changelog/box/v0.4.1/index.md): Box v0.4.1 (2026-12-10)
   - [v0.4.0](https://strandsagents.com/changelog/box/v0.4.0/index.md): Box v0.4.0 (2026-12-04)
@@ -1491,19 +1505,6 @@
   - [v0.2.0](https://strandsagents.com/changelog/harness/typescript-v0.2.0/index.md): Harness TypeScript v0.2.0 (2026-10-08)
   - [v0.1.1](https://strandsagents.com/changelog/harness/typescript-v0.1.1/index.md): Harness TypeScript v0.1.1 (2026-09-22)
   - [v0.1.0](https://strandsagents.com/changelog/harness/typescript-v0.1.0/index.md): Harness TypeScript v0.1.0 (2026-09-21)
-- Shell
-  - [v0.7.2](https://strandsagents.com/changelog/shell/v0.7.2/index.md): Shell v0.7.2 (2026-12-02)
-  - [v0.7.1](https://strandsagents.com/changelog/shell/v0.7.1/index.md): Shell v0.7.1 (2026-11-26)
-  - [v0.7.0](https://strandsagents.com/changelog/shell/v0.7.0/index.md): Shell v0.7.0 (2026-11-25)
-  - [v0.6.0](https://strandsagents.com/changelog/shell/v0.6.0/index.md): Shell v0.6.0 (2026-11-04)
-  - [v0.5.0](https://strandsagents.com/changelog/shell/v0.5.0/index.md): Shell v0.5.0 (2026-10-14)
-  - [v0.4.0](https://strandsagents.com/changelog/shell/v0.4.0/index.md): Shell v0.4.0 (2026-10-08)
-  - [v0.3.3](https://strandsagents.com/changelog/shell/v0.3.3/index.md): Shell v0.3.3 (2026-08-07)
-  - [v0.3.2](https://strandsagents.com/changelog/shell/v0.3.2/index.md): Shell v0.3.2 (2026-07-23)
-  - [v0.3.1](https://strandsagents.com/changelog/shell/v0.3.1/index.md): Shell v0.3.1 (2026-07-17)
-  - [v0.3.0](https://strandsagents.com/changelog/shell/v0.3.0/index.md): Shell v0.3.0 (2026-07-17)
-  - [v0.2.0](https://strandsagents.com/changelog/shell/v0.2.0/index.md): Shell v0.2.0 (2026-06-25)
-  - [v0.1.0](https://strandsagents.com/changelog/shell/v0.1.0/index.md): Shell v0.1.0 (2026-06-16)
 - Harness Rust
   - [v0.1.0](https://strandsagents.com/changelog/harness/rust-v0.1.0/index.md): Harness Rust v0.1.0 (2026-12-01)
 - SDK Rust

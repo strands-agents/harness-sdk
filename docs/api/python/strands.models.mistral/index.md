@@ -111,7 +111,7 @@ def format_request(
         agent_metadata: AgentMetadata | None = None) -> dict[str, Any]
 ```
 
-Defined in: [src/strands/models/mistral.py:319](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L319)
+Defined in: [src/strands/models/mistral.py:316](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L316)
 
 Format a Mistral chat streaming request.
 
@@ -136,7 +136,7 @@ A Mistral chat streaming request.
 def format_chunk(event: dict[str, Any]) -> StreamEvent
 ```
 
-Defined in: [src/strands/models/mistral.py:373](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L373)
+Defined in: [src/strands/models/mistral.py:370](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L370)
 
 Format the Mistral response events into standardized message chunks.
 
@@ -165,7 +165,7 @@ async def stream(messages: Messages,
                  **kwargs: Any) -> AsyncGenerator[StreamEvent, None]
 ```
 
-Defined in: [src/strands/models/mistral.py:534](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L534)
+Defined in: [src/strands/models/mistral.py:531](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L531)
 
 Stream conversation with the Mistral model.
 
@@ -198,7 +198,7 @@ async def structured_output(
         **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]
 ```
 
-Defined in: [src/strands/models/mistral.py:642](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L642)
+Defined in: [src/strands/models/mistral.py:639](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/mistral.py#L639)
 
 Get structured output from the model.
 

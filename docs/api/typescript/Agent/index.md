@@ -931,7 +931,7 @@ for await (const event of agent.stream('Hello')) {
 asTool(options?): Tool;
 ```
 
-Defined in: [src/agent/agent.ts:1706](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts#L1706)
+Defined in: [src/agent/agent.ts:1712](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts#L1712)
 
 Returns a [Tool](/docs/api/typescript/Tool/index.md) that wraps this agent, allowing it to be used as a tool by another agent.
 
@@ -971,7 +971,7 @@ const writer = new Agent({ tools: [researcher] })
 takeSnapshot(options): Snapshot;
 ```
 
-Defined in: [src/agent/agent.ts:1740](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts#L1740)
+Defined in: [src/agent/agent.ts:1746](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts#L1746)
 
 Captures a point-in-time snapshot of the agent’s current state.
 
@@ -1027,7 +1027,7 @@ const withMeta = agent.takeSnapshot({ preset: 'session', appData: { userId: 'u-1
 loadSnapshot(snapshot): void;
 ```
 
-Defined in: [src/agent/agent.ts:1769](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts#L1769)
+Defined in: [src/agent/agent.ts:1775](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts#L1775)
 
 Restores agent state from a previously captured snapshot.
 

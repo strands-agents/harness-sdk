@@ -1,4 +1,8 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Box v0.4.1</title><link>https://strandsagents.com/changelog/box/v0.4.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.1/</guid><description>• report pull requests ready for human review
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Shell v0.7.3</title><link>https://strandsagents.com/changelog/shell/v0.7.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.3/</guid><description>• add rev, reversing lines by UTF-8 character
+• run automated Strands reviews on Shell pull requests
+• fail -p when the operand exists but isn&apos;t a directory
+• standardize pull request descriptions
+• strip IFS whitespace around the value when a name is given</description><pubDate>Mon, 14 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.4.1</title><link>https://strandsagents.com/changelog/box/v0.4.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.1/</guid><description>• report pull requests ready for human review
 • warn about a like pattern rooted above the operator home
 • pass two more settings and protect the 1Password SSH agent folder on Linux
 • clarify change types and design trade-offs in pull requests
