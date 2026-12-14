@@ -31,7 +31,7 @@ SteeringAction handling for steer_before_tool:
 SteeringAction handling for steer_after_model:
     Proceed: Model response accepted without modification
     Guide: Discard model response and retry (message is dropped, model is called again)
-    Interrupt: Model response handling paused for human input via interrupt system
+    Interrupt is not supported: the model has already responded.
 """
 
 import logging
