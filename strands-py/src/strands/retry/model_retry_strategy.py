@@ -13,7 +13,7 @@ from typing import Any
 from ..hooks.events import AfterInvocationEvent, AfterModelCallEvent
 from ..hooks.registry import HookProvider, HookRegistry
 from ..types._events import EventLoopThrottleEvent, TypedEvent
-from ..types.exceptions import ModelThrottledException
+from ..types.exceptions import ModelNetworkException, ModelThrottledException
 from .backoff_strategy import BackoffContext, BackoffStrategy, ExponentialBackoff
 from .retry_strategy import RetryDecision
 
@@ -37,9 +37,10 @@ async def _wait_for_retry_delay(delay: float, cancel_signal: threading.Event) ->
 
 
 class ModelRetryStrategy(HookProvider):
-    """Default retry strategy for model throttling.
+    """Default retry strategy for model throttling and network failures.
 
-    Retries model calls on retryable exceptions, waiting between attempts for the delay computed by ``backoff``.
+    Retries model calls on retryable exceptions (``ModelThrottledException`` and ``ModelNetworkException`` by
+    default), waiting between attempts for the delay computed by ``backoff``.
     Without ``backoff``, delay doubles after each attempt: initial_delay, initial_delay*2, initial_delay*4, etc.,
     capped at max_delay. State resets after successful calls.
 
@@ -116,7 +117,7 @@ class ModelRetryStrategy(HookProvider):
         Returns:
             True if the exception should trigger a retry, False otherwise.
         """
-        return isinstance(exception, ModelThrottledException)
+        return isinstance(exception, (ModelThrottledException, ModelNetworkException))
 
     async def compute_retry_decision(self, event: AfterModelCallEvent) -> RetryDecision:
         """Decide whether to retry the failed model call, and how long to wait first.
