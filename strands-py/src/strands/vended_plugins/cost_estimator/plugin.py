@@ -49,7 +49,7 @@ _PROVIDER_IDS = {
     "mistral": "mistral",
     "openai": "openai",
 }
-_GENAI_RATE_FIELDS = ("input_mtok", "output_mtok", "cache_read_mtok", "cache_write_mtok")
+_GENAI_RATE_FIELDS = ("input_mtok", "output_mtok", "cache_read_mtok", "cache_write_mtok", "cache_write_1h_mtok")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -62,6 +62,8 @@ class ModelPrice:
         output_per_million: Price of output tokens.
         cache_read_per_million: Price of input tokens read from cache; ``None`` uses the input price.
         cache_write_per_million: Price of input tokens written to cache; ``None`` uses the input price.
+        cache_write_1h_per_million: Price of input tokens written to cache with a one-hour TTL, as reported in
+            ``cacheWriteInputTokensByTtl``; ``None`` uses ``cache_write_per_million``.
         provider_name: The provider the price is for, compared as a whole string with the ``provider_name`` of
             the usage; ``None`` matches the model id on any provider.
 
@@ -74,13 +76,21 @@ class ModelPrice:
     output_per_million: float
     cache_read_per_million: float | None = None
     cache_write_per_million: float | None = None
+    cache_write_1h_per_million: float | None = None
     provider_name: str | None = None
 
     def __post_init__(self) -> None:
         """Reject an empty model id and prices that are not finite, non-negative numbers."""
         if not isinstance(self.model_id, str) or not self.model_id:
             raise ValueError(f"model_id=<{self.model_id!r}> | a price needs the id of the model it is for")
-        for name in ("input_per_million", "output_per_million", "cache_read_per_million", "cache_write_per_million"):
+        rate_names = (
+            "input_per_million",
+            "output_per_million",
+            "cache_read_per_million",
+            "cache_write_per_million",
+            "cache_write_1h_per_million",
+        )
+        for name in rate_names:
             value = getattr(self, name)
             if value is None and name.startswith("cache_"):
                 continue
@@ -277,7 +287,7 @@ def _genai_price(provider_name: str | None, model_id: str) -> tuple[ModelPrice |
         matched = calc_price(_PricedUsage(input_tokens=0, output_tokens=0), priced_model_id, provider_id=provider_id)
     except LookupError:
         return None, None
-    input_rate, output_rate, cache_read_rate, cache_write_rate = (
+    input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_1h_rate = (
         _base_rate(getattr(matched.model_price, field, None)) for field in _GENAI_RATE_FIELDS
     )
     # A fee per request cannot be worked out from token counts, so an entry that has one is left unpriced.
@@ -290,6 +300,7 @@ def _genai_price(provider_name: str | None, model_id: str) -> tuple[ModelPrice |
         output_per_million=output_rate,
         cache_read_per_million=cache_read_rate,
         cache_write_per_million=cache_write_rate,
+        cache_write_1h_per_million=cache_write_1h_rate,
     )
     return price, f"genai-prices:{matched.provider.id}/{matched.model.id}"
 
@@ -312,9 +323,14 @@ def _cost(usage: Usage, price: ModelPrice) -> float:
     cache_write_rate = (
         price.input_per_million if price.cache_write_per_million is None else price.cache_write_per_million
     )
+    cache_write_1h_rate = (
+        cache_write_rate if price.cache_write_1h_per_million is None else price.cache_write_1h_per_million
+    )
+    cache_write_1h = usage.get("cacheWriteInputTokensByTtl", {}).get("1h", 0)
     return (
         uncached_input * price.input_per_million
         + cache_read * cache_read_rate
-        + cache_write * cache_write_rate
+        + (cache_write - cache_write_1h) * cache_write_rate
+        + cache_write_1h * cache_write_1h_rate
         + usage["outputTokens"] * price.output_per_million
     ) / 1_000_000

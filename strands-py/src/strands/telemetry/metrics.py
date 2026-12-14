@@ -182,6 +182,31 @@ class AgentInvocation:
     usage: Usage = field(default_factory=lambda: Usage(inputTokens=0, outputTokens=0, totalTokens=0))
 
 
+def _accumulate_usage(target: Usage, source: Usage) -> None:
+    """Add source's token counts, including the optional cache counts, into target.
+
+    Args:
+        target: The Usage object to accumulate into.
+        source: The Usage object to accumulate from.
+    """
+    target["inputTokens"] += source.get("inputTokens", 0)
+    target["outputTokens"] += source.get("outputTokens", 0)
+    target["totalTokens"] += source.get("totalTokens", 0)
+
+    if "cacheReadInputTokens" in source:
+        target["cacheReadInputTokens"] = target.get("cacheReadInputTokens", 0) + source["cacheReadInputTokens"]
+
+    if "cacheWriteInputTokens" in source:
+        target["cacheWriteInputTokens"] = target.get("cacheWriteInputTokens", 0) + source["cacheWriteInputTokens"]
+
+    if "cacheWriteInputTokensByTtl" in source:
+        # A new dict, so a target never shares its counts with an earlier snapshot.
+        tokens_by_ttl = dict(target.get("cacheWriteInputTokensByTtl", {}))
+        for ttl, tokens in source["cacheWriteInputTokensByTtl"].items():
+            tokens_by_ttl[ttl] = tokens_by_ttl.get(ttl, 0) + tokens
+        target["cacheWriteInputTokensByTtl"] = tokens_by_ttl
+
+
 def _total_prompt_tokens(usage: Usage) -> int:
     """Return the total prompt the model processed, including cached tokens.
 
@@ -361,23 +386,6 @@ class EventLoopMetrics:
         )
         tool_trace.end()
 
-    def _accumulate_usage(self, target: Usage, source: Usage) -> None:
-        """Helper method to accumulate usage from source to target.
-
-        Args:
-            target: The Usage object to accumulate into.
-            source: The Usage object to accumulate from.
-        """
-        target["inputTokens"] += source["inputTokens"]
-        target["outputTokens"] += source["outputTokens"]
-        target["totalTokens"] += source["totalTokens"]
-
-        if "cacheReadInputTokens" in source:
-            target["cacheReadInputTokens"] = target.get("cacheReadInputTokens", 0) + source["cacheReadInputTokens"]
-
-        if "cacheWriteInputTokens" in source:
-            target["cacheWriteInputTokens"] = target.get("cacheWriteInputTokens", 0) + source["cacheWriteInputTokens"]
-
     def update_usage(self, usage: Usage) -> None:
         """Update the accumulated token usage with new usage data.
 
@@ -394,12 +402,12 @@ class EventLoopMetrics:
         if "cacheWriteInputTokens" in usage:
             self._metrics_client.event_loop_cache_write_input_tokens.record(usage["cacheWriteInputTokens"])
 
-        self._accumulate_usage(self.accumulated_usage, usage)
-        self._accumulate_usage(self.agent_invocations[-1].usage, usage)
+        _accumulate_usage(self.accumulated_usage, usage)
+        _accumulate_usage(self.agent_invocations[-1].usage, usage)
 
         if self.agent_invocations[-1].cycles:
             current_cycle = self.agent_invocations[-1].cycles[-1]
-            self._accumulate_usage(current_cycle.usage, usage)
+            _accumulate_usage(current_cycle.usage, usage)
 
     def reset_usage_metrics(self) -> None:
         """Start a new agent invocation by creating a new AgentInvocation.

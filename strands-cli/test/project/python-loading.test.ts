@@ -548,6 +548,7 @@ class UsageModel(SourceReloadModel):
                 event["metadata"]["usage"] = {
                     "inputTokens": 7, "outputTokens": 3, "totalTokens": 10,
                     "cacheReadInputTokens": 2, "cacheWriteInputTokens": 1,
+                    "cacheWriteInputTokensByTtl": {"1h": 1},
                 }
             yield event
 

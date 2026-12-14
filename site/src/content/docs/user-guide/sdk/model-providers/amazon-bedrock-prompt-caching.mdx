@@ -306,7 +306,7 @@ print(f"Cache read tokens: {response2.metrics.accumulated_usage.get('cacheReadIn
 
 When using prompt caching, Amazon Bedrock provides cache statistics to help you monitor cache performance:
 
-- `CacheWriteInputTokens`: Number of input tokens written to the cache (occurs on first request with new content)
+- `CacheWriteInputTokens`: Number of input tokens written to the cache (occurs on first request with new content). Bedrock also splits this count by the TTL the tokens were written with, since writes with a one-hour TTL are billed at a different rate than writes with a five-minute TTL.
 - `CacheReadInputTokens`: Number of input tokens read from the cache (occurs on subsequent requests with cached content)
 
 Strands automatically captures these metrics and makes them available:
@@ -314,7 +314,7 @@ Strands automatically captures these metrics and makes them available:
 <Tabs>
 <Tab label="Python">
 
-Cache statistics are automatically included in `AgentResult.metrics.accumulated_usage`:
+Cache statistics are automatically included in `AgentResult.metrics.accumulated_usage`. When a request writes to the cache, `cacheWriteInputTokensByTtl` breaks `cacheWriteInputTokens` down by TTL, so you can price each TTL at its own rate:
 
 ```python
 from strands import Agent
@@ -325,9 +325,12 @@ response = agent("Hello!")
 # Access cache metrics
 cache_write = response.metrics.accumulated_usage.get('cacheWriteInputTokens', 0)
 cache_read = response.metrics.accumulated_usage.get('cacheReadInputTokens', 0)
+cache_write_by_ttl = response.metrics.accumulated_usage.get('cacheWriteInputTokensByTtl', {})
 
 print(f"Cache write tokens: {cache_write}")
 print(f"Cache read tokens: {cache_read}")
+print(f"Cache write tokens with a 1h TTL: {cache_write_by_ttl.get('1h', 0)}")
+print(f"Cache write tokens with a 5m TTL: {cache_write_by_ttl.get('5m', 0)}")
 ```
 
 Cache metrics are also automatically recorded in OpenTelemetry traces when telemetry is enabled.

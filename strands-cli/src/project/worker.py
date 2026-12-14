@@ -866,9 +866,11 @@ class Runtime:
                             "usage": {
                                 "cacheReadInputTokens": 0,
                                 "cacheWriteInputTokens": 0,
+                                # The CLI reports token counts only, so the per-TTL dict is left out.
                                 **{
                                     key: value - usage_before.get(key, 0)
                                     for key, value in result.metrics.accumulated_usage.items()
+                                    if isinstance(value, int)
                                 },
                             },
                         },

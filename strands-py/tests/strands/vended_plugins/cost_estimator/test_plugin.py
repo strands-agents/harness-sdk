@@ -37,6 +37,7 @@ MAIN_PRICE = ModelPrice(
     output_per_million=15.0,
     cache_read_per_million=0.3,
     cache_write_per_million=3.75,
+    cache_write_1h_per_million=6.0,
 )
 SMALL_PRICE = ModelPrice(model_id="small", input_per_million=1.0, output_per_million=5.0)
 
@@ -110,6 +111,7 @@ def genai_lookups(monkeypatch):
             input_mtok=TieredPrices(base=Decimal("2"), tiers=[Tier(start=200_000, price=Decimal("4"))]),
             output_mtok=Decimal("10"),
             cache_read_mtok=TieredPrices(base=Decimal("0.2"), tiers=[Tier(start=200_000, price=Decimal("0.4"))]),
+            cache_write_1h_mtok=Decimal("4"),
         )
         return types.SimpleNamespace(
             model_price=model_price,
@@ -124,10 +126,11 @@ def genai_lookups(monkeypatch):
 @pytest.mark.parametrize("cache_in_input", [True, False])
 def test_estimate_charges_cached_tokens_once_under_either_input_tokens_convention(cache_in_input):
     usage = _usage(1_000, 100, cache_read=6_000, cache_write=2_000, cache_in_input=cache_in_input)
+    usage["cacheWriteInputTokensByTtl"] = {"1h": 500, "5m": 1_500}
 
     tru_estimate = GenAIPricesEstimator(prices=[MAIN_PRICE]).estimate(_request((usage, "bedrock", "main")))
 
-    exp_cost = (1_000 * 3.0 + 6_000 * 0.3 + 2_000 * 3.75 + 100 * 15.0) / 1_000_000
+    exp_cost = (1_000 * 3.0 + 6_000 * 0.3 + 1_500 * 3.75 + 500 * 6.0 + 100 * 15.0) / 1_000_000
     assert tru_estimate == CostEstimate(
         total_usd=exp_cost,
         models=(_model_estimate("bedrock", "main", usage, exp_cost, MAIN_PRICE),),
@@ -144,6 +147,7 @@ def test_estimate_charges_no_uncached_input_when_the_cached_tokens_exceed_input_
 
 def test_estimate_charges_cached_tokens_at_the_input_rate_when_the_price_has_no_cache_rate():
     usage = _usage(1_000, 100, cache_read=6_000, cache_write=2_000)
+    usage["cacheWriteInputTokensByTtl"] = {"1h": 500, "5m": 1_500}
 
     tru_estimate = GenAIPricesEstimator(prices=[SMALL_PRICE]).estimate(_request((usage, None, "small")))
 
@@ -254,11 +258,12 @@ def test_model_price_rejects_an_empty_model_id(model_id):
         {"output_per_million": math.nan},
         {"cache_read_per_million": math.inf},
         {"cache_write_per_million": "1"},
+        {"cache_write_1h_per_million": -1.0},
         {"input_per_million": True},
         {"output_per_million": None},
         {"input_per_million": 10**400},
     ],
-    ids=["negative", "nan", "infinite", "string", "bool", "missing-output", "larger-than-a-float"],
+    ids=["negative", "nan", "infinite", "string", "negative-1h", "bool", "missing-output", "larger-than-a-float"],
 )
 def test_model_price_rejects_a_rate_that_is_not_a_finite_non_negative_number(rates):
     with pytest.raises(ValueError, match="finite, non-negative number"):
@@ -312,6 +317,7 @@ def test_estimate_leaves_the_total_empty_when_a_model_has_no_price(genai_lookups
 
 def test_estimate_uses_the_base_rate_of_a_tiered_genai_price(genai_lookups):
     usage = _usage(300_000, 1_000, cache_read=100_000, cache_write=50_000)
+    usage["cacheWriteInputTokensByTtl"] = {"1h": 10_000, "5m": 40_000}
 
     tru_model = GenAIPricesEstimator().estimate(_request((usage, "openai", "priced-model"))).models[0]
 
@@ -321,8 +327,9 @@ def test_estimate_uses_the_base_rate_of_a_tiered_genai_price(genai_lookups):
         input_per_million=2.0,
         output_per_million=10.0,
         cache_read_per_million=0.2,
+        cache_write_1h_per_million=4.0,
     )
-    exp_cost = (300_000 * 2.0 + 100_000 * 0.2 + 50_000 * 2.0 + 1_000 * 10.0) / 1_000_000
+    exp_cost = (300_000 * 2.0 + 100_000 * 0.2 + 40_000 * 2.0 + 10_000 * 4.0 + 1_000 * 10.0) / 1_000_000
     assert (tru_model.price, tru_model.price_source) == (exp_price, "genai-prices:openai/matched-model")
     assert tru_model.cost_usd == pytest.approx(exp_cost)
 
