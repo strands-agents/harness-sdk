@@ -3,6 +3,7 @@
 - Docs: https://ai.google.dev/api
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -75,9 +76,15 @@ def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | Document
     raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")
 
 
-# Connection failures of the transports google-genai uses (aiohttp when installed, else httpx). google-genai does not
-# retry them unless the caller sets HttpRetryOptions.
+# Connection failures of the transports google-genai can use (httpx, httpx2, aiohttp). google-genai does not retry
+# them unless the caller sets HttpRetryOptions. Timeouts are not network failures, matching the TypeScript SDK.
 _NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.NetworkError, httpx.RemoteProtocolError)
+try:
+    import httpx2
+
+    _NETWORK_ERRORS += (httpx2.NetworkError, httpx2.RemoteProtocolError)
+except ImportError:
+    pass
 try:
     import aiohttp
 
@@ -100,6 +107,9 @@ def _map_client_errors() -> Iterator[None]:
             raise ContextWindowOverflowException(error.message) from error
         raise
     except _NETWORK_ERRORS as error:
+        # aiohttp's timeout errors subclass ClientConnectionError.
+        if isinstance(error, asyncio.TimeoutError):
+            raise
         raise ModelNetworkException(str(error)) from error
 
 

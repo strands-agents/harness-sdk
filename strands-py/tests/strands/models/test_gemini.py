@@ -1487,17 +1487,41 @@ async def test_stream_network_error_while_reading_raises_model_network_exception
 @pytest.mark.asyncio
 async def test_stream_aiohttp_network_error_raises_model_network_exception(gemini_client, model, messages):
     aiohttp = pytest.importorskip("aiohttp")
-    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.ServerDisconnectedError()
+    network_error = aiohttp.ServerDisconnectedError()
+    gemini_client.aio.models.generate_content_stream.side_effect = network_error
 
-    with pytest.raises(ModelNetworkException):
+    with pytest.raises(ModelNetworkException) as exc_info:
+        await anext(model.stream(messages))
+
+    assert exc_info.value.__cause__ is network_error
+
+
+@pytest.mark.asyncio
+async def test_stream_httpx2_network_error_raises_model_network_exception(gemini_client, model, messages):
+    httpx2 = pytest.importorskip("httpx2")
+    gemini_client.aio.models.generate_content_stream.side_effect = httpx2.ConnectError("Connection refused")
+
+    with pytest.raises(ModelNetworkException, match="Connection refused"):
         await anext(model.stream(messages))
 
 
 @pytest.mark.asyncio
-async def test_stream_non_network_transport_error_propagates(gemini_client, model, messages):
-    gemini_client.aio.models.generate_content_stream.side_effect = httpx.UnsupportedProtocol("unsupported scheme")
+async def test_stream_aiohttp_timeout_propagates(gemini_client, model, messages):
+    aiohttp = pytest.importorskip("aiohttp")
+    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.ServerTimeoutError("Timeout on reading data")
 
-    with pytest.raises(httpx.UnsupportedProtocol):
+    with pytest.raises(aiohttp.ServerTimeoutError):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport_error", [httpx.ReadTimeout("timed out"), httpx.UnsupportedProtocol("unsupported scheme")]
+)
+async def test_stream_non_network_transport_error_propagates(gemini_client, model, messages, transport_error):
+    gemini_client.aio.models.generate_content_stream.side_effect = transport_error
+
+    with pytest.raises(type(transport_error)):
         await anext(model.stream(messages))
 
 

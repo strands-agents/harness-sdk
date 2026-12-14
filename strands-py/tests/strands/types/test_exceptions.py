@@ -174,13 +174,6 @@ class TestModelNetworkException:
         assert str(exception) == message
         assert isinstance(exception, Exception)
 
-    def test_chains_cause(self):
-        cause = ConnectionResetError("reset by peer")
-        with pytest.raises(ModelNetworkException) as exc_info:
-            raise ModelNetworkException("connection dropped") from cause
-
-        assert exc_info.value.__cause__ is cause
-
 
 class TestModelThrottledException:
     """Tests for ModelThrottledException class."""
