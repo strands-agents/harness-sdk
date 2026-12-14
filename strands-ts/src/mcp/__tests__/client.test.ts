@@ -2197,68 +2197,6 @@ describe('tool provider consumers', () => {
     expect(sdkClient(0).listTools).toHaveBeenCalledTimes(listed)
     expect(transports).toHaveLength(1)
   })
-
-  describe('streamable http session', () => {
-    function createSessionClient(tasks: boolean): {
-      client: McpClient
-      transport: Record<string, ReturnType<typeof vi.fn>>
-    } {
-      const transport = Object.assign(Object.create(StreamableHTTPClientTransport.prototype), {
-        sessionId: 'session-1',
-        start: vi.fn(),
-        send: vi.fn(),
-        close: vi.fn(),
-        terminateSession: vi.fn().mockResolvedValue(undefined),
-      })
-      const client = new McpClient({
-        applicationName: 'TestApp',
-        transport: () => transport,
-        ...(tasks && { tasksConfig: {} }),
-      })
-      return { client, transport }
-    }
-
-    it.each([false, true])(
-      'terminates the session before closing when an agent disconnects (tasks=%s)',
-      async (tasks) => {
-        const { client, transport } = createSessionClient(tasks)
-        client.addConsumer('a')
-        await client.loadTools()
-
-        await client.removeConsumer('a')
-
-        expect(transport.terminateSession).toHaveBeenCalledTimes(1)
-        expect(transport.terminateSession!.mock.invocationCallOrder[0]).toBeLessThan(
-          transport.close!.mock.invocationCallOrder[0]!
-        )
-        expect(client.connectionState).toBe('disconnected')
-      }
-    )
-
-    it('closes the transport when terminating the session rejects', async () => {
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
-      const { client, transport } = createSessionClient(false)
-      transport.terminateSession!.mockRejectedValue(new Error('405 method not allowed'))
-      client.addConsumer('a')
-      await client.loadTools()
-
-      await client.removeConsumer('a')
-
-      expect(transport.close).toHaveBeenCalledTimes(1)
-      expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('405 method not allowed'))
-      expect(client.connectionState).toBe('disconnected')
-    })
-
-    it('does not terminate the session on a direct disconnect', async () => {
-      const { client, transport } = createSessionClient(false)
-      await client.connect()
-
-      await client.disconnect()
-
-      expect(transport.terminateSession).not.toHaveBeenCalled()
-      expect(transport.close).toHaveBeenCalledTimes(1)
-    })
-  })
 })
 
 describe('connect retry transport rebuild', () => {

@@ -108,7 +108,10 @@ describe('loadMcp', () => {
       const loadServers = McpClient.loadServers.bind(McpClient)
       vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
         const clients = await loadServers(...args)
-        for (const client of clients) Reflect.deleteProperty(client, '_urlConfig')
+        for (const client of clients) {
+          Reflect.deleteProperty(client, '_urlConfig')
+          Reflect.deleteProperty(client, '_buildTransport')
+        }
         return clients
       })
       const loaded = await loadMcp({

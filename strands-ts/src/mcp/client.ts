@@ -370,7 +370,6 @@ export class McpClient extends ToolProvider {
   /** Assigned through _installTransport; a factory client has none until its first connection attempt. */
   private _transport: McpTransport | undefined
   /** The unwrapped transport when it is Streamable HTTP, which `_transport` hides behind the task wrapper. */
-  private _streamableTransport: StreamableHTTPClientTransport | undefined
   private _taskTransport: TaskTransport | undefined
   private _taskSession: TaskEnabledSession | undefined
   /** Caller-supplied Streamable HTTP transports cannot carry the Mcp-Name task routing headers. */
@@ -410,8 +409,6 @@ export class McpClient extends ToolProvider {
   private readonly _taskControllers = new Set<AbortController>()
   private readonly _consumers = new Set<string>()
   private _providerConnected = false
-  /** Set while an agent's close runs, so the disconnect it triggers also ends the Streamable HTTP session. */
-  private _endHttpSession = false
 
   constructor(args: McpClientConfig) {
     super()
@@ -440,8 +437,7 @@ export class McpClient extends ToolProvider {
 
   /** Wraps the transport for task traffic when tasks are configured; reused on rebuilds. */
   private _installTransport(transport: McpTransport): void {
-    this._streamableTransport = transport instanceof StreamableHTTPClientTransport ? transport : undefined
-    this._taskRoutingUnavailable = this._callerSuppliedTransport && !!this._streamableTransport
+    this._taskRoutingUnavailable = this._callerSuppliedTransport && transport instanceof StreamableHTTPClientTransport
     if (this._tasksConfig) {
       this._taskTransport = new TaskTransport(transport, () => this._client.outboundMetadata())
       this._transport = this._taskTransport
@@ -724,7 +720,6 @@ export class McpClient extends ToolProvider {
   }
 
   private async _closeConnection(): Promise<void> {
-    if (this._endHttpSession) await this._terminateHttpSession()
     await this._closeTaskSession()
     // Must be done sequentially
     await this._client.close()
@@ -774,22 +769,7 @@ export class McpClient extends ToolProvider {
     this._consumers.delete(consumerId)
     if (this._consumers.size > 0 || !this._buildTransport) return
     if (!(this._providerConnected || this._state === 'failed')) return
-    this._endHttpSession = true
-    try {
-      await this.disconnect()
-    } finally {
-      this._endHttpSession = false
-    }
-  }
-
-  /** Ends the server-side session of a Streamable HTTP transport so an agent's close leaves none open. */
-  private async _terminateHttpSession(): Promise<void> {
-    if (!this._streamableTransport?.sessionId) return
-    try {
-      await this._streamableTransport.terminateSession()
-    } catch (error) {
-      logger.debug(`client=<${this._clientName}>, error=<${error}> | MCP session termination failed, closing anyway`)
-    }
+    await this.disconnect()
   }
 
   /**
