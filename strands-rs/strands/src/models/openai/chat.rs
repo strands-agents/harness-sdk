@@ -457,39 +457,45 @@ fn map_delta(delta: &JsonValue, state: &mut ChatStreamState, events: &mut Vec<Mo
     }
     let tool_calls = delta.get("tool_calls").and_then(JsonValue::as_array);
     for tool_call in tool_calls.into_iter().flatten() {
-        let Some(index) = tool_call.get("index").and_then(JsonValue::as_u64) else {
-            tracing::warn!("tool_call=<{tool_call}> | received tool call with invalid index");
-            continue;
-        };
-        let function = tool_call.get("function");
-        let id = tool_call
-            .get("id")
-            .and_then(JsonValue::as_str)
-            .filter(|id| !id.is_empty());
-        let name = function
-            .and_then(|function| function.get("name"))
-            .and_then(JsonValue::as_str)
-            .filter(|name| !name.is_empty());
-        // Some servers repeat the id and name on every delta of a call; only the first one counts.
-        if let (Some(id), Some(name)) = (id, name)
-            && !state.tool_calls.iter().any(|call| call.index == index)
-        {
-            state.tool_calls.push(ChatToolCall {
-                index,
-                name: name.to_owned(),
-                tool_use_id: id.to_owned(),
-                input_deltas: Vec::new(),
-            });
-        }
-        let arguments = function
-            .and_then(|function| function.get("arguments"))
-            .and_then(JsonValue::as_str)
-            .filter(|arguments| !arguments.is_empty());
-        if let Some(arguments) = arguments
-            && let Some(call) = state.tool_calls.iter_mut().find(|call| call.index == index)
-        {
-            call.input_deltas.push(arguments.to_owned());
-        }
+        buffer_tool_call(tool_call, state);
+    }
+}
+
+fn buffer_tool_call(tool_call: &JsonValue, state: &mut ChatStreamState) {
+    let Some(index) = tool_call.get("index").and_then(JsonValue::as_u64) else {
+        tracing::warn!("tool_call=<{tool_call}> | received tool call with invalid index");
+        return;
+    };
+    let function = tool_call.get("function");
+    let id = tool_call
+        .get("id")
+        .and_then(JsonValue::as_str)
+        .filter(|id| !id.is_empty());
+    let name = function
+        .and_then(|function| function.get("name"))
+        .and_then(JsonValue::as_str)
+        .filter(|name| !name.is_empty());
+    // Some servers repeat the id and name on every delta of a call, and some reuse one index for
+    // every call, so only a new id at an index starts a new call.
+    let latest = state.tool_calls.iter().rposition(|call| call.index == index);
+    if let (Some(id), Some(name)) = (id, name)
+        && latest.is_none_or(|position| state.tool_calls[position].tool_use_id != id)
+    {
+        state.tool_calls.push(ChatToolCall {
+            index,
+            name: name.to_owned(),
+            tool_use_id: id.to_owned(),
+            input_deltas: Vec::new(),
+        });
+    }
+    let arguments = function
+        .and_then(|function| function.get("arguments"))
+        .and_then(JsonValue::as_str)
+        .filter(|arguments| !arguments.is_empty());
+    if let Some(arguments) = arguments
+        && let Some(call) = state.tool_calls.iter_mut().rev().find(|call| call.index == index)
+    {
+        call.input_deltas.push(arguments.to_owned());
     }
 }
 

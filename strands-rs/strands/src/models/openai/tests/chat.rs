@@ -582,6 +582,31 @@ mod tool_calling {
         );
     }
 
+    /// A server that sends every parallel call on index 0 still yields one block per call id
+    /// ([#4975](https://github.com/strands-agents/harness-sdk/issues/4975)).
+    #[tokio::test]
+    async fn keeps_each_call_that_reuses_an_index_with_a_new_id() {
+        let client = MockClient::replying(vec![
+            role("assistant"),
+            tool_call(
+                json!({"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":"}}),
+            ),
+            tool_call(json!({"index": 0, "function": {"arguments": "\"Taipei\"}"}})),
+            tool_call(
+                json!({"index": 0, "id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Kaohsiung\"}"}}),
+            ),
+            finish("tool_calls"),
+        ]);
+        let (_, result) = aggregate(&chat_model(&client), hi()).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&result.message.content).unwrap(),
+            json!([
+                {"toolUse": {"name": "get_weather", "toolUseId": "call_1", "input": {"city": "Taipei"}}},
+                {"toolUse": {"name": "get_weather", "toolUseId": "call_2", "input": {"city": "Kaohsiung"}}}
+            ])
+        );
+    }
+
     #[tokio::test]
     async fn skips_tool_calls_with_invalid_index() {
         let client = MockClient::replying(vec![
