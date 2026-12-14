@@ -3512,15 +3512,20 @@ describe('normalizeToolUseNames', () => {
 
         expect(result.stopReason).toBe('endTurn')
         expect(model.callCount).toBe(1)
-        expect(result.metrics?.latestAgentInvocation?.cycles.length).toBe(1)
+        expect(result.metrics?.latestAgentInvocation).toEqual(
+          expect.objectContaining({
+            cycles: [expect.objectContaining({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })],
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          })
+        )
       })
     })
 
     describe('when a hook resumes without a limit', () => {
       it('records one invocation for the whole call', async () => {
         const model = new MockMessageModel()
-          .addTurn({ type: 'textBlock', text: 'one' })
-          .addTurn({ type: 'textBlock', text: 'two' })
+          .addTurn({ type: 'textBlock', text: 'one' }, { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
+          .addTurn({ type: 'textBlock', text: 'two' }, { usage: { inputTokens: 20, outputTokens: 7, totalTokens: 27 } })
 
         const agent = new Agent({ model })
         let resumed = false
@@ -3534,8 +3539,16 @@ describe('normalizeToolUseNames', () => {
         const result = await agent.invoke('go')
 
         expect(model.callCount).toBe(2)
-        expect(result.metrics?.agentInvocations.length).toBe(1)
-        expect(result.metrics?.latestAgentInvocation?.cycles.length).toBe(2)
+        expect(result.metrics?.agentInvocations).toHaveLength(1)
+        expect(result.metrics?.latestAgentInvocation).toEqual(
+          expect.objectContaining({
+            cycles: [
+              expect.objectContaining({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }),
+              expect.objectContaining({ usage: { inputTokens: 20, outputTokens: 7, totalTokens: 27 } }),
+            ],
+            usage: { inputTokens: 30, outputTokens: 12, totalTokens: 42 },
+          })
+        )
       })
     })
 

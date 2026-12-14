@@ -1390,6 +1390,9 @@ export class Agent implements LocalAgent, InvokableAgent {
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
     this.acquireLock()
     let continuationEvent: AfterInvocationEvent | undefined
+    let agentSpan: ReturnType<Tracer['startAgentSpan']> | undefined
+    let invocationResult: AgentResult | undefined
+    let invocationError: Error | undefined
     try {
       await this.initialize()
 
@@ -1399,9 +1402,24 @@ export class Agent implements LocalAgent, InvokableAgent {
 
       const invocationContext = resolveInvocationContext(options)
 
-      // One metrics entry per public call: a hook resume re-enters the loop
-      // within the same call, so resumed passes belong to this invocation.
+      // One metrics entry and one agent span per public call: a hook resume
+      // re-enters the loop within the same call, so resumed passes belong to
+      // this invocation.
       this._meter.startNewInvocation()
+
+      const agentSpanOptions: Parameters<Tracer['startAgentSpan']>[0] = {
+        messages: this._normalizeInput(args),
+        agentName: this.name,
+        agentId: this.id,
+        tools: this.tools,
+      }
+      const agentModelId = this.model.modelId
+      if (agentModelId) agentSpanOptions.modelId = agentModelId
+      if (this.systemPrompt !== undefined) agentSpanOptions.systemPrompt = this.systemPrompt
+      if (this.tools.length > 0) {
+        agentSpanOptions.toolsConfig = Object.fromEntries(this.tools.map((tool) => [tool.name, tool.toolSpec]))
+      }
+      agentSpan = this._tracer.startAgentSpan(agentSpanOptions)
 
       let currentArgs: InvokeArgs = args
 
@@ -1444,7 +1462,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           continuationEvent = afterEvent
           await this._invokeCallbacks(afterEvent)
           yield afterEvent
-          return new AgentResult({
+          invocationResult = new AgentResult({
             invocationContext,
             stopReason: 'endTurn',
             lastMessage: message,
@@ -1452,6 +1470,7 @@ export class Agent implements LocalAgent, InvokableAgent {
             metrics: this._meter.metrics,
             invocationState,
           })
+          return invocationResult
         }
 
         let result: AgentResult | undefined
@@ -1518,9 +1537,24 @@ export class Agent implements LocalAgent, InvokableAgent {
             invocationState,
           })
         )
-        return result!
+        invocationResult = result!
+        return invocationResult
       }
+    } catch (error) {
+      invocationError = error as Error
+      throw error
     } finally {
+      if (agentSpan !== undefined) {
+        const metrics = this._meter.metrics
+        this._tracer.endAgentSpan(agentSpan, {
+          ...(invocationError && { error: invocationError }),
+          ...(invocationResult?.lastMessage && { response: invocationResult.lastMessage }),
+          accumulatedUsage: metrics.accumulatedUsage,
+          ...(metrics.latestAgentInvocation && { latestInvocationUsage: metrics.latestAgentInvocation.usage }),
+          ...(invocationResult?.stopReason && { stopReason: invocationResult.stopReason }),
+        })
+      }
+
       await continuations.abandon(
         continuationEvent,
         new Error('Agent stream closed before continuation input was incorporated into agent history')
@@ -1936,24 +1970,6 @@ export class Agent implements LocalAgent, InvokableAgent {
       pendingInputMessages = undefined
     }
 
-    // Normalize input to get the user messages for telemetry
-    const traceInputMessages = pendingInputMessages ?? this._normalizeInput(args)
-
-    // Start agent trace span
-    const agentModelId = this.model.modelId
-    const agentSpanOptions: Parameters<Tracer['startAgentSpan']>[0] = {
-      messages: traceInputMessages,
-      agentName: this.name,
-      agentId: this.id,
-      tools: this.tools,
-    }
-    if (agentModelId) agentSpanOptions.modelId = agentModelId
-    if (this.systemPrompt !== undefined) agentSpanOptions.systemPrompt = this.systemPrompt
-    if (this.tools.length > 0) {
-      agentSpanOptions.toolsConfig = Object.fromEntries(this.tools.map((tool) => [tool.name, tool.toolSpec]))
-    }
-    const agentSpan = this._tracer.startAgentSpan(agentSpanOptions)
-
     let caughtError: Error | undefined
     let structuredOutputRegistered = false
     let interrupted = false
@@ -2331,15 +2347,6 @@ export class Agent implements LocalAgent, InvokableAgent {
           yield this._appendMessage(cancelMessage, invocationState, invocationContext)
         }
       }
-
-      const metrics = this._meter.metrics
-      this._tracer.endAgentSpan(agentSpan, {
-        ...(caughtError && { error: caughtError }),
-        ...(result?.lastMessage && { response: result.lastMessage }),
-        accumulatedUsage: metrics.accumulatedUsage,
-        ...(metrics.latestAgentInvocation && { latestInvocationUsage: metrics.latestAgentInvocation.usage }),
-        ...(result?.stopReason && { stopReason: result.stopReason }),
-      })
 
       // Cleanup structured output tool
       if (structuredOutputRegistered) {
