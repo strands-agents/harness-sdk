@@ -802,7 +802,9 @@ describe('Agent interrupt system', () => {
 
       const error = await agent.invoke([response]).catch((e: unknown) => e)
       expect(error).toBeInstanceOf(TypeError)
-      expect((error as TypeError).message).toMatch(/^Agent is not in an interrupted state\./)
+      expect((error as TypeError).message).toMatch(
+        /^Received interrupt responses but agent is not in interrupt state\./
+      )
 
       expect(model.callCount).toBe(callCountAfterResume)
       expect(agent.messages.map((m) => m.role)).toEqual(rolesAfterResume)
