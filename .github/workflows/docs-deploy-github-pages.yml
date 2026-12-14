@@ -13,7 +13,12 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
+
+# One production deploy at a time; a second dispatch waits instead of racing.
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -33,6 +38,13 @@ jobs:
     # Runs after a successful sync, or without one when skip_changelog_sync is set.
     if: ${{ !cancelled() && (needs.changelog.result == 'success' || needs.changelog.result == 'skipped') }}
     runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Checkout
@@ -114,18 +126,11 @@ jobs:
           ln dist/llms.txt dist/latest/llms.txt
           ln dist/llms-full.txt dist/latest/llms-full.txt
 
-      - name: Deploy to gh-pages branch
-        working-directory: .
-        env:
-          CONTENT_SNAPSHOT: ${{ steps.content_snapshot.outputs.snapshot }}
-          SITE_REVISION: ${{ github.sha }}
-        run: |
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git fetch origin gh-pages || true
-          git worktree add gh-pages-deploy origin/gh-pages 2>/dev/null || git worktree add --orphan -b gh-pages gh-pages-deploy
-          rsync -a --delete --exclude='.git' --exclude='CNAME' site/dist/ gh-pages-deploy/
-          cd gh-pages-deploy
-          git add -A
-          git diff --cached --quiet || git commit -m "Deploy to GitHub Pages from $SITE_REVISION ($CONTENT_SNAPSHOT)"
-          git push origin HEAD:gh-pages
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

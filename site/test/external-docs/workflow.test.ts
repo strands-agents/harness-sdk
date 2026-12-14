@@ -69,8 +69,11 @@ describe('external docs workflows', () => {
     )
     const installIndex = steps.findIndex((step) => step.run === 'npm ci')
     const buildIndex = steps.findIndex((step) => step.run?.includes('npm run cms:build'))
+    const uploadIndexes = steps.flatMap((step, index) =>
+      step.uses?.startsWith('actions/upload-pages-artifact@') ? [index] : []
+    )
     const deployIndexes = steps.flatMap((step, index) =>
-      step.run?.includes('git push origin HEAD:gh-pages') ? [index] : []
+      step.uses?.startsWith('actions/deploy-pages@') ? [index] : []
     )
     const workflowDispatch = workflow.on?.workflow_dispatch as
       | {
@@ -103,7 +106,10 @@ describe('external docs workflows', () => {
     expect(steps[buildIndex]?.env?.EXTERNAL_DOCS_REF_OVERRIDES).toBe(
       '${{ steps.content_refs.outputs.external_docs_ref_overrides }}'
     )
-    expect(steps[deployIndexes[0]].env?.CONTENT_SNAPSHOT).toBe('${{ steps.content_snapshot.outputs.snapshot }}')
+    expect(uploadIndexes).toHaveLength(1)
+    expect(steps[uploadIndexes[0]]?.with?.path).toBe('site/dist')
+    expect(uploadIndexes[0]).toBeLessThan(deployIndexes[0])
+    expect(steps.some((step) => step.run?.includes('gh-pages'))).toBe(false)
     expect(buildIndex).toBeGreaterThan(-1)
     expect(installIndex).toBeGreaterThan(-1)
     expect(installIndex).toBeLessThan(contentRefsResolveIndexes[0])
@@ -114,7 +120,7 @@ describe('external docs workflows', () => {
     expect(buildIndex).toBeLessThan(externalDocsRecordIndexes[0])
     expect(samplesRecordIndexes[0]).toBe(externalDocsRecordIndexes[0])
     expect(summaryIndexes[0]).toBe(externalDocsRecordIndexes[0])
-    expect(externalDocsRecordIndexes[0]).toBeLessThan(deployIndexes[0])
+    expect(externalDocsRecordIndexes[0]).toBeLessThan(uploadIndexes[0])
   })
 
   it('uses Samples main except for the validated production override', () => {
