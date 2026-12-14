@@ -87,14 +87,14 @@ const PERCENT_PATTERN = /^\d+(\.\d+)?%$/
 const MIN_UTILIZATION_TOKENS = 1000
 
 /**
- * Per condition: the accepted range for a share, the smallest whole count, the accepted forms, and whether a fraction
- * between 0 and 1 is a share.
+ * Per condition: the accepted range for a share, the smallest whole count, the accepted forms, and whether a number
+ * above 0 up to 1 is a share.
  */
 const CONDITION_RULES = {
   contextUtilization: {
     shareInRange: (share: number): boolean => share > 0 && share <= 1,
     minCount: MIN_UTILIZATION_TOKENS,
-    expected: `a fraction above 0 and below 1, a "N%" string up to "100%", or a whole token count of at least ${MIN_UTILIZATION_TOKENS}`,
+    expected: `a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least ${MIN_UTILIZATION_TOKENS}`,
     fractionShare: true,
   },
   blockThreshold: {
@@ -134,13 +134,10 @@ export function parseCondition(name: ConditionName, raw: unknown, label: string 
   throw new Error(`${label}=${formatConditionValue(raw)} is invalid: expected ${rule.expected}${shareHint(rule, raw)}`)
 }
 
-/**
- * The share a value written in the rule's share form stands for, or undefined when it is not in that form. One
- * `number` type can't tell `1.0` from the count `1`, so only a fraction strictly between 0 and 1 reads as a share.
- */
+/** The share a value written in the rule's share form stands for, or undefined when it is not in that form. */
 function toShare(rule: ConditionRule, raw: unknown): number | undefined {
   if (typeof raw === 'string' && PERCENT_PATTERN.test(raw)) return Number(raw.slice(0, -1)) / 100
-  if (rule.fractionShare && typeof raw === 'number' && raw > 0 && raw < 1) return raw
+  if (rule.fractionShare && typeof raw === 'number' && raw > 0 && raw <= 1) return raw
   return undefined
 }
 
@@ -151,7 +148,7 @@ function shareHint(rule: ConditionRule, raw: unknown): string {
   if (raw > 1 && !Number.isInteger(raw)) return ''
   const share = raw <= 1 ? raw : raw / 100
   const percent = Number((share * 100).toPrecision(6))
-  if (rule.fractionShare && share < 1) return `; for ${percent}%, write ${share} or "${percent}%"`
+  if (rule.fractionShare) return `; for ${percent}%, write ${share} or "${percent}%"`
   return `; for ${percent}%, write "${percent}%"`
 }
 

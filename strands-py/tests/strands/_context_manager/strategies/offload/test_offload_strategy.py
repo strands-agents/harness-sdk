@@ -844,7 +844,7 @@ class TestRepeatedMessageLevelReduction:
 class TestParseCondition:
     _EXPECTED = {
         "context_utilization": (
-            'a float above 0 up to 1.0, a "N%" string up to "100%", or a whole token count of at least 1000'
+            'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least 1000'
         ),
         "block_threshold": 'a "N%" string below "100%" or a whole token count above 0',
         "preserve_recent": 'a "N%" string below "100%" or a whole message count',
@@ -856,6 +856,8 @@ class TestParseCondition:
             ("context_utilization", "70%", ParsedCondition(0.7, True)),
             ("context_utilization", 0.7, ParsedCondition(0.7, True)),
             ("context_utilization", 1.0, ParsedCondition(1.0, True)),
+            ("context_utilization", 1, ParsedCondition(1.0, True)),
+            ("context_utilization", 50_000.0, ParsedCondition(50_000, False)),
             ("context_utilization", 50_000, ParsedCondition(50_000, False)),
             ("context_utilization", 1000, ParsedCondition(1000, False)),
             ("block_threshold", 2500, ParsedCondition(2500, False)),
@@ -874,8 +876,10 @@ class TestParseCondition:
             ("context_utilization", 0.0, "0.0"),
             ("context_utilization", float("nan"), "nan"),
             ("context_utilization", float("inf"), "inf"),
-            ("context_utilization", 1, "1"),
             ("context_utilization", 1.5, "1.5"),
+            ("context_utilization", 999.0, "999.0"),
+            ("context_utilization", 1000.5, "1000.5"),
+            ("context_utilization", True, "True"),
             ("context_utilization", "101%", '"101%"'),
             ("context_utilization", "70", '"70"'),
             ("block_threshold", -1, "-1"),
@@ -897,9 +901,8 @@ class TestParseCondition:
         ("name", "raw", "hint"),
         [
             ("context_utilization", 80, '; for 80%, write 0.8 or "80%"'),
-            ("context_utilization", 1, '; for 100%, write 1.0 or "100%"'),
+            ("context_utilization", 100, '; for 100%, write 1 or "100%"'),
             ("context_utilization", 999, ""),
-            ("context_utilization", 50_000.0, "; for a count, write 50000"),
             ("context_utilization", 1.5, ""),
             ("block_threshold", 1.0, "; for a count, write 1"),
             ("preserve_recent", 4.0, "; for a count, write 4"),

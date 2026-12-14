@@ -6,10 +6,11 @@ fn parsed(value: f64, is_share: bool) -> Option<ParsedCondition> {
 
 #[test]
 fn accepts_condition_values() {
-    let cases: [(ConditionName, ConditionValue, Option<ParsedCondition>); 9] = [
+    let cases: [(ConditionName, ConditionValue, Option<ParsedCondition>); 10] = [
         (ConditionName::ContextUtilization, "70%".into(), parsed(0.7, true)),
         (ConditionName::ContextUtilization, 0.7.into(), parsed(0.7, true)),
         (ConditionName::ContextUtilization, "100%".into(), parsed(1.0, true)),
+        (ConditionName::ContextUtilization, 1.into(), parsed(1.0, true)),
         (
             ConditionName::ContextUtilization,
             50_000.into(),
@@ -32,7 +33,7 @@ fn rejects_condition_values() {
         (ConditionName::ContextUtilization, 0.into(), "0"),
         (ConditionName::ContextUtilization, f64::NAN.into(), "NaN"),
         (ConditionName::ContextUtilization, f64::INFINITY.into(), "Infinity"),
-        (ConditionName::ContextUtilization, 1.into(), "1"),
+        (ConditionName::ContextUtilization, 1000.5.into(), "1000.5"),
         (ConditionName::ContextUtilization, 1.5.into(), "1.5"),
         (ConditionName::ContextUtilization, "101%".into(), "\"101%\""),
         (ConditionName::ContextUtilization, "70".into(), "\"70\""),
@@ -56,7 +57,7 @@ fn rejects_condition_values() {
 #[test]
 fn rejects_and_suggests_a_percent_when_it_reads_as_one() {
     let utilization =
-        "a fraction above 0 and below 1, a \"N%\" string up to \"100%\", or a whole token count of at least 1000";
+        "a number above 0 up to 1, a \"N%\" string up to \"100%\", or a whole token count of at least 1000";
     let threshold = "a \"N%\" string below \"100%\" or a whole token count above 0";
     let preserve = "a \"N%\" string below \"100%\" or a whole message count";
     let cases: [(ConditionName, ConditionValue, &str, &str, &str); 6] = [
@@ -69,10 +70,10 @@ fn rejects_and_suggests_a_percent_when_it_reads_as_one() {
         ),
         (
             ConditionName::ContextUtilization,
-            1.into(),
-            "1",
+            100.into(),
+            "100",
             utilization,
-            "; for 100%, write \"100%\"",
+            "; for 100%, write 1 or \"100%\"",
         ),
         (ConditionName::ContextUtilization, 999.into(), "999", utilization, ""),
         (ConditionName::ContextUtilization, 1.5.into(), "1.5", utilization, ""),

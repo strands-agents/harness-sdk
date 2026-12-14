@@ -1111,8 +1111,7 @@ function resultMethods(messages: Message[]): (string | undefined)[] {
 
 describe('parseCondition', () => {
   const EXPECTED_FORMS = {
-    contextUtilization:
-      'a fraction above 0 and below 1, a "N%" string up to "100%", or a whole token count of at least 1000',
+    contextUtilization: 'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least 1000',
     blockThreshold: 'a "N%" string below "100%" or a whole token count above 0',
     preserveRecent: 'a "N%" string below "100%" or a whole message count',
   }
@@ -1121,6 +1120,7 @@ describe('parseCondition', () => {
     ['contextUtilization', '70%', { value: 0.7, isShare: true }],
     ['contextUtilization', 0.7, { value: 0.7, isShare: true }],
     ['contextUtilization', '100%', { value: 1, isShare: true }],
+    ['contextUtilization', 1, { value: 1, isShare: true }],
     ['contextUtilization', 50_000, { value: 50_000, isShare: false }],
     ['contextUtilization', 1000, { value: 1000, isShare: false }],
     ['blockThreshold', 2500, { value: 2500, isShare: false }],
@@ -1135,8 +1135,8 @@ describe('parseCondition', () => {
     ['contextUtilization', 0, '0'],
     ['contextUtilization', NaN, 'NaN'],
     ['contextUtilization', Infinity, 'Infinity'],
-    ['contextUtilization', 1, '1'],
     ['contextUtilization', 1.5, '1.5'],
+    ['contextUtilization', 1000.5, '1000.5'],
     ['contextUtilization', '101%', '"101%"'],
     ['contextUtilization', '70', '"70"'],
     ['blockThreshold', -1, '-1'],
@@ -1152,7 +1152,7 @@ describe('parseCondition', () => {
 
   it.each([
     ['contextUtilization', 80, '; for 80%, write 0.8 or "80%"'],
-    ['contextUtilization', 1, '; for 100%, write "100%"'],
+    ['contextUtilization', 100, '; for 100%, write 1 or "100%"'],
     ['contextUtilization', 999, ''],
     ['contextUtilization', 1.5, ''],
     ['blockThreshold', 0.5, '; for 50%, write "50%"'],

@@ -134,7 +134,7 @@ impl ConditionName {
         }
     }
 
-    /// Whether a fraction between 0 and 1 is a share rather than a rejected count.
+    /// Whether a number above 0 up to 1 is a share rather than a count.
     fn fraction_share(self) -> bool {
         self == Self::ContextUtilization
     }
@@ -150,7 +150,7 @@ impl ConditionName {
     fn expected(self) -> &'static str {
         match self {
             Self::ContextUtilization => {
-                "a fraction above 0 and below 1, a \"N%\" string up to \"100%\", or a whole token count of at least 1000"
+                "a number above 0 up to 1, a \"N%\" string up to \"100%\", or a whole token count of at least 1000"
             }
             Self::BlockThreshold => "a \"N%\" string below \"100%\" or a whole token count above 0",
             Self::PreserveRecent => "a \"N%\" string below \"100%\" or a whole message count",
@@ -245,11 +245,11 @@ pub(crate) fn parse_condition_as(
 }
 
 /// The share a value written in the condition's share form stands for, or `None` when it is not
-/// in that form. Only a fraction strictly between 0 and 1 reads as a share, as in TypeScript.
+/// in that form.
 fn to_share(name: ConditionName, raw: &ConditionValue) -> Option<f64> {
     match raw {
         ConditionValue::Text(text) => parse_percent(text).map(|percent| percent / 100.0),
-        ConditionValue::Number(number) => (name.fraction_share() && *number > 0.0 && *number < 1.0).then_some(*number),
+        ConditionValue::Number(number) => (name.fraction_share() && *number > 0.0 && *number <= 1.0).then_some(*number),
     }
 }
 
@@ -267,7 +267,7 @@ fn share_hint(name: ConditionName, raw: &ConditionValue) -> String {
     }
     let share = if *number <= 1.0 { *number } else { number / 100.0 };
     let percent = js_number(to_precision_6(share * 100.0));
-    if name.fraction_share() && share < 1.0 {
+    if name.fraction_share() {
         return format!("; for {percent}%, write {} or \"{percent}%\"", js_number(share));
     }
     format!("; for {percent}%, write \"{percent}%\"")

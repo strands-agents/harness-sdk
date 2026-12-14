@@ -342,8 +342,8 @@ is protected.
 Each value is a whole number in the condition's own unit (tokens, or messages for
 `preserveRecent`), or an `'N%'` share: of the context window for `blockThreshold`
 and `contextUtilization`, of the matching messages for `preserveRecent`.
-`contextUtilization` also takes a fraction above 0 and below 1, so `0.85` means
-`'85%'`; other decimals throw.
+`contextUtilization` also takes a number above 0 up to 1, so `0.85` means
+`'85%'` and `1` means `'100%'`; other decimals throw.
 
 </Tab>
 <Tab label="Rust">
@@ -353,8 +353,8 @@ every other target acts on individual blocks. `context_utilization` controls
 when a strategy fires, and `preserve_recent` controls what is protected.
 
 Each value is a whole number in the condition's unit, or an `"N%"` share of the
-context window or matching messages. `context_utilization` also takes a fraction above 0
-and below 1, so `0.85` means `"85%"`.
+context window or matching messages. `context_utilization` also takes a number above 0
+up to 1, so `0.85` means `"85%"` and `1` means `"100%"`.
 
 </Tab>
 </Tabs>

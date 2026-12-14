@@ -64,7 +64,7 @@ class _ConditionRule:
     share_in_range: Callable[[float], bool]
     min_count: int
     expected: str
-    float_share: bool = False
+    number_share: bool = False
 
 
 # ``[0-9]`` keeps the digits ASCII, so what matches is what ``float`` below parses.
@@ -77,9 +77,9 @@ CONDITION_RULES: dict[str, _ConditionRule] = {
     "context_utilization": _ConditionRule(
         lambda share: 0 < share <= 1,
         MIN_UTILIZATION_TOKENS,
-        f'a float above 0 up to 1.0, a "N%" string up to "100%", or a whole token count of at least'
+        f'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least'
         f" {MIN_UTILIZATION_TOKENS}",
-        float_share=True,
+        number_share=True,
     ),
     "block_threshold": _ConditionRule(
         lambda share: 0 < share < 1, 1, 'a "N%" string below "100%" or a whole token count above 0'
@@ -98,7 +98,7 @@ def build_conditions(**supplied: int | float | str | None) -> OffloadConditions:
 
 
 def parse_condition(name: str, raw: Any) -> ParsedCondition | None:
-    """Parse one condition value: a ``"N%"`` string or allowed float is a share, a whole number a count, None unset.
+    """Parse one condition value: a ``"N%"`` string or allowed number is a share, a whole number a count, None unset.
 
     Raises:
         ValueError: When the value is not accepted for the condition.
@@ -109,8 +109,8 @@ def parse_condition(name: str, raw: Any) -> ParsedCondition | None:
     share = _share(rule, raw)
     if share is not None and rule.share_in_range(share):
         return ParsedCondition(share, True)
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= rule.min_count:
-        return ParsedCondition(raw, False)
+    if _is_whole(rule, raw) and raw >= rule.min_count:
+        return ParsedCondition(int(raw), False)
     shown = f'"{raw}"' if isinstance(raw, str) else raw
     raise ValueError(f"{name}={shown} is invalid: expected {rule.expected}{_share_hint(rule, raw)}")
 
@@ -119,14 +119,21 @@ def _share(rule: _ConditionRule, raw: Any) -> float | None:
     """The share a value written in the rule's share form stands for, or None when it is not in that form."""
     if isinstance(raw, str) and _PERCENT_PATTERN.fullmatch(raw):
         return float(raw[:-1]) / 100
-    if rule.float_share and isinstance(raw, float) and math.isfinite(raw):
-        return raw
+    if rule.number_share and isinstance(raw, (int, float)) and not isinstance(raw, bool) and 0 < raw <= 1:
+        return float(raw)
     return None
+
+
+def _is_whole(rule: _ConditionRule, raw: Any) -> bool:
+    """Whether ``raw`` is a whole number; a whole float counts only where a number can be a share, as in strands-ts."""
+    if isinstance(raw, bool):
+        return False
+    return isinstance(raw, int) or (rule.number_share and isinstance(raw, float) and raw.is_integer())
 
 
 def _share_hint(rule: _ConditionRule, raw: Any) -> str:
     """Suggest the right spelling for a rejected value that reads as a share, a percent, or a float count."""
-    if isinstance(raw, float) and raw.is_integer() and raw >= rule.min_count:
+    if isinstance(raw, float) and raw.is_integer() and raw >= rule.min_count and not rule.number_share:
         return f"; for a count, write {int(raw)}"
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 < raw <= 100:
         return ""
@@ -135,8 +142,8 @@ def _share_hint(rule: _ConditionRule, raw: Any) -> str:
         return ""
     share = raw if raw <= 1 else raw / 100
     percent = f"{share * 100:g}"
-    if rule.float_share:
-        return f'; for {percent}%, write {float(share)!r} or "{percent}%"'
+    if rule.number_share:
+        return f'; for {percent}%, write {share:g} or "{percent}%"'
     return f'; for {percent}%, write "{percent}%"'
 
 
