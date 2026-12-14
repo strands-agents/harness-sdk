@@ -8,7 +8,9 @@ import { logger } from '../../logging/logger.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { collectGenerator, TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { createMockTool, createRandomTool } from '../../__fixtures__/tool-helpers.js'
-import { ConcurrentInvocationError } from '../../errors.js'
+import { ConcurrentInvocationError, ModelThrottledError } from '../../errors.js'
+import { ConstantBackoff } from '../../retry/backoff-strategy.js'
+import { DefaultModelRetryStrategy } from '../../retry/default-model-retry-strategy.js'
 import {
   MaxTokensError,
   TextBlock,
@@ -3781,8 +3783,67 @@ describe('toolUse stop without tool use blocks', () => {
     expect(meter.metrics.accumulatedUsage).toStrictEqual({ inputTokens: 30, outputTokens: 15, totalTokens: 45 })
     expect(meter.metrics.accumulatedMetrics.latencyMs).toBe(300)
     expect(afterModelCalls.map((event) => event.stopData?.stopReason)).toStrictEqual(['toolUse', 'toolUse', 'toolUse'])
-    expect(afterModelCalls.map((event) => event.attemptCount)).toStrictEqual([1, 2, 3])
+    // A re-ask is not a retry-strategy attempt, so the count does not advance.
+    expect(afterModelCalls.map((event) => event.attemptCount)).toStrictEqual([1, 1, 1])
     expect(beforeTools).not.toHaveBeenCalled()
+  })
+
+  it('does not spend the retry strategy budget on re-asks', async () => {
+    using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const replies: (ModelStreamEvent[] | Error)[] = [
+      reply(glitch, 'toolUse'),
+      reply(glitch, 'toolUse'),
+      new ModelThrottledError('throttled'),
+      answer,
+    ]
+    let calls = 0
+    const model = new TestModelProvider(async function* () {
+      const next = replies[calls++]
+      if (next instanceof Error) throw next
+      if (!next) throw new Error('Unexpected model call')
+      yield* next
+    })
+    const backoff = new ConstantBackoff({ delayMs: 0 })
+    const nextDelay = vi.spyOn(backoff, 'nextDelay')
+    const agent = new Agent({
+      model,
+      printer: false,
+      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 2, backoff }),
+    })
+
+    const result = await agent.invoke('test message')
+
+    expect(calls).toBe(4)
+    expect(result.lastMessage.content).toStrictEqual([new TextBlock('the vault code is 4417')])
+    // The throttle is the first real retry, so it backs off from attempt 1.
+    expect(nextDelay).toHaveBeenCalledOnce()
+    expect(nextDelay.mock.calls[0]![0]).toMatchObject({ attempt: 1 })
+  })
+
+  it('does not count a hook-requested retry toward the re-asks', async () => {
+    using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const model = scriptedModel(Array.from({ length: 4 }, () => reply(glitch, 'toolUse')))
+    const agent = new Agent({ model, printer: false })
+    let hookCalls = 0
+    agent.addHook(AfterModelCallEvent, (event) => {
+      if (hookCalls++ === 0) event.retry = true
+    })
+
+    await expect(agent.invoke('test message')).rejects.toThrow('no tool use block in 3 attempts')
+
+    expect(model.calls).toBe(4)
+  })
+
+  it('stops for cancellation instead of re-asking', async () => {
+    using _warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const model = scriptedModel([reply(glitch, 'toolUse'), answer])
+    const agent = new Agent({ model, printer: false })
+    agent.addHook(AfterModelCallEvent, () => agent.cancel())
+
+    const result = await agent.invoke('test message')
+
+    expect(result.stopReason).toBe('cancelled')
+    expect(model.calls).toBe(1)
   })
 
   describe('in a later cycle', () => {

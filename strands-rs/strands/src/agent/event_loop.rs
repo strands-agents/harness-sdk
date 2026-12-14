@@ -1006,11 +1006,10 @@ impl Agent {
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
-                    if names_no_tool(&result) {
+                    if result.stop_reason == StopReason::ToolUse && tool_use_blocks(&result.message).is_empty() {
                         if !retry_empty_tool_use(&mut empty_tool_use_attempts) {
                             break;
                         }
-                        attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
                     return Ok(result);
@@ -1607,11 +1606,6 @@ fn end_turn_content(end_turn: EndTurn) -> Option<Vec<ContentBlock>> {
         EndTurn::Content(content) if !content.is_empty() => Some(content),
         _ => None,
     }
-}
-
-/// Whether the model stopped for tool use without a tool use block.
-fn names_no_tool(result: &StreamAggregatedResult) -> bool {
-    result.stop_reason == StopReason::ToolUse && tool_use_blocks(&result.message).is_empty()
 }
 
 /// Counts a tool use stop without a tool use block; returns whether to re-ask the model.

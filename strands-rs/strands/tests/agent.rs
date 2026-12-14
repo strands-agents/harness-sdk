@@ -2614,7 +2614,11 @@ mod shutdown_and_async_disposal {
 mod tool_use_stop_without_tool_use_blocks {
     use strands::models::streaming::{
         ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent, ModelMessageStartEvent,
-        ModelMessageStopEvent, ModelMetadataEvent, ToolUseInputDelta,
+        ModelMessageStopEvent, ModelMetadataEvent, ReasoningContentDelta, TextDelta, ToolUseInputDelta,
+    };
+    use strands::{
+        ConstantBackoff, ConstantBackoffOptions, DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, Metrics,
+        RetryStrategy,
     };
 
     use super::*;
@@ -2623,27 +2627,38 @@ mod tool_use_stop_without_tool_use_blocks {
         Usage::new(10, 5, 15)
     }
 
-    fn glitch() -> MockTurn {
-        MockTurn::text("<thinking>let me look that up</parameter>")
-            .with_stop_reason(StopReason::ToolUse)
-            .with_usage(usage())
-    }
-
-    fn reasoning(text: &str) -> MockTurn {
-        MockTurn::content([strands::ReasoningBlock::new().with_text(text)])
-            .with_stop_reason(StopReason::ToolUse)
-            .with_usage(usage())
-    }
-
-    fn incomplete_tool_use() -> MockTurn {
+    /// One assistant reply holding a single block from `delta`, with usage and 100ms latency.
+    fn reply(delta: impl Into<strands::ContentBlockDelta>, stop_reason: StopReason) -> MockTurn {
         MockTurn::events([
             ModelStreamEvent::from(ModelMessageStartEvent::new(Role::Assistant)),
             ModelContentBlockStartEvent::new().into(),
-            ModelContentBlockDeltaEvent::new(ToolUseInputDelta::new(r#"{"key": "val"}"#)).into(),
+            ModelContentBlockDeltaEvent::new(delta.into()).into(),
             ModelContentBlockStopEvent::new().into(),
-            ModelMessageStopEvent::new(StopReason::ToolUse).into(),
-            ModelMetadataEvent::new().with_usage(usage()).into(),
+            ModelMessageStopEvent::new(stop_reason).into(),
+            ModelMetadataEvent::new()
+                .with_usage(usage())
+                .with_metrics(Metrics::new(100))
+                .into(),
         ])
+    }
+
+    fn glitch() -> MockTurn {
+        reply(
+            TextDelta::new("<thinking>let me look that up</parameter>"),
+            StopReason::ToolUse,
+        )
+    }
+
+    fn reasoning(text: &str) -> MockTurn {
+        reply(ReasoningContentDelta::new().with_text(text), StopReason::ToolUse)
+    }
+
+    fn incomplete_tool_use() -> MockTurn {
+        reply(ToolUseInputDelta::new(r#"{"key": "val"}"#), StopReason::ToolUse)
+    }
+
+    fn answer() -> MockTurn {
+        reply(TextDelta::new("the vault code is 4417"), StopReason::EndTurn)
     }
 
     #[tokio::test]
@@ -2660,7 +2675,7 @@ mod tool_use_stop_without_tool_use_blocks {
             for turn in glitches {
                 model = model.with_turn(turn);
             }
-            let model = model.with_turn(MockTurn::text("the vault code is 4417").with_usage(usage()));
+            let model = model.with_turn(answer());
             let mut agent = agent(model.clone());
             let before_tools = Arc::new(Mutex::new(0));
             let counter = before_tools.clone();
@@ -2670,12 +2685,14 @@ mod tool_use_stop_without_tool_use_blocks {
 
             let factor = u64::try_from(calls).unwrap();
             assert_eq!(model.requests().len(), calls, "{name}");
-            // Discarded attempts still count toward usage.
+            // Discarded attempts still count toward usage and latency.
+            let metrics = result.metrics().unwrap();
             assert_eq!(
-                result.metrics().unwrap().accumulated_usage,
+                metrics.accumulated_usage,
                 Usage::new(10 * factor, 5 * factor, 15 * factor),
                 "{name}"
             );
+            assert_eq!(metrics.accumulated_metrics, Metrics::new(100 * factor), "{name}");
             assert_eq!(
                 result.last_message().content,
                 vec![ContentBlock::text("the vault code is 4417")],
@@ -2713,13 +2730,78 @@ mod tool_use_stop_without_tool_use_blocks {
         assert_eq!(agent.metrics().accumulated_usage, Usage::new(30, 15, 45));
         assert_eq!(
             *after_model_calls.lock().unwrap(),
+            // A re-ask is not a retry-strategy attempt, so the count does not advance.
             [
                 (Some(StopReason::ToolUse), 1),
-                (Some(StopReason::ToolUse), 2),
-                (Some(StopReason::ToolUse), 3)
+                (Some(StopReason::ToolUse), 1),
+                (Some(StopReason::ToolUse), 1)
             ]
         );
         assert_eq!(*before_tools.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn does_not_spend_the_retry_strategy_budget_on_re_asks() {
+        let model = MockModel::new()
+            .with_turn(glitch())
+            .with_turn(glitch())
+            .with_turn(MockTurn::throttled("throttled"))
+            .with_turn(answer());
+        let options = DefaultModelRetryStrategyOptions {
+            max_attempts: 2,
+            backoff: Some(Arc::new(ConstantBackoff::new(ConstantBackoffOptions {
+                delay: Duration::ZERO,
+            }))),
+            ..DefaultModelRetryStrategyOptions::default()
+        };
+        let mut agent = Agent::builder()
+            .model(model.clone())
+            .retry_strategy(vec![RetryStrategy::model(
+                DefaultModelRetryStrategy::new(options).unwrap(),
+            )])
+            .printer(false)
+            .build()
+            .unwrap();
+
+        let result = agent.invoke("test message").await.unwrap();
+
+        assert_eq!(model.requests().len(), 4);
+        assert_eq!(
+            result.last_message().content,
+            vec![ContentBlock::text("the vault code is 4417")]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_count_a_hook_requested_retry_toward_the_re_asks() {
+        let model = MockModel::from_turns((0..4).map(|_| glitch()));
+        let mut agent = agent(model.clone());
+        let hook_calls = Arc::new(Mutex::new(0));
+        let counter = hook_calls.clone();
+        agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
+            let mut calls = counter.lock().unwrap();
+            if *calls == 0 {
+                event.set_retry(true);
+            }
+            *calls += 1;
+        });
+
+        let error = agent.invoke("test message").await.unwrap_err();
+
+        assert!(error.to_string().contains("no tool use block in 3 attempts"), "{error}");
+        assert_eq!(model.requests().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn stops_for_cancellation_instead_of_re_asking() {
+        let model = MockModel::new().with_turn(glitch()).with_turn(answer());
+        let mut agent = agent(model.clone());
+        agent.add_hook(|event: &mut AfterModelCallEvent<'_>| event.agent().cancel(strands::CancelOptions::default()));
+
+        let result = agent.invoke("test message").await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::Cancelled);
+        assert_eq!(model.requests().len(), 1);
     }
 
     fn so_agent(model: MockModel) -> Agent {

@@ -2775,7 +2775,6 @@ export class Agent implements LocalAgent, InvokableAgent {
           logger.warn(
             `attempt=<${emptyToolUseAttempts}> | toolUse stop with no tool use blocks | retrying the model call`
           )
-          attemptCount = this._nextAttemptCount(routedModel, invocationState, attemptCount)
           continue
         }
 
