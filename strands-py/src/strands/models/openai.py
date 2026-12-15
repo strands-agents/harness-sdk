@@ -621,7 +621,7 @@ class OpenAIModel(Model):
                 format.
         """
         params = dict(cast(dict[str, Any], self.config.get("params") or {}))
-        # A None here falls back to the SDK's value, as in strands-ts and strands-rs.
+        # None cannot remove a field the SDK sets itself; it keeps the SDK's value.
         for key in ("model", "messages", "stream", "tools", "tool_choice"):
             if key in params and params[key] is None:
                 del params[key]
