@@ -1,6 +1,7 @@
 """Unit tests for BidiAgent."""
 
 import asyncio
+import dataclasses
 import sys
 import unittest.mock
 from contextlib import nullcontext
@@ -568,8 +569,8 @@ async def test_send_normalizes_media(agent, content_key, content_type, media_for
     ],
     ids=["text", "audio", "image"],
 )
-async def test_send_preserves_input_identity(agent, content):
-    """Input objects are passed through by reference."""
+async def test_send_passes_input_data_by_reference(agent, content):
+    """The model gets the input's data by reference, also when a block is rebuilt from history."""
     await agent.start()
     agent.model.send = unittest.mock.AsyncMock()
 
@@ -579,7 +580,8 @@ async def test_send_preserves_input_identity(agent, content):
         content if isinstance(content, AudioDelta) else BidiMessage(content=[content])
     )
     sent_content = agent.model.send.await_args.args[0]
-    assert (sent_content if isinstance(content, AudioDelta) else sent_content.content[0]) is content
+    sent_block = sent_content if isinstance(content, AudioDelta) else sent_content.content[0]
+    assert all(getattr(sent_block, field.name) is getattr(content, field.name) for field in dataclasses.fields(content))
 
 
 @pytest.mark.asyncio

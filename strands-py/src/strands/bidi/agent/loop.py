@@ -285,9 +285,8 @@ class _AgentLoop:
                 "content": [cast(ContentBlock, block.to_dict()) for block in content.content],
             }
             await self._agent._append_messages(message)
-            # Send what MessageAddedEvent hooks left in history; unchanged input is sent as given.
-            if message["content"] != [block.to_dict() for block in content.content]:
-                content = _to_bidi_message(message)
+            # Send what the MessageAddedEvent hooks left in history.
+            content = _to_bidi_message(message)
 
             # Let scheduled restarts wait for the response.
             self._awaiting_response = True
