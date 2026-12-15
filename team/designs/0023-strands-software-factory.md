@@ -117,7 +117,7 @@ Agent-to-agent review loops get to converge rather than hit an early cap. The re
 
 The review agent gets quieter first. It posts one review per commit, with the summary and inline comments together. It drops style and nit findings, and saying nothing is a fine result. It scales with tier: a light pass on T0, and on T2 parallel bug hunters plus a verifier that has to cite `file:line` evidence before anything posts. Every review ends with a verdict and a risk line, as box and shell already do. The same agent runs on devtools and evals. devtools has no reviewer today, even though 15 of its 23 PRs this quarter were security-sensitive.
 
-Strands Command stays a separate reviewer identity from the authoring agent, because a reviewer that doesn't share the author's context catches what the author talks itself past. It keeps its Actions trigger and gating but runs the same review skill and harness as Strands Factory, so improvements ship once.
+The review agent moves from Strands Command into Strands Factory, so one self-contained system triggers, authors, reviews, and follows up end to end, and improvements ship in one place. Reviews still run in a fresh context, separate from the agent that wrote the code, because a reviewer that doesn't share the author's context catches what the author talks itself past. The gating Strands Command does today carries over: PRs from people without triage access, and drafts, still wait for a maintainer before the agent runs on them.
 
 **A benchmark built from our own PRs.** We measure the review agent against our history instead of tuning it by feel. Cases come from four sources:
 
@@ -204,7 +204,7 @@ The build work runs in parallel. What we sequence is how much merges with less r
 
 - Test and CI hardening, and PR babysitting
 - The approval check
-- The review agent, with its prompts benchmarked against our past PRs
+- The review agent, moved into Strands Factory, with its prompts benchmarked against our past PRs
 - Triggers: issue pre-triage, docs follow-ups, ports on merge, agent bug fixes, and private security fixes
 - Conformance tests, and TypeScript catch-up toward v2
 - Release automation
