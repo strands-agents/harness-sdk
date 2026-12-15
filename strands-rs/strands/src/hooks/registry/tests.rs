@@ -349,6 +349,29 @@ async fn throws_when_two_callbacks_use_the_same_interrupt_name() {
 }
 
 #[tokio::test]
+async fn checks_duplicate_names_for_every_source_but_background_tasks() {
+    for (source, rejected) in [
+        (InterruptSource::Tool, false),
+        (InterruptSource::Middleware, false),
+        (InterruptSource::MultiagentHook, true),
+    ] {
+        let registry = HookRegistry::new();
+        for task in ["task-1", "task-2"] {
+            registry.add_hook(move |_: &mut BeforeToolCallEvent| -> Result<()> {
+                let interrupt = Interrupt::new(format!("{task}:approve"), "approve").with_source(source);
+                Err(Error::Interrupt(InterruptError::new(vec![interrupt])))
+            });
+        }
+        let error = registry.invoke(&mut tool_event()).await.unwrap_err();
+        assert_eq!(
+            error.to_string() == "interrupt_names=<approve> | duplicate interrupt names",
+            rejected,
+            "{source:?}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn reports_all_duplicate_interrupt_names_in_error() {
     let registry = HookRegistry::new();
     for name in ["alpha", "alpha", "beta", "beta"] {

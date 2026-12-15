@@ -518,7 +518,7 @@ impl HookRegistry {
     ///
     /// The first callback error; [`Error::Interrupt`] with every raised interrupt once all
     /// callbacks ran; `interrupt_names=<a, b> | duplicate interrupt names` when two raised
-    /// interrupts share a name.
+    /// hook interrupts share a name.
     /// The orders of the callbacks registered for `K`, in registration-sorted order.
     #[cfg(test)]
     pub(crate) fn orders<K: HookEvent>(&self) -> Vec<i32> {
@@ -595,12 +595,12 @@ impl HookRegistry {
     }
 }
 
-/// Hook interrupt ids come from the name alone. Plugin-raised ones (background tasks) are task-scoped,
-/// so two of them may share a name.
+/// Background-task interrupts (tool and middleware sources) have task-scoped ids, so two of them may
+/// share a name; every other source is checked.
 fn check_duplicate_names(interrupts: &[Interrupt]) -> Result<()> {
     let hooks: Vec<&Interrupt> = interrupts
         .iter()
-        .filter(|interrupt| interrupt.source == InterruptSource::Hook)
+        .filter(|interrupt| !matches!(interrupt.source, InterruptSource::Tool | InterruptSource::Middleware))
         .collect();
     let mut duplicates: Vec<&str> = Vec::new();
     for (index, interrupt) in hooks.iter().enumerate() {
