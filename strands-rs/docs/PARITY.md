@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
-| Ported cases | 4575 (4527 unit, 48 integ) |
+| Ported cases | 4577 (4529 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -2125,7 +2125,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.tracer.test.node.ts`
 
 - Rust tests: `strands/src/telemetry/tests/agent.rs`
-- Ported / total: 47 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
+- Ported / total: 49 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
 - Gaps:
   - Real spans through the SDK layer; "defaults name" and "defaults id" are one test,
     `defaults_name_to_strands_agent_and_id_to_agent`; a per-layer filter disables one span name for the four "returns
@@ -2142,8 +2142,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     with either executor, content kept out of `fmt` span fields and concurrent tool traces in call order
     (`strands/src/telemetry/tests/agent_local.rs`), and `TracerGuard::try_init_subscriber`
     (`strands/tests/telemetry_subscriber.rs`).
-  - Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage", "keeps the
-    chat span active across every step of the model stream", "keeps the chat span active when the model stream throws"
+  - The probe model in the two "keeps the chat span active" cases also records the current span when `Model::stream`
+    creates the stream, which in TS runs lazily inside the first `next()`.
+  - Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage"
 
 ### `src/interventions/__tests__/registry.test.ts`
 
