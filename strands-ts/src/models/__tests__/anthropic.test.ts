@@ -4499,6 +4499,23 @@ describe('AnthropicModel tool search', () => {
     ...extra,
   })
 
+  it('counts the tools and system prompt a request with tool search sends', async () => {
+    const { captured, mockClient } = setupCapture()
+    const countTokens = vi.fn(async () => ({ input_tokens: 7 }))
+    Object.assign(mockClient.messages, { countTokens })
+    const model = new AnthropicModel({ client: mockClient, modelId: 'claude-sonnet-4-6', useNativeTokenCount: true })
+    const options = serverOptions({ systemPrompt: 'Be brief.' })
+
+    await model.countTokens([userMessage('Hi')], options)
+    await collectIterator(model.stream([userMessage('Hi')], options))
+
+    const [params] = countTokens.mock.calls[0] as unknown as [any]
+    expect({ tools: params.tools, system: params.system }).toEqual({
+      tools: captured.request.tools,
+      system: captured.request.system,
+    })
+  })
+
   it("sends the provider's tool search in place of search_tools, and lists the deferred tools after the system prompt cache point", async () => {
     const { captured, mockClient } = setupCapture()
     const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: false, toolsTTL: false } })

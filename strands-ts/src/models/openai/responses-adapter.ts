@@ -41,7 +41,7 @@ import { encodeBase64 } from '../../types/media.js'
 import { toMimeType } from '../../mime.js'
 import type { StateStore } from '../../state-store.js'
 import type { ModelStreamEvent } from '../streaming.js'
-import type { StreamOptions } from '../model.js'
+import type { CountTokensOptions, StreamOptions } from '../model.js'
 import { logger } from '../../logging/logger.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT, MODEL_DEFAULTS } from '../defaults.js'
@@ -173,7 +173,7 @@ export function formatResponsesRequest(
 
   if (options?.toolSpecs && options.toolSpecs.length > 0) {
     const existingTools = request.tools ?? []
-    const toolSpecs = deferral ? options.toolSpecs : withStubs(options, modelInfo)
+    const toolSpecs = withStubs(options, modelInfo)
     request.tools = [...existingTools, ...formatTools(toolSpecs, deferral, existingTools)]
 
     if (options.toolChoice) {
@@ -272,11 +272,17 @@ function deferredToolsRequest(
 /**
  * The call's tool specs, each deferred one as a stub when the model defers natively but the call loads by name, as
  * on a model that takes stubs. A model that takes stubs already got them from the agent.
+ *
+ * @param options - The call's tool specs, deferred tools and tool search
+ * @param modelInfo - The model's model info
+ * @returns The tool specs the request sends
+ * @internal
  */
-function withStubs(options: StreamOptions, modelInfo: ModelInfo): ToolSpec[] {
+export function withStubs(options: CountTokensOptions, modelInfo: ModelInfo): ToolSpec[] {
   const deferred = options.deferredTools
   const toolSpecs = options.toolSpecs ?? []
-  if (!deferred?.size || modelInfo.capabilities?.deferredToolLoading !== 'native') return toolSpecs
+  const loadsByName = modelInfo.capabilities?.deferredToolLoading === 'native' && options.toolSearch === undefined
+  if (!deferred?.size || !loadsByName) return toolSpecs
   const loader = loaderFor(options.toolSearch)
   return toolSpecs.map((spec) => (deferred.has(spec.name) ? stub(spec, loader) : spec))
 }

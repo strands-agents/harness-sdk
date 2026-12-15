@@ -33,6 +33,7 @@ import type { Redaction } from '../hooks/events.js'
 import { logger } from '../logging/logger.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from './defaults.js'
 import { lookupModelInfo, ModelInfo } from './model-info.js'
+import { ownsServerTool } from './tool-references.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { summarizeWithStream, type SummarizeResult } from './summarize.js'
 
@@ -470,6 +471,21 @@ export interface CountTokensOptions {
    * Array of tool specifications to include in the count.
    */
   toolSpecs?: ToolSpec[]
+
+  /**
+   * Names of the tools in `toolSpecs` the request defers, as in {@link StreamOptions.deferredTools}, so the count
+   * measures them as the request sends them.
+   *
+   * @internal
+   */
+  deferredTools?: ReadonlySet<string>
+
+  /**
+   * How the request's deferred tools are searched, as in {@link StreamOptions.toolSearch}.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -645,7 +661,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    * @returns Total input token count
    */
   async countTokens(messages: Message[], options?: CountTokensOptions): Promise<number> {
-    return estimateTokensHeuristic(messages, options)
+    return estimateTokensHeuristic(messages, options, this.modelInfo)
   }
 
   /**
@@ -1052,7 +1068,11 @@ function estimateContentBlockTokens(block: ContentBlock): number {
  * Estimate token count using character-based heuristics (text: chars/4, JSON: chars/2).
  * Dependency-free fallback used by the base Model class.
  */
-function estimateTokensHeuristic(messages: Message[], options?: CountTokensOptions): number {
+function estimateTokensHeuristic(
+  messages: Message[],
+  options: CountTokensOptions | undefined,
+  modelInfo: ModelInfo
+): number {
   let total = 0
 
   if (options?.systemPrompt) {
@@ -1068,13 +1088,32 @@ function estimateTokensHeuristic(messages: Message[], options?: CountTokensOptio
 
   total += estimateMessageTokens(messages)
 
-  if (options?.toolSpecs) {
-    for (const spec of options.toolSpecs) {
-      total += heuristicJson(spec)
-    }
-  }
+  return total + estimateToolTokens(messages, options, modelInfo)
+}
 
-  return total
+/** Counts the tool specs, each deferred one by its name and description until a block this model owns loads it. */
+function estimateToolTokens(
+  messages: Message[],
+  options: CountTokensOptions | undefined,
+  modelInfo: ModelInfo
+): number {
+  const deferred = options?.deferredTools
+  const loaded = deferred?.size ? searchedTools(messages, modelInfo) : new Set<string>()
+  return (options?.toolSpecs ?? []).reduce((total, spec) => {
+    const unloaded = deferred?.has(spec.name) && !loaded.has(spec.name)
+    return total + heuristicJson(unloaded ? { name: spec.name, description: spec.description } : spec)
+  }, 0)
+}
+
+/** The tools the provider's tool search loaded in blocks this model owns, which it has in full. */
+function searchedTools(messages: Message[], modelInfo: ModelInfo): Set<string> {
+  return new Set(
+    messages.flatMap((message) =>
+      message.content.flatMap((block) =>
+        block.type === 'serverToolBlock' && ownsServerTool(block, modelInfo) ? block.loadedTools : []
+      )
+    )
+  )
 }
 
 /** Counts the messages, with only the latest user message's injected blocks, the ones a model reads. */

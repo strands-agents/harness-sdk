@@ -11,7 +11,7 @@
 import OpenAI, { APIUserAbortError } from 'openai'
 import type { ResponseStreamEvent } from 'openai/resources/responses/responses'
 import { Model, resolveConfigMetadata } from '../model.js'
-import type { StreamOptions } from '../model.js'
+import type { CountTokensOptions, StreamOptions } from '../model.js'
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, lookupModelInfo } from '../model-info.js'
 import type { ChatCompletionsTools } from '../model-info.js'
 import type { Message } from '../../types/messages.js'
@@ -39,6 +39,7 @@ import {
   mapResponsesEventToSDK,
   warnManagedParams as warnResponsesManagedParams,
   withoutRejectedReasoning,
+  withStubs,
 } from './responses-adapter.js'
 import type {
   ChatStreamState,
@@ -186,6 +187,22 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       { capabilities: { stateful, deferredToolLoading, ...(reasoningProvider && { reasoningProvider }) } },
       this._config.modelInfo
     )
+  }
+
+  /**
+   * Counts the request with its deferred tools as the Responses API is sent them: as stubs on a call that loads by
+   * name, since a deferred function loads only through tool search.
+   *
+   * @param messages - The messages to count
+   * @param options - The request's system prompt and tools
+   * @returns The estimated count
+   */
+  override async countTokens(messages: Message[], options?: CountTokensOptions): Promise<number> {
+    if (this._api !== 'responses' || !options?.deferredTools?.size) return super.countTokens(messages, options)
+    const toolSpecs = withStubs(options, this.modelInfo)
+    if (toolSpecs === options.toolSpecs) return super.countTokens(messages, options)
+    const { deferredTools: _sentAsStubs, ...rest } = options
+    return super.countTokens(messages, { ...rest, toolSpecs })
   }
 
   /**

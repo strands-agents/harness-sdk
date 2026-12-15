@@ -25,6 +25,7 @@ import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
 import type { DocumentFormat } from '../../../mime.js'
 import type { JSONValue } from '../../../types/json.js'
+import type { ToolSpec } from '../../../tools/types.js'
 
 /**
  * Build a mock OpenAI client whose `responses.create` returns the given async generator.
@@ -1564,6 +1565,33 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
       call_id: 'call_9',
       output: `get_weather parameters: ${JSON.stringify(params)}`,
     })
+  })
+
+  it.each([
+    ['as the stub it sends when the model loads by name', undefined, 'load_tools'],
+    ['by its name and description with tool search', 'client' as const, 'search_tools'],
+  ])('counts each deferred function %s', async (_name, toolSearch, loader) => {
+    const model = new OpenAIModel({ api: 'responses', modelId: 'gpt-5.4', client: { baseURL: OPENAI_API } as OpenAI })
+    const loaderSpec = { name: loader, description: 'Load tools.', inputSchema: { type: 'object' as const } }
+    const messages = [userMessage('Hi')]
+
+    const counted = await model.countTokens(messages, {
+      toolSpecs: [loaderSpec, weather, forecast],
+      deferredTools: new Set(['get_weather', 'get_forecast']),
+      ...(toolSearch && { toolSearch }),
+    })
+
+    const unloaded = (spec: typeof weather): ToolSpec =>
+      toolSearch
+        ? { name: spec.name, description: spec.description }
+        : {
+            name: spec.name,
+            description: `${spec.description}\nCall load_tools with this name for its parameters first.`,
+            inputSchema: { type: 'object' },
+          }
+    expect(counted).toBe(
+      await model.countTokens(messages, { toolSpecs: [loaderSpec, unloaded(weather), unloaded(forecast)] })
+    )
   })
 
   it('sends every function as it is on a model that does not defer tools natively', async () => {

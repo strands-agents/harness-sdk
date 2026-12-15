@@ -70,6 +70,16 @@ function sentToolSpecs(model: MockMessageModel): ToolSpec[][] {
   return vi.mocked(model.stream).mock.calls.map(([, options]) => options?.toolSpecs ?? [])
 }
 
+/** What the model counts for a `countTokens` call's request with these tool specs and none deferred. */
+function countedWith(
+  model: MockMessageModel,
+  [messages, options]: Parameters<MockMessageModel['countTokens']>,
+  toolSpecs: ToolSpec[]
+): Promise<number> {
+  const { deferredTools: _deferred, toolSearch: _search, ...rest } = options ?? {}
+  return model.countTokens(messages, { ...rest, toolSpecs })
+}
+
 /** The tools a model call defers, in the order of its tool specs. */
 function deferredNames(model: MockMessageModel, call = 0): string[] {
   const [, options] = vi.mocked(model.stream).mock.calls[call]!
@@ -955,17 +965,16 @@ describe('DeferredToolLoadingStrategy', () => {
       await agent.initialize()
       const countSpy = vi.spyOn(model, 'countTokens')
 
-      await countRequestTokens(agent, agent.messages)
+      const counted = await countRequestTokens(agent, agent.messages)
 
-      const [, options] = countSpy.mock.calls[0]!
-      expect(options?.toolSpecs).toEqual(
-        sent.map((name) => {
-          const { toolSpec } = agent.toolRegistry.get(name)!
-          return (deferred as string[]).includes(name)
-            ? { name, description: `${toolSpec.description}${hint}`, inputSchema: { type: 'object' } }
-            : toolSpec
-        })
-      )
+      const toolSpecs = sent.map((name): ToolSpec => {
+        const { toolSpec } = agent.toolRegistry.get(name)!
+        if (!(deferred as string[]).includes(name)) return toolSpec
+        return hint
+          ? { name, description: `${toolSpec.description}${hint}`, inputSchema: { type: 'object' } }
+          : { name, description: toolSpec.description }
+      })
+      expect(counted).toBe(await countedWith(model, countSpy.mock.calls[0]!, toolSpecs))
     }
   )
 
@@ -996,13 +1005,17 @@ describe('DeferredToolLoadingStrategy', () => {
       "as still deferred on another provider's native model",
       'native' as const,
       'openai_responses',
-      { name: 'shell', description: 'Run shell.', inputSchema: { type: 'object' } },
+      { name: 'shell', description: 'Run shell.' },
     ],
     [
       'as its stub on a model that only got the stub',
       'stubs' as const,
       'anthropic',
-      expect.objectContaining({ inputSchema: { type: 'object' } }),
+      {
+        name: 'shell',
+        description: 'Run shell.\nCall load_tools with this name for its parameters first.',
+        inputSchema: { type: 'object' as const },
+      },
     ],
   ])(
     "counts a tool the provider's search loaded %s when the context manager measures the next request",
@@ -1024,10 +1037,14 @@ describe('DeferredToolLoadingStrategy', () => {
       await agent.invoke('List the files.')
       const countSpy = vi.spyOn(model, 'countTokens')
 
-      await countRequestTokens(agent, agent.messages)
+      const total = await countRequestTokens(agent, agent.messages)
 
       const [, options] = countSpy.mock.calls[0]!
-      expect(options!.toolSpecs!.find((spec) => spec.name === 'shell')).toEqual(counted)
+      const toolSpecs = options!.toolSpecs!.map((spec) => {
+        if (spec.name === 'shell') return counted
+        return options!.deferredTools?.has(spec.name) ? { name: spec.name, description: spec.description } : spec
+      })
+      expect(total).toBe(await countedWith(model, countSpy.mock.calls[0]!, toolSpecs))
     }
   )
 
