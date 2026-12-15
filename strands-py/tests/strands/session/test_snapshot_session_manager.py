@@ -29,6 +29,8 @@ from strands.hooks.events import (
     AfterNodeCallEvent,
     AgentInitializedEvent,
     BeforeMultiAgentInvocationEvent,
+    MessageAddedEvent,
+    MessageUpdatedEvent,
     MultiAgentInitializedEvent,
 )
 from strands.hooks.registry import HookOrder
@@ -1916,6 +1918,28 @@ async def test_bidi_agent_defaults_to_message_strategy_saving_replacements_and_a
 
     await agent.hooks.invoke_callbacks_async(bidi_save_event(agent=agent))
     assert save_keys == [_on_disk_key("s1", "b1")] * 3
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_message_strategy_saves_before_default_order_user_hooks(storage):
+    """A default-order user hook sees the message already saved, as on Agent."""
+    saved_texts = []
+
+    def capture(event: MessageAddedEvent | MessageUpdatedEvent) -> None:
+        saved_texts.append(_texts(_bidi_agent(SnapshotSessionManager("s1", storage=storage))))
+
+    agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage), hooks=[capture])
+
+    placeholder = {"role": "assistant", "content": [{"text": ""}]}
+    await agent._append_messages(placeholder)
+    replacement = {
+        "role": "assistant",
+        "content": [{"text": "complete"}],
+        "tracking_id": placeholder["tracking_id"],
+    }
+    await agent._update_message(replacement)
+
+    assert saved_texts == [[""], ["complete"]]
 
 
 @pytest.mark.asyncio
