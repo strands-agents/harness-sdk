@@ -2,13 +2,15 @@
 
 When model providers require `strict: true` on tool definitions, they also require
 `"additionalProperties": false` on every `object` type in the input schema. This module
-provides a utility to recursively apply that constraint.
+provides a utility to recursively apply that constraint, and to move the keywords Bedrock's
+strict mode rejects into each field's description, where the model can still follow them.
 
 Modeled after OpenAI's `_ensure_strict_json_schema`:
 https://github.com/openai/openai-python/blob/main/src/openai/lib/_pydantic.py
 """
 
 import copy
+import json
 import logging
 from typing import Any
 
@@ -20,6 +22,9 @@ _SCHEMA_MAP_KEYWORDS = ("$defs", "definitions", "properties")
 _SCHEMA_LIST_KEYWORDS = ("anyOf", "allOf", "oneOf")
 # Keywords whose value is a single subschema.
 _SCHEMA_VALUE_KEYWORDS = ("items", "additionalProperties")
+# Keywords outside Bedrock's strict-mode subset that the transform moves into the description.
+# Bedrock rejects `uniqueItems` whatever its value, so the keyword is removed either way.
+_UNSUPPORTED_STRICT_KEYWORDS = ("uniqueItems",)
 
 
 def ensure_strict_json_schema(
@@ -45,6 +50,7 @@ def ensure_strict_json_schema(
     """
     schema_copy = copy.deepcopy(schema)
     _apply_strict(schema_copy, root=schema_copy, require_all_properties=require_all_properties)
+    _move_unsupported_keywords(schema_copy)
     return schema_copy
 
 
@@ -119,6 +125,35 @@ def _apply_strict(
         require_all_properties=require_all_properties,
         inlining=inlining | {ref},
     )
+
+
+def _move_unsupported_keywords(schema: dict[str, Any]) -> None:
+    """Move the keywords Bedrock's strict mode rejects into each node's description, in place.
+
+    A keyword the provider rejects fails the whole request, so it is removed from the schema.
+    It is kept in the description, where the model can still follow the constraint it expressed.
+
+    Args:
+        schema: The schema node to process (modified in place).
+    """
+    moved = {keyword: schema.pop(keyword) for keyword in _UNSUPPORTED_STRICT_KEYWORDS if keyword in schema}
+    if moved:
+        _append_to_description(schema, moved)
+
+    for child in _child_schemas(schema):
+        _move_unsupported_keywords(child)
+
+
+def _append_to_description(schema: dict[str, Any], entries: dict[str, Any]) -> None:
+    """Append ``{key: value, ...}`` for each entry to the node's description, after a blank line.
+
+    Args:
+        schema: The schema node whose description is extended (modified in place).
+        entries: The keywords and values that were removed from the schema.
+    """
+    moved = "{" + ", ".join(f"{keyword}: {json.dumps(value)}" for keyword, value in entries.items()) + "}"
+    description = schema.get("description")
+    schema["description"] = f"{description}\n\n{moved}" if description is not None else moved
 
 
 def _resolve_ref(root: dict[str, Any], ref: str) -> dict[str, Any] | None:

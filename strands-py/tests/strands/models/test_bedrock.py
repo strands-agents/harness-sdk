@@ -896,6 +896,30 @@ def test_format_request_strict_tools_injects_strict_and_closes_schema(bedrock_cl
     }
 
 
+def test_format_request_strict_tools_moves_unique_items_to_the_description(bedrock_client, model_id, messages):
+    tool_specs = [
+        {
+            "name": "tag_items",
+            "description": "A tool",
+            "inputSchema": {
+                "json": {
+                    "type": "object",
+                    "properties": {"tags": {"type": "array", "items": {"type": "string"}, "uniqueItems": True}},
+                    "required": ["tags"],
+                }
+            },
+        }
+    ]
+    model = BedrockModel(model_id=model_id, strict_tools=True)
+    request = model.format_request(messages, tool_specs=tool_specs)
+    tool_spec_result = request["toolConfig"]["tools"][0]["toolSpec"]
+
+    # Bedrock's strict mode rejects `uniqueItems`, so it is not sent in the schema.
+    tags = tool_spec_result["inputSchema"]["json"]["properties"]["tags"]
+    assert "uniqueItems" not in tags
+    assert tags["description"] == "{uniqueItems: true}"
+
+
 def test_format_request_strict_tools_does_not_mutate_original(bedrock_client, model_id, messages):
     tool_specs = [
         {

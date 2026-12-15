@@ -386,3 +386,81 @@ def test_ref_with_missing_path_is_ignored():
     assert result["additionalProperties"] is False
     # $ref stays because resolution failed
     assert "$ref" in result["properties"]["item"]
+
+
+def test_unique_items_is_moved_to_the_description():
+    """`uniqueItems` is rejected by Bedrock's strict mode, so it moves into the description."""
+    schema = {
+        "type": "object",
+        "properties": {"tags": {"type": "array", "items": {"type": "string"}, "uniqueItems": True}},
+    }
+    result = ensure_strict_json_schema(schema)
+
+    tags = result["properties"]["tags"]
+    assert "uniqueItems" not in tags
+    assert tags["description"] == "{uniqueItems: true}"
+
+    # The original schema is not mutated.
+    assert schema["properties"]["tags"]["uniqueItems"] is True
+
+
+def test_unique_items_false_is_removed_too():
+    """Bedrock rejects `uniqueItems: false` as well, so the keyword goes whatever its value."""
+    schema = {
+        "type": "object",
+        "properties": {"tags": {"type": "array", "items": {"type": "string"}, "uniqueItems": False}},
+    }
+    result = ensure_strict_json_schema(schema)
+
+    tags = result["properties"]["tags"]
+    assert "uniqueItems" not in tags
+    assert tags["description"] == "{uniqueItems: false}"
+
+
+def test_unique_items_keeps_an_existing_description():
+    """An existing description is kept, and the moved keyword is appended after a blank line."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "uniqueItems": True,
+                "description": "unique tags",
+            }
+        },
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result["properties"]["tags"]["description"] == "unique tags\n\n{uniqueItems: true}"
+
+
+def test_unique_items_in_a_nested_array_is_moved():
+    """A `uniqueItems` on a nested array is moved too."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "groups": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+            }
+        },
+    }
+    result = ensure_strict_json_schema(schema)
+
+    nested = result["properties"]["groups"]["items"]
+    assert "uniqueItems" not in nested
+    assert nested["description"] == "{uniqueItems: true}"
+
+
+def test_unique_items_in_a_defs_entry_is_moved():
+    """A `uniqueItems` inside `$defs` is moved too."""
+    schema = {
+        "type": "object",
+        "properties": {"item": {"$ref": "#/$defs/Tag"}},
+        "$defs": {"Tag": {"type": "array", "items": {"type": "string"}, "uniqueItems": True}},
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert "uniqueItems" not in result["$defs"]["Tag"]
+    assert result["$defs"]["Tag"]["description"] == "{uniqueItems: true}"
