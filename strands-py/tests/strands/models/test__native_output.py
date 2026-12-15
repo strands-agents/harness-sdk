@@ -188,20 +188,48 @@ def test_find_unsupported_native_output_feature(schema, exp_feature):
     assert tru_feature == exp_feature
 
 
+def _without_moved_keywords(node):
+    """Drop the ``{key: value}`` text both converters append to a description, which they write differently."""
+    if isinstance(node, list):
+        return [_without_moved_keywords(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    stripped = {key: _without_moved_keywords(value) for key, value in node.items()}
+    if isinstance(stripped.get("description"), str):
+        stripped["description"] = re.sub(r"(\n\n)?\{[^\n]*\}$", "", stripped["description"])
+        if not stripped["description"]:
+            del stripped["description"]
+    return stripped
+
+
 @pytest.mark.skipif(ANTHROPIC_VERSION < (2, 7), reason="to_native_output_schema mirrors anthropic>=2.7.0")
-@pytest.mark.parametrize("output_model", [Person, WithMixedLiteral])
+@pytest.mark.parametrize("output_model", [Person, Team, WithNestedDict, WithMixedLiteral])
 def test_to_native_output_schema_matches_anthropic_transform_schema(output_model):
     tru_schema = to_native_output_schema(output_model.model_json_schema())
     exp_schema = anthropic.transform_schema(output_model)
 
-    assert tru_schema == exp_schema
+    assert _without_moved_keywords(tru_schema) == _without_moved_keywords(exp_schema)
 
 
-def test_to_native_output_schema_writes_moved_keywords_as_json():
-    tru_schema = to_native_output_schema(Team.model_json_schema())
+def test_to_native_output_schema_writes_moved_keywords_as_compact_json():
+    tru_schema = to_native_output_schema(
+        {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "pattern": "^[é]+$", "description": "Code"},
+                "lead": {"type": "string", "default": None},
+                "ids": {"type": "array", "items": {"type": "integer"}, "default": [1, 2]},
+                "flag": {"type": "boolean", "default": True},
+            },
+        }
+    )
 
-    assert tru_schema["properties"]["code"]["description"] == 'Team code\n\n{pattern: "^[A-Z]+$"}'
-    assert tru_schema["properties"]["lead"]["description"] == "{default: null}"
+    assert [prop["description"] for prop in tru_schema["properties"].values()] == [
+        'Code\n\n{pattern: "^[é]+$"}',
+        "{default: null}",
+        "{default: [1,2]}",
+        "{default: true}",
+    ]
 
 
 def test_to_native_output_schema_untyped_node():

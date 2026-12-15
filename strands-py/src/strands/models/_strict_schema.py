@@ -139,7 +139,10 @@ def _is_safe_integer_default(keyword: str, value: Any) -> bool:
 
 def _append_to_description(schema: dict[str, Any], entries: list[tuple[str, Any]]) -> None:
     """Append ``{key: value, ...}`` for each entry to the node's ``description``, after a blank line."""
-    moved = "{" + ", ".join(f"{key}: {json.dumps(value)}" for key, value in entries) + "}"
+    moved = ", ".join(
+        f"{key}: {json.dumps(value, separators=(',', ':'), ensure_ascii=False)}" for key, value in entries
+    )
+    moved = "{" + moved + "}"
     description = schema.get("description")
     schema["description"] = moved if description is None else f"{description}\n\n{moved}"
 
