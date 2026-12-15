@@ -352,23 +352,30 @@ export function isLocalLink(href: string): boolean {
  * @param docSlugs - Set of valid doc slugs from the content collection
  * @returns Object with resolved href and whether it was found in the collection
  */
+/**
+ * Resolve a relative or site-absolute link to an llms.txt file, which is a
+ * static file rather than a doc page. A bare name, or one reached only by
+ * `../`, is the root file; a path with folders keeps them
+ * (`/harness/python/llms.txt`). Returns undefined for other links, full URLs
+ * included.
+ */
+function resolveLlmsFile(href: string, currentPath: string): string | undefined {
+  if (!/(?:^|\/)llms(?:-full)?\.txt$/.test(href)) return undefined
+  if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)) return undefined
+  const bare = /^(?:\.\.\/)*\/?(llms(?:-full)?\.txt)$/.exec(href)
+  if (bare) return `/${bare[1]}`
+  if (href.startsWith('/')) return href
+  const base = currentPath.endsWith('/') ? currentPath : `${currentPath}/`
+  return new URL(href, `https://site.invalid${base}`).pathname
+}
+
 export function resolveHref(
   href: string,
   currentPath: string,
   docSlugs: Set<string>
 ): { resolvedHref: string; found: boolean } {
-  // Special case: known static files that should resolve with base path. A
-  // site-absolute path keeps its folder, so focused files such as
-  // `/harness/python/llms.txt` don't collapse to the root `/llms.txt`.
-  if (/^\/(?:[a-z0-9-]+\/)+llms(?:-full)?\.txt$/.test(href)) {
-    return { resolvedHref: href, found: true }
-  }
-  const knownStaticFiles = ['llms.txt', 'llms-full.txt']
-  for (const file of knownStaticFiles) {
-    if (href === file || href === `/${file}` || href.endsWith(`/${file}`)) {
-      return { resolvedHref: `/${file}`, found: true }
-    }
-  }
+  const llmsFile = resolveLlmsFile(href, currentPath)
+  if (llmsFile) return { resolvedHref: llmsFile, found: true }
 
   // Handle @api shorthand links
   if (isApiShorthand(href)) {

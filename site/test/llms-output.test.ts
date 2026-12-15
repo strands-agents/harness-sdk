@@ -381,16 +381,26 @@ describe('filterMarkdownToLanguage', () => {
   ].join('\n')
 
   it('drops other languages and unwraps the kept language', () => {
-    const python = filterMarkdownToLanguage(markdown, 'python')
-
-    expect(python).toContain('py code')
-    expect(python).not.toContain('ts code')
-    expect(python).not.toContain('(( tab "Python" ))')
-    expect(python).not.toContain('(( /tab "Python" ))')
-    expect(python).toContain('(( tab "OpenAI" ))\nprovider text\n(( /tab "OpenAI" ))')
-    expect(python).toContain('Outro')
-    expect(python).toContain('### Python\n\n- [repo/a.py]')
-    expect(python).not.toContain('### TypeScript')
+    expect(filterMarkdownToLanguage(markdown, 'python')).toBe(
+      [
+        'Intro',
+        '',
+        'py code',
+        '',
+        '(( tab "OpenAI" ))',
+        'provider text',
+        '(( /tab "OpenAI" ))',
+        '',
+        'Outro',
+        '',
+        '## Implementation',
+        '',
+        '### Python',
+        '',
+        '- [repo/a.py](https://example.com/a.py)',
+        '',
+      ].join('\n')
+    )
   })
 
   it('drops sections headed by another language, but not code comments', () => {
@@ -414,35 +424,53 @@ describe('filterMarkdownToLanguage', () => {
       '',
       'Tools.',
     ].join('\n')
-    const python = filterMarkdownToLanguage(landing, 'python')
 
-    expect(python).toContain('### Python')
-    expect(python).toContain('# TypeScript\nagent = create_harness()')
-    expect(python).not.toContain('createHarness')
-    expect(python).not.toContain('### TypeScript')
-    expect(python).toContain('## Capabilities\n\nTools.')
+    expect(filterMarkdownToLanguage(landing, 'python')).toBe(
+      [
+        '## Run your first agent',
+        '',
+        '### Python',
+        '',
+        '```python',
+        '# TypeScript',
+        'agent = create_harness()',
+        '```',
+        '',
+        '## Capabilities',
+        '',
+        'Tools.',
+      ].join('\n')
+    )
   })
 
   it('drops the Implementation section when no source matches the language', () => {
-    const rust = filterMarkdownToLanguage(markdown, 'rust')
-
-    expect(rust).not.toContain('py code')
-    expect(rust).not.toContain('ts code')
-    expect(rust).not.toContain('## Implementation')
+    expect(filterMarkdownToLanguage(markdown, 'rust')).toBe(
+      ['Intro', '', '(( tab "OpenAI" ))', 'provider text', '(( /tab "OpenAI" ))', '', 'Outro', ''].join('\n')
+    )
   })
 })
 
 describe('focused llms links in docs', () => {
-  it('keeps the folder of a focused file link', () => {
-    expect(resolveHref('/harness/python/llms.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe(
-      '/harness/python/llms.txt'
-    )
-    expect(resolveHref('/box/llms-full.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe(
-      '/box/llms-full.txt'
-    )
-    expect(resolveHref('/llms.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe('/llms.txt')
-    expect(resolveHref('../../llms.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe('/llms.txt')
+  const page = '/docs/user-guide/build-with-ai/'
+
+  it.each([
+    ['/harness/python/llms.txt', '/harness/python/llms.txt'],
+    ['/box/llms-full.txt', '/box/llms-full.txt'],
+    ['/llms.txt', '/llms.txt'],
+    ['llms.txt', '/llms.txt'],
+    ['../../llms-full.txt', '/llms-full.txt'],
+    ['../../../harness/python/llms.txt', '/harness/python/llms.txt'],
+    ['../../../box/llms.txt', '/box/llms.txt'],
+  ])('resolves %s to %s', (href, expected) => {
+    expect(resolveHref(href, page, new Set())).toEqual({ resolvedHref: expected, found: true })
   })
+
+  it.each(['https://strandsagents.com/box/llms.txt', 'https://example.com/llms.txt'])(
+    'leaves the full URL %s unchanged',
+    (href) => {
+      expect(resolveHref(href, page, new Set())).toEqual({ resolvedHref: href, found: true })
+    }
+  )
 })
 
 describe('focused llms output', () => {
@@ -477,6 +505,14 @@ describe('focused llms output', () => {
       for (const label of ['Python', 'TypeScript', 'Rust']) {
         expect(full, `${language}: ${label} tab marker`).not.toContain(`(( tab "${label}" ))`)
       }
+    }
+  })
+
+  it('links every focused file from the AI coding agents page', () => {
+    const markdown = read('/docs/user-guide/build-with-ai/index.md')
+    for (const variant of llmsVariants()) {
+      expect(markdown, llmsPath(variant)).toContain(`(${llmsPath(variant)})`)
+      expect(markdown, llmsPath(variant, true)).toContain(`(${llmsPath(variant, true)})`)
     }
   })
 
