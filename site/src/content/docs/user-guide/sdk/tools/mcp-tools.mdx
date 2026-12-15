@@ -332,6 +332,25 @@ other_client = MCPClient(
 agent = Agent(tools=[aws_docs_client, other_client])
 ```
 
+**Startup Timeout**
+
+`startup_timeout` bounds the whole connect, from transport start through the MCP
+`initialize` handshake, in seconds (default 30). When it expires the client is
+stopped and `MCPClientInitializationError` is raised:
+
+```python
+slow_client = MCPClient(
+    lambda: stdio_client(StdioServerParameters(
+        command="uvx",
+        args=["slow-mcp-server@latest"]
+    )),
+    startup_timeout=60,
+)
+```
+
+In `load_servers` config, set `"startup_timeout": 60` (seconds) on the server
+entry.
+
 **Reconnecting Dropped Sessions**
 
 Long-running agents talking to remote servers over streamable HTTP routinely lose the session between tool calls (idle timeouts, server restarts). By default a dropped session makes every later tool call fail until the client is restarted. Set `auto_reconnect=True` to have a tool call that hits a dropped session open a fresh connection and retry once:
@@ -377,6 +396,24 @@ Constructor defaults can be overridden per listing with
 defaults; `prefix: ''` disables a default prefix and `toolFilters: {}` disables
 default filters. Declarative `McpClient.loadServers()` config accepts `prefix`
 and `toolFilters` too, where filter strings are regexes.
+
+**Startup Timeout**
+
+`startupTimeout` bounds the whole connect, in milliseconds (default 30000): the
+transport start, the protocol version probe, and the MCP `initialize` handshake.
+On stdio the probe is a separate short-lived server launch that gets a quarter
+of the budget, so a slow-starting command needs headroom for two launches. When
+the budget expires the client and transport are closed and connect fails with
+`McpStartupTimeoutError`:
+
+```typescript
+const client = new McpClient({
+  url: 'https://example.com/mcp',
+  startupTimeout: 60000,
+})
+```
+
+`McpClient.loadServers()` config accepts `startupTimeout` too.
 
 </Tab>
 <Tab label="Rust">
