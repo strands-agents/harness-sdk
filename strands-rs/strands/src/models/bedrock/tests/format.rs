@@ -709,6 +709,63 @@ async fn sends_guardrail_and_additional_args_keys_in_ts_order() {
     assert_eq!(transport.last()["modelId"], "override");
 }
 
+fn metadata(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn sends_request_metadata_when_configured() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    model
+        .update_config(BedrockModelConfig {
+            request_metadata: Some(metadata(&[("team", "orchestrator"), ("environment", "prod")])),
+            ..BedrockModelConfig::default()
+        })
+        .unwrap();
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        transport.last()["requestMetadata"],
+        json!({"team": "orchestrator", "environment": "prod"})
+    );
+}
+
+#[tokio::test]
+async fn omits_request_metadata_when_unset_or_empty() {
+    for request_metadata in [None, Some(metadata(&[]))] {
+        let (model, transport) = provider(BedrockModelConfig {
+            request_metadata: request_metadata.clone(),
+            ..BedrockModelConfig::default()
+        });
+        run(&model, request(hello(), Options::default())).await;
+        assert!(
+            transport.last().get("requestMetadata").is_none(),
+            "{request_metadata:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lets_additional_args_override_request_metadata() {
+    let (model, transport) = provider(BedrockModelConfig {
+        request_metadata: Some(metadata(&[("team", "a")])),
+        additional_args: Some(json!({"requestMetadata": {"team": "b"}})),
+        ..with_model_id("unknown.model-v1:0")
+    });
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(transport.last()["requestMetadata"], json!({"team": "b"}));
+}
+
+#[tokio::test]
+async fn takes_request_metadata_from_the_model_builder() {
+    let options = BedrockModel::builder()
+        .request_metadata(metadata(&[("team", "a")]))
+        .build_options();
+    assert_eq!(options.to_config().request_metadata, Some(metadata(&[("team", "a")])));
+}
+
 mod blocks {
     //! Guard content, media blocks in messages and tool results, citations content blocks and the
     //! tool result status setting.
