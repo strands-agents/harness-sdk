@@ -364,6 +364,25 @@ for every configured product, as above, to start the development server offline.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
 - **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level tables and images the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code blocks keep the column width.
 
+### 11. Site Search (`src/components/SiteSearch.astro`)
+
+**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. Above the results, readers pick one or more products (All, each navbar product, and Blog), and, while Harness or Harness SDK is selected, an SDK language. Each product chip shows its hit count for the current query.
+
+**Defaults:** The dialog starts with the current page's product selected. On a Harness or Harness SDK page both start selected, on a blog page Blog does, and on a page without a product (home, integrations, community) nothing is selected, so it searches everything. Nothing is saved between pages.
+
+**How pages are tagged:** Starlight still builds the Pagefind index. `src/components/SearchFacets.astro` adds hidden `data-pagefind-filter` tags for `product` and `language`, from `src/util/search-facets.ts`:
+
+- **Product:** the navbar product whose `basePath` holds the page (the rule `currentProduct()` uses), a product landing page's own product, a changelog stream's product (`PRODUCT_RELEASE_STREAM`), or Blog plus the navbar products in a post's `product:` frontmatter. Pages outside every product (integrations, courses, contribute) get no tag and show only under All.
+- **Language:** the language in the path (`quickstart/python`, `/docs/api/typescript/`, `/changelog/sdk/rust/`), else the languages the page documents (`languages` / `unsupportedLanguages`). Pages that don't vary by language get every language, so a language filter keeps them.
+
+`MarkdownContent.astro` renders the tags on every Starlight page (docs, blog, changelog), and `ProductLandingLayout.astro` on product landing pages. `BlogPostLayout.astro` passes the post's product keys through `Astro.locals.blogPostProducts`.
+
+**Why its own dialog:** The dialog calls Pagefind's search API (`pagefind.js`) and renders the results itself, so neither Pagefind's UI nor its stylesheet loads. Its styles are scoped to the component and use the site's tokens from `fonts.css`, so they can't leak into the pages around it. Pagefind's default UI ANDs values of the same filter (two products return nothing) and can't start with a selection.
+
+**No load-in shift:** The chips and the starting selection are in the page HTML. The language row keeps its space when hidden, chip counts have reserved width, and results render once per query with the filters already applied. A newer keystroke or filter click supersedes an older search. The index loads when a nav search button is hovered or focused, or when the dialog opens.
+
+**Analytics:** After each search the dialog dispatches a `strands:search` event (`{ term, resultCount }`) on `document`, which `Analytics.astro` reports.
+
 ## Configuration (`astro.config.mjs`)
 
 The main config ties everything together:

@@ -219,18 +219,12 @@
   function setupSearchTracking() {
     var searchTimeout = null
 
-    document.addEventListener('input', function (e) {
-      var input = e.target
-      if (!input || !input.matches || !input.matches('[data-pagefind-ui] input')) return
-
+    // SiteSearch.astro dispatches strands:search after each completed search. The
+    // 800ms debounce reports the term the user settled on, not every keystroke.
+    document.addEventListener('strands:search', function (e) {
       clearTimeout(searchTimeout)
-      // 800ms debounce captures user intent; result count may lag if Pagefind
-      // hasn't responded yet, but this is acceptable for analytics purposes.
       searchTimeout = setTimeout(function () {
-        var term = input.value
-        if (!term) return
-        var results = document.querySelectorAll('[data-pagefind-ui] .pagefind-ui__result')
-        dispatchSearchEvent(term, results.length)
+        dispatchSearchEvent(e.detail.term, e.detail.resultCount)
       }, 800)
     })
   }

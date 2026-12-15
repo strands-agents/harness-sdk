@@ -1,0 +1,78 @@
+/**
+ * Browser-safe helpers for the site search dialog (SiteSearch.astro). Page tagging, which reads the
+ * navigation config at build time, lives in search-facets.ts.
+ */
+
+/** The `<strands-search>` element that SiteSearch.astro defines. */
+export interface StrandsSearchElement extends HTMLElement {
+  open(): void
+  /** Starts loading the search index; rejects when it can't load. */
+  preload(): Promise<unknown>
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'strands-search': StrandsSearchElement
+  }
+}
+
+/** Pagefind filter keys. Pages are tagged with them in SearchFacets.astro. */
+export const PRODUCT_FILTER = 'product'
+export const LANGUAGE_FILTER = 'language'
+
+/** The filters chosen in the dialog. */
+export interface SearchSelection {
+  /** Selected products; empty means every product. */
+  products: readonly string[]
+  /** Selected SDK language label; undefined means every language. */
+  language?: string | undefined
+}
+
+export type PagefindFilters = Record<string, string | { any: string[] }>
+
+/**
+ * Pagefind filters for a selection. The language applies only while a product with language-specific
+ * pages is selected, since only those products have pages that differ by language.
+ */
+export function searchFilters(selection: SearchSelection, languageProducts: ReadonlySet<string>): PagefindFilters {
+  const { products, language } = selection
+  const filters: PagefindFilters = {}
+  if (products.length > 0) filters[PRODUCT_FILTER] = { any: [...products] }
+  if (language && products.some((product) => languageProducts.has(product))) filters[LANGUAGE_FILTER] = language
+  return filters
+}
+
+/** Selects or deselects one product, keeping the products in chip order. */
+export function toggleProduct(selected: readonly string[], product: string, order: readonly string[]): string[] {
+  const next = new Set(selected)
+  if (!next.delete(product)) next.add(product)
+  return order.filter((candidate) => next.has(candidate))
+}
+
+/**
+ * A result's sections worth listing under its title. Pagefind also returns the page itself and its
+ * title heading (`#_top`), which would repeat the title.
+ */
+export function resultSections<T extends { url: string }>(pageUrl: string, sections: readonly T[]): T[] {
+  return sections.filter((section) => section.url !== pageUrl && !section.url.endsWith('#_top'))
+}
+
+/**
+ * Appends a Pagefind excerpt to `target`. Pagefind escapes page text and wraps matches in `<mark>`;
+ * only those marks become elements, and everything else is decoded and added as text.
+ */
+export function appendExcerpt(target: Element, excerpt: string): void {
+  const document = target.ownerDocument
+  const decoder = document.createElement('textarea')
+  excerpt.split(/<\/?mark>/).forEach((part, index) => {
+    decoder.innerHTML = part
+    const text = document.createTextNode(decoder.value)
+    if (index % 2 === 0) {
+      target.append(text)
+      return
+    }
+    const mark = document.createElement('mark')
+    mark.append(text)
+    target.append(mark)
+  })
+}

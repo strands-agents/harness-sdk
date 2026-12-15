@@ -86,8 +86,7 @@ const learnCategories = [
       </ul>
     </div>
     <div class="strands-nav__right">
-      {/* Opens Starlight's Pagefind search modal (rendered by Header.astro).
-          Cmd/Ctrl+K opens it too. Hidden by script on pages without the modal. */}
+      {/* Opens the SiteSearch dialog. Hidden by script on pages without it. */}
       <button type="button" class="strands-nav__search" data-nav-search aria-label="Search">
         <svg class="strands-nav__search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>
         <span class="strands-nav__search-label">Search</span>
@@ -1098,22 +1097,17 @@ const learnCategories = [
     });
   });
 
-  // Search: open Starlight's Pagefind modal (mounted by Header.astro on
-  // Starlight-rendered pages; Cmd/Ctrl+K opens it too). On pages without the
-  // modal (the standalone homepage), hide the trigger rather than leave it dead.
-  const openModalBtn = document.querySelector<HTMLButtonElement>('button[data-open-modal]');
+  // Search: open the SiteSearch dialog, and start loading its index on hover or
+  // focus. On pages without the dialog, hide the trigger rather than leave it dead.
+  const siteSearch = document.querySelector('strands-search');
   document.querySelectorAll<HTMLElement>('[data-nav-search]').forEach((el) => {
-    if (openModalBtn) {
-      el.addEventListener('click', (e) => {
-        // Stop this click from reaching window: Starlight's openModal registers
-        // a window click listener to close on outside-click, and this same click
-        // would bubble up and immediately close the dialog it just opened.
-        e.stopPropagation();
-        openModalBtn.click();
-      });
-    } else {
+    if (!siteSearch) {
       el.hidden = true;
+      return;
     }
+    el.addEventListener('click', () => siteSearch.open());
+    el.addEventListener('pointerenter', () => siteSearch.preload().catch(() => {}), { once: true });
+    el.addEventListener('focus', () => siteSearch.preload().catch(() => {}), { once: true });
   });
 
   // Open/close dropdown menus on hover with a short close delay so users can
@@ -1179,7 +1173,7 @@ const learnCategories = [
       if (!inert) return;
       for (let el = mobileMenu.parentElement; el && el !== document.body; el = el.parentElement) {
         const siblings = Array.from(el.parentElement?.children ?? []) as HTMLElement[];
-        inerted.push(...siblings.filter((sib) => sib !== el && !sib.inert && !sib.querySelector('site-search')));
+        inerted.push(...siblings.filter((sib) => sib !== el && !sib.inert && !sib.querySelector('strands-search')));
       }
       inerted.forEach((el) => (el.inert = true));
     };
