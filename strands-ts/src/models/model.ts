@@ -636,8 +636,9 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    * prompt. The base implementation sends that request closed by an instruction not to act on it or call tools,
    * followed by `instructions` (or default ones), and otherwise as given, so a caller that replays its own
    * conversation can share its prompt cache. The summary is the reply's text, including a reply cut off at the
-   * output limit or a stop sequence. A reply that ends for another reason, such as a tool call, a cancellation or a
-   * guardrail, or that holds no text, gives an empty result.
+   * output limit or a stop sequence. A reply that ends for another reason, such as a cancellation or a guardrail, or
+   * that holds no text, gives an empty result. A reply that ends with `toolUse` is asked for once more without the
+   * tool specs, and its tool call is never run.
    *
    * Every summary is a `summaryBlock`. The base implementation leaves its `provider` unset. A provider that reports
    * `modelInfo.capabilities.serverSideSummary` as `true` overrides this method to summarize server-side and sets

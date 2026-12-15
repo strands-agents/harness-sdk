@@ -29,6 +29,7 @@ describe('showLanguageToggle', () => {
     '/blog/tags/box/',
     '/changelog/',
     '/changelog/sdk/python/v1.0.0/',
+    '/careers/',
     '/faq/',
     '/frogs/',
     '/box/',
