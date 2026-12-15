@@ -7905,17 +7905,19 @@ def test_format_request_raises_an_unset_tools_ttl_to_the_system_prompt_ttl_witho
     assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_silently_drops_the_default_tools_point_when_caller_points_fill_the_limit(
-    bedrock_client, messages, tool_spec
+def test_format_request_drops_the_default_tools_point_with_a_debug_log_when_caller_points_fill_the_limit(
+    bedrock_client, messages, tool_spec, caplog
 ):
     _ = bedrock_client
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig())
     point = {"cachePoint": {"type": "default"}}
     system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
 
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), caplog.at_level(logging.DEBUG, logger="strands.models._cache_points"):
         warnings.simplefilter("error")
         request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
+
+    assert "dropped the default tools cache point over the limit" in caplog.text
 
     assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
     assert request["system"] == system

@@ -53,9 +53,9 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
     Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a longer TTL
     after a shorter one. A TTL set on a section itself is kept as written. A section that only inherits
     ``cache_config.ttl`` or the provider default bends to fit: it is raised to a longer TTL set on a later section, or
-    lowered to a shorter TTL set on an earlier one, with a warning either way; an unset ``tools_ttl`` bends without
-    one. TTLs other than ``"5m"`` and ``"1h"`` take no part in the ordering. A disabled section takes no part either,
-    and keeps the TTL it would inherit.
+    lowered to a shorter TTL set on an earlier one, with a warning either way; a tools section the caller never
+    configured bends with a debug log instead. TTLs other than ``"5m"`` and ``"1h"`` take no part in the ordering. A
+    disabled section takes no part either, and keeps the TTL it would inherit.
 
     Args:
         cache_config: The caller's cache configuration.
@@ -102,15 +102,15 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
         cap = next((other for other, other_rank in reversed(ranked) if other < index and other_rank < rank), None)
         # Caller depth varies, so stacklevel=1 pins dedup to these lines (once per distinct config shape).
         if floor is not None:
-            # A tools section the caller never configured follows the later TTL without a warning.
-            if index == 0 and tools_defaulted:
-                ttls[index] = ttls[floor]
-                continue
-            warnings.warn(
+            message = (
                 f"section=<{_SECTIONS[index]}>, ttl=<{ttls[index] or 'default'}>, {_SECTIONS[floor]}=<{ttls[floor]}> |"
-                " raised the inherited cache ttl, a longer ttl may not follow a shorter one",
-                stacklevel=1,
+                " raised the inherited cache ttl, a longer ttl may not follow a shorter one"
             )
+            # A tools section the caller never configured is only logged: there is nothing for them to change.
+            if index == 0 and tools_defaulted:
+                logger.debug(message)
+            else:
+                warnings.warn(message, stacklevel=1)
             ttls[index] = ttls[floor]
         elif cap is not None:
             warnings.warn(
@@ -161,8 +161,9 @@ def limit_cache_points(
         is_point: Whether a part carries a cache point.
         point_ttl: The TTL of a part's cache point, or None when it has none.
         without_point: The part without its cache point, or None to drop the whole part.
-        default_tools_point: Whether the last part of the tools section carries a point the caller never asked for,
-            so dropping it is silent. Points the caller placed on earlier tools are still reported.
+        default_tools_point: Whether the provider placed the last point in the tools section for a caller who never
+            configured tool caching. Dropping it is logged at debug level, not warned. Points the caller placed on
+            earlier tools are still warned about.
 
     Returns:
         The sections with the extra points dropped, or None when the request is within the limit.
@@ -182,7 +183,10 @@ def limit_cache_points(
     kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
     dropped = {point for point in points if point not in kept}
     dropped = set(sorted(dropped)[:excess])
-    default = (0, len(sections[0]) - 1) if default_tools_point and sections[0] else None
+    # The provider places its default tools point after every tool the caller could mark, so it is the last one there.
+    default = next((point for point in reversed(points) if point[0] == 0), None) if default_tools_point else None
+    if default in dropped:
+        logger.debug("limit=<%s> | dropped the default tools cache point over the limit", MAX_CACHE_POINTS)
     reported = len(dropped) - (default in dropped)
     if reported:
         # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).

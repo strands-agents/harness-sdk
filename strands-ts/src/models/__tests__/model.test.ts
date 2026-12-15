@@ -2098,7 +2098,7 @@ describe('resolveCacheSections', () => {
 
   it.each<[CacheConfig, string]>([
     [
-      { systemPromptTTL: '1h', messagesTTL: false },
+      { toolsTTL: true, systemPromptTTL: '1h', messagesTTL: false },
       'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl',
     ],
     [
@@ -2112,6 +2112,25 @@ describe('resolveCacheSections', () => {
 
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning))
     warnSpy.mockRestore()
+  })
+
+  it('raises an unset toolsTTL with a debug log, not a warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+
+    expect(resolveCacheSections({ systemPromptTTL: '1h', messagesTTL: false }).toolsTTL).toStrictEqual({
+      enabled: true,
+      ttl: '1h',
+    })
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl'
+      )
+    )
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
   })
 
   it('does not warn when every inherited ttl already fits', () => {
@@ -2153,6 +2172,51 @@ describe('limitCachePoints', () => {
     expect(sections).toStrictEqual(original)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the earliest cache points over the limit'))
     warnSpy.mockRestore()
+  })
+
+  it('drops the default tools point with a debug log, not a warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    const sections = [
+      ['t', 'P1'],
+      ['s', 'P2', 's', 'P3', 's', 'P4'],
+      ['m', 'P5'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined, true))).toStrictEqual([
+      [],
+      ['P2', 'P3', 'P4'],
+      ['P5'],
+    ])
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the default tools cache point'))
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
+  })
+
+  it('warns when it drops points the caller put on earlier tools, counting only those', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    // Each warning text is logged once per process, so this count is one no other test here produces.
+    const sections = [
+      ['P1', 'P2', 'P3', 'P4'],
+      ['s', 'P5'],
+      ['m', 'P6'],
+      ['m', 'P7'],
+      ['m', 'P8'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined, true))).toStrictEqual([
+      [],
+      ['P5'],
+      ['P6'],
+      ['P7'],
+      ['P8'],
+    ])
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('count=<3>, limit=<4> | dropped the earliest'))
+    expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the default tools cache point'))
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
   })
 
   it('keeps the last 1h point, so a 1h TTL is not lost to the 5m points after it', () => {

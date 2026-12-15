@@ -124,8 +124,15 @@ impl<'a> Formatter<'a> {
         if let Some(tool_config) = tool_config {
             request.insert("toolConfig".to_owned(), JsonValue::Object(tool_config));
         }
+        // Whether the tools cache point format_tool_config placed is one the caller never configured.
+        let default_tools_point = self
+            .config
+            .cache_config
+            .as_ref()
+            .is_some_and(|cache| cache.tools_ttl.is_none())
+            && self.tools_cache_section()?.enabled;
         // Before additional_args, which belong to the caller and are sent as written.
-        limit_request_cache_points(&mut request);
+        limit_request_cache_points(&mut request, default_tools_point);
         if let Some(inference_config) = self.inference_config() {
             request.insert("inferenceConfig".to_owned(), JsonValue::Object(inference_config));
         }
@@ -841,8 +848,9 @@ fn is_non_pdf_document(block: &JsonValue) -> bool {
 }
 
 /// Drops cache point blocks over the request's limit, the earliest first. Each point is a block of
-/// its own, so dropping one removes the block.
-fn limit_request_cache_points(request: &mut JsonObject) {
+/// its own, so dropping one removes the block. `default_tools_point` says the tools cache point is
+/// one the caller never configured.
+fn limit_request_cache_points(request: &mut JsonObject, default_tools_point: bool) {
     let (mut tools, mut system, mut messages) = (None, None, None);
     for (key, value) in request.iter_mut() {
         match key.as_str() {
@@ -861,6 +869,7 @@ fn limit_request_cache_points(request: &mut JsonObject) {
         is_cache_point,
         |block| block["cachePoint"]["ttl"].as_str(),
         |_| false,
+        default_tools_point,
     );
 }
 

@@ -1,6 +1,7 @@
 """Tests for the cache point placement rules shared by providers."""
 
 import copy
+import logging
 import warnings
 
 import pytest
@@ -57,10 +58,12 @@ def test_section_ttls_raises_an_inherited_ttl_ahead_of_a_longer_one_with_a_warni
         assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
 
 
-def test_section_ttls_raises_an_unset_tools_ttl_without_a_warning():
-    with warnings.catch_warnings():
+def test_section_ttls_raises_an_unset_tools_ttl_with_a_debug_log_not_a_warning(caplog):
+    with warnings.catch_warnings(), caplog.at_level(logging.DEBUG, logger="strands.models._cache_points"):
         warnings.simplefilter("error")
         assert tuple(section_ttls(CacheConfig(system_prompt_ttl="1h"))) == ("1h", "1h", None)
+
+    assert "section=<tools_ttl>, ttl=<default>, system_prompt_ttl=<1h> | raised the inherited cache ttl" in caplog.text
 
 
 @pytest.mark.parametrize(
