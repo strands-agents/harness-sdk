@@ -2,8 +2,9 @@
 //! rules: ATX headings, fenced code, `-` bullets, inline links; non-content elements dropped; the
 //! first `<title>` starting the output as a top-level heading and later ones as headings in place;
 //! `data:` images reduced to their alt text; images with a `javascript:` or `vbscript:` source
-//! dropped, and links with a `javascript:`, `vbscript:` or `data:` href reduced to their text. Body text, the page title, image alt text, and link titles
-//! and URLs are escaped so they cannot change the structure of the output.
+//! dropped, and links with a `javascript:`, `vbscript:` or `data:` href reduced to their text.
+//! Body text, the page title, image alt text, and link titles and URLs are escaped so they
+//! cannot change the structure of the output.
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
