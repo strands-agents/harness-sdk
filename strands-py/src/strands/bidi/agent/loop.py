@@ -255,8 +255,6 @@ class _AgentLoop:
 
         Raises:
             RuntimeError: If start has not been called.
-            ValueError: If the hooks leave a user message empty or with blocks other than text and image.
-                The message stays in history.
         """
         if not self._started:
             raise RuntimeError("loop not started | call start before sending")

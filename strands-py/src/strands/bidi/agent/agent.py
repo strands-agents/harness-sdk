@@ -414,9 +414,8 @@ class BidiAgent(LocalAgent):
                 hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
-            ValueError: If the input list is empty, an input dictionary does not contain
-                exactly one supported key, or MessageAddedEvent hooks leave the message empty or with
-                blocks other than text and image. In the last case the message stays in history.
+            ValueError: If the input list is empty or an input dictionary does not contain
+                exactly one supported key.
 
         Example:
             await agent.send("Hello")
@@ -473,8 +472,6 @@ class BidiAgent(LocalAgent):
             RuntimeError: If start has not been called.
             ConnectionTimeoutError: If the model connection times out and automatic restart is
                 disabled.
-            ValueError: If MessageAddedEvent hooks change the tool use ids of a tool result message,
-                for example by replacing a tool result with text. The message stays in history.
         """
         if not self._started:
             raise RuntimeError("agent not started | call start before receiving")
