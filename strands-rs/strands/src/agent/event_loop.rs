@@ -35,12 +35,13 @@ use crate::middleware::{
 };
 use crate::models::model_proxy::{CallToolsRecord, ModelProxy, count_request_tokens};
 use crate::models::routing::{RouterAttachment, same_model};
+use crate::models::streaming::{ModelMetadataEvent, ModelStreamEvent};
 use crate::models::{
     AggregatedEvent, CountTokensOptions, Model, ModelRequest, StreamAggregatedResult, is_js_whitespace,
 };
 use crate::state_store::StateStore;
 use crate::telemetry::{
-    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, SpanError, StartAgentSpanOptions,
+    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, Meter, ModelSpan, SpanError, StartAgentSpanOptions,
     StartModelInvokeSpanOptions, Tracer,
 };
 use crate::tools::executors::{ExecutorItem, ToolBatch, ToolPipelineFn};
@@ -1079,6 +1080,7 @@ impl Agent {
         let model_state = self.local.model_state().snapshot();
         let latest_model_state: Arc<Mutex<Option<StateStore>>> = Arc::default();
         let invoked: Arc<Mutex<Option<Arc<dyn Model>>>> = Arc::default();
+        let finished: Arc<Mutex<Option<ModelMetadataEvent>>> = Arc::default();
         let context = InvokeModelContext {
             agent: self
                 .local
@@ -1105,9 +1107,22 @@ impl Agent {
             invocation_context: run.invocation_context.clone(),
             invoked: invoked.clone(),
             latest_call_tools: self.local.latest_call_tools_record().clone(),
+            meter: self.local.meter().clone(),
+            finished: finished.clone(),
         });
         let stream = self.local.middleware().invoke::<InvokeModelStage>(context, terminal);
         let outcome = self.drive_model_stage(run, stream).await;
+        let finished = finished.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if outcome.is_err()
+            && let Some(metadata) = finished
+        {
+            // A call that finished before a middleware above the terminal failed is metered here.
+            self.local
+                .meter()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update_cycle(metadata.usage.as_ref(), metadata.metrics.as_ref());
+        }
         let invoked = invoked.lock().unwrap_or_else(PoisonError::into_inner).take();
         let latest_model_state = latest_model_state.lock().unwrap_or_else(PoisonError::into_inner).take();
         if outcome.is_ok()
@@ -1386,6 +1401,30 @@ struct ModelTerminal {
     invocation_context: InvocationContext,
     invoked: Arc<Mutex<Option<Arc<dyn Model>>>>,
     latest_call_tools: CallToolsRecord,
+    meter: Arc<Mutex<Meter>>,
+    /// The metadata of the last call that finished, for the agent to meter if the chain fails.
+    finished: Arc<Mutex<Option<ModelMetadataEvent>>>,
+}
+
+/// Counts the usage a model call reported if it ends without a result: it fails, is cancelled,
+/// or its stream is dropped.
+struct UnfinishedCall {
+    terminal: Arc<ModelTerminal>,
+    streamed: Option<ModelMetadataEvent>,
+}
+
+impl Drop for UnfinishedCall {
+    fn drop(&mut self) {
+        let Some(metadata) = self.streamed.take() else {
+            return;
+        };
+        ModelProxy::record(metadata.usage.as_ref(), &self.terminal.invocation_context);
+        self.terminal
+            .meter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .update_cycle(metadata.usage.as_ref(), metadata.metrics.as_ref());
+    }
 }
 
 /// The innermost layer of the model stage: streams the context's model with the context's
@@ -1425,12 +1464,14 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
         StageStream::new(async_stream::stream! {
             let signal = terminal.cancel_signal.clone();
             let mut span = Some(span);
+            let mut unfinished = UnfinishedCall { terminal: terminal.clone(), streamed: None };
             loop {
                 let item = tokio::select! {
                     biased;
                     item = stream.next() => item,
                     () = signal.cancelled() => {
                         end_model_span_with_error(span.take(), halt_error(&Halt::Cancelled));
+                        drop(unfinished);
                         yield StageItem::Done(Err(MiddlewareError::Cancelled));
                         return;
                     }
@@ -1439,21 +1480,27 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                     None => {
                         let error = Error::other("model stream ended without a result");
                         end_model_span_with_error(span.take(), SpanError::from(&error));
+                        drop(unfinished);
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
                     Some(Err(error)) => {
                         end_model_span_with_error(span.take(), SpanError::from(&error));
+                        drop(unfinished);
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
                     Some(Ok(AggregatedEvent::ModelStreamEvent(event))) => {
+                        if let ModelStreamEvent::Metadata(metadata) = &event {
+                            unfinished.streamed = Some(metadata.clone());
+                        }
                         yield StageItem::Event(AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(event)));
                     }
                     Some(Ok(AggregatedEvent::ContentBlock(block))) => {
                         yield StageItem::Event(AgentStreamEvent::ContentBlock(ContentBlockEventData::new(block)));
                     }
                     Some(Ok(AggregatedEvent::Done(result))) => {
+                        unfinished.streamed = None;
                         if let Some(span) = span.take() {
                             let metadata = result.metadata.as_ref();
                             span.end(EndModelSpanOptions {
@@ -1468,6 +1515,7 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                             result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref()),
                             &terminal.invocation_context,
                         );
+                        *terminal.finished.lock().unwrap_or_else(PoisonError::into_inner) = result.metadata.clone();
                         yield StageItem::Done(Ok(InvokeModelResult::new(result)));
                         return;
                     }

@@ -388,7 +388,8 @@ mod invoke {
         assert!(matches!(error, Error::MaxTokens(_)));
         let metrics = agent.metrics();
         assert_eq!(metrics.cycle_count, 2);
-        assert_eq!(metrics.accumulated_usage, Usage::new(100, 50, 150));
+        // The second turn fails with `Error::MaxTokens` after streaming its usage, which still counts.
+        assert_eq!(metrics.accumulated_usage, Usage::new(180, 70, 250));
         let tool = metrics.tool("testTool").unwrap();
         assert_eq!((tool.call_count, tool.success_count, tool.error_count), (1, 1, 0));
         assert_eq!(metrics.tool_metrics.len(), 1);
