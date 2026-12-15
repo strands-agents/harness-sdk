@@ -22,6 +22,8 @@ from strands import ToolContext, tool
 from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
+from strands.session.snapshot_session_manager import SnapshotSessionManager
+from strands.storage.in_memory_storage import InMemoryStorage
 from strands.types.content import ContentBlock
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -2585,8 +2587,11 @@ async def test_execute_rejected_resume_leaves_interrupt_parked(
     assert "int-1" in state.interrupts
 
 
-def _approval_agent_factory(approvals):
-    """Build agents that first call a tool parked on an approval interrupt, then reply with text."""
+def _approval_agent_factory(approvals, storage=None):
+    """Build agents that first call a tool parked on an approval interrupt, then reply with text.
+
+    With ``storage``, each context's agent persists to its own session in it.
+    """
 
     @tool(context=True)
     def approve_campaign(tool_context: ToolContext) -> str:
@@ -2594,14 +2599,22 @@ def _approval_agent_factory(approvals):
         approvals.append(tool_context.interrupt("approval"))
         return "launched"
 
-    def build_agent(_context_id=None):
+    def build_agent(context_id=None):
         tool_use = {"toolUse": {"toolUseId": "t1", "name": "approve_campaign", "input": {}}}
         model = MockedModelProvider(
             [{"role": "assistant", "content": [tool_use]}, {"role": "assistant", "content": [{"text": "hi"}]}]
         )
-        return SAAgent(model=model, tools=[approve_campaign], callback_handler=None)
+        session_manager = SnapshotSessionManager(f"session-{context_id}", storage=storage) if storage else None
+        return SAAgent(model=model, tools=[approve_campaign], callback_handler=None, session_manager=session_manager)
 
     return build_agent
+
+
+def _parked_interrupt_id(mock_event_queue):
+    """The id of the interrupt advertised by the single input_required event on the queue."""
+    parts = _input_required_message(mock_event_queue).parts
+    data = next(part.root.data for part in parts if isinstance(part.root, DataPart))
+    return data["interrupts"][0]["interruptId"]
 
 
 @pytest.mark.asyncio
@@ -2614,9 +2627,7 @@ async def test_cancel_parked_interrupt_rejects_late_answer_and_frees_context(fac
 
     park = _make_request_context("ctx", "m1", "create the campaign")
     await executor.execute(park, mock_event_queue)
-    parts = _input_required_message(mock_event_queue).parts
-    data = next(part.root.data for part in parts if isinstance(part.root, DataPart))
-    interrupt_id = data["interrupts"][0]["interruptId"]
+    interrupt_id = _parked_interrupt_id(mock_event_queue)
 
     await executor.cancel(park, mock_event_queue)
 
@@ -2635,6 +2646,33 @@ async def test_cancel_parked_interrupt_rejects_late_answer_and_frees_context(fac
         if isinstance(call[0][0], TaskStatusUpdateEvent)
     ]
     assert tru_states[-1] == TaskState.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evict_before_cancel", [False, True], ids=["cancel-then-evict", "evict-then-cancel"])
+async def test_cancel_parked_interrupt_clears_session_of_evicted_context(evict_before_cancel, mock_event_queue):
+    """A cancelled interrupt stays dropped when its context is evicted and restored from its session (#7133)."""
+    approvals = []
+    executor = StrandsA2AExecutor(agent_factory=_approval_agent_factory(approvals, InMemoryStorage()), max_contexts=1)
+    park = _make_request_context("ctx", "m1", "create the campaign")
+    await executor.execute(park, mock_event_queue)
+    interrupt_id = _parked_interrupt_id(mock_event_queue)
+    evict = _make_request_context("other", "m2", "hi")
+
+    if evict_before_cancel:
+        await executor.execute(evict, mock_event_queue)
+        await executor.cancel(park, mock_event_queue)
+    else:
+        await executor.cancel(park, mock_event_queue)
+        await executor.execute(evict, mock_event_queue)
+        assert "ctx" not in executor._contexts
+
+    answer = _make_request_context("ctx", "m3", "")
+    answer.message.parts = [_interrupt_response_part(interrupt_id, {"approved": True})]
+    with pytest.raises(ServerError) as exc_info:
+        await executor.execute(answer, mock_event_queue)
+    assert isinstance(exc_info.value.error, InvalidParamsError)
+    assert approvals == []
 
 
 @pytest.mark.asyncio

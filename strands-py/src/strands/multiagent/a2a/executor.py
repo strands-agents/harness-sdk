@@ -621,9 +621,9 @@ class StrandsA2AExecutor(AgentExecutor):
             logger.warning("task_id=<%s> | cannot cancel, already in terminal state", task.id)
             raise ServerError(error=UnsupportedOperationError()) from None
 
-        self._drop_parked_interrupt(context.context_id)
+        await self._drop_parked_interrupt(context.context_id)
 
-    def _drop_parked_interrupt(self, context_id: str | None) -> None:
+    async def _drop_parked_interrupt(self, context_id: str | None) -> None:
         """Forget the interrupt a cancelled task was parked on, so its context accepts new messages."""
         if not context_id:
             return
@@ -632,9 +632,13 @@ class StrandsA2AExecutor(AgentExecutor):
             if snapshot is not None:
                 snapshot.data["interrupt_state"] = _InterruptState().to_dict()
             return
-        entry = self._contexts.get(context_id)
-        if entry is not None and not entry.agent.is_invoking:
-            entry.agent._interrupt_state.deactivate()
+        # Acquiring restores an evicted context from its session, so the interrupt is cleared there too.
+        agent, _ = await self._acquire_context_agent(context_id)
+        if agent.is_invoking:
+            return
+        agent._interrupt_state.deactivate()
+        if agent._session_manager:
+            agent._session_manager.sync_agent(agent)
 
     def _get_file_type_from_mime_type(
         self, mime_type: str | None
