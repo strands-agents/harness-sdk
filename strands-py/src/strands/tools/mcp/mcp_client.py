@@ -1689,7 +1689,6 @@ class MCPClient(ToolProvider):
                 original exception message.
         """
         if isinstance(exception, MCPError) and exception.error.code == -32042:
-            # Same check as TS/Rust: pass a non-empty elicitations list through exactly as the server sent it.
             data = exception.error.data
             elicitations = data.get("elicitations") if isinstance(data, dict) else None
             if isinstance(elicitations, list) and elicitations:
