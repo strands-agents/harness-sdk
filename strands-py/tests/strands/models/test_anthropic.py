@@ -2188,6 +2188,16 @@ def test_model_info_keeps_only_the_listed_types_the_provider_sends(anthropic_cli
     assert not _accepts_mime_type(model.model_info, _OFFICE_TYPES[1])
 
 
+def test_model_info_omits_text_document_aliases_when_plain_text_is_not_accepted(anthropic_client):
+    _ = anthropic_client
+    shared = ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("image/png",)))
+
+    with unittest.mock.patch.object(strands.models.anthropic, "lookup_model_info", return_value=shared):
+        accepted_mime_types = AnthropicModel(model_id="m1", max_tokens=1).model_info.capabilities.accepted_mime_types
+
+    assert accepted_mime_types == ("image/png",)
+
+
 @pytest.mark.parametrize("model_id", ["claude-sonnet-4-20250514", "claude-mythos-preview"])
 def test_model_info_narrows_wildcards_to_the_types_the_provider_sends(anthropic_client, model_id):
     _ = anthropic_client

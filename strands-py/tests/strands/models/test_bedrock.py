@@ -26,6 +26,7 @@ from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
 from strands.event_loop.streaming import process_stream
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
+from strands.models._model_info import lookup_model_info
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
     DEFAULT_BEDROCK_REGION,
@@ -5327,13 +5328,13 @@ def test_model_info_reads_cache_points_for_claude_from_the_shared_model_info(bed
 
 def test_model_info_accepts_json_and_xml_when_the_model_accepts_plain_text(bedrock_client):
     _ = bedrock_client
+    model_id = "us.anthropic.claude-sonnet-4-6"
+    shared_mime_types = lookup_model_info(model_id).capabilities.accepted_mime_types
 
-    accepted_mime_types = BedrockModel(
-        model_id="us.anthropic.claude-sonnet-4-6"
-    ).model_info.capabilities.accepted_mime_types
+    accepted_mime_types = BedrockModel(model_id=model_id).model_info.capabilities.accepted_mime_types
 
-    assert accepted_mime_types is not None
-    assert accepted_mime_types[-2:] == ("application/json", "application/xml")
+    assert shared_mime_types is not None
+    assert accepted_mime_types == (*shared_mime_types, "application/json", "application/xml")
 
 
 def test_model_info_does_not_accept_json_and_xml_for_a_text_only_model(bedrock_client):

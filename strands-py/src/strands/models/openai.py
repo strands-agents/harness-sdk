@@ -48,7 +48,7 @@ class Client(Protocol):
         ...
 
 
-# DocumentFormat plus json and xml (TypeScript SDK document formats) and pptx, which Mantle accepts.
+# DocumentFormat plus pptx, which Mantle accepts.
 _DOCUMENT_EXTENSIONS = frozenset(
     {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx"}
 )
