@@ -103,6 +103,37 @@ async fn a_refresh_after_the_last_model_call_applies_when_the_invocation_ends() 
 }
 
 #[tokio::test]
+async fn a_refresh_after_the_last_model_call_applies_when_the_stream_is_dropped() {
+    use futures::StreamExt as _;
+    let server = TestServer::with_tools(vec![tool("tool_a", "A")]);
+    let client = client_with(server.clone(), McpClientOptions::default());
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn("done"))
+        .tools([client.clone()])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.initialize().await.unwrap();
+
+    {
+        let mut stream = agent.stream("hi");
+        let mut messages_added = 0;
+        while let Some(event) = stream.next().await {
+            if matches!(event.unwrap(), crate::AgentStreamEvent::MessageAdded(_)) {
+                messages_added += 1;
+                if messages_added == 2 {
+                    server.set_tools(vec![tool("tool_b", "B")]);
+                    client.handle_tools_changed().await;
+                    break;
+                }
+            }
+        }
+    }
+
+    assert_eq!(tool_names(&agent), ["tool_b"]);
+}
+
+#[tokio::test]
 async fn tool_registry_mut_while_idle_applies_a_refresh() {
     let server = TestServer::with_tools(vec![tool("tool_a", "A")]);
     let client = client_with(server.clone(), McpClientOptions::default());

@@ -2982,9 +2982,6 @@ describe('normalizeToolUseNames', () => {
     const createMcpTool = (client: McpClient, name: string): McpTool =>
       new McpTool({ name, description: name, inputSchema: {}, client })
     const textModel = (): MockMessageModel => new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
-    const nextModelCall = async (agent: Agent): Promise<void> => {
-      await agent.invoke('go')
-    }
 
     it('applies a refresh at once while the agent is idle', async () => {
       const mcpClient = new McpClient({
@@ -3023,7 +3020,7 @@ describe('normalizeToolUseNames', () => {
         streamOptions.push(options)
         return originalStream(messages, options)
       })
-      await nextModelCall(agent)
+      await agent.invoke('go')
 
       expect(streamOptions[0]?.toolSpecs?.map((spec) => spec.name)).toEqual(['tool_b', 'tool_c'])
       expect(agent.tools.map((t) => t.name)).toEqual(['tool_b', 'tool_c'])
@@ -3182,7 +3179,7 @@ describe('normalizeToolUseNames', () => {
         () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
       )
       const agent = new Agent({
-        model: textModel(),
+        model: new MockMessageModel(),
         tools: [localTool, clientA, clientB],
         contextManager: 'auto',
         printer: false,
@@ -3190,11 +3187,9 @@ describe('normalizeToolUseNames', () => {
       await agent.initialize()
 
       callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_tool')])
-      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_tool', 'b_tool', 'retrieve_context'])
 
       callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_one'), createMcpTool(clientA, 'a_two')])
-      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual([
         'local_tool',
         'a_one',
@@ -3258,7 +3253,7 @@ describe('normalizeToolUseNames', () => {
         () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
       )
       const agent = new Agent({
-        model: textModel(),
+        model: new MockMessageModel(),
         tools: [localTool, clientA, clientB],
         contextManager: 'auto',
         printer: false,
@@ -3272,17 +3267,13 @@ describe('normalizeToolUseNames', () => {
       ])
 
       callbacks.get(clientB)!([], [createMcpTool(clientB, 'b_tool')])
-      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'b_tool', 'retrieve_context'])
 
       callbacks.get(clientA)!([], [createMcpTool(clientA, 'a_tool')])
-      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_tool', 'b_tool', 'retrieve_context'])
 
       callbacks.get(clientA)!(['a_tool'], [])
-      await nextModelCall(agent)
       callbacks.get(clientA)!([], [createMcpTool(clientA, 'a_next')])
-      await nextModelCall(agent)
       expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_next', 'b_tool', 'retrieve_context'])
     })
 
@@ -3290,7 +3281,7 @@ describe('normalizeToolUseNames', () => {
       /** An agent with one MCP tool, a user tool and the context manager's retrieval tool, plus its refresh callback. */
       async function setup(): Promise<{
         agent: Agent
-        refresh: (oldTools: string[], newTools: McpTool[]) => Promise<void>
+        refresh: (oldTools: string[], newTools: McpTool[]) => void
         mcpTool: (name: string) => McpTool
         initial: McpTool
       }> {
@@ -3304,7 +3295,7 @@ describe('normalizeToolUseNames', () => {
           refresh = cb
         })
         const agent = new Agent({
-          model: textModel(),
+          model: new MockMessageModel(),
           tools: [
             mcpClient,
             createMockTool('shell', () => new ToolResultBlock({ toolUseId: 'shell', status: 'success', content: [] })),
@@ -3314,11 +3305,7 @@ describe('normalizeToolUseNames', () => {
         })
         await agent.initialize()
         setterSpy.mockRestore()
-        const refreshAndCallModel = async (oldTools: string[], newTools: McpTool[]): Promise<void> => {
-          refresh!(oldTools, newTools)
-          await nextModelCall(agent)
-        }
-        return { agent, refresh: refreshAndCallModel, mcpTool, initial }
+        return { agent, refresh: refresh!, mcpTool, initial }
       }
 
       it.each(['retrieve_context', 'shell'])(
@@ -3330,7 +3317,7 @@ describe('normalizeToolUseNames', () => {
           expect(before).toBeDefined()
           const [toolA, toolC] = [mcpTool('tool_a'), mcpTool('tool_c')]
 
-          await refresh(['tool_a'], [toolA, toolC, mcpTool(name)])
+          refresh(['tool_a'], [toolA, toolC, mcpTool(name)])
 
           expect(agent.toolRegistry.get(name)).toBe(before)
           expect(agent.toolRegistry.get('tool_a')).toBe(toolA)
@@ -3346,7 +3333,7 @@ describe('normalizeToolUseNames', () => {
         const { agent, refresh, mcpTool } = await setup()
         const toolC = mcpTool('tool_c')
 
-        await refresh(['tool_a'], [toolC, mcpTool('bad name!')])
+        refresh(['tool_a'], [toolC, mcpTool('bad name!')])
 
         expect(agent.toolRegistry.get('tool_a')).toBeUndefined()
         expect(agent.toolRegistry.get('tool_c')).toBe(toolC)
@@ -3358,9 +3345,9 @@ describe('normalizeToolUseNames', () => {
         const { agent, refresh, mcpTool } = await setup()
         const retrieval = agent.toolRegistry.get('retrieve_context')
         expect(retrieval).toBeDefined()
-        await refresh(['tool_a'], [mcpTool('tool_a'), mcpTool('retrieve_context')])
+        refresh(['tool_a'], [mcpTool('tool_a'), mcpTool('retrieve_context')])
 
-        await refresh(['tool_a', 'retrieve_context'], [mcpTool('tool_d')])
+        refresh(['tool_a', 'retrieve_context'], [mcpTool('tool_d')])
 
         expect(agent.toolRegistry.get('retrieve_context')).toBe(retrieval)
         expect(agent.toolRegistry.get('tool_a')).toBeUndefined()

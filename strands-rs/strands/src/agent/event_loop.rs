@@ -140,6 +140,7 @@ impl Drop for InvocationGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.agent.abandon_invocation();
+            self.agent.mcp.apply_changes(self.agent.local.tool_registry_mut());
         }
     }
 }
