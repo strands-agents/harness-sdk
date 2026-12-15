@@ -620,6 +620,21 @@ describe('CedarAuthorization', () => {
         expect(parent.agent.appState.get('cedar-authorization')).toStrictEqual({ send_email: 2 })
       })
 
+      it('registers each agent only once across repeated reset+invoke cycles', async () => {
+        const cedar = createRateLimit(10)
+        const { agent, sent } = createSender(cedar, 1, 1, 1)
+
+        await agent.invoke('Send', { invocationState: {} })
+        cedar.resetCallCounts()
+        await agent.invoke('Send', { invocationState: {} })
+        cedar.resetCallCounts()
+        await agent.invoke('Send', { invocationState: {} })
+
+        expect(sent.count).toBe(3)
+        const tracked = (cedar as unknown as { _trackedAgents: Set<WeakRef<object>> })._trackedAgents
+        expect(tracked.size).toBe(1)
+      })
+
       it('resetCallCounts without an agent clears every tracked agent', async () => {
         const cedar = createRateLimit(3)
         const child = createSender(cedar, 2, 2)

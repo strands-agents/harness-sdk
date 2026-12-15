@@ -134,6 +134,7 @@ export class CedarAuthorization extends InterventionHandler {
   private readonly _resourceId: string
   private readonly _callCounts = new WeakMap<object, Map<string, number>>()
   private readonly _trackedAgents = new Set<WeakRef<CedarAgent>>()
+  private readonly _trackedAgentSet = new WeakSet<CedarAgent>()
   private static readonly _stateKey = 'cedar-authorization'
 
   constructor(config: CedarAuthorizationConfig) {
@@ -262,7 +263,10 @@ export class CedarAuthorization extends InterventionHandler {
       const stored = agent.appState.get(CedarAuthorization._stateKey) as Record<string, number> | undefined
       counts = new Map(Object.entries(stored ?? {}))
       this._callCounts.set(agent, counts)
-      this._trackedAgents.add(new WeakRef(agent))
+      if (!this._trackedAgentSet.has(agent)) {
+        this._trackedAgentSet.add(agent)
+        this._trackedAgents.add(new WeakRef(agent))
+      }
     }
     return counts
   }
