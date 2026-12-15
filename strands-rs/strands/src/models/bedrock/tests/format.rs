@@ -407,7 +407,7 @@ async fn warns_with_the_tool_name_and_keyword_when_a_schema_keeps_an_open_additi
 }
 
 #[tokio::test]
-async fn sends_the_sdks_own_integer_tools_without_bounds_or_a_warning() {
+async fn sends_the_sdks_own_zod_integer_tools_without_bounds_or_a_warning() {
     let archive =
         crate::context_manager::Archive::new(Arc::new(crate::storage::InMemoryStorage::new()), "session", "agent")
             .unwrap();
@@ -434,7 +434,7 @@ async fn sends_the_sdks_own_integer_tools_without_bounds_or_a_warning() {
 }
 
 #[tokio::test]
-async fn warns_about_prefix_items_for_a_tuple_tool() {
+async fn warns_about_prefix_items_for_a_zod_tuple_tool() {
     #[derive(schemars::JsonSchema)]
     #[allow(dead_code, reason = "only the schema is used")]
     struct Input {
