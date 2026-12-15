@@ -1693,13 +1693,12 @@ class MCPClient(ToolProvider):
             data = exception.error.data
             elicitations = data.get("elicitations") if isinstance(data, dict) else None
             if isinstance(elicitations, list) and elicitations:
-                return MCPToolResult(
-                    status="error",
-                    toolUseId=tool_use_id,
-                    content=[
-                        {"text": (f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}")}
-                    ],
-                )
+                try:
+                    text = f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}"
+                except (TypeError, ValueError):
+                    logger.debug("Failed to serialize elicitations from -32042 error", exc_info=True)
+                else:
+                    return MCPToolResult(status="error", toolUseId=tool_use_id, content=[{"text": text}])
 
         if isinstance(exception, _MCPCallCancelledError):
             result = MCPToolResult(

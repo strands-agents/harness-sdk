@@ -2026,11 +2026,11 @@ def test_call_tool_sync_other_mcp_error_code(mock_transport, mock_session):
 
 @pytest.mark.parametrize(
     "data",
-    [{"garbage": True}, None, {"elicitations": "not-a-list"}, {"elicitations": []}],
-    ids=["malformed", "missing", "non_list", "empty"],
+    [{"garbage": True}, None, {"elicitations": "not-a-list"}, {"elicitations": []}, {"elicitations": [object()]}],
+    ids=["malformed", "missing", "non_list", "empty", "not_json_serializable"],
 )
 def test_call_tool_sync_elicitation_error_without_elicitations_falls_through(mock_transport, mock_session, data):
-    """Test that -32042 without a non-empty elicitations list falls through to generic error."""
+    """Test that -32042 without a non-empty, serializable elicitations list falls through to generic error."""
     error = make_mcp_error(code=-32042, data=data)
     mock_session.call_tool.side_effect = error
 
