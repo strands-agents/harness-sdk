@@ -499,11 +499,8 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         warn_once(&default_model_warning_message(default_model_id));
         config.model_id = Some(default_model_id.to_owned());
     }
-    let pinned_by_info = config
-        .model_info
-        .as_ref()
-        .is_some_and(|info| info.limits.max_output_tokens.is_some());
-    if config.max_tokens.is_none() && !pinned_by_info {
+    // Warn only on the fixed fallback, not when the model info supplies the limit.
+    if resolve_max_tokens(&config.to_base(), model_id_of(&config)).is_none() {
         warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
     }
     Ok(config)
