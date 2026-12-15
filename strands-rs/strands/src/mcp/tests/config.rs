@@ -119,6 +119,16 @@ async fn passes_startup_timeout_from_config_to_the_client_options() {
     );
 }
 
+// The builder field is a Duration so a bare number cannot be mistaken for seconds; only the
+// serialized form is milliseconds.
+#[test]
+fn startup_timeout_builder_takes_a_duration() {
+    let server = McpServerConfig::builder()
+        .startup_timeout(std::time::Duration::from_secs(30))
+        .build();
+    assert_eq!(server.startup_timeout, Some(std::time::Duration::from_secs(30)));
+}
+
 #[tokio::test]
 async fn rejects_a_zero_or_over_cap_startup_timeout() {
     for value in [0u64, 2_147_483_648] {
@@ -129,7 +139,9 @@ async fn rejects_a_zero_or_over_cap_startup_timeout() {
             .await,
         );
         assert!(
-            text.contains("\"startupTimeout\" must be a positive integer no greater than 2147483647"),
+            text.contains(
+                "server 'server' \"startupTimeout\" must be a positive safe integer no greater than 2147483647"
+            ),
             "{text}"
         );
     }

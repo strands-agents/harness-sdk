@@ -333,7 +333,7 @@ async fn race<T>(
     }
 }
 
-fn validate_timeout(timeout: Option<Duration>, name: &str) -> std::result::Result<(), McpError> {
+pub(crate) fn validate_timeout(timeout: Option<Duration>, name: &str) -> std::result::Result<(), McpError> {
     let Some(timeout) = timeout else {
         return Ok(());
     };
@@ -1268,7 +1268,7 @@ async fn run_connect(inner: &Arc<Inner>, reconnect: bool) -> std::result::Result
     let established = match tokio::time::timeout(inner.settings.startup_timeout, establish(inner)).await {
         Ok(established) => established,
         Err(_) => Err(McpError::startup_timeout(
-            &inner.settings.name,
+            inner.settings.name.as_str(),
             inner.settings.startup_timeout,
         )),
     };

@@ -119,9 +119,10 @@ impl McpError {
         Self::sdk(McpSdkErrorCode::SendFailed, error.to_string())
     }
 
-    pub(crate) fn startup_timeout(client_name: &str, timeout: std::time::Duration) -> Self {
+    /// A startup timeout for the named client and budget.
+    pub fn startup_timeout(client_name: impl Into<String>, timeout: std::time::Duration) -> Self {
         Self::StartupTimeout {
-            client_name: client_name.to_owned(),
+            client_name: client_name.into(),
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         }
     }
