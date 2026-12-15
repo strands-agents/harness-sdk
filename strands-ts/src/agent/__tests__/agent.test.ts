@@ -2869,9 +2869,11 @@ describe('normalizeToolUseNames', () => {
       vi.spyOn(mcpClient, 'listTools').mockResolvedValue(initialTools)
 
       let capturedCallback: ((oldTools: string[], newTools: McpTool[]) => void) | undefined
-      const setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation((cb) => {
-        capturedCallback = cb
-      })
+      const setterSpy = vi
+        .spyOn(McpClient.prototype, 'addToolsChangedListener')
+        .mockImplementation((_consumerId, cb) => {
+          capturedCallback = cb
+        })
 
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
       const agent = new Agent({ model, tools: [mcpClient] })
@@ -2940,11 +2942,12 @@ describe('normalizeToolUseNames', () => {
         })
       )
       const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
-      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'addToolsChangedListener').mockImplementation(function (
         this: McpClient,
+        _consumerId,
         callback
       ) {
-        if (callback) callbacks.set(this, callback)
+        callbacks.set(this, callback)
       })
       const agent = new Agent({ model: new MockMessageModel(), tools: [clientA, clientB], printer: false })
 
@@ -2964,11 +2967,12 @@ describe('normalizeToolUseNames', () => {
       vi.spyOn(clientA, 'listTools').mockResolvedValue([createMcpTool(clientA, 'a_tool')])
       vi.spyOn(clientB, 'listTools').mockResolvedValue([createMcpTool(clientB, 'b_tool')])
       const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
-      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'addToolsChangedListener').mockImplementation(function (
         this: McpClient,
+        _consumerId,
         callback
       ) {
-        if (callback) callbacks.set(this, callback)
+        callbacks.set(this, callback)
       })
       const localTool = createMockTool(
         'local_tool',
@@ -3001,11 +3005,12 @@ describe('normalizeToolUseNames', () => {
       vi.spyOn(clientA, 'listTools').mockResolvedValue([])
       vi.spyOn(clientB, 'listTools').mockResolvedValue([])
       const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
-      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'addToolsChangedListener').mockImplementation(function (
         this: McpClient,
+        _consumerId,
         callback
       ) {
-        if (callback) callbacks.set(this, callback)
+        callbacks.set(this, callback)
       })
       const localTool = createMockTool(
         'local_tool',
@@ -3050,9 +3055,11 @@ describe('normalizeToolUseNames', () => {
         const initial = mcpTool('tool_a')
         vi.spyOn(mcpClient, 'listTools').mockResolvedValue([initial])
         let refresh: ((oldTools: string[], newTools: McpTool[]) => void) | undefined
-        const setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation((cb) => {
-          refresh = cb
-        })
+        const setterSpy = vi
+          .spyOn(McpClient.prototype, 'addToolsChangedListener')
+          .mockImplementation((_consumerId, cb) => {
+            refresh = cb
+          })
         const agent = new Agent({
           model: new MockMessageModel(),
           tools: [
@@ -3162,6 +3169,50 @@ describe('normalizeToolUseNames', () => {
         vi.mocked(Client.prototype.listTools).mockResolvedValue({
           tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }],
         })
+      })
+
+      const refreshTools = (client: McpClient): Promise<void> =>
+        (client as unknown as { _handleToolsChanged(): Promise<void> })._handleToolsChanged()
+      const serverTools = (...names: string[]): void => {
+        vi.mocked(Client.prototype.listTools).mockResolvedValue({
+          tools: names.map((name) => ({ name, description: name, inputSchema: { type: 'object' as const } })),
+        })
+      }
+      const toolNames = (agent: Agent): string[] => agent.tools.map((tool) => tool.name)
+
+      it('refreshes every agent sharing a client and stops refreshing one that shut down', async () => {
+        const { client } = createFactoryClient()
+        const parent = createAgent(client)
+        const child = createAgent(client)
+        await parent.initialize()
+        await child.initialize()
+
+        serverTools('second')
+        await refreshTools(client)
+        expect(toolNames(parent)).toEqual(['second'])
+        expect(toolNames(child)).toEqual(['second'])
+
+        await child.shutdown()
+        serverTools('third')
+        await refreshTools(client)
+        expect(toolNames(parent)).toEqual(['third'])
+        expect(toolNames(child)).toEqual(['second'])
+        await parent.shutdown()
+      })
+
+      it('closes a connection its tool call reopened after the owner disconnected', async () => {
+        vi.spyOn(Client.prototype, 'callTool').mockResolvedValue({ content: [] })
+        const { client, transports } = createFactoryClient()
+        const agent = createAgent(client)
+        await agent.initialize()
+        await client.disconnect()
+
+        await client.callTool(agent.tools[0] as McpTool, {})
+        expect(transports).toHaveLength(2)
+        await agent.shutdown()
+
+        expect(client.connectionState).toBe('disconnected')
+        expect(transports[1]!.close).toHaveBeenCalledTimes(1)
       })
 
       describe('with a transport instance', () => {
@@ -3858,22 +3909,6 @@ describe('normalizeToolUseNames', () => {
       await new Agent({ model: new MockMessageModel(), tools: [provider] }).initialize()
 
       expect(provider.consumers.size).toBe(2)
-    })
-
-    it('takes a consumer id UUID only when the agent has a provider', async () => {
-      using randomUUID = vi.spyOn(globalThis.crypto, 'randomUUID')
-      const uuidsFor = async (tools: ToolList): Promise<number> => {
-        randomUUID.mockClear()
-        const agent = new Agent({ model: new MockMessageModel(), tools })
-        await agent.initialize()
-        await agent.shutdown()
-        return randomUUID.mock.calls.length
-      }
-
-      const withoutProvider = await uuidsFor([])
-      const withProvider = await uuidsFor([new TestProvider([])])
-
-      expect(withProvider - withoutProvider).toBe(1)
     })
 
     it('flushes the memory manager and rethrows when removeConsumer rejects', async () => {

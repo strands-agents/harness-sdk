@@ -197,6 +197,7 @@ const CLIENT_DEFAULTS = { applicationVersion: HARNESS_VERSION }
 
 type McpTools = Awaited<ReturnType<McpClient['listTools']>>
 type ToolsChangedCallback = (oldTools: string[], newTools: McpTools) => void
+const SETTER_SUBSCRIBER = Symbol('onToolsChanged')
 
 interface DeferredConnection {
   /** Settles with whether the launch connection ended up connected. Absent for a disabled server. */
@@ -228,7 +229,8 @@ function deferConnection(
   let connecting: Promise<void> | undefined
   let connectionAttempted = false
   let connectionGeneration = 0
-  let toolsChanged: ToolsChangedCallback | undefined
+  // Keyed by consumer id, or SETTER_SUBSCRIBER for the onToolsChanged setter.
+  const subscribers = new Map<string | symbol, ToolsChangedCallback>()
   let pendingTools: McpTools | undefined
   let delivered: string[] = []
   let disabled = !autoConnect
@@ -305,35 +307,58 @@ function deferConnection(
   }
 
   // Capture the agent's subscription so tools that arrive before it exists are not dropped.
+  const subscribe = (
+    key: string | symbol,
+    callback: ToolsChangedCallback | undefined
+  ): ToolsChangedCallback | undefined => {
+    if (!callback) {
+      subscribers.delete(key)
+      return undefined
+    }
+    const wrapped: ToolsChangedCallback = (oldTools, newTools) => {
+      callback(oldTools, newTools)
+      delivered = newTools.map((tool) => tool.name)
+      notifyTools()
+    }
+    subscribers.set(key, wrapped)
+    if (pendingTools) {
+      const tools = pendingTools
+      pendingTools = undefined
+      wrapped([], tools)
+    }
+    return wrapped
+  }
   Object.defineProperty(client, 'onToolsChanged', {
     configurable: true,
     set(callback: ToolsChangedCallback | undefined) {
-      toolsChanged = callback
-        ? (oldTools, newTools): void => {
-            callback(oldTools, newTools)
-            delivered = newTools.map((tool) => tool.name)
-            notifyTools()
-          }
-        : undefined
-      Reflect.set(McpClient.prototype, 'onToolsChanged', toolsChanged, client)
-      if (toolsChanged && pendingTools) {
-        const tools = pendingTools
-        pendingTools = undefined
-        toolsChanged([], tools)
-      }
+      Reflect.set(McpClient.prototype, 'onToolsChanged', subscribe(SETTER_SUBSCRIBER, callback), client)
     },
   })
+  // SDKs whose agents subscribe per consumer: wrap the listener the same way, and drop it when the consumer leaves.
+  const baseAddListener: unknown = Reflect.get(client, 'addToolsChangedListener')
+  if (typeof baseAddListener === 'function') {
+    Reflect.set(client, 'addToolsChangedListener', (consumerId: string, listener: ToolsChangedCallback): void => {
+      Reflect.apply(baseAddListener, client, [consumerId, subscribe(consumerId, listener)])
+    })
+    const baseRemoveConsumer: unknown = Reflect.get(client, 'removeConsumer')
+    Reflect.set(client, 'removeConsumer', (consumerId: string): unknown => {
+      subscribers.delete(consumerId)
+      return typeof baseRemoveConsumer === 'function'
+        ? Reflect.apply(baseRemoveConsumer, client, [consumerId])
+        : undefined
+    })
+  }
 
   const deliver = (tools: McpTools): void => {
     if (disabled) {
       return
     }
     const previous = delivered
-    if (toolsChanged) {
-      toolsChanged(previous, tools)
-    } else {
+    if (subscribers.size === 0) {
       pendingTools = tools
+      return
     }
+    for (const subscriber of [...subscribers.values()]) subscriber(previous, tools)
   }
 
   // Reading through a function keeps TypeScript from narrowing the state across awaits.
@@ -398,8 +423,8 @@ function deferConnection(
       const withdrawn = delivered
       delivered = []
       await client.disconnect().catch(() => undefined)
-      if (toolsChanged && withdrawn.length > 0) {
-        toolsChanged(withdrawn, [])
+      if (withdrawn.length > 0) {
+        for (const subscriber of [...subscribers.values()]) subscriber(withdrawn, [])
       }
       return undefined
     },

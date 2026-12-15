@@ -403,6 +403,8 @@ export class McpClient extends ToolProvider {
   private _serverToolsListed = false
   private _registeredToolNames = new Set<string>()
   private _onToolsChanged: ((oldTools: string[], newTools: McpTool[]) => void) | undefined
+  /** One tools-changed listener per consumer, so every agent sharing the client gets refreshes. */
+  private readonly _toolsChangedListeners = new Map<string, (oldTools: string[], newTools: McpTool[]) => void>()
   private _refreshingTools = false
   private _pendingRefresh = false
   private _connectionPromise: Promise<void> | undefined
@@ -705,9 +707,6 @@ export class McpClient extends ToolProvider {
   /**
    * Disconnects the MCP client from the server and cleans up resources.
    *
-   * Also ends any agent's ownership of the connection: if an agent's tool call reconnects the client
-   * afterwards, the agent does not close that connection on shutdown, so call `disconnect()` again.
-   *
    * @returns A promise that resolves when the disconnection is complete.
    */
   public async disconnect(): Promise<void> {
@@ -747,11 +746,18 @@ export class McpClient extends ToolProvider {
    * @returns A promise that resolves with an array of McpTool instances.
    */
   public async loadTools(): Promise<McpTool[]> {
-    if (this._state === 'disconnected' && !this._currentAttempt()) {
-      if (this._buildTransport) this._providerConnected = true
-      else this._warnUnmanagedInstance()
+    if (!this._buildTransport && this._state === 'disconnected' && !this._currentAttempt()) {
+      this._warnUnmanagedInstance()
     }
+    this._claimIdleConnection()
     return await this.listTools()
+  }
+
+  /** Marks a connection about to open for a consumer as agent-owned, so the last consumer to leave closes it. */
+  private _claimIdleConnection(): void {
+    if (this._buildTransport && this._state === 'disconnected' && !this._currentAttempt()) {
+      this._providerConnected = true
+    }
   }
 
   private _warnUnmanagedInstance(): void {
@@ -784,6 +790,7 @@ export class McpClient extends ToolProvider {
    */
   public async removeConsumer(consumerId: string): Promise<void> {
     this._consumers.delete(consumerId)
+    this._toolsChangedListeners.delete(consumerId)
     if (this._consumers.size > 0 || !this._buildTransport) return
     if (!(this._providerConnected || this._state === 'failed')) return
     await this.disconnect()
@@ -881,6 +888,18 @@ export class McpClient extends ToolProvider {
     this._onToolsChanged = callback
   }
 
+  /**
+   * Registers a consumer's tools-changed listener, replacing any earlier one for that consumer.
+   * {@link McpClient.removeConsumer} removes it.
+   *
+   * @internal
+   * @param consumerId - The consumer the listener belongs to
+   * @param listener - Handler receiving the previous tool names and the refreshed tool instances
+   */
+  addToolsChangedListener(consumerId: string, listener: (oldTools: string[], newTools: McpTool[]) => void): void {
+    this._toolsChangedListeners.set(consumerId, listener)
+  }
+
   private async _handleToolsChanged(): Promise<void> {
     if (this._state !== 'connected') return
     if (this._refreshingTools) {
@@ -894,6 +913,7 @@ export class McpClient extends ToolProvider {
         const oldTools = [...this._registeredToolNames]
         const newTools = await this.listTools()
         this._onToolsChanged?.(oldTools, newTools)
+        for (const listener of [...this._toolsChangedListeners.values()]) listener(oldTools, newTools)
       } while (this._pendingRefresh && this._state === 'connected')
     } catch (err) {
       logger.warn(
@@ -1158,6 +1178,7 @@ export class McpClient extends ToolProvider {
     completeLegacyTask = false
   ): Promise<McpToolCallOutcome> {
     const connectSignal = operation?.signal ?? options.signal
+    if (this._consumers.size > 0) this._claimIdleConnection()
     await this.connect(false, connectSignal ? { signal: connectSignal } : undefined)
     if (this._state === 'failed') throw new Error('MCP server failed to connect. Call connect(true) to retry.')
 

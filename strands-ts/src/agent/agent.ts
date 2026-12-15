@@ -416,6 +416,35 @@ function resolveToolExecutor(
 }
 
 /** Default name assigned to agents when none is provided. */
+/**
+ * Releases the tool providers of an agent garbage-collected without {@link Agent.shutdown}, as Python's
+ * `Agent.__del__` does. The held value must never reference the agent, or the agent is never collected.
+ */
+const unreleasedConsumers = new FinalizationRegistry<{ consumerId: string; providers: ToolProvider[] }>(
+  ({ consumerId, providers }) => {
+    logger.warn(
+      `consumer_id=<${consumerId}> | agent was garbage collected without shutdown, releasing its tool providers | call shutdown() or use await using`
+    )
+    for (const provider of providers) {
+      void Promise.resolve()
+        .then(() => provider.removeConsumer(consumerId))
+        .catch((error: unknown) => {
+          logger.warn(
+            `provider=<${provider.constructor.name}>, error=<${error}> | failed to remove tool provider consumer`
+          )
+        })
+    }
+  }
+)
+
+/** Buffers an MCP client's refreshes until the agent registers its initial tools in configured order. */
+interface McpInitialization {
+  pending: McpTool[] | undefined
+  refreshVersion: number
+  listingVersion: number
+  committed: boolean
+}
+
 const DEFAULT_AGENT_NAME = 'Strands Agent'
 
 /** Default identifier assigned to agents when none is provided. */
@@ -582,9 +611,10 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
   private readonly _toolProviders: ToolProvider[]
-  /** Id this agent registers with tool providers; only agents with providers take a UUID. */
-  private readonly _consumerId: string | undefined
+  private readonly _consumerId = globalThis.crypto.randomUUID()
   private readonly _consumedProviders = new Set<ToolProvider>()
+  /** The providers released if this agent is garbage-collected without shutdown; shared with the finalizer. */
+  private _releaseOnCollect: ToolProvider[] | undefined
   private _initialized: boolean
   private _isInvoking: boolean = false
   private _abortController = new AbortController()
@@ -666,7 +696,6 @@ export class Agent implements LocalAgent, InvokableAgent {
     this._toolRegistry = new ToolRegistry(tools, { sortToolSpecs: config?.sortTools ?? false })
     this._mcpClients = mcpClients
     this._toolProviders = toolProviders
-    this._consumerId = mcpClients.length > 0 || toolProviders.length > 0 ? globalThis.crypto.randomUUID() : undefined
 
     // Initialize hooks registry
     this._hooksRegistry = new HookRegistryImplementation()
@@ -922,32 +951,24 @@ export class Agent implements LocalAgent, InvokableAgent {
     const preMcpToolNames = new Set(this._toolRegistry.list().map((tool) => tool.name))
     // The client's own list of old names includes tools this agent skipped, so track what was registered.
     const registeredByClient = this._mcpClients.map(() => [] as McpTool[])
-    const initializationByClient = this._mcpClients.map(() => ({
-      pending: undefined as McpTool[] | undefined,
+    const initializationByClient = this._mcpClients.map((): McpInitialization => ({
+      pending: undefined,
       refreshVersion: 0,
       listingVersion: 0,
       committed: false,
     }))
 
     // Start every listing concurrently, but buffer refreshes until registration commits in configured client order.
+    const agentRef = new WeakRef(this)
     const initialToolsByClient = await Promise.all(
       this._mcpClients.map((client, index) => {
         const initialization = initializationByClient[index]!
-        this._consumedProviders.add(client)
-        client.addConsumer(this._consumerId!)
-        client.onToolsChanged = (_oldTools, newTools): void => {
-          if (!initialization.committed) {
-            initialization.pending = newTools
-            initialization.refreshVersion += 1
-            return
-          }
-          registeredByClient[index] = this._replaceMcpTools(
-            client,
-            registeredByClient[index]!,
-            newTools,
-            this._findMcpInsertAnchor(index, registeredByClient, preMcpToolNames)
-          )
-        }
+        this._consume(client)
+        client.addConsumer(this._consumerId)
+        client.addToolsChangedListener(
+          this._consumerId,
+          Agent._toolsChangedListener(agentRef, client, index, initialization, registeredByClient, preMcpToolNames)
+        )
         initialization.listingVersion = initialization.refreshVersion
         return client.loadTools()
       })
@@ -962,8 +983,8 @@ export class Agent implements LocalAgent, InvokableAgent {
     }
 
     for (const provider of this._toolProviders) {
-      this._consumedProviders.add(provider)
-      await provider.addConsumer(this._consumerId!)
+      this._consume(provider)
+      await provider.addConsumer(this._consumerId)
       this._toolRegistry.add(await provider.loadTools())
     }
 
@@ -1053,6 +1074,46 @@ export class Agent implements LocalAgent, InvokableAgent {
       )
     }
     this._isInvoking = true
+  }
+
+  /**
+   * Builds a client's tools-changed listener outside any instance method, so the closure holds the agent
+   * only through `agentRef` and a client the agent never left does not keep it from garbage collection.
+   */
+  private static _toolsChangedListener(
+    agentRef: WeakRef<Agent>,
+    client: McpClient,
+    index: number,
+    initialization: McpInitialization,
+    registeredByClient: McpTool[][],
+    preMcpToolNames: Set<string>
+  ): (oldTools: string[], newTools: McpTool[]) => void {
+    return (_oldTools, newTools): void => {
+      const agent = agentRef.deref()
+      if (!agent) return
+      if (!initialization.committed) {
+        initialization.pending = newTools
+        initialization.refreshVersion += 1
+        return
+      }
+      registeredByClient[index] = agent._replaceMcpTools(
+        client,
+        registeredByClient[index]!,
+        newTools,
+        agent._findMcpInsertAnchor(index, registeredByClient, preMcpToolNames)
+      )
+    }
+  }
+
+  /** Records a provider this agent consumes, and registers the agent for release on GC on first use. */
+  private _consume(provider: ToolProvider): void {
+    if (this._consumedProviders.has(provider)) return
+    this._consumedProviders.add(provider)
+    if (!this._releaseOnCollect) {
+      this._releaseOnCollect = []
+      unreleasedConsumers.register(this, { consumerId: this._consumerId, providers: this._releaseOnCollect }, this)
+    }
+    this._releaseOnCollect.push(provider)
   }
 
   /**
@@ -1309,6 +1370,9 @@ export class Agent implements LocalAgent, InvokableAgent {
    * no longer usable after shutdown: tools from a released provider, such as an MCP client the agent closed,
    * may stop working.
    *
+   * An agent garbage-collected without shutdown releases its providers and logs a warning, but runs late or
+   * never and does not flush the memory manager, so call shutdown explicitly.
+   *
    * Call it directly when you own the agent's lifecycle (e.g. draining on a shutdown signal), or bind
    * the agent with `await using` to run it automatically on scope exit.
    *
@@ -1322,9 +1386,11 @@ export class Agent implements LocalAgent, InvokableAgent {
   async shutdown(): Promise<void> {
     const providers = [...this._consumedProviders]
     this._consumedProviders.clear()
+    unreleasedConsumers.unregister(this)
+    this._releaseOnCollect = undefined
     const removals = providers.map(async (provider) => {
       try {
-        await provider.removeConsumer(this._consumerId!)
+        await provider.removeConsumer(this._consumerId)
       } catch (error) {
         logger.warn(
           `provider=<${provider.constructor.name}>, error=<${error}> | failed to remove tool provider consumer`

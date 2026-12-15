@@ -615,6 +615,40 @@ describe('loadMcp', () => {
     }
   })
 
+  it('delivers background-connected tools to per-consumer listeners and drops a consumer that left', async () => {
+    type ToolsChanged = (oldTools: string[], newTools: unknown[]) => void
+    // The mocked McpClient is a recording subclass; loadServers builds the SDK's own class.
+    const prototype = Object.getPrototypeOf(McpClient.prototype) as Record<string, unknown>
+    const published = typeof prototype.addToolsChangedListener !== 'function'
+    if (published) {
+      prototype.addToolsChangedListener = (): void => {}
+      prototype.removeConsumer = async (): Promise<void> => {}
+    }
+    const server = await startRemoteMcpServer('http', {}, { toolNames: ['probe'] })
+    const loaded = await loadMcp({ paths: [], servers: { remote: { url: server.url } }, backgroundConnect: true })
+    const client = loaded.clients[0]! as unknown as {
+      addToolsChangedListener(consumerId: string, listener: ToolsChanged): void
+      removeConsumer(consumerId: string): Promise<void>
+    }
+    const kept = vi.fn()
+    const left = vi.fn()
+    try {
+      client.addToolsChangedListener('kept', kept)
+      client.addToolsChangedListener('left', left)
+      await client.removeConsumer('left')
+      await loaded.clients[0]!.listTools()
+      await vi.waitFor(() => expect(kept).toHaveBeenCalledWith([], [expect.objectContaining({ name: 'remote_probe' })]))
+      expect(left).not.toHaveBeenCalled()
+    } finally {
+      await loaded.dispose()
+      await server.close()
+      if (published) {
+        delete prototype.addToolsChangedListener
+        delete prototype.removeConsumer
+      }
+    }
+  })
+
   it('discards an in-flight tool list when its server is disabled', async () => {
     vi.spyOn(McpClient.prototype, 'connect').mockImplementation(async function (this: McpClient) {
       Reflect.set(this, '_state', 'connected')
