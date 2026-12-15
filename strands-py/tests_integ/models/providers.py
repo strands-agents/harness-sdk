@@ -165,7 +165,7 @@ gemini = ProviderInfo(
     environment_variable="GOOGLE_API_KEY",
     factory=lambda: GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"temperature": 0.7},
     ),
 )

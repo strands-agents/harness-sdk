@@ -7,6 +7,7 @@ import pytest
 
 import strands
 from strands.agent.agent import Agent
+from strands.agent.agent_result import AgentResult
 from strands.agent.invocation_context import _create_invocation_context
 from strands.agent.state import AgentState
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
@@ -20,7 +21,7 @@ from strands.vended_tools.subagent.types import GENERALIST
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
-class _FakeResult:
+class _FakeResult(AgentResult):
     def __init__(self, text="done", stop_reason="end_turn", interrupts=None):
         self.text = text
         self.stop_reason = stop_reason
@@ -541,12 +542,11 @@ async def test_depth_tracking():
 async def test_invocation_state_is_copied():
     child = _FakeChild(_FakeResult())
     parent = SimpleNamespace(state=AgentState(), messages=[], cancel_signal=None)
-    invocation_state = {"agent": parent, "scratch": 1}
+    invocation_state = {"agent": parent, "request_state": {}, "scratch": 1}
     tool = make_subagent(builder=lambda spec: child, presets={"generalist": GENERALIST})
     tool_use = {"toolUseId": "t1", "name": "subagent", "input": {"task": "x"}}
     [event async for event in tool.stream(tool_use, invocation_state)]
-    assert child.invocation_states[0] is not invocation_state
-    assert child.invocation_states[0]["scratch"] == 1
+    assert child.invocation_states[0] == {"scratch": 1}
 
 
 @pytest.mark.asyncio

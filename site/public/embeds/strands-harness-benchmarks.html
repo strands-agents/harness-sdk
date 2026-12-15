@@ -106,8 +106,8 @@
     <h1><span class="g">Strands harness</span></h1>
     <div class="stats">
       <div class="stat" style="max-width:480px">
-        <div class="big"><span class="arrow">▼</span>28%<small> lower cost</small></div>
-        <div class="cap">with equal or better accuracy across benchmarks<span class="star">*</span></div>
+        <div class="big"><span class="arrow">▼</span>32%<small> lower cost</small></div>
+        <div class="cap">on average using the same leading frontier models<span class="star">*</span></div>
       </div>
     </div>
   </div>
@@ -118,7 +118,7 @@
 
   <div class="legend" id="legend"></div>
   <p class="footnote" id="footnote"></p>
-  <p class="footstar">* DeepSeek Harness runs about 14% <b>cheaper</b> than Strands harness, though it scores lower on every benchmark. Including it brought overall cost figure down to 28% for Strands harness.</p>
+  <p class="footstar">* In matched comparisons over the six launch benchmarks, Strands harness cost 32.1% less than pooled rival harnesses (rounded to 32%) and scored 63.1% versus 61.6%. Headline data uses the October 20, 2026 Harbor snapshot; plotted points use the September 17 snapshot.</p>
 </div>
 </div>
 <div id="tip" role="tooltip" aria-hidden="true"></div>
@@ -126,6 +126,10 @@
 <script>
 "use strict";
 (function () {
+
+/* The headline uses matched (harness × model × benchmark) cells from the
+   October 20, 2026 Harbor snapshot of the six launch benchmarks. Strands
+   harness cost 32.1% less than pooled rivals, rounded to 32%. */
 
 /* Per (harness × model) averages over the six benchmarks each pair completed
    (alfworld, ContextBench, GAIA, WebShop, τ³-bench, Terminal-Bench 2.1).

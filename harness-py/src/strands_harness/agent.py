@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from strands import Agent, BackgroundTasksConfig
-from strands.experimental.context_manager import ContextManager
+from strands.context_manager import ContextManager
 from strands.memory import MemoryManager
 from strands.models import Model, ModelRouter
 from strands.plugins import Plugin
@@ -220,6 +220,11 @@ def _resolve_background_tasks(
         return False
 
     policy: BackgroundTasksConfig = {"agentic": ["*"]} if configured is None or configured is True else configured
+    for mode in ("agentic", "always", "never"):
+        # Checked here, not only in the SDK, because omit_forced below would split a string into characters first.
+        selectors = policy.get(mode)
+        if isinstance(selectors, str):
+            raise TypeError(f"'{mode}' must be a list of tools or tool names, got the string {selectors!r}")
     forced_names = {tool.tool_name for tool in forced}
 
     def omit_forced(selectors: Sequence[AgentTool | str]) -> list[AgentTool | str]:
@@ -230,7 +235,7 @@ def _resolve_background_tasks(
         ]
 
     always = [*omit_forced(policy.get("always", [])), *forced]
-    resolved: BackgroundTasksConfig = {**policy}
+    resolved: BackgroundTasksConfig = {"manage_tool_name": "manage_background_task", **policy}
     if "agentic" in policy:
         resolved["agentic"] = omit_forced(policy["agentic"])
     if always or "always" in policy:
@@ -283,10 +288,8 @@ def create_harness(
             as a tool, wrap it with ``Agent.as_tool()`` and pass it here. A tool name must be unique
             across all sources (built-in tools, ``tools``, plugins); a collision raises at
             construction. To replace a built-in, drop it first via ``builtin_tools`` so the name is
-            free. A connected ``MCPClient`` passed here is offered to delegates on the ``subagent``
-            tool's ``mcp_servers`` axis under its ``client_name`` (set ``application_name``), like the
-            servers loaded from ``mcp_servers``; an unnamed or same-named client is warned about and
-            left off that axis.
+            free. A connected ``MCPClient`` passed here is always handed to ``subagent`` delegates
+            (shared, not reconnected), like the servers loaded from ``mcp_servers``.
         plugins: Consumer SDK plugins, added alongside the built-in plugins (consumer plugins run
             first). Tools a plugin vends take part in the name-collision check, and the plugins reach
             ``subagent`` children too. An ``AgentSkills`` passed here replaces the one the harness
@@ -482,7 +485,7 @@ def create_harness(
             resolved_id = _sanitize_session_id(session_id) if session_id else uuid.uuid4().hex[:8]
             session_storage = LocalFileStorage(session_option.get("dir") or defaults.DEFAULT_SESSION_DIR)
             session_manager = SnapshotSessionManager(resolved_id, storage=session_storage, save_latest_on="message")
-            # The context manager's stash goes to files, not into the snapshot rewritten on every message.
+            # The context manager's archive goes to files, not into the snapshot rewritten on every message.
             # Sharing the session's root is safe because storage namespaces each subsystem (``session/``,
             # ``context/``).
             if agent_kwargs.get("storage") is None:

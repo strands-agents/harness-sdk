@@ -5,7 +5,7 @@
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
 
 import { unwrapInvocationContext } from '../agent/invocation-context.js'
-import { getServiceName } from '../telemetry/utils.js'
+import { getOtelTracer } from '../telemetry/tracer.js'
 import type { AskOptions, DecisionCallOptions, DecisionInput, DecisionResult, Question } from './types.js'
 
 /**
@@ -41,7 +41,7 @@ export abstract class DecisionModel {
     validateQuestions(questions)
     const invocationContext = unwrapInvocationContext(options.invocationContext)
 
-    const span = trace.getTracer(getServiceName()).startSpan('decision', {
+    const span = getOtelTracer().startSpan('decision', {
       kind: SpanKind.INTERNAL,
       attributes: {
         'gen_ai.operation.name': 'decision',

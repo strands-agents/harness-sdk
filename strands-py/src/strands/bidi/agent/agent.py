@@ -102,7 +102,7 @@ class BidiAgent(LocalAgent):
         agent_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
-        hooks: list[HookProvider] | None = None,
+        hooks: list[HookProvider | HookCallback] | None = None,
         state: AgentState | dict | None = None,
         session_manager: "SessionManager[LocalAgent] | None" = None,
         storage: Storage | None = None,
@@ -119,7 +119,8 @@ class BidiAgent(LocalAgent):
             agent_id: Optional ID for the agent, useful for connection management and multi-agent scenarios.
             name: Name of the Agent.
             description: Description of what the Agent does.
-            hooks: Optional list of hook providers to register for lifecycle events.
+            hooks: Hooks to be added to the agent hook registry. Accepts HookProvider instances
+                or plain callable hook callbacks (functions with typed event parameters).
             state: Stateful information for the agent. Can be either an AgentState object, or a json serializable dict.
             session_manager: Manager for handling agent sessions including conversation history and state.
                 If provided, enables session-based persistence and state management.
@@ -189,7 +190,14 @@ class BidiAgent(LocalAgent):
         self.hooks = HookRegistry()
         if hooks:
             for hook in hooks:
-                self.hooks.add_hook(hook)
+                if isinstance(hook, HookProvider):
+                    self.hooks.add_hook(hook)
+                elif callable(hook):
+                    self.hooks.add_callback(None, hook)
+                else:
+                    raise ValueError(
+                        f"Invalid hook: {hook!r}. Must be a HookProvider instance or a callable hook callback."
+                    )
 
         self._session_manager = session_manager
         if self._session_manager:
@@ -284,7 +292,9 @@ class BidiAgent(LocalAgent):
     def event_loop_metrics(self, value: "EventLoopMetrics") -> None:
         raise NotImplementedError("event_loop_metrics is not supported by bidirectional agents yet")
 
-    def cancel(self, *, message: str | None = None, after_current_tools: bool = False) -> None:
+    def cancel(
+        self, *, message: str | None = None, after_current_tools: bool = False, cancel_background_tasks: bool = False
+    ) -> None:
         """Request cancellation of the current conversation.
 
         Thread-safe and idempotent. Cancellation takes effect only after a tool
@@ -300,6 +310,8 @@ class BidiAgent(LocalAgent):
             after_current_tools: Accepted for signature parity with
                 ``Agent.cancel()``; BidiAgent cancellation is always deferred to
                 the end of the current tool group.
+            cancel_background_tasks: Accepted for signature parity with
+                ``Agent.cancel()``; BidiAgent has no background tasks.
         """
         if message is not None:
             self._cancel_message = message
@@ -468,7 +480,8 @@ class BidiAgent(LocalAgent):
         """End the conversation connection and clean up background tasks.
 
         Terminates the streaming connection, cancels background tasks, and
-        closes the connection to the model provider.
+        closes the connection to the model provider. If cancelled, the remaining
+        cleanup still runs before the cancellation is raised.
         """
         self._started = False
         try:

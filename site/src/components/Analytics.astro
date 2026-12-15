@@ -2,7 +2,7 @@
 /**
  * Analytics instrumentation via AWS WebSDK (Adobe Analytics under the hood).
  * Dispatches custom events through the WebSDK's event listener system.
- * Included in Head.astro for all pages.
+ * Included in the shared site heads.
  */
 ---
 
@@ -111,12 +111,20 @@
         return
       }
 
-      // Language toggle (Python / TypeScript) - language-toggle > button.lang-option[data-lang]
+      // SDK language toggle - language-toggle > button.lang-option[data-lang]
       var langControl = e.target.closest('.language-toggle .lang-option')
       if (langControl) {
         var lang = (langControl.getAttribute('data-lang') || '').trim()
         // The toggle navigates to the paired page in the other language, so beacon it.
         dispatchCTAClick('lang-toggle:' + lang, 'click', true)
+        return
+      }
+
+      // "Switch to <Lang>" buttons in language availability notes (LanguageSupportAside)
+      var langSwitch = e.target.closest('[data-set-language]')
+      if (langSwitch) {
+        var switchLang = (langSwitch.getAttribute('data-set-language') || '').trim()
+        dispatchCTAClick('lang-switch:' + switchLang, 'click', true)
         return
       }
 
@@ -139,7 +147,7 @@
         return
       }
 
-      // Tab clicks (npm/yarn, OS, etc.). AutoSyncTabs hides the Python/TypeScript language
+      // Tab clicks (npm/yarn, OS, etc.). AutoSyncTabs hides the SDK language
       // tablists (display:none) and routes language switching through the header toggle, so a
       // real click only lands on a visible tablist - which excludes those redundant language tabs.
       var tab = e.target.closest('[role="tab"]')
@@ -158,7 +166,7 @@
       }
 
       // Blog post cards and navigation
-      var blogCard = e.target.closest('a.blog-card')
+      var blogCard = e.target.closest('a.blog-card, a.blog-featured, a.blog-shelf-item')
       if (blogCard) {
         dispatchCTAClick('blog-card:' + blogCard.getAttribute('href'), 'linkClick', true)
         return

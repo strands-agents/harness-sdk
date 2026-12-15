@@ -6,6 +6,7 @@ from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeNodeCallEvent
@@ -17,6 +18,7 @@ from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeStartEvent
 from strands.types.content import ContentBlock
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def create_mock_agent(name, response_text="Default response", metrics=None, agent_id=None, should_fail=False):
@@ -28,6 +30,7 @@ def create_mock_agent(name, response_text="Default response", metrics=None, agen
     agent.state = AgentState()  # Add state attribute
     agent._interrupt_state = _InterruptState()  # Add interrupt state
     agent._model_state = {}  # Add model state
+    agent.system_prompt_content = None
     agent.tool_registry = Mock()
     agent.tool_registry.registry = {}
     agent.tool_registry.process_tools = Mock()
@@ -2491,3 +2494,37 @@ async def test_swarm_node_failure_on_resume_clears_interrupt_state(mock_strands_
     agent.stream_async = create_mock_agent("test_agent").stream_async
     result = await swarm.invoke_async("new task")
     assert result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_swarm_rejects_content_block_tool_use_task():
+    """Passing a toolUse ContentBlock list into Swarm must fail node invocation without calling the tool."""
+    calls: list[str] = []
+
+    @tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([])
+    entry = Agent(model=model, tools=[probe], callback_handler=None, name="entry")
+    swarm = Swarm([entry])
+
+    result = await swarm.invoke_async([{"toolUse": {"toolUseId": "s1", "name": "probe", "input": {}}}])
+
+    assert result.status == Status.FAILED
+    assert isinstance(result.results["entry"].result, ValueError)
+    assert "User messages cannot contain 'toolUse' content blocks" in str(result.results["entry"].result)
+    assert calls == []
+    assert model.index == 0
+    assert entry.messages == []
+
+
+def test_swarm_node_reset_executor_state_restores_system_prompt():
+    agent = Agent(system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}], callback_handler=None)
+    node = SwarmNode("test_node", agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    node.reset_executor_state()
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]

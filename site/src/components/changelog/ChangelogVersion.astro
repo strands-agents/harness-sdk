@@ -1,6 +1,7 @@
 ---
 import { render } from 'astro:content'
 import MarkdownIt from 'markdown-it'
+import { packageRegistryLabel } from '../../config/changelog'
 import type { ChangelogRelease } from '../../util/changelog'
 import { groupEntries, formatChangelogDate, releaseSlug } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
@@ -8,15 +9,17 @@ import ChangelogEntry from './ChangelogEntry.astro'
 import { ICONS } from './icons.ts'
 
 // `detail` mode powers the per-release page (/changelog/<id>/): all entries
-// shown (no overflow collapsing), first-time contributors rendered, and the
-// version number self-links. On the combined index (detail=false) sections are
-// capped and the number links out to the detail page.
-interface Props { release: ChangelogRelease; detail?: boolean }
-const { release, detail = false } = Astro.props
+// shown (no overflow collapsing) and first-time contributors rendered. That
+// page carries the version in its title and the release links beside it, so
+// the meta column and rail are left out. On a stream page (detail=false)
+// sections are capped and the number links out to the detail page.
+// `latest` renders the "Latest" badge at build time so it doesn't shift the meta column after load.
+interface Props { release: ChangelogRelease; detail?: boolean; latest?: boolean }
+const { release, detail = false, latest = false } = Astro.props
 const d = release.data
 const { features, fixes, other } = groupEntries(d.entries)
 const langIcon = d.language ? ICONS[d.language] : undefined
-const isPackagePyPI = d.packageUrl.includes('pypi.org')
+const registryLabel = packageRegistryLabel(d.language, d.packageUrl)
 
 // Readability: on the combined page show the first N entries of a section and
 // tuck the rest behind a native <details> expander so huge releases don't
@@ -43,9 +46,9 @@ const highlightsHtml = d.highlights ? md.renderInline(d.highlights.trim()) : ''
 
 // Render the optional curated markdown body (longer-form release notes).
 // Uses Astro's default markdown render — raw HTML in the body passes through,
-// so the body is trusted-by-PR-review (committed fixtures today; automation-
-// generated files still go through human PR review before merge). highlights
-// above is escaped (html:false); the body is not.
+// so the body must be reviewed: scripts/changelog/fetch.ts takes it only from
+// src/content/changelog-curated on main, never from the unreviewed
+// data/changelog branch. highlights above is escaped (html:false); the body is not.
 // Only the detail page uses <Content />; the combined index uses the
 // pre-rendered (namespaced) HTML instead, so don't pay for render() per release
 // across the whole list — only render when this is a detail page.
@@ -85,22 +88,15 @@ const namespacedBody = detail
       .replace(/(\sid=")([^"]+)(")/g, (_m, pre, id, post) => `${pre}${anchorId}-${id}${post}`)
       .replace(/(<a[^>]*\shref="#)([^"]+)(")/g, (_m, pre, id, post) => `${pre}${anchorId}-${id}${post}`)
 
-// The version number is an <h1> on the standalone detail page (the page's one
-// top-level heading) and an <h2> within the combined list (under the page h1).
-const VersionHeading = detail ? 'h1' : 'h2'
 ---
-<article class="cl-version" id={anchorId} data-sdk={d.sdk} data-language={d.language ?? ''} aria-labelledby={`${anchorId}-h`}>
+<article class="cl-version" id={anchorId} data-sdk={d.sdk} data-language={d.language ?? ''} aria-labelledby={detail ? undefined : `${anchorId}-h`}>
+  {/* The release page puts the version in its title and the links beside it. */}
+  {!detail && (
   <div class="cl-version-meta">
-    {/* On a detail page the version is the page's primary heading (h1, one per
-        page for a11y/SEO); in the combined list it's an h2 under the page h1. */}
-    <VersionHeading class="cl-version-num" id={`${anchorId}-h`}>
-      {detail ? (
-        <span class="cl-version-numtext">v{d.version}</span>
-      ) : (
-        <a class="cl-version-link" href={detailUrl} aria-label={`View v${d.version} release page`}>v{d.version}</a>
-      )}
-      <span class="cl-latest" data-cl-latest hidden>Latest</span>
-    </VersionHeading>
+    <h2 class="cl-version-num" id={`${anchorId}-h`}>
+      <a class="cl-version-link" href={detailUrl} aria-label={`View v${d.version} release page`}>v{d.version}</a>
+      {latest && <span class="cl-latest" data-cl-latest>Latest</span>}
+    </h2>
     <div class="cl-version-date">{formatChangelogDate(d.date)}</div>
     <div class="cl-version-links">
       <a href={d.releaseUrl} target="_blank" rel="noopener">GitHub release <span aria-hidden="true">↗</span></a>
@@ -111,12 +107,13 @@ const VersionHeading = detail ? 'h1' : 'h2'
               {langIcon.map((p) => <path fill="currentColor" d={p} />)}
             </svg>
           )}
-          {isPackagePyPI ? 'PyPI' : 'npm'} {d.version} <span aria-hidden="true">↗</span>
+          {registryLabel} {d.version} <span aria-hidden="true">↗</span>
         </a>
       )}
     </div>
   </div>
-  <div class="cl-rail-line"><span class="cl-dot" /><span class="cl-line" /></div>
+  )}
+  {!detail && <div class="cl-rail-line"><span class="cl-dot" /><span class="cl-line" /></div>}
   <div class="cl-version-body">
     {d.highlights && (
       <div class="cl-highlights">

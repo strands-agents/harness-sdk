@@ -73,7 +73,7 @@ def make_write(
         active = sandbox if sandbox is not None else tool_context.agent.sandbox
 
         await active.write_text(path, content)
-        line_count = 0 if content == "" else len(content.split("\n"))
+        line_count = 0 if content == "" else len(content.removesuffix("\n").split("\n"))
         noun = "line" if line_count == 1 else "lines"
         return f"Wrote {line_count} {noun} to {path}."
 

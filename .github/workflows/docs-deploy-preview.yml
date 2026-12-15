@@ -2,7 +2,7 @@ name: "Docs: Deploy Preview"
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, closed]
     paths:
       - 'site/**'
       - '.github/workflows/docs-*'
@@ -14,6 +14,7 @@ concurrency:
 jobs:
   authorization-check:
     name: Authorization Check
+    if: github.event.action != 'closed'
     permissions: read-all
     runs-on: strands-agents_ubuntu-latest_4-core
     outputs:
@@ -34,6 +35,7 @@ jobs:
 
     permissions:
       contents: read
+      deployments: write # For the PR's "View deployment" button
       issues: write
       pull-requests: write
       id-token: write # For OIDC authentication
@@ -59,6 +61,45 @@ jobs:
         working-directory: site
 
     steps:
+      # A GitHub deployment gives the PR a "View deployment" button. Each PR's
+      # deployments share a task name, so hiding old links never touches other PRs.
+      - name: Start preview deployment
+        id: deployment
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const environment = 'docs-preview';
+            const task = `docs-preview:pr-${process.env.PR_NUMBER}`;
+
+            // Hide this PR's earlier preview links while the new one builds.
+            const previous = await github.paginate(github.rest.repos.listDeployments, {
+              owner, repo, environment, task, per_page: 100,
+            });
+            for (const { id } of previous) {
+              const { data: [latest] } = await github.rest.repos.listDeploymentStatuses({
+                owner, repo, deployment_id: id, per_page: 1,
+              });
+              if (latest?.state !== 'inactive') {
+                await github.rest.repos.createDeploymentStatus({
+                  owner, repo, deployment_id: id, state: 'inactive', auto_inactive: false,
+                });
+              }
+            }
+
+            const { data: deployment } = await github.rest.repos.createDeployment({
+              owner, repo, environment, task,
+              ref: process.env.PR_HEAD_SHA,
+              description: `Docs preview for PR #${process.env.PR_NUMBER}`,
+              auto_merge: false,
+              required_contexts: [],
+            });
+            await github.rest.repos.createDeploymentStatus({
+              owner, repo, deployment_id: deployment.id, state: 'in_progress',
+              log_url: process.env.RUN_URL, auto_inactive: false,
+            });
+            core.setOutput('id', deployment.id);
+
       - name: Checkout head commit
         uses: actions/checkout@v7
         with:
@@ -70,8 +111,8 @@ jobs:
       - name: Checkout samples
         uses: actions/checkout@v7
         with:
-          # Intentionally unpinned: each site build imports the latest samples default branch.
           repository: strands-agents/samples
+          ref: main
           path: samples-source
           persist-credentials: false
 
@@ -84,6 +125,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
 
       - name: Build CMS
         env:
@@ -103,9 +148,10 @@ jobs:
       - name: Deploy to S3
         working-directory: .
         run: |
+          # Preview routes are reused across commits, so browsers must revalidate before serving cached HTML.
           aws s3 sync ${{ env.BUILD_OUTPUT_DIR }}/ s3://${{ env.S3_BUCKET }}/${{ env.S3_PATH }}/ \
             --delete \
-            --cache-control "public, max-age=3600"
+            --cache-control "public, max-age=0, must-revalidate"
 
       - name: Invalidate CloudFront cache for PR preview
         working-directory: .
@@ -121,6 +167,7 @@ jobs:
           echo "This is a preview deployment for PR #${{ env.PR_NUMBER }}"
 
       - name: Comment on PR (success)
+        id: comment
         if: success()
         uses: actions/github-script@v9
         with:
@@ -199,20 +246,26 @@ jobs:
             lines.push('', `_Updated at: ${new Date().toISOString()}_`);
             const body = lines.join('\n');
 
+            let comment;
             if (botComment) {
-              await github.rest.issues.updateComment({
+              ({ data: comment } = await github.rest.issues.updateComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 comment_id: botComment.id,
                 body: body
-              });
+              }));
             } else {
-              await github.rest.issues.createComment({
+              ({ data: comment } = await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: prNumber,
                 body: body
-              });
+              }));
+            }
+
+            // The deployment button links this comment when it lists changed pages.
+            if (previewLinks.length > 0) {
+              core.setOutput('url', comment.html_url);
             }
 
       - name: Comment on PR (failure)
@@ -235,3 +288,53 @@ jobs:
               issue_number: prNumber,
               body: body
             });
+
+      - name: Finish preview deployment
+        if: always() && steps.deployment.outputs.id
+        uses: actions/github-script@v9
+        env:
+          DEPLOYMENT_ID: ${{ steps.deployment.outputs.id }}
+          JOB_STATUS: ${{ job.status }}
+          COMMENT_URL: ${{ steps.comment.outputs.url }}
+        with:
+          script: |
+            // A cancelled run was replaced by a newer push, which shows its own link.
+            const status = process.env.JOB_STATUS;
+            const state = status === 'success' ? 'success' : status === 'cancelled' ? 'inactive' : 'failure';
+            // Link the comment's list of changed pages, or the site when it lists none.
+            const url = process.env.COMMENT_URL || process.env.PREVIEW_URL;
+            await github.rest.repos.createDeploymentStatus({
+              ...context.repo,
+              deployment_id: Number(process.env.DEPLOYMENT_ID),
+              state,
+              environment_url: state === 'success' ? url : '',
+              log_url: process.env.RUN_URL,
+              auto_inactive: false,
+            });
+
+  retire-preview:
+    name: Retire Preview Deployment
+    if: github.event.action == 'closed'
+    runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      deployments: write
+    steps:
+      - name: Hide the preview link
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const task = `docs-preview:pr-${context.payload.pull_request.number}`;
+            const deployments = await github.paginate(github.rest.repos.listDeployments, {
+              owner, repo, environment: 'docs-preview', task, per_page: 100,
+            });
+            for (const { id } of deployments) {
+              const { data: [latest] } = await github.rest.repos.listDeploymentStatuses({
+                owner, repo, deployment_id: id, per_page: 1,
+              });
+              if (latest?.state !== 'inactive') {
+                await github.rest.repos.createDeploymentStatus({
+                  owner, repo, deployment_id: id, state: 'inactive', auto_inactive: false,
+                });
+              }
+            }

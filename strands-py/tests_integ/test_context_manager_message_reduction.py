@@ -12,7 +12,7 @@ import pytest
 
 import strands
 from strands import Agent
-from strands.experimental.context_manager import ContextManager, ContextStrategy, Offload
+from strands.context_manager import ContextManager, ContextStrategy, Offload
 from strands.models import BedrockModel
 from strands.types.content import ContentBlock, Message
 
@@ -39,7 +39,8 @@ def _task() -> Message:
     "make_strategy",
     [
         lambda: Offload.drop("*").when(context_utilization="50%"),
-        lambda: Offload.truncate("*").when(context_utilization="50%"),
+        # preview_tokens must be well under the history's size, or middle-out keeps every message in the preview.
+        lambda: Offload.truncate("*", {"preview_tokens": 50}).when(context_utilization="50%"),
         lambda: Offload.summarize("*").when(context_utilization="50%", preserve_recent=2),
     ],
     ids=["drop", "truncate", "summarize"],

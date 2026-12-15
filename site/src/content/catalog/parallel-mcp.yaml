@@ -1,0 +1,9 @@
+name: Parallel MCP
+description: Give Python Strands agents web search and source-page excerpts with the hosted web_search and web_fetch tools.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/parallel-web/parallel-cookbook
+docsUrl: https://github.com/parallel-web/parallel-cookbook/tree/c9c6c52ff91c351b9520dcf3824932af07ecb0b1/python-recipes/parallel-strands-mcp
+maintainedBy: partner
+addedDate: 2026-12-04

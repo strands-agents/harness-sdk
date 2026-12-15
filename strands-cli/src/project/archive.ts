@@ -22,8 +22,10 @@ import { Unzip, UnzipInflate, unzipSync } from 'fflate'
 import { userDirectory } from '../config/store.js'
 import { containsPath } from '../paths.js'
 import { npmInvocation } from '../terminal/npm.js'
+import { errorMessage } from '../terminal/text.js'
 import type { AgentProjectLanguage } from './import.js'
 import { assertPortablePathComponent, MAX_PROJECT_BYTES, MAX_PROJECT_ENTRIES } from './packaging.js'
+import { ignoreStateFolder } from './state-folder.js'
 
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 export const AGENT_ENTRYPOINTS = ['ts', 'mts', 'js', 'mjs', 'py'].flatMap((extension) => [
@@ -184,6 +186,17 @@ export async function prepareArchiveDependencies(root: string, language: AgentPr
   if (root === cache || !containsPath(cache, root)) return
   // Keep the lock outside the archive: wrapped projects must still have a single child directory.
   const lockPath = join(cache, `${relative(cache, root).split(sep)[0]}.dependencies.lock`)
+  await prepareDependencies(root, language, lockPath)
+}
+
+export const prepareWorkspaceDependencies = async (root: string, language: AgentProjectLanguage): Promise<void> => {
+  const state = join(root, '.strands', 'state')
+  mkdirSync(state, { recursive: true, mode: 0o700 })
+  ignoreStateFolder(state)
+  await prepareDependencies(realpathSync(root), language, join(state, 'dependencies.lock'))
+}
+
+const prepareDependencies = async (root: string, language: AgentProjectLanguage, lockPath: string): Promise<void> => {
   const deadline = Date.now() + 3 * 180_000
   const owner = `${process.pid}-${randomUUID()}`
   while (true) {
@@ -420,8 +433,14 @@ async function installDependencies(root: string, language: AgentProjectLanguage,
           ]
         : []),
     ].join(', then ')
+    // The CLI prints only the top-level message, so it carries the failed command and the tail of its stderr.
+    const [command = '', ...output] = errorMessage(error).trim().split(/\r?\n/u)
+    const lines = output.slice(-20)
+    // Cap the tail at whole lines, cutting into a line only when the last one alone exceeds the cap.
+    while (lines.length > 1 && lines.join('\n').length > 2_000) lines.shift()
+    const detail = `${command}\n${lines.join('\n').slice(-2_000)}`.trimEnd()
     throw new Error(
-      `Could not install the agent's dependencies. In ${root}, run ${setup}, then launch Strands again.`,
+      `Could not install the agent's dependencies. In ${root}, run ${setup}, then launch Strands again.\n${detail}`,
       {
         cause: error,
       }

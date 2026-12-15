@@ -188,8 +188,8 @@ export const gemini = {
   models: {
     default: {},
     reasoning: {
-      modelId: 'gemini-2.5-flash',
-      params: { thinkingConfig: { thinkingBudget: 1024, includeThoughts: true } },
+      modelId: 'gemini-3.8-flash',
+      params: { thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } },
     },
     builtInTools: {
       builtInTools: [{ codeExecution: {} }],
