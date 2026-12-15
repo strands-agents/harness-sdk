@@ -10,6 +10,7 @@ from google.genai import types as genai_types
 
 import strands.bidi.agent.loop as loop_module
 import strands.bidi.models.google as google_live
+from strands.bidi.agent import BidiAgent
 from strands.bidi.models import AudioCapable, ConnectionTimeoutError, Restartable
 from strands.bidi.types import (
     AudioDelta,
@@ -18,6 +19,7 @@ from strands.bidi.types import (
     BidiAudioStopEvent,
     BidiBargeInEvent,
     BidiConnectionStartEvent,
+    BidiConnectionWarningEvent,
     BidiMessage,
     BidiReasoningDeltaEvent,
     BidiReasoningStartEvent,
@@ -874,9 +876,6 @@ async def test_restart_starts_new_session_when_resume_fails(started_model, recei
 
 @pytest.mark.asyncio
 async def test_restart_through_agent(model, client, monkeypatch):
-    from strands.bidi.agent import BidiAgent
-    from strands.bidi.types import BidiConnectionWarningEvent
-
     monkeypatch.setattr(loop_module, "_MODEL_RESTART_STOP_TIMEOUT_S", 0.05)
     model.update_config(connection={"restart_after_s": 1})
     agent = BidiAgent(model=model)

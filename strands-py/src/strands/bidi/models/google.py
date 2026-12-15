@@ -440,8 +440,9 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
             logger.debug("session_handle=<%s> | updating gemini session handle", self._session_handle)
 
         content = message.server_content or genai_types.LiveServerContent()
+        audio = message.data
         yield from self._to_strands_input_start_events(state, message, content)
-        if state.response_id is None and self._has_model_output(message, content):
+        if state.response_id is None and self._has_model_output(message, content, audio):
             state.response_id = str(uuid4())
             state.response_input_ids = [state.input_id] if state.input_id is not None else []
             yield BidiResponseStartEvent(state.response_id)
@@ -452,7 +453,7 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
         yield from self._to_strands_input_transcript_events(state, content)
         yield from self._to_strands_output_transcript_events(state, content)
         yield from self._to_strands_text_events(state, content)
-        yield from self._to_strands_audio_events(state, message)
+        yield from self._to_strands_audio_events(state, audio)
         yield from self._to_strands_tool_use_events(state, message)
         if message.usage_metadata:
             yield self._to_strands_usage_event(message.usage_metadata)
@@ -466,11 +467,13 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
             yield from self._to_strands_response_stop_events(state)
 
     @staticmethod
-    def _has_model_output(message: genai_types.LiveServerMessage, content: genai_types.LiveServerContent) -> bool:
+    def _has_model_output(
+        message: genai_types.LiveServerMessage, content: genai_types.LiveServerContent, audio: bytes | None
+    ) -> bool:
         output_transcript = content.output_transcription
         parts = content.model_turn.parts if content.model_turn else None
         return bool(
-            message.data
+            audio
             or (message.tool_call and message.tool_call.function_calls)
             or (output_transcript and output_transcript.text)
             or any(part.text for part in parts or [])
@@ -549,10 +552,8 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
             yield state.text_stop
             state.text_stop = None
 
-    def _to_strands_audio_events(
-        self, state: _GeminiSessionState, message: genai_types.LiveServerMessage
-    ) -> Iterator[BidiOutputEvent]:
-        if not message.data:
+    def _to_strands_audio_events(self, state: _GeminiSessionState, audio: bytes | None) -> Iterator[BidiOutputEvent]:
+        if not audio:
             return
 
         if state.audio_id is None:
@@ -561,7 +562,7 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
 
         audio_config = self._audio_config["output"]
         yield BidiAudioDeltaEvent(
-            audio=base64.b64encode(message.data).decode("utf-8"),
+            audio=base64.b64encode(audio).decode("utf-8"),
             format=audio_config["format"],
             sample_rate=audio_config["sample_rate"],
             channels=audio_config["channels"],
