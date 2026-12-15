@@ -1198,6 +1198,17 @@ describe('Agent', () => {
       await expect(agent.invoke('Retry', options)).resolves.toBeDefined()
     })
 
+    it('shares the result of an invocation a hook denies', async () => {
+      const agent = new Agent({ model: new MockMessageModel() })
+      agent.addHook(BeforeInvocationEvent, (event) => {
+        event.cancel = 'Denied'
+      })
+      const options = { idempotencyToken: 'denied' }
+      const original = agent.invoke('First', options)
+      const retry = agent.invoke('Retry', options)
+      expect(await retry).toBe(await original)
+    })
+
     it('rejects waiters when a stream closes before producing a result', async () => {
       const agent = new Agent({ model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Recovered' }) })
       const options = { idempotencyToken: 'abandoned' }

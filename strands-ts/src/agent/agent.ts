@@ -1439,7 +1439,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     const inflight =
       this.concurrentInvocationMode === 'throw' && token !== undefined ? new InflightInvocation(token) : undefined
     this._inflight = inflight
-    if (!this.isInvoking && this._cancelRequested) this.resetCancelState()
+    if (!this.isInvoking) this.resetCancelState()
     this._activeInvocations++
     try {
       const result = yield* this._withBaggage(this._streamInvocation(args, options, inflight))
@@ -1485,10 +1485,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     options: InvokeOptions | undefined,
     inflight: InflightInvocation | undefined
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
-    const sharedSignal = this.concurrentInvocationMode === 'unsafeReentrant' ? options?.cancelSignal : undefined
-    const cancel = (): void => this._abortController.abort(sharedSignal?.reason)
-    if (sharedSignal?.aborted) cancel()
-    else sharedSignal?.addEventListener('abort', cancel, { once: true })
+    const unlinkCancelSignal = this._shareCancelSignal(options?.cancelSignal)
     let continuationEvent: AfterInvocationEvent | undefined
     try {
       await this.initialize()
@@ -1502,13 +1499,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       let currentArgs: InvokeArgs = args
 
       while (true) {
-        // Overlapping calls share cancellation until the last invocation exits.
-        if (this.concurrentInvocationMode === 'throw') {
-          this.resetCancelState()
-          if (resolvedOptions.cancelSignal) {
-            this._abortSignal = AbortSignal.any([this._abortController.signal, resolvedOptions.cancelSignal])
-          }
-        }
+        this._resetPassCancelState(resolvedOptions.cancelSignal)
 
         // Process interrupt responses before middleware runs so context.interrupt() can find them
         const interruptResponses = this._extractInterruptResponses(currentArgs)
@@ -1630,11 +1621,29 @@ export class Agent implements LocalAgent, InvokableAgent {
         return result!
       }
     } finally {
-      sharedSignal?.removeEventListener('abort', cancel)
+      unlinkCancelSignal()
       await continuations.abandon(
         continuationEvent,
         new Error('Agent stream closed before continuation input was incorporated into agent history')
       )
+    }
+  }
+
+  /** Overlapping unsafeReentrant calls share one cancel state, so an invocation's signal cancels them all. */
+  private _shareCancelSignal(signal: AbortSignal | undefined): () => void {
+    if (this.concurrentInvocationMode !== 'unsafeReentrant' || !signal) return () => {}
+    const cancel = (): void => this._abortController.abort(signal.reason)
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+    return () => signal.removeEventListener('abort', cancel)
+  }
+
+  /** In 'throw' mode each pass starts uncancelled; unsafeReentrant cancel state lasts until the last call exits. */
+  private _resetPassCancelState(cancelSignal: AbortSignal | undefined): void {
+    if (this.concurrentInvocationMode !== 'throw') return
+    this.resetCancelState()
+    if (cancelSignal) {
+      this._abortSignal = AbortSignal.any([this._abortController.signal, cancelSignal])
     }
   }
 
