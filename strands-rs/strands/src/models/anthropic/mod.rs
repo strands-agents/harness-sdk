@@ -500,7 +500,12 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         config.model_id = Some(default_model_id.to_owned());
     }
     // Warn only on the fixed fallback, not when the model info supplies the limit.
-    if resolve_max_tokens(&config.to_base(), model_id_of(&config)).is_none() {
+    let params_max_tokens = config
+        .params
+        .as_ref()
+        .and_then(|params| params.get("max_tokens"))
+        .and_then(JsonValue::as_u64);
+    if params_max_tokens.is_none() && resolve_max_tokens(&config.to_base(), model_id_of(&config)).is_none() {
         warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
     }
     Ok(config)

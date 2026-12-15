@@ -374,6 +374,17 @@ mod constructor {
     }
 
     #[test]
+    fn does_not_warn_when_max_tokens_is_set_through_params() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .params(serde_json::json!({"max_tokens": 1000}))
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
+    }
+
+    #[test]
     fn does_not_warn_when_max_tokens_is_pinned_through_model_info() {
         let info = ModelInfo {
             limits: crate::models::ModelLimits {
