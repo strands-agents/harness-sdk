@@ -925,33 +925,43 @@ def test_format_request_passes_stream_options_param_through(openai_client, model
     model = OpenAIModel(model_id=model_id, params={"stream_options": {"include_usage": False}})
 
     tru_request = model.format_request(messages)
+    exp_request = {
+        "messages": [{"role": "user", "content": [{"text": "test", "type": "text"}]}],
+        "model": model_id,
+        "stream": True,
+        "stream_options": {"include_usage": False},
+        "tools": [],
+    }
 
-    assert tru_request["stream_options"] == {"include_usage": False}
+    assert tru_request == exp_request
 
 
 def test_format_request_omits_params_set_to_none(openai_client, model_id, messages):
     _ = openai_client
     model = OpenAIModel(
         model_id=model_id,
-        params={"seed": None, "top_p": 0.8, "prompt_cache_key": None, "stream_options": None},
+        params={
+            "model": None,
+            "messages": None,
+            "stream": None,
+            "seed": None,
+            "top_p": 0.8,
+            "prompt_cache_key": None,
+            "stream_options": None,
+        },
+        cache_config=CacheConfig(cache_key="tenant-42"),
     )
 
     tru_request = model.format_request(messages)
+    exp_request = {
+        "messages": [{"role": "user", "content": [{"text": "test", "type": "text"}]}],
+        "model": model_id,
+        "stream": True,
+        "tools": [],
+        "top_p": 0.8,
+    }
 
-    assert "seed" not in tru_request
-    assert "stream_options" not in tru_request
-    assert "prompt_cache_key" not in tru_request
-    assert tru_request["top_p"] == 0.8
-
-
-def test_format_request_keeps_model_and_messages_when_params_sets_them_to_none(openai_client, model_id, messages):
-    _ = openai_client
-    model = OpenAIModel(model_id=model_id, params={"model": None, "messages": None})
-
-    tru_request = model.format_request(messages)
-
-    assert tru_request["model"] == model_id
-    assert tru_request["messages"] == [{"role": "user", "content": [{"text": "test", "type": "text"}]}]
+    assert tru_request == exp_request
 
 
 def test_cache_key_maps_to_prompt_cache_key(openai_client, model_id, messages):

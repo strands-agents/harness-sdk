@@ -621,7 +621,7 @@ class OpenAIModel(Model):
         """
         params = dict(cast(dict[str, Any], self.config.get("params") or {}))
         # None cannot remove a field every request needs.
-        for key in ("model", "messages"):
+        for key in ("model", "messages", "stream"):
             if key in params and params[key] is None:
                 del params[key]
         stream = bool(self.config.get("stream", params.pop("stream", True)))
