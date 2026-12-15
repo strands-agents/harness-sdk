@@ -124,8 +124,9 @@ class OpenAIModel(Model):
                 https://platform.openai.com/docs/api-reference/chat/create.
                 A streaming request sends ``stream_options={"include_usage": True}`` unless ``params`` sets it.
                 A key set to ``None`` is left out of the request, such as ``stream_options=None`` for
-                compatible endpoints that reject the field; ``model``, ``messages`` and ``stream`` are always
-                sent. Without ``include_usage``, the endpoint may not report usage.
+                compatible endpoints that reject the field; a ``None`` ``model``, ``messages``, ``stream``,
+                ``tools`` or ``tool_choice`` keeps the SDK's value. Without ``include_usage``, the endpoint may
+                not report usage.
             stream: Whether to use OpenAI chat completion streaming. Defaults to True.
             cache_config: Prompt-caching configuration. OpenAI routes cache reads on
                 ``cache_key`` (mapped to ``prompt_cache_key``) and honors ``ttl`` only when it names
@@ -620,8 +621,8 @@ class OpenAIModel(Model):
                 format.
         """
         params = dict(cast(dict[str, Any], self.config.get("params") or {}))
-        # None cannot remove a field every request needs.
-        for key in ("model", "messages", "stream"):
+        # A None here falls back to the SDK's value, as in strands-ts and strands-rs.
+        for key in ("model", "messages", "stream", "tools", "tool_choice"):
             if key in params and params[key] is None:
                 del params[key]
         stream = bool(self.config.get("stream", params.pop("stream", True)))
