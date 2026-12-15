@@ -222,6 +222,125 @@ async fn sends_correct_user_agent_header() {
     );
 }
 
+/// A PNG signature and every byte value 188 times: 48,136 bytes, NULs and about half undecodable as UTF-8.
+fn binary_body() -> Vec<u8> {
+    let mut body = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    for _ in 0..188 {
+        body.extend(0..=255_u8);
+    }
+    body
+}
+
+async fn fetch_markdown(content_type: Option<&'static str>, body: Vec<u8>) -> String {
+    let server = TestServer::start(move |_| Reply::Respond {
+        status: "200 OK",
+        headers: content_type
+            .map(|value| ("content-type", value.to_owned()))
+            .into_iter()
+            .collect(),
+        body: body.clone(),
+    })
+    .await;
+    let url = format!("{}/file", server.url);
+    ok_text(
+        &markdown_tool(MakeWebFetchOptions::default()),
+        json!({"url": url}),
+        &agent(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn body_returns_a_marker() {
+    let pdf = [b"%PDF-1.7\n".as_slice(), &[0, 0xe2, 0xe3]].concat();
+    let cases: [(Option<&'static str>, Vec<u8>, &str); 7] = [
+        (
+            Some("image/png"),
+            binary_body(),
+            "[binary image/png, 48,136 bytes; not shown]",
+        ),
+        (
+            Some("Audio/MPEG; foo=bar"),
+            vec![0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0],
+            "[binary audio/mpeg, 10 bytes; not shown]",
+        ),
+        (
+            Some("application/octet-stream"),
+            binary_body(),
+            "[binary application/octet-stream, 48,136 bytes; not shown]",
+        ),
+        (
+            Some("application/pdf; charset=iso-8859-1"),
+            pdf,
+            "[binary application/pdf, 12 bytes; not shown]",
+        ),
+        (
+            Some("text/html; charset=utf-8"),
+            binary_body(),
+            "[undecodable text/html, 48,136 bytes; not shown]",
+        ),
+        (
+            Some("text/plain"),
+            [[0x61; 6].as_slice(), &[0xff; 4]].concat(),
+            "[undecodable text/plain, 10 bytes; not shown]",
+        ),
+        (None, vec![0, 1, 0, 2], "[binary content, 4 bytes; not shown]"),
+    ];
+    for (content_type, body, expected) in cases {
+        assert_eq!(fetch_markdown(content_type, body).await, expected, "{content_type:?}");
+    }
+}
+
+#[tokio::test]
+async fn text_body_is_returned_as_text() {
+    let emoji = "\u{1f600}".repeat(35);
+    let cases: [(&'static str, Vec<u8>, String); 5] = [
+        (
+            "application/octet-stream",
+            b"plain notes".to_vec(),
+            "plain notes".to_owned(),
+        ),
+        (
+            "audio/mpegurl",
+            b"#EXTM3U\nsegment1.ts\n".to_vec(),
+            "#EXTM3U\nsegment1.ts\n".to_owned(),
+        ),
+        (
+            "text/plain",
+            [[0x63, 0x61, 0x66, 0xe9, 0x20].as_slice(), &[0x61; 20]].concat(),
+            format!("caf\u{fffd} {}", "a".repeat(20)),
+        ),
+        (
+            "text/plain",
+            [[0x61; 7].as_slice(), &[0xff; 3]].concat(),
+            format!("{}{}", "a".repeat(7), "\u{fffd}".repeat(3)),
+        ),
+        (
+            "text/plain",
+            [[0xff; 30].as_slice(), emoji.as_bytes()].concat(),
+            format!("{}{emoji}", "\u{fffd}".repeat(30)),
+        ),
+    ];
+    for (content_type, body, expected) in cases {
+        assert_eq!(
+            fetch_markdown(Some(content_type), body).await,
+            expected,
+            "{content_type}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn agentic_mode_returns_the_marker_without_running_the_analyst() {
+    let server = TestServer::start(|_| Reply::ok("image/png", binary_body())).await;
+    let model = MockModel::new();
+    let tool = agentic_tool(Some(model.clone()), MakeWebFetchOptions::default());
+    let url = format!("{}/a.png", server.url);
+    let result = ok_text(&tool, json!({"url": url, "prompt": "Describe it"}), &agent()).await;
+    assert_eq!(result, "[binary image/png, 48,136 bytes; not shown]");
+    assert!(model.requests().is_empty());
+}
+
 #[tokio::test]
 async fn requires_a_non_empty_prompt() {
     let server = serve("text/html", b"<p>content</p>").await;
