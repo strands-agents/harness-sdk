@@ -26,6 +26,7 @@ use strands::hooks::{
     MessageAddedEvent,
 };
 use strands::middleware::{InvokeModelStage, Middleware, MiddlewareError, StageItem, StageStream};
+use strands::models::{AggregatedEvent, BaseModelConfig, BoxStream, Model, ModelRequest};
 use strands::testing::{MockModel, MockTurn};
 use strands::types::{Role, ToolResultContent};
 use strands::{
@@ -736,6 +737,155 @@ async fn counts_the_usage_of_a_call_whose_agent_stream_is_dropped_after_its_meta
     }
     drop(stream);
 
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test(start_paused = true)]
+async fn meters_a_finished_call_whose_agent_stream_is_dropped_while_a_wrap_middleware_awaits() {
+    let mut agent = agent(MockModel::new().with_turn(text_with_usage("done", usage(3, 4, 7))));
+    agent.add_middleware(InvokeModelStage::wrap(|context, next| {
+        next.call(context).map_result(|result| async move {
+            futures::future::pending::<()>().await;
+            result
+        })
+    }));
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let mut stream = agent.stream("go");
+    let stalled = loop {
+        match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
+            Ok(Some(event)) => drop(event.unwrap()),
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
+    assert!(stalled, "the middleware should still be awaiting");
+    drop(stream);
+
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_whose_wrap_middleware_drops_it_after_its_metadata() {
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn(text_with_usage("done", usage(3, 4, 7))))
+        .retry_strategy(vec![])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.add_middleware(InvokeModelStage::wrap(|context, next| {
+        StageStream::new(async_stream::stream! {
+            let mut inner = next.call(context);
+            while let Some(item) = inner.next().await {
+                if let StageItem::Event(AgentStreamEvent::ModelStreamUpdate(update)) = &item
+                    && matches!(update.event, ModelStreamEvent::Metadata(_))
+                {
+                    break;
+                }
+                yield item;
+            }
+            drop(inner);
+            yield StageItem::Done(Err(Error::other("middleware stopped").into()));
+        })
+    }));
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let error = agent.invoke("go").await.unwrap_err();
+
+    assert_eq!(error.to_string(), "middleware stopped");
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+/// Streams a metadata event, then either ends without a result or never yields again.
+struct MetadataThenModel {
+    hang: bool,
+}
+
+#[strands::async_trait]
+impl Model for MetadataThenModel {
+    fn stream(&self, _request: ModelRequest) -> BoxStream<'static, strands::Result<ModelStreamEvent>> {
+        unreachable!("the agent calls stream_aggregated")
+    }
+
+    fn stream_aggregated(&self, _request: ModelRequest) -> BoxStream<'static, strands::Result<AggregatedEvent>> {
+        let metadata = futures::stream::iter([Ok(AggregatedEvent::ModelStreamEvent(
+            ModelMetadataEvent::new().with_usage(usage(3, 4, 7)).into(),
+        ))]);
+        if self.hang {
+            Box::pin(metadata.chain(futures::stream::pending()))
+        } else {
+            Box::pin(metadata)
+        }
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        BaseModelConfig::default()
+    }
+
+    fn update_config(&self, _config: BaseModelConfig) -> strands::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_cancelled_while_its_model_stream_waits() {
+    let mut agent = Agent::builder()
+        .model(MetadataThenModel { hang: true })
+        .printer(false)
+        .build()
+        .unwrap();
+    let handle = agent.cancel_handle();
+
+    let mut result = None;
+    let mut stream = agent.stream("go");
+    while let Some(event) = stream.next().await {
+        match event.unwrap() {
+            AgentStreamEvent::ModelStreamUpdate(update) if matches!(update.event, ModelStreamEvent::Metadata(_)) => {
+                handle.cancel(CancelOptions::default());
+            }
+            AgentStreamEvent::AgentResult(done) => result = Some(done),
+            _ => {}
+        }
+    }
+    drop(stream);
+    let result = result.unwrap();
+
+    let request = result.invocation_context().unwrap().usage();
+    assert_eq!(result.stop_reason(), StopReason::Cancelled);
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_whose_model_stream_ends_without_a_result() {
+    let mut agent = Agent::builder()
+        .model(MetadataThenModel { hang: false })
+        .printer(false)
+        .build()
+        .unwrap();
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let error = agent.invoke("go").await.unwrap_err();
+
+    assert_eq!(error.to_string(), "model stream ended without a result");
     let request = request_context.lock().unwrap().take().unwrap().usage();
     assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
     assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));

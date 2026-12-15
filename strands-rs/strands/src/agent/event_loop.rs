@@ -1111,18 +1111,15 @@ impl Agent {
             finished: finished.clone(),
         });
         let stream = self.local.middleware().invoke::<InvokeModelStage>(context, terminal);
+        let finished_call = FinishedCall {
+            meter: self.local.meter().clone(),
+            finished: finished.clone(),
+        };
         let outcome = self.drive_model_stage(run, stream).await;
-        let finished = finished.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if outcome.is_err()
-            && let Some(metadata) = finished
-        {
-            // A call that finished before a middleware above the terminal failed is metered here.
-            self.local
-                .meter()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .update_cycle(metadata.usage.as_ref(), metadata.metrics.as_ref());
+        if outcome.is_ok() {
+            finished.lock().unwrap_or_else(PoisonError::into_inner).take();
         }
+        drop(finished_call);
         let invoked = invoked.lock().unwrap_or_else(PoisonError::into_inner).take();
         let latest_model_state = latest_model_state.lock().unwrap_or_else(PoisonError::into_inner).take();
         if outcome.is_ok()
@@ -1404,6 +1401,24 @@ struct ModelTerminal {
     meter: Arc<Mutex<Meter>>,
     /// The metadata of the last call that finished, for the agent to meter if the chain fails.
     finished: Arc<Mutex<Option<ModelMetadataEvent>>>,
+}
+
+/// Meters a call that reached `Done` if the chain above the terminal then fails or is dropped.
+struct FinishedCall {
+    meter: Arc<Mutex<Meter>>,
+    finished: Arc<Mutex<Option<ModelMetadataEvent>>>,
+}
+
+impl Drop for FinishedCall {
+    fn drop(&mut self) {
+        let finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(metadata) = finished {
+            self.meter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update_cycle(metadata.usage.as_ref(), metadata.metrics.as_ref());
+        }
+    }
 }
 
 /// Counts the usage a model call reported if it ends without a result: it fails, is cancelled,
