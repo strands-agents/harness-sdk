@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
-import { appendExcerpt, filterLabels, resultSections, searchFilters, toggleProduct } from '../src/util/site-search'
+import { appendExcerpt, clickProduct, filterLabels, resultSections, searchFilters } from '../src/util/site-search'
 
 const languageProducts = new Set(['Harness', 'Harness SDK'])
 
@@ -37,11 +37,17 @@ describe('filterLabels', () => {
   })
 })
 
-describe('toggleProduct', () => {
-  it('adds and removes a product, keeping chip order', () => {
-    const order = ['Harness', 'Harness SDK', 'Box']
-    expect(toggleProduct(['Box'], 'Harness', order)).toEqual(['Harness', 'Box'])
-    expect(toggleProduct(['Harness', 'Box'], 'Box', order)).toEqual(['Harness'])
+describe('clickProduct', () => {
+  const order = ['Harness', 'Harness SDK', 'Box']
+
+  it('selects only the clicked product', () => {
+    expect(clickProduct(['Harness', 'Harness SDK'], 'Box', order, false)).toEqual(['Box'])
+    expect(clickProduct(['Harness', 'Harness SDK'], 'Harness', order, false)).toEqual(['Harness'])
+  })
+
+  it('adds or removes the product with Shift, keeping filter order', () => {
+    expect(clickProduct(['Box'], 'Harness', order, true)).toEqual(['Harness', 'Box'])
+    expect(clickProduct(['Harness', 'Box'], 'Box', order, true)).toEqual(['Harness'])
   })
 })
 

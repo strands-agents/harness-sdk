@@ -366,7 +366,7 @@ for every configured product, as above, to start the development server offline.
 
 ### 11. Site Search (`src/components/SiteSearch.astro`)
 
-**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. With no query it shows only the search box, like Starlight's dialog did. Once there's a query, a sidebar beside the results lets readers pick one or more products (All, each navbar product, and Blog), and, while Harness or Harness SDK is selected, an SDK language. Each product shows its hit count for the current query. On phones the filters are one swipeable row above the results. Search box, results and sizes follow the Starlight dialog it replaces.
+**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. With no query it shows only the search box, like Starlight's dialog did. Once there's a query, a sidebar beside the results lets readers pick a product (All, each navbar product, and Blog; Shift-click adds or removes one for a multi-product search), and, while Harness or Harness SDK is selected, an SDK language. The language starts as the one the header's language toggle shows, until the reader picks one in the dialog. Each product shows its hit count for the current query. On phones the filters are one swipeable row above the results. Search box, results and sizes follow the Starlight dialog it replaces.
 
 **Defaults:** The dialog starts with the current page's product selected. On a Harness or Harness SDK page both start selected, on a blog page Blog does, and on a page without a product (home, integrations, community) nothing is selected, so it searches everything. Nothing is saved between pages.
 

@@ -57,6 +57,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
                   class="search-filter"
                   aria-pressed={String(selected.has(option.label))}
                   data-search-product={option.label}
+                  title="Shift-click to select more than one"
                   data-has-languages={option.hasLanguages ? '' : undefined}
                 >
                   {option.label} <span class="search-count" data-search-count />
@@ -91,12 +92,13 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 </strands-search>
 
 <script>
+  import { normalizeSdkLanguage, sdkLanguageLabel } from '../config/languages'
   import {
     appendExcerpt,
+    clickProduct,
     filterLabels,
     resultSections,
     searchFilters,
-    toggleProduct,
     type PagefindFilters,
     type StrandsSearchElement,
   } from '../util/site-search'
@@ -187,6 +189,8 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     )
     #products = this.#productFilters.filter((filter) => filter.getAttribute('aria-pressed') === 'true').map((filter) => filter.dataset.searchProduct!)
     #language: string | undefined
+    /** Set once the reader picks a language here; until then the dialog follows the site's language. */
+    #languageChosen = false
     #pagefind: Promise<Pagefind> | undefined
     #pagefindReady = false
     #search: PagefindSearch | null = null
@@ -199,10 +203,15 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       this.#all.addEventListener('click', () => this.#selectProducts([]))
       for (const filter of this.#productFilters) {
         const product = filter.dataset.searchProduct!
-        filter.addEventListener('click', () => this.#selectProducts(toggleProduct(this.#products, product, this.#order)))
+        filter.addEventListener('click', (event) =>
+          this.#selectProducts(clickProduct(this.#products, product, this.#order, event.shiftKey))
+        )
       }
       for (const filter of this.#languageFilters) {
-        filter.addEventListener('click', () => this.#selectLanguage(filter.dataset.searchLanguage || undefined))
+        filter.addEventListener('click', () => {
+          this.#languageChosen = true
+          this.#selectLanguage(filter.dataset.searchLanguage || undefined)
+        })
       }
       this.#more.addEventListener('click', () => this.#showMore())
       this.querySelector('[data-search-close]')!.addEventListener('click', () => this.close())
@@ -235,6 +244,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 
     open() {
       this.preload().catch(() => {})
+      if (!this.#languageChosen) this.#followSiteLanguage()
       this.#dialog.showModal()
       document.body.setAttribute('data-search-open', '')
       this.#input.focus()
@@ -251,6 +261,13 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       for (const filter of this.#productFilters) filter.setAttribute('aria-pressed', String(products.includes(filter.dataset.searchProduct!)))
       this.#languageGroup.hidden = !products.some((product) => this.#languageProducts.has(product))
       this.#run()
+    }
+
+    /** Selects the language the header's language toggle shows, if the page has one. */
+    #followSiteLanguage() {
+      const slug = normalizeSdkLanguage(document.documentElement.dataset.sdkLanguage ?? '')
+      const language = slug && sdkLanguageLabel(slug)
+      if (language !== this.#language) this.#selectLanguage(language)
     }
 
     #selectLanguage(language: string | undefined) {
@@ -408,6 +425,16 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     font-size: 1rem;
     line-height: 1.75;
     box-shadow: var(--sl-shadow-lg, 0 1rem 3rem rgb(0 0 0 / 0.3));
+  }
+
+  /* Starlight sets color-scheme on docs pages only; standalone pages need it here too, or their
+     dark theme gets light scrollbars. */
+  .search-dialog {
+    color-scheme: dark;
+  }
+
+  :global(:root[data-theme='light']) .search-dialog {
+    color-scheme: light;
   }
 
   .search-dialog::backdrop {
@@ -670,6 +697,10 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     background-color: var(--sl-color-accent-low);
   }
 
+  .search-results :global(:is(.result-title, .result-section):is(:hover, :focus-within) .result-link) {
+    color: var(--sl-color-text-accent);
+  }
+
   .search-results :global(.result-title) {
     padding: 0.75rem 1rem 0.75rem 3rem;
     border-radius: 0.25rem 0.25rem 0 0;
@@ -772,7 +803,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     .search-dialog {
       margin: 4rem auto auto;
       width: 90%;
-      max-width: 50rem;
+      max-width: 64rem;
       height: max-content;
       max-height: calc(100% - 8rem);
       border-radius: 0.5rem;

@@ -49,8 +49,17 @@ export function filterLabels(filters: PagefindFilters): string[] {
   )
 }
 
-/** Selects or deselects one product, keeping the products in chip order. */
-export function toggleProduct(selected: readonly string[], product: string, order: readonly string[]): string[] {
+/**
+ * The products selected after clicking one: only that product, or with `additive` (Shift-click) the
+ * selection with that product added or removed, in filter order.
+ */
+export function clickProduct(
+  selected: readonly string[],
+  product: string,
+  order: readonly string[],
+  additive: boolean
+): string[] {
+  if (!additive) return [product]
   const next = new Set(selected)
   if (!next.delete(product)) next.add(product)
   return order.filter((candidate) => next.has(candidate))
