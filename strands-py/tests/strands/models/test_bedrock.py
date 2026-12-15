@@ -8996,15 +8996,25 @@ def test_format_request_strict_tools_sends_the_sdks_own_tools_without_bounds(bed
     assert all("json" in spec["inputSchema"] for spec in specs)
 
     model = BedrockModel(model_id=model_id, strict_tools=True)
-    for spec in specs:
-        assert _bound_keywords(spec["inputSchema"]["json"]), f"{spec['name']} has no bounds to move"
-        assert not _bound_keywords(_sent_schema(model, messages, spec)), spec["name"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for spec in specs:
+            assert _bound_keywords(spec["inputSchema"]["json"]), f"{spec['name']} has no bounds to move"
+            assert not _bound_keywords(_sent_schema(model, messages, spec)), spec["name"]
 
 
 def test_format_request_strict_tools_warns_once_about_a_tuple(bedrock_client, model_id, messages):
     schema = {
         "type": "object",
-        "properties": {"view_range": {"type": "array", "prefixItems": [{"type": "integer"}], "items": False}},
+        "properties": {
+            "view_range": {
+                "type": "array",
+                "prefixItems": [{"type": "integer"}, {"type": "integer"}],
+                "items": False,
+                "minItems": 2,
+                "maxItems": 2,
+            }
+        },
     }
     tool_spec = _strict_tool_spec(schema, name="tuple_tool")
     model = BedrockModel(model_id=model_id, strict_tools=True)

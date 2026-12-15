@@ -589,3 +589,20 @@ def test_find_unsupported_keywords_ignores_bounds_and_closed_objects():
     schema = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}}
 
     assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == []
+
+
+def test_find_unsupported_keywords_reports_a_tuple_prefix_items_after_its_item_count_bounds_move():
+    schema = {
+        "type": "object",
+        "properties": {
+            "range": {
+                "type": "array",
+                "prefixItems": [{"type": "number"}, {"type": "number"}],
+                "items": False,
+                "minItems": 2,
+                "maxItems": 2,
+            }
+        },
+    }
+
+    assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == ["prefixItems"]
