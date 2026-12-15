@@ -2024,9 +2024,14 @@ def test_call_tool_sync_other_mcp_error_code(mock_transport, mock_session):
         assert "Tool execution failed" in result["content"][0]["text"]
 
 
-def test_call_tool_sync_elicitation_error_malformed_data(mock_transport, mock_session):
-    """Test that -32042 with unparseable data falls through to generic error."""
-    error = make_mcp_error(code=-32042, data={"garbage": True})
+@pytest.mark.parametrize(
+    "data",
+    [{"garbage": True}, None, {"elicitations": "not-a-list"}, {"elicitations": []}],
+    ids=["malformed", "missing", "non_list", "empty"],
+)
+def test_call_tool_sync_elicitation_error_without_elicitations_falls_through(mock_transport, mock_session, data):
+    """Test that -32042 without a non-empty elicitations list falls through to generic error."""
+    error = make_mcp_error(code=-32042, data=data)
     mock_session.call_tool.side_effect = error
 
     with MCPClient(mock_transport["transport_callable"]) as client:

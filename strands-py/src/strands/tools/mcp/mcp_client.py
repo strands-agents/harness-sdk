@@ -42,7 +42,6 @@ from mcp.types import (
     CancelledNotification,
     CancelledNotificationParams,
     ClientNotification,
-    ElicitationRequiredErrorData,
     GetPromptResult,
     Implementation,
     ListPromptsResult,
@@ -1690,11 +1689,10 @@ class MCPClient(ToolProvider):
                 original exception message.
         """
         if isinstance(exception, MCPError) and exception.error.code == -32042:
-            try:
-                # Validate only; serialize the raw wire data so it matches what the server sent (as TS/Rust do).
-                ElicitationRequiredErrorData.model_validate(exception.error.data)
-                elicitations = exception.error.data["elicitations"]
-
+            # Same check as TS/Rust: pass a non-empty elicitations list through exactly as the server sent it.
+            data = exception.error.data
+            elicitations = data.get("elicitations") if isinstance(data, dict) else None
+            if isinstance(elicitations, list) and elicitations:
                 return MCPToolResult(
                     status="error",
                     toolUseId=tool_use_id,
@@ -1702,8 +1700,6 @@ class MCPClient(ToolProvider):
                         {"text": (f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}")}
                     ],
                 )
-            except Exception:
-                logger.debug("Failed to parse ElicitationRequiredErrorData from -32042 error", exc_info=True)
 
         if isinstance(exception, _MCPCallCancelledError):
             result = MCPToolResult(
