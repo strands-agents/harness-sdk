@@ -160,6 +160,7 @@ impl Agent {
         guard.armed = false;
         guard.agent.in_flight = None;
         guard.agent.end_cancel_scope();
+        guard.agent.mcp.apply_changes(guard.agent.local.tool_registry_mut());
         result
     }
 

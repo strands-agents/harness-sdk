@@ -50,6 +50,58 @@ async fn removes_old_tools_and_adds_new_tools_when_on_tools_changed_fires() {
     assert_eq!(agent.tool_registry().get("tool_b").unwrap().description(), "B-updated");
 }
 
+#[tokio::test]
+async fn a_direct_tool_call_while_idle_sees_a_refresh_without_a_model_call() {
+    let server = TestServer::with_tools(vec![tool("tool_a", "A")]);
+    let client = client_with(server.clone(), McpClientOptions::default());
+    let mut agent = Agent::builder()
+        .model(MockModel::new())
+        .tools([client.clone()])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.initialize().await.unwrap();
+
+    server.set_tools(vec![tool("echo", "Echo")]);
+    client.handle_tools_changed().await;
+    let result = agent
+        .tool("echo")
+        .invoke(serde_json::json!({"value": "hi"}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&result.content).unwrap(),
+        serde_json::json!([{"text": "hi"}])
+    );
+    assert_eq!(tool_names(&agent), ["echo"]);
+}
+
+#[tokio::test]
+async fn a_refresh_after_the_last_model_call_applies_when_the_invocation_ends() {
+    let server = TestServer::with_tools(vec![tool("tool_a", "A")]);
+    let client = client_with(server.clone(), McpClientOptions::default());
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn("done"))
+        .tools([client.clone()])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.initialize().await.unwrap();
+    let (hook_server, hook_client) = (server.clone(), client.clone());
+    agent.add_async_hook::<crate::hooks::AfterInvocationEvent<'_>>(move |_event| {
+        let (server, client) = (hook_server.clone(), hook_client.clone());
+        Box::pin(async move {
+            server.set_tools(vec![tool("tool_b", "B")]);
+            client.handle_tools_changed().await;
+        })
+    });
+
+    agent.invoke("hi").await.unwrap();
+
+    assert_eq!(tool_names(&agent), ["tool_b"]);
+}
+
 /// An agent with one MCP tool, a user tool and the context manager's retrieval tool.
 async fn refresh_setup() -> (Agent, TestServer, McpClient) {
     let server = TestServer::with_tools(vec![tool("tool_a", "MCP tool_a")]);

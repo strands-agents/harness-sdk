@@ -718,6 +718,7 @@ impl Agent {
 
     /// The agent's tools, to add or remove some.
     pub fn tool_registry_mut(&mut self) -> &mut ToolRegistry {
+        self.mcp.apply_changes(self.local.tool_registry_mut());
         self.local.tool_registry_mut()
     }
 
