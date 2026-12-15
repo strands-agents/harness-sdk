@@ -549,6 +549,11 @@ Use typed content blocks for documents, images, audio, and video:
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock.rs:multimodal"
 ```
 
+To attach a JSON or XML file, use `DocumentFormat::Json` or
+`DocumentFormat::Xml` and provide the content as text, UTF-8 bytes, or an S3
+location. `BedrockModel` sends these documents as `txt` in messages and tool
+results. Choose a model that accepts `txt` documents.
+
 For the full list of input types, see
 [`ContentBlock`](@api/rust/strands/types/enum.ContentBlock.html).
 

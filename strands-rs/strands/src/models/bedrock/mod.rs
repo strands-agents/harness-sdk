@@ -46,7 +46,9 @@ use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountToken
 use super::model::{
     base_model_info, estimate_tokens, resolve_cache_sections, resolve_config_metadata, resolve_max_tokens,
 };
-use super::model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, server_side_summary_off};
+use super::model_info::{
+    DeferredToolLoading, ModelCapabilities, ModelInfo, accepts_mime_type, server_side_summary_off,
+};
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
 use super::streaming::{ANTHROPIC_REASONING_PROVIDER, ModelStreamEvent, tag_signed_reasoning};
 use crate::error::{ContextWindowOverflowError, Error, ModelError, Result};
@@ -517,7 +519,8 @@ impl fmt::Debug for BedrockModelOptions {
 ///
 /// Supports streaming and non-streaming responses, tool use, reasoning, citations, documents and
 /// media, prompt caching ([`BedrockCacheConfig`]), guardrails ([`BedrockGuardrailConfig`]),
-/// native token counting and structured output.
+/// native token counting and structured output. JSON and XML document attachments are sent with
+/// the Converse `txt` format.
 ///
 /// Cheap to clone and to share as `Arc<dyn Model>`: clones share one configuration and one AWS
 /// client, so [`update_config`](Self::update_config) on any clone changes them all.
@@ -715,12 +718,34 @@ fn resolve_config(raw: &BedrockModelConfig) -> BedrockModelConfig {
     config
 }
 
-/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model
-/// where that differs from the shared info, and the user's override on top.
+/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model,
+/// the document MIME types it sends as text, and the user's override on top.
 fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
     let mut base = config.to_base();
     base.model_id
         .get_or_insert_with(|| MODEL_DEFAULTS.bedrock.model_id.to_owned());
+    let info = base_model_info(&base);
+    let accepted_mime_types_with_text_aliases = info
+        .capabilities
+        .accepted_mime_types
+        .as_ref()
+        .filter(|_| accepts_mime_type(&info, "text/plain"))
+        .map(|accepted| {
+            let mut accepted = accepted.clone();
+            for alias in ["application/json", "application/xml"] {
+                if !accepted.iter().any(|mime_type| mime_type.as_str() == alias) {
+                    accepted.push(alias.to_owned());
+                }
+            }
+            accepted
+        });
+    let text_aliases = accepted_mime_types_with_text_aliases.map(|accepted_mime_types| ModelInfo {
+        capabilities: ModelCapabilities {
+            accepted_mime_types: Some(accepted_mime_types),
+            ..ModelCapabilities::default()
+        },
+        ..ModelInfo::default()
+    });
     let caching = bedrock_cache_model_info(config.model_id_or_default());
     // Claude-signed reasoning is taken back on a Claude model id, and on one that names no vendor
     // (an application inference profile ARN); reasoning produced through the latter is not tagged,
@@ -741,10 +766,11 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
         ..ModelInfo::default()
     });
     ModelInfo::merge([
-        Some(&base_model_info(&base)),
+        Some(&info),
         Some(&server_side_summary_off()),
         caching.as_ref(),
         reasoning.as_ref(),
+        text_aliases.as_ref(),
         strict.as_ref(),
         config.model_info.as_ref(),
     ])

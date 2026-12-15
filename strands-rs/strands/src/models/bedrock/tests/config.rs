@@ -5,6 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::models::bedrock::{BedrockModelOptions, construction_warnings};
 
+use crate::models::model_info::lookup_model_info;
 use crate::models::{
     BaseModelConfig, CacheConfig, CacheStrategy, ModelCapabilities, ModelInfo, ModelLimits, PromptCaching,
 };
@@ -171,6 +172,44 @@ fn reads_cache_points_for_claude_model_ids_from_the_shared_model_info() {
         model.model_info().capabilities.prompt_caching,
         Some(PromptCaching::CachePoints)
     );
+}
+
+#[test]
+fn accepts_json_and_xml_when_the_model_accepts_plain_text() {
+    let model_id = "us.anthropic.claude-sonnet-4-6";
+    let mut expected = lookup_model_info(model_id)
+        .capabilities
+        .accepted_mime_types
+        .expect("Claude MIME types");
+    expected.extend(["application/json".to_owned(), "application/xml".to_owned()]);
+
+    let (model, _) = provider(with_model_id(model_id));
+
+    assert_eq!(model.model_info().capabilities.accepted_mime_types, Some(expected));
+}
+
+#[test]
+fn does_not_accept_json_and_xml_for_a_text_only_model() {
+    let (model, _) = provider(with_model_id("amazon.nova-micro-v1:0"));
+
+    assert_eq!(model.model_info().capabilities.accepted_mime_types, Some(Vec::new()));
+}
+
+#[test]
+fn honors_an_explicit_override_of_the_media_list() {
+    let accepted = vec!["text/plain".to_owned()];
+    let (model, _) = provider(BedrockModelConfig {
+        model_info: Some(ModelInfo {
+            capabilities: ModelCapabilities {
+                accepted_mime_types: Some(accepted.clone()),
+                ..ModelCapabilities::default()
+            },
+            ..ModelInfo::default()
+        }),
+        ..with_model_id("us.anthropic.claude-sonnet-4-6")
+    });
+
+    assert_eq!(model.model_info().capabilities.accepted_mime_types, Some(accepted));
 }
 
 #[test]
