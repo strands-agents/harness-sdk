@@ -203,7 +203,7 @@ def test__init__(model, client):
     assert isinstance(model, AudioCapable)
     assert isinstance(model, Restartable)
     assert (model.api_key, model.organization, model.project, model.timeout_s) == ("key", None, None, 3000)
-    assert realtime.AsyncOpenAI.call_args.kwargs["websocket_base_url"] == "wss://api.openai.com/v1"
+    assert realtime.AsyncOpenAI.call_args.kwargs["websocket_base_url"] is None
     client.realtime.connect.assert_not_called()
 
     tru_config = model.get_config()
@@ -361,37 +361,33 @@ def test_update_config_warns_on_unknown_keys(model, model_config, invalid_key):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("options", "env", "path", "exp_headers"),
+    ("options", "env", "exp_headers"),
     [
         (
             {"api_key": "key", "organization": "org", "project": "project"},
             {"OPENAI_ORG_ID": "id", "OPENAI_PROJECT_ID": "id"},
-            "/v1/realtime",
             ("Bearer key", "org", "project", None),
         ),
         (
             {"api_key": "key"},
             {"OPENAI_ORGANIZATION": "org", "OPENAI_PROJECT": "project", "OPENAI_ORG_ID": "id"},
-            "/v1/realtime",
             ("Bearer key", "org", "project", None),
         ),
         (
             {"api_key": "key"},
             {"OPENAI_ORG_ID": "org", "OPENAI_PROJECT_ID": "project"},
-            "/v1/realtime",
             ("Bearer key", "org", "project", None),
         ),
-        ({"api_key": "key", "organization": "", "project": ""}, {}, "/v1", ("Bearer key", None, None, None)),
+        ({"api_key": "key", "organization": "", "project": ""}, {}, ("Bearer key", None, None, None)),
         (
             {"auth_headers": {"xi-api-key": "key"}},
             {"OPENAI_ORG_ID": "org", "OPENAI_PROJECT_ID": "project"},
-            "/v1/realtime",
             (None, None, None, "key"),
         ),
     ],
     ids=["arguments", "strands-env", "openai-env", "empty", "auth-headers"],
 )
-async def test_start_uses_openai_client_transport(monkeypatch, options, env, path, exp_headers):
+async def test_start_uses_openai_client_transport(monkeypatch, options, env, exp_headers):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     requests = []
@@ -409,7 +405,7 @@ async def test_start_uses_openai_client_transport(monkeypatch, options, env, pat
         model = realtime.OpenAIRealtimeModel(
             model_id="gpt-realtime",
             transcription_model_id="gpt-transcribe",
-            url=f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}{path}",
+            websocket_base_url=f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1",
             params={"tracing": None},
             **options,
         )

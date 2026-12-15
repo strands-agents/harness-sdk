@@ -129,7 +129,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         api_key: str | None = None,
         organization: str | None = None,
         project: str | None = None,
-        url: str = "wss://api.openai.com/v1/realtime",
+        websocket_base_url: str | None = None,
         auth_headers: dict[str, str] | None = None,
         timeout_s: int = OPENAI_MAX_TIMEOUT_S,
         voice: str = "alloy",
@@ -142,7 +142,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             api_key: OpenAI API key. Defaults to ``OPENAI_API_KEY``.
             organization: OpenAI organization. Defaults to ``OPENAI_ORGANIZATION``, then ``OPENAI_ORG_ID``.
             project: OpenAI project. Defaults to ``OPENAI_PROJECT``, then ``OPENAI_PROJECT_ID``.
-            url: Realtime WebSocket endpoint. Defaults to OpenAI's.
+            websocket_base_url: WebSocket base URL for ``openai.AsyncOpenAI``. Defaults to OpenAI's.
             auth_headers: Headers that authenticate the connection instead of an OpenAI API key, organization,
                 and project.
             timeout_s: Maximum connection duration in seconds. Unless ``connection.restart_after_s`` is
@@ -206,12 +206,12 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             "output": {"format": "pcm", "sample_rate": DEFAULT_SAMPLE_RATE, "channels": 1},
         }
 
-        # The client requires an API key even when auth_headers omit it, and appends /realtime to its base URL.
+        # The client requires an API key even when auth_headers omit it.
         self._client = AsyncOpenAI(
             api_key=self.api_key or "unused",
             organization=self.organization or None,
             project=self.project or None,
-            websocket_base_url=url.removesuffix("/realtime"),
+            websocket_base_url=websocket_base_url,
         )
         self._connection: AsyncRealtimeConnection | None = None
         self._connection_id: str | None = None
