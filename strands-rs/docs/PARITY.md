@@ -289,18 +289,34 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `src/retry/__tests__/backoff-strategy.test.ts`
 
-- Rust tests: `strands/src/retry/backoff_strategy.rs`
+- Rust tests: `strands/src/retry/backoff_strategy/tests.rs`
 - Ported / total: 15 / 19
-- Gaps: The three "rejects attempts below 1" cases and "rejects non-integer attempts" are compile-time:
-  `BackoffContext::attempt` is a `NonZeroU32`. `Math.random` is replaced through `with_random`. Rust adds overflow
-  saturation
+- Gaps:
+  - The three "rejects attempts below 1" cases and "rejects non-integer attempts" are compile-time:
+    `BackoffContext::attempt` is a `NonZeroU32`.
+  - `Math.random` is replaced through `with_random`.
+  - Rust adds overflow saturation.
+  - The constructor validation and overflow cases TS added after the pin
+    ([#6937](https://github.com/strands-agents/harness-sdk/pull/6937)) are not counted until the pin moves.
+  - Ported from #6937: "ExponentialBackoff multiplier rejects" for `-1`, `Infinity` and `NaN`
+    (`exponential_backoff_multiplier_rejects`), "accepts Infinity as no cap" with `Duration::MAX`
+    (`accepts_infinity_as_no_cap`), "returns maxMs for multiplier" (`returns_max_ms_for_multiplier`), "stays finite for
+    multiplier" as a nonzero delay without a panic (`stays_finite_for_multiplier_with_uncapped_max_ms`; a `Duration` is
+    always finite and non-negative) and "keeps a zero baseMs at zero" (`keeps_a_zero_base_ms_at_zero`).
+  - Not ported from #6937: the `delayMs`, `baseMs` and `maxMs` rejections (a `Duration` cannot be negative, NaN or
+    infinite), "rejects an unknown jitter" (`JitterKind` is an enum) and the non-number `'1'` rows (typed input)
 
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
-- Rust tests: `strands/src/retry/default_model_retry_strategy.rs`, `strands/src/retry/plugin.rs`
+- Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
 - Ported / total: 15 / 15
-- Gaps: "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
-  duplicate-strategy warning (by strategy `name()`)
+- Gaps:
+  - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
+    duplicate-strategy warning (by strategy `name()`).
+  - "keeps waiting when the delay exceeds the setTimeout limit", added after the pin by
+    [#6937](https://github.com/strands-agents/harness-sdk/pull/6937), is ported on the paused tokio timer
+    (`keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit`) and not counted until the pin moves.
+  - Rust waits the full delay (DIVERGENCES.md)
 
 ### `src/hooks/__tests__/registry.test.ts`
 

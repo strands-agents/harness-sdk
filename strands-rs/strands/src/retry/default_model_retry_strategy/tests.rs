@@ -4,7 +4,7 @@ use super::*;
 use crate::cancel::{CancelHandle, CancelOptions};
 use crate::error::{ModelNetworkError, ModelThrottledError};
 use crate::retry::backoff_strategy::{ConstantBackoff, ConstantBackoffOptions};
-use crate::retry::model_retry_strategy::{ModelAttempt, Sleeper, retry_model};
+use crate::retry::model_retry_strategy::{ModelAttempt, Sleeper, TokioSleeper, retry_model};
 
 #[derive(Default)]
 struct RecordingSleeper(Mutex<Vec<Duration>>);
@@ -136,6 +136,15 @@ async fn sets_retry_true_on_model_throttled_error_and_sleeps_for_the_configured_
     let error = throttled("rate limited");
     assert!(run(&strategy, failed(&error, 1), &sleeper).await);
     assert_eq!(sleeper.calls(), [ms(500)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit() {
+    let strategy = constant(3, ms(3_000_000_000));
+    let error = throttled("rate limited");
+    let started = tokio::time::Instant::now();
+    assert!(retry_model(&strategy, failed(&error, 1), &TokioSleeper).await.unwrap());
+    assert!(started.elapsed() >= ms(3_000_000_000));
 }
 
 #[tokio::test]

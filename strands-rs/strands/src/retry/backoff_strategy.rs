@@ -9,6 +9,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::error::{Error, Result};
+
 type RandomSource = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 fn default_random() -> RandomSource {
@@ -78,6 +80,14 @@ pub enum JitterKind {
 
 fn nanos(duration: Duration) -> f64 {
     duration.as_nanos() as f64
+}
+
+/// A number as JavaScript prints it in an error message.
+fn js_number(number: f64) -> String {
+    if number.is_infinite() {
+        return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    number.to_string()
 }
 
 /// A duration from a count of nanoseconds, rounded; zero for negative or NaN input, saturating.
@@ -254,7 +264,23 @@ pub struct ExponentialBackoff {
 
 impl ExponentialBackoff {
     /// Creates the strategy.
-    pub fn new(options: ExponentialBackoffOptions) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `multiplier` is negative or not finite.
+    pub fn new(options: ExponentialBackoffOptions) -> Result<Self> {
+        let multiplier = options.multiplier;
+        if !multiplier.is_finite() || multiplier < 0.0 {
+            return Err(Error::other(format!(
+                "ExponentialBackoff: multiplier must be a non-negative finite number (got {})",
+                js_number(multiplier)
+            )));
+        }
+        Ok(Self::unchecked(options))
+    }
+
+    /// Creates the strategy from options known to be valid.
+    pub(crate) fn unchecked(options: ExponentialBackoffOptions) -> Self {
         Self {
             options,
             random: default_random(),
@@ -271,7 +297,7 @@ impl ExponentialBackoff {
 
 impl Default for ExponentialBackoff {
     fn default() -> Self {
-        Self::new(ExponentialBackoffOptions::default())
+        Self::unchecked(ExponentialBackoffOptions::default())
     }
 }
 

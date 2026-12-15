@@ -17,7 +17,7 @@ const DEFAULT_BACKOFF_BASE: Duration = Duration::from_secs(4);
 const DEFAULT_BACKOFF_MAX: Duration = Duration::from_secs(240);
 
 fn default_backoff() -> Arc<dyn BackoffStrategy> {
-    Arc::new(ExponentialBackoff::new(
+    Arc::new(ExponentialBackoff::unchecked(
         ExponentialBackoffOptions::builder()
             .base(DEFAULT_BACKOFF_BASE)
             .max(DEFAULT_BACKOFF_MAX)
