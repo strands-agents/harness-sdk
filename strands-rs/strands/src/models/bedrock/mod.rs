@@ -246,8 +246,8 @@ pub struct BedrockModelConfig {
     /// other features outside its strict subset (tuples via `prefixItems`, recursive or external
     /// `$ref`, `additionalProperties` other than `false`) with a 400 at request time, and compiles
     /// each new schema on first use, which can take minutes. Turns deferred tool loading off, so
-    /// `Offload::defer` and the `deferredToolLoading` preset send every full spec; a `model_info` override of `deferred_tool_loading` still wins. Default
-    /// `false`.
+    /// `Offload::defer` and the `deferredToolLoading` preset send every full spec; a `model_info`
+    /// override of `deferred_tool_loading` still wins. Default `false`.
     pub strict_tools: Option<bool>,
 }
 
