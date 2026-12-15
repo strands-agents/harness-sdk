@@ -171,6 +171,12 @@ def _snapshot_key(session_id: str, agent_id: str, *, snapshot_id: str | None) ->
     return f"{prefix}{_IMMUTABLE_HISTORY}/snapshot_{snapshot_id}.json"
 
 
+# strands-ts and strands-rs name an unconfigured agent's scope folder "agent" where this SDK names
+# it "default", so one session id lands in a different folder in each. Maps each default to the
+# other so a session started in either SDK is found from the other.
+_CROSS_SDK_DEFAULT_AGENT_IDS = {"default": "agent", "agent": "default"}
+
+
 def _multi_agent_latest_key(session_id: str, orchestrator_id: str) -> str:
     orchestrator_id = validate_identifier(orchestrator_id, Identifier.AGENT)
     return f"{_session_prefix(session_id)}scopes/multiAgent/{orchestrator_id}/snapshots/{_SNAPSHOT_LATEST}"
@@ -311,6 +317,10 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         # Each orchestrator rebinds independently because synchronous invocations use fresh event loops.
         self._multi_agent_save_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
         self._agent_archive: Archive | None = None
+        # Scope folders adopted from another SDK, keyed by this SDK's agent id. Set when a restore
+        # finds the session only under the other SDK's default folder, so later saves continue the
+        # conversation there instead of forking it into two folders under one session id.
+        self._adopted_agent_ids: dict[str, str] = {}
 
     @property
     def _resolved_storage(self) -> Storage:
@@ -499,7 +509,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         if start_after is not None:
             _validate_snapshot_id(start_after)
 
-        history_prefix = f"{_snapshots_prefix(self.session_id, agent.agent_id)}{_IMMUTABLE_HISTORY}/"
+        history_prefix = f"{_snapshots_prefix(self.session_id, self._agent_folder(agent))}{_IMMUTABLE_HISTORY}/"
         keys = await self._resolved_storage.list(history_prefix)
         ids = sorted(
             snapshot_id
@@ -549,7 +559,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         await self._include_archive_data(agent, snapshot)
         data = _serialize_snapshot(snapshot)
         snapshot_id = None if is_latest else _new_snapshot_id()
-        key = _snapshot_key(self.session_id, agent.agent_id, snapshot_id=snapshot_id)
+        key = _snapshot_key(self.session_id, self._agent_folder(agent), snapshot_id=snapshot_id)
         await self._resolved_storage.write(key, data)
         return snapshot_id
 
@@ -573,6 +583,9 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         had_messages = len(agent.messages) > 0
         restored = await self._restore(agent)
 
+        if restored:
+            await self._warn_on_split_session(agent)
+
         if restored and had_messages:
             logger.warning(
                 "agent_id=<%s>, session_id=<%s> | agent had existing messages that were overwritten by session restore",
@@ -590,10 +603,62 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             )
             agent.messages = []
 
+    async def _warn_on_split_session(self, agent: LocalAgent) -> None:
+        """Warn when one session id holds a snapshot in both SDKs' default scope folders.
+
+        Two snapshots under one session id are confusing to debug, and only the one this agent
+        restored is carried forward.
+        """
+        if agent.agent_id in self._adopted_agent_ids:
+            return
+        other_folder = _CROSS_SDK_DEFAULT_AGENT_IDS.get(agent.agent_id)
+        if other_folder is None:
+            return
+        if await self._resolved_storage.read(_snapshot_key(self.session_id, other_folder, snapshot_id=None)) is None:
+            return
+
+        logger.warning(
+            "agent_id=<%s>, other_scope_folder=<%s>, session_id=<%s> | session has a snapshot in both SDKs' default "
+            "scope folders, continuing this agent's",
+            agent.agent_id,
+            other_folder,
+            self.session_id,
+        )
+
+    def _agent_folder(self, agent: LocalAgent) -> str:
+        """Return the scope folder to read and write, which may be one another SDK wrote."""
+        return self._adopted_agent_ids.get(agent.agent_id, agent.agent_id)
+
+    async def _read_snapshot(self, agent: LocalAgent, snapshot_id: str | None) -> bytes | None:
+        """Read a snapshot, falling back to the scope folder the other SDKs write.
+
+        An agent that did not set an id also looks under the other SDKs' default folder and adopts
+        it for the rest of the session, so a conversation started in another SDK continues rather
+        than starting over in a second folder under the same session id.
+        """
+        folder = self._agent_folder(agent)
+        data = await self._resolved_storage.read(_snapshot_key(self.session_id, folder, snapshot_id=snapshot_id))
+        if data is not None:
+            return data
+
+        other_folder = _CROSS_SDK_DEFAULT_AGENT_IDS.get(folder)
+        if other_folder is None:
+            return None
+
+        data = await self._resolved_storage.read(_snapshot_key(self.session_id, other_folder, snapshot_id=snapshot_id))
+        if data is not None:
+            logger.info(
+                "agent_id=<%s>, scope_folder=<%s>, session_id=<%s> | resuming a session another SDK wrote",
+                agent.agent_id,
+                other_folder,
+                self.session_id,
+            )
+            self._adopted_agent_ids[agent.agent_id] = other_folder
+        return data
+
     async def _restore(self, agent: LocalAgent, *, snapshot_id: str | None = None) -> bool:
         """Load a snapshot into the agent. Returns False if none exists."""
-        key = _snapshot_key(self.session_id, agent.agent_id, snapshot_id=snapshot_id)
-        data = await self._resolved_storage.read(key)
+        data = await self._read_snapshot(agent, snapshot_id)
         if data is None:
             return False
         snapshot = _deserialize_snapshot(data)
@@ -615,10 +680,9 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         snapshot = self._capture(agent)
         await self._include_archive_data(agent, snapshot)
         data = _serialize_snapshot(snapshot)
-        await self._resolved_storage.write(
-            _snapshot_key(self.session_id, agent.agent_id, snapshot_id=_new_snapshot_id()), data
-        )
-        await self._resolved_storage.write(_snapshot_key(self.session_id, agent.agent_id, snapshot_id=None), data)
+        folder = self._agent_folder(agent)
+        await self._resolved_storage.write(_snapshot_key(self.session_id, folder, snapshot_id=_new_snapshot_id()), data)
+        await self._resolved_storage.write(_snapshot_key(self.session_id, folder, snapshot_id=None), data)
 
     async def _on_message_added(self, event: MessageAddedEvent[LocalAgent]) -> None:
         """Save latest after each message under the Agent ``"message"`` strategy.

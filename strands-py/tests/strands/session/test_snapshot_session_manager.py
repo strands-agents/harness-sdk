@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import pathlib
 import tempfile
 import uuid
 from functools import partial
@@ -167,6 +168,72 @@ def test_new_session_starts_empty(storage):
     agent = Agent(model=_model("hi"), session_manager=manager, agent_id="a1")
 
     assert agent.messages == []
+
+
+def _write_foreign_snapshot(temp_dir, session_id: str, agent_folder: str, text: str) -> None:
+    """Write the snapshot file strands-ts or strands-rs leaves on disk for an agent."""
+    path = pathlib.Path(temp_dir) / _on_disk_key(session_id, agent_folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "scope": "agent",
+                "schemaVersion": "1.0",
+                "createdAt": "2026-11-11T12:00:00.000Z",
+                "data": {"messages": [{"role": "user", "content": [{"text": text}]}]},
+                "appData": {},
+            }
+        )
+    )
+
+
+def test_resumes_the_scope_folder_the_other_sdks_write(temp_dir, storage):
+    """strands-ts and strands-rs name an unconfigured agent's scope folder ``agent``, not ``default``.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/6804: with default ids each SDK
+    read its own folder and silently recalled nothing from the other.
+    """
+    _write_foreign_snapshot(temp_dir, "interop", "agent", "written by typescript")
+    manager = SnapshotSessionManager("interop", storage=storage)
+
+    agent = Agent(model=_model("hi"), session_manager=manager)
+
+    assert _texts(agent) == ["written by typescript"]
+
+
+def test_keeps_a_resumed_foreign_session_in_one_scope_folder(temp_dir, storage):
+    """A save after adopting another SDK's folder continues there rather than forking the session."""
+    _write_foreign_snapshot(temp_dir, "interop", "agent", "written by typescript")
+    manager = SnapshotSessionManager("interop", storage=storage)
+    agent = Agent(model=_model("hi"), session_manager=manager)
+
+    agent("and another thing")
+
+    scopes = pathlib.Path(temp_dir) / "session/interop/scopes/agent"
+    assert sorted(path.name for path in scopes.iterdir()) == ["agent"]
+
+
+def test_an_explicit_agent_id_does_not_read_another_agents_scope_folder(temp_dir, storage):
+    """Only the cross-SDK default ids pair up; a named agent must never borrow another's session."""
+    _write_foreign_snapshot(temp_dir, "interop", "agent", "written by typescript")
+    manager = SnapshotSessionManager("interop", storage=storage)
+
+    agent = Agent(model=_model("hi"), session_manager=manager, agent_id="travel")
+
+    assert agent.messages == []
+
+
+def test_warns_when_a_session_has_a_snapshot_in_both_default_scope_folders(temp_dir, storage, caplog):
+    """Two snapshots under one session id are confusing to debug, so say which one is continued."""
+    _write_foreign_snapshot(temp_dir, "interop", "default", "written by python")
+    _write_foreign_snapshot(temp_dir, "interop", "agent", "written by typescript")
+    manager = SnapshotSessionManager("interop", storage=storage)
+
+    with caplog.at_level(logging.WARNING, logger="strands.session.snapshot_session_manager"):
+        agent = Agent(model=_model("hi"), session_manager=manager)
+
+    assert _texts(agent) == ["written by python"]
+    assert "snapshot in both SDKs' default scope folders" in caplog.text
 
 
 def test_empty_session_id_is_rejected(storage):
