@@ -214,9 +214,10 @@ export class AfterInvocationEvent extends HookableEvent {
    * resumed run. Ignored if the invocation ended with an error, one of the
    * request's limits is reached (a resumed run would stop again at once),
    * the caller's `cancelSignal` has aborted, `agent.cancel({ afterCurrentTools: true })`
-   * was requested, or another caller is waiting to take the turn (`'cancelPrevious'` /
-   * `'stopPrevious'`). It is honoured after an immediate `agent.cancel()`, so check
-   * `result.stopReason` and `agent.cancelSignal.aborted` first.
+   * was requested, an immediate `agent.cancel()` arrived after the pass ended, or another
+   * caller is waiting to take the turn (`'cancelPrevious'` / `'stopPrevious'`). After a pass
+   * that an immediate cancel ended (`result.stopReason === 'cancelled'`) it is honoured, so a
+   * hook can still resume on purpose.
    *
    * If multiple callbacks set `resume`, the last callback to run wins.
    */

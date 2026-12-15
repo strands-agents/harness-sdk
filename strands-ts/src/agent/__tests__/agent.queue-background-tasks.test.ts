@@ -541,7 +541,7 @@ describe('concurrentInvocationMode queue × backgroundTasks', () => {
     expect(persistedTasks(agent)).toBeUndefined()
   })
 
-  it('surfaces an interrupt raised during the settlement wait even when a hook cancels after resume is set', async () => {
+  it('reports an interrupt raised during the settlement wait on the next invocation when a hook cancels after resume is set', async () => {
     const approval = tool({
       name: 'approval',
       description: 'Wait for approval.',
@@ -569,8 +569,7 @@ describe('concurrentInvocationMode queue × backgroundTasks', () => {
       return yield* next(context)
     })
     // AfterInvocation callbacks run in reverse registration order, so this cleanup
-    // hook cancels AFTER the background-tasks plugin has set `event.resume` — the
-    // scenario that distinguishes not gating `resume` on cancellation from gating it.
+    // hook cancels AFTER the background-tasks plugin has set `event.resume`.
     agent.addHook(AfterInvocationEvent, (event) => {
       if (event.resume !== undefined) agent.cancel()
     })
@@ -581,22 +580,25 @@ describe('concurrentInvocationMode queue × backgroundTasks', () => {
     await until(() => agent.messages.some((message) => hasText(message.content, 'first done')), 'first final turn')
     releaseApproval()
 
+    // The cancel landed after the pass ended, so the resume that would surface the interrupt is dropped.
     const firstResult = await first
-    expect(firstResult.stopReason).toBe('interrupt')
-    expect(firstResult.interrupts).toHaveLength(1)
-    // The resume pass raised the interrupt before any model call.
+    expect(firstResult.stopReason).toBe('endTurn')
+    expect(resultText(firstResult)).toBe('first done')
     expect(model.callCount).toBe(2)
 
-    // The interrupt remains resumable, and the resumed delivery belongs to the
-    // same logical request (no provenance marker).
+    // The next invocation reports the interrupt before any model call, and it stays resumable.
+    const next = await agent.invoke('next')
+    expect(next.stopReason).toBe('interrupt')
+    expect(next.interrupts).toHaveLength(1)
+    expect(model.callCount).toBe(2)
     const resumed = await agent.invoke([
       new InterruptResponseContent({
-        interruptId: firstResult.interrupts![0]!.id,
+        interruptId: next.interrupts![0]!.id,
         response: 'yes',
       }),
     ])
     expect(resumed.stopReason).toBe('endTurn')
-    expect(deliveryInput(agent)).toEqual({ toolName: 'approval' })
+    expect(deliveryInput(agent)).toEqual({ toolName: 'approval', startedBy: 'an earlier request in this conversation' })
     expect(persistedTasks(agent)).toBeUndefined()
   })
 })
