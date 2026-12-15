@@ -25,6 +25,7 @@ from strands.bidi.types import (
 )
 from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent, MessageAddedEvent, MessageUpdatedEvent
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
+from strands.tools.mcp import MCPClient
 from strands.types.content import SystemContentBlock, TextBlock
 from strands.types.media import AudioBlock, ImageBlock
 from tests.fixtures.mock_hook_provider import MockHookProvider
@@ -881,3 +882,30 @@ async def test_update_message_when_message_removed(agent, caplog, strict):
         assert caplog.messages == [exp_message]
     assert agent.messages == [first]
     assert hooks.events_received == []
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_holds_mcp_refreshes_for_the_live_session(mock_model):
+    """A live session keeps the tools it started with; a refresh applies once it stops."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a"
+
+    @tool
+    def mcp_b() -> str:
+        """Tool B."""
+        return "b"
+
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[mcp_a])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    refresh = client._tools_changed_listeners[agent.tool_registry._registry_id]
+
+    await agent.start()
+    refresh(["mcp_a"], [mcp_b])
+    assert agent.tool_names == ["mcp_a"]
+
+    await agent.stop()
+    assert agent.tool_names == ["mcp_b"]

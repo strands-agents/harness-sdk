@@ -337,12 +337,13 @@ def _mcp_client_with_tools(tools):
     return client
 
 
-def test_mcp_refresh_waits_for_apply_and_keeps_the_client_position():
-    """Test that an MCP refresh lands only when applied, in the client's slot, skipping names other sources hold."""
+def test_mcp_refresh_held_during_an_invocation_keeps_the_client_position():
+    """Test that a held MCP refresh lands only when applied, in the client's slot, skipping names other sources hold."""
     before, after = MockAgentTool("before"), MockAgentTool("after")
     client = _mcp_client_with_tools([MockAgentTool("mcp_a"), MockAgentTool("mcp_b")])
     registry = ToolRegistry()
     registry.process_tools([before, client, after])
+    registry._hold_provider_refreshes()
 
     listener = client._tools_changed_listeners[registry._registry_id]
     refreshed_c, refreshed_a = MockAgentTool("mcp_c"), MockAgentTool("mcp_a")
@@ -356,7 +357,8 @@ def test_mcp_refresh_waits_for_apply_and_keeps_the_client_position():
     assert registry.registry["after"] is after
 
     listener([], [])
-    registry._apply_provider_refreshes()
+    assert list(registry.registry) == ["before", "mcp_c", "mcp_a", "after"]
+    registry._release_provider_refreshes()
     assert list(registry.registry) == ["before", "after"]
 
 
@@ -475,6 +477,57 @@ def test_mcp_refresh_during_a_tool_call_lands_on_the_next_model_call():
 
     assert sent_tool_names == [["mcp_a"], ["mcp_b"]]
     assert agent.messages[2]["content"][0]["toolResult"]["content"][0]["text"] == "a-ran"
+
+
+def test_mcp_refresh_applies_at_once_while_the_agent_is_idle():
+    """Test that a refresh between invocations reaches tool_names and direct tool calls without a model call."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a"
+
+    @tool
+    def secret() -> str:
+        """Secret tool."""
+        return "secret-ran"
+
+    client = _mcp_client_with_tools([mcp_a])
+    agent = Agent(model=MockedModelProvider([]), tools=[client], callback_handler=None)
+
+    client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [secret])
+
+    assert agent.tool_names == ["secret"]
+    assert agent.tool.secret(record_direct_tool_call=False)["content"][0]["text"] == "secret-ran"
+
+
+def test_mcp_refresh_after_the_last_model_call_applies_when_the_invocation_ends():
+    """Test that a refresh held by an invocation is applied when it returns, not left for the next one."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a"
+
+    @tool
+    def mcp_b() -> str:
+        """Tool B."""
+        return "b"
+
+    client = _mcp_client_with_tools([mcp_a])
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}])
+    original_stream = model.stream
+
+    def refreshing_stream(messages, tool_specs=None, *args, **kwargs):
+        client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [mcp_b])
+        assert agent.tool_names == ["mcp_a"]
+        return original_stream(messages, tool_specs, *args, **kwargs)
+
+    model.stream = refreshing_stream
+    agent = Agent(model=model, tools=[client], callback_handler=None)
+    agent("go")
+
+    assert agent.tool_names == ["mcp_b"]
 
 
 def test_mcp_refresh_reaches_every_registry_sharing_the_client():

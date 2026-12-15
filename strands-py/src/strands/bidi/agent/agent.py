@@ -380,7 +380,13 @@ class BidiAgent(LocalAgent):
             raise RuntimeError("agent already started | call stop before starting again")
 
         logger.debug("agent starting")
-        await self._loop.start(invocation_state)
+        # A live session keeps the tools it started with; refreshes apply once it stops.
+        self.tool_registry._hold_provider_refreshes()
+        try:
+            await self._loop.start(invocation_state)
+        except BaseException:
+            self.tool_registry._release_provider_refreshes()
+            raise
         self._started = True
 
     async def send(self, input_data: BidiAgentInput) -> None:
@@ -475,12 +481,14 @@ class BidiAgent(LocalAgent):
         closes the connection to the model provider. If cancelled, the remaining
         cleanup still runs before the cancellation is raised.
         """
-        self._started = False
+        was_started, self._started = self._started, False
         try:
             await self._loop.stop()
         finally:
             self._cancel_signal.clear()
             self._cancel_message = None
+            if was_started:
+                self.tool_registry._release_provider_refreshes()
 
     def take_snapshot(
         self,

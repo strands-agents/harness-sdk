@@ -443,7 +443,8 @@ class MCPClient(ToolProvider):
                 it (other than the server lacking support) raises `MCPClientInitializationError`
                 from `start()`. Without a callback, passing the client to an `Agent` as a tool
                 provider still turns the refresh on: the agent swaps in the client's refreshed
-                tools before its next model call, and a subscription failure is only logged.
+                tools at once, or during an invocation before its next model call or when the
+                invocation ends, and a subscription failure is only logged.
             meta: Optional request metadata (the MCP spec's `_meta` field) sent with tool calls made through
                 `call_tool_sync`/`call_tool_async`, including model-driven calls dispatched via `MCPAgentTool`,
                 which routes through `call_tool_async`. Trace context is merged on top. A per-call `meta`

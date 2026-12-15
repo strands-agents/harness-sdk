@@ -47,12 +47,14 @@ class ToolRegistry:
         self.tool_config: dict[str, Any] | None = None
         self._tool_providers: list[ToolProvider] = []
         self._registry_id = str(uuid.uuid4())
-        # Tools each provider owns here, keyed by id(provider), and refreshes waiting for the next model call.
+        # Tools each provider owns here, keyed by id(provider), and refreshes held while an invocation runs.
         self._provider_tools: dict[int, list[AgentTool]] = {}
         # Names registered before each provider, to find its slot once it owns no tools.
         self._names_before_provider: dict[int, set[str]] = {}
         self._pending_provider_tools: dict[int, list[AgentTool]] = {}
-        self._pending_lock = threading.Lock()
+        self._refresh_holds = 0
+        # Guards registry writes, since an idle refresh is applied on the provider's thread.
+        self._lock = threading.RLock()
 
     def process_tools(self, tools: list[Any]) -> list[str]:
         """Process tools list.
@@ -293,7 +295,8 @@ class ToolRegistry:
                 )
 
         # Register in main registry
-        self.registry[tool.tool_name] = tool
+        with self._lock:
+            self.registry[tool.tool_name] = tool
 
         # Register in dynamic tools if applicable
         if tool.is_dynamic:
@@ -328,7 +331,8 @@ class ToolRegistry:
             raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
 
         # Update main registry
-        self.registry[tool_name] = new_tool
+        with self._lock:
+            self.registry[tool_name] = new_tool
 
         # Update dynamic_tools to match new tool's dynamic status
         if new_tool.is_dynamic:
@@ -344,50 +348,65 @@ class ToolRegistry:
         Args:
             tool_name: Name of the tool to remove.
         """
-        self.registry.pop(tool_name, None)
+        with self._lock:
+            self.registry.pop(tool_name, None)
         self.dynamic_tools.pop(tool_name, None)
 
     def _queue_provider_refresh(self, provider_key: int, tools: Sequence[AgentTool]) -> None:
-        """Hold a provider's refreshed tools until the next model call applies them (any thread)."""
-        with self._pending_lock:
+        """Apply a provider's refreshed tools now, or hold them for the next model call if an invocation runs."""
+        with self._lock:
             self._pending_provider_tools[provider_key] = list(tools)
+            if self._refresh_holds == 0:
+                self._apply_provider_refreshes()
+
+    def _hold_provider_refreshes(self) -> None:
+        """Hold refreshes while an invocation runs, so each model call and its tool calls see one tool list."""
+        with self._lock:
+            self._refresh_holds += 1
+
+    def _release_provider_refreshes(self) -> None:
+        """End a hold, applying any held refreshes once nothing holds them."""
+        with self._lock:
+            self._refresh_holds -= 1
+            if self._refresh_holds == 0:
+                self._apply_provider_refreshes()
 
     def _apply_provider_refreshes(self) -> None:
         """Swap in refreshed provider tools, keeping each provider's position in the tool order.
 
-        Called on the agent's thread before a model call, so the tools the model sees match the tools
-        its tool calls run against. A refreshed tool whose name another source already holds is skipped.
+        A refreshed tool whose name another source already holds is skipped.
         """
-        with self._pending_lock:
+        with self._lock:
             pending, self._pending_provider_tools = self._pending_provider_tools, {}
-
-        provider_keys = [id(provider) for provider in self._tool_providers]
-        for index, provider_key in enumerate(provider_keys):
-            if provider_key not in pending:
-                continue
-            refreshed = pending[provider_key]
-            owned = {id(tool) for tool in self._provider_tools.get(provider_key, [])}
-            entries = list(self.registry.items())
-            insert_at = next((i for i, (_, tool) in enumerate(entries) if id(tool) in owned), None)
-            if insert_at is None:
-                insert_at = self._find_provider_insert_index(index, provider_keys, entries)
-            before = entries[:insert_at]
-            after = [entry for entry in entries[insert_at:] if id(entry[1]) not in owned]
-
-            taken = {name.replace("-", "_") for name, _ in before + after}
-            accepted: list[AgentTool] = []
-            for tool in refreshed:
-                normalized_name = tool.tool_name.replace("-", "_")
-                if normalized_name in taken:
-                    logger.warning("tool_name=<%s> | refreshed tool skipped, name already registered", tool.tool_name)
+            provider_keys = [id(provider) for provider in self._tool_providers]
+            for index, provider_key in enumerate(provider_keys):
+                if provider_key not in pending:
                     continue
-                taken.add(normalized_name)
-                accepted.append(tool)
+                refreshed = pending[provider_key]
+                owned = {id(tool) for tool in self._provider_tools.get(provider_key, [])}
+                entries = list(self.registry.items())
+                insert_at = next((i for i, (_, tool) in enumerate(entries) if id(tool) in owned), None)
+                if insert_at is None:
+                    insert_at = self._find_provider_insert_index(index, provider_keys, entries)
+                before = entries[:insert_at]
+                after = [entry for entry in entries[insert_at:] if id(entry[1]) not in owned]
 
-            # Assign a new dict rather than mutating, so a reader iterating the old one is unaffected.
-            self.registry = dict(before + [(tool.tool_name, tool) for tool in accepted] + after)
-            self._provider_tools[provider_key] = accepted
-            logger.debug("tool_count=<%d> | applied provider tools refresh", len(accepted))
+                taken = {name.replace("-", "_") for name, _ in before + after}
+                accepted: list[AgentTool] = []
+                for tool in refreshed:
+                    normalized_name = tool.tool_name.replace("-", "_")
+                    if normalized_name in taken:
+                        logger.warning(
+                            "tool_name=<%s> | refreshed tool skipped, name already registered", tool.tool_name
+                        )
+                        continue
+                    taken.add(normalized_name)
+                    accepted.append(tool)
+
+                # Assign a new dict rather than mutating, so a reader iterating the old one is unaffected.
+                self.registry = dict(before + [(tool.tool_name, tool) for tool in accepted] + after)
+                self._provider_tools[provider_key] = accepted
+                logger.debug("tool_count=<%d> | applied provider tools refresh", len(accepted))
 
     def _find_provider_insert_index(
         self, index: int, provider_keys: list[int], entries: list[tuple[str, AgentTool]]

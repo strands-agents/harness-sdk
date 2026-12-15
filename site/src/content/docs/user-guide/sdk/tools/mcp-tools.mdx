@@ -98,7 +98,10 @@ agent = Agent(tools=[mcp_client])
 response = agent("What is AWS Lambda?")
 ```
 
-When the server announces that its tool list changed, the agent picks up the new tools before its next model call, in the same position in its tool list.
+When the server announces that its tool list changed, the agent swaps in the new tools at once, in the same position
+in its tool list. During an invocation it waits until just before the next model call, or until the invocation ends,
+so one model call's hooks, request and tool calls all see the same tools. A `BidiAgent` keeps the tools it started
+with until it stops.
 
 **Manual Context Management**
 
