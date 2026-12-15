@@ -142,7 +142,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             api_key: OpenAI API key. Defaults to ``OPENAI_API_KEY``.
             organization: OpenAI organization. Defaults to ``OPENAI_ORGANIZATION``, then ``OPENAI_ORG_ID``.
             project: OpenAI project. Defaults to ``OPENAI_PROJECT``, then ``OPENAI_PROJECT_ID``.
-            url: Realtime WebSocket endpoint, ending in ``/realtime``. Defaults to OpenAI's.
+            url: Realtime WebSocket endpoint. Defaults to OpenAI's.
             auth_headers: Headers that authenticate the connection instead of an OpenAI API key, organization,
                 and project.
             timeout_s: Maximum connection duration in seconds. Unless ``connection.restart_after_s`` is
@@ -156,16 +156,12 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
 
                 - Required model configuration fields are missing.
                 - ``model_id`` is not a non-empty string.
-                - ``url`` does not end in ``/realtime``.
                 - ``auth_headers`` is combined with an API key, organization, or project.
                 - The API key is missing.
                 - ``timeout_s`` exceeds the maximum.
                 - The configured audio formats are unsupported.
         """
         _validate_model_config(model_config)
-
-        if not url.endswith("/realtime"):
-            raise ValueError(f"url=<{url}> | url must end in /realtime")
 
         if auth_headers is None:
             self.api_key = api_key if api_key is not None else os.getenv("OPENAI_API_KEY")

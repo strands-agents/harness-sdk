@@ -244,13 +244,6 @@ def test__init__requires_api_key():
         realtime.OpenAIRealtimeModel(model_id="gpt-realtime", transcription_model_id=None)
 
 
-def test__init__rejects_url_without_realtime_path():
-    with pytest.raises(ValueError, match="url must end in /realtime"):
-        realtime.OpenAIRealtimeModel(
-            model_id="gpt-realtime", transcription_model_id=None, api_key="key", url="wss://api.example.com/v1"
-        )
-
-
 @pytest.mark.parametrize("credential", ["api_key", "organization", "project"])
 def test__init__rejects_auth_headers_with_openai_credentials(credential):
     with pytest.raises(ValueError, match="auth_headers replaces api_key, organization, and project"):
@@ -368,33 +361,37 @@ def test_update_config_warns_on_unknown_keys(model, model_config, invalid_key):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("options", "env", "exp_headers"),
+    ("options", "env", "path", "exp_headers"),
     [
         (
             {"api_key": "key", "organization": "org", "project": "project"},
             {"OPENAI_ORG_ID": "id", "OPENAI_PROJECT_ID": "id"},
+            "/v1/realtime",
             ("Bearer key", "org", "project", None),
         ),
         (
             {"api_key": "key"},
             {"OPENAI_ORGANIZATION": "org", "OPENAI_PROJECT": "project", "OPENAI_ORG_ID": "id"},
+            "/v1/realtime",
             ("Bearer key", "org", "project", None),
         ),
         (
             {"api_key": "key"},
             {"OPENAI_ORG_ID": "org", "OPENAI_PROJECT_ID": "project"},
+            "/v1/realtime",
             ("Bearer key", "org", "project", None),
         ),
-        ({"api_key": "key", "organization": "", "project": ""}, {}, ("Bearer key", None, None, None)),
+        ({"api_key": "key", "organization": "", "project": ""}, {}, "/v1", ("Bearer key", None, None, None)),
         (
             {"auth_headers": {"xi-api-key": "key"}},
             {"OPENAI_ORG_ID": "org", "OPENAI_PROJECT_ID": "project"},
+            "/v1/realtime",
             (None, None, None, "key"),
         ),
     ],
     ids=["arguments", "strands-env", "openai-env", "empty", "auth-headers"],
 )
-async def test_start_uses_openai_client_transport(monkeypatch, options, env, exp_headers):
+async def test_start_uses_openai_client_transport(monkeypatch, options, env, path, exp_headers):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     requests = []
@@ -412,7 +409,7 @@ async def test_start_uses_openai_client_transport(monkeypatch, options, env, exp
         model = realtime.OpenAIRealtimeModel(
             model_id="gpt-realtime",
             transcription_model_id="gpt-transcribe",
-            url=f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1/realtime",
+            url=f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}{path}",
             params={"tracing": None},
             **options,
         )
