@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use serde_json::json;
 
 use super::*;
-use crate::mcp::{McpCallToolOptions, McpClientCredentials, McpConnectionState, McpToolConfig};
+use crate::mcp::{McpCallToolOptions, McpClientCredentials, McpConnectionState, McpError, McpToolConfig};
 use crate::test_support::record_logs;
 use crate::types::JsonObject;
 
@@ -353,6 +353,131 @@ async fn ends_the_transport_when_the_last_clone_drops() {
         .await
         .unwrap()
         .unwrap();
+}
+
+/// A transport whose start never completes, like a server that hangs before the handshake.
+fn hanging_transport() -> McpTransport {
+    McpTransport::from_fn(std::future::pending::<Result<DuplexStream, BoxError>>)
+}
+
+#[tokio::test]
+async fn fails_connect_when_the_startup_budget_expires() {
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(hanging_transport()),
+        options: McpClientOptions {
+            application_name: Some("TestApp".to_owned()),
+            startup_timeout: Some(std::time::Duration::from_millis(20)),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    let error = client.connect(false).await.unwrap_err();
+    assert!(matches!(
+        error,
+        crate::Error::Mcp(McpError::StartupTimeout { timeout_ms: 20, .. })
+    ));
+    assert_eq!(
+        error.to_string(),
+        "MCP client 'TestApp' did not start in 20 ms (startup_timeout)"
+    );
+    assert_eq!(client.connection_state(), McpConnectionState::Disconnected);
+}
+
+// The handshake hang is the budget's other half: the server process starts but never answers
+// `initialize`. The far end of the duplex stays open and silent.
+#[tokio::test]
+async fn fails_connect_when_the_server_never_answers_initialize() {
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(McpTransport::from_fn(|| async {
+            let (client_end, server_end) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let _held_open = server_end;
+                std::future::pending::<()>().await;
+            });
+            Ok::<DuplexStream, BoxError>(client_end)
+        })),
+        options: McpClientOptions {
+            startup_timeout: Some(std::time::Duration::from_millis(100)),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    let error = client.connect(false).await.unwrap_err();
+    assert!(matches!(error, crate::Error::Mcp(McpError::StartupTimeout { .. })));
+    assert_eq!(client.connection_state(), McpConnectionState::Disconnected);
+}
+
+// The retry base for the auto_reconnect port (#6156): a timed-out attempt does not poison the
+// client, and connect(true) starts the transport afresh under its own budget.
+#[tokio::test]
+async fn retries_after_a_startup_timeout_with_a_fresh_attempt() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counter = starts.clone();
+    let transport = McpTransport::from_fn(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        std::future::pending::<Result<DuplexStream, BoxError>>()
+    });
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(transport),
+        options: McpClientOptions {
+            startup_timeout: Some(std::time::Duration::from_millis(20)),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+
+    client.connect(false).await.unwrap_err();
+    client.connect(true).await.unwrap_err();
+
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    assert_eq!(client.connection_state(), McpConnectionState::Disconnected);
+}
+
+#[tokio::test]
+async fn enters_failed_state_on_startup_timeout_with_continue_on_error() {
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(hanging_transport()),
+        options: McpClientOptions {
+            startup_timeout: Some(std::time::Duration::from_millis(20)),
+            continue_on_error: true,
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    client.connect(false).await.unwrap();
+    assert_eq!(client.connection_state(), McpConnectionState::Failed);
+}
+
+#[test]
+fn rejects_an_invalid_startup_timeout_option() {
+    // Zero, sub-millisecond, fractional-millisecond, and over the timer cap: the same rules as
+    // the per-call timeout.
+    let invalid_timeouts = [
+        std::time::Duration::ZERO,
+        std::time::Duration::from_micros(500),
+        std::time::Duration::from_micros(1_500),
+        std::time::Duration::from_millis(2_147_483_648),
+    ];
+    for startup_timeout in invalid_timeouts {
+        let error = McpClient::new(McpClientConfig {
+            url: Some("https://example.com/mcp".to_owned()),
+            options: McpClientOptions {
+                startup_timeout: Some(startup_timeout),
+                ..McpClientOptions::default()
+            },
+            ..McpClientConfig::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "MCP startup timeout must be a positive safe integer no greater than 2147483647",
+            "accepted {startup_timeout:?}"
+        );
+    }
 }
 
 #[tokio::test]

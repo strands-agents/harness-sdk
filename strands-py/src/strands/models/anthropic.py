@@ -164,6 +164,9 @@ _SERVER_TOOL_BLOCK_TYPES = frozenset(
 # assistant message to be sent back as-is to resume it. Bounds how many times stream() does so.
 _MAX_PAUSE_TURN_CONTINUATIONS = 10
 
+# Same value as MODEL_DEFAULTS.anthropic.maxTokens in the TypeScript SDK.
+_DEFAULT_MAX_TOKENS = 64_000
+
 _IMAGE_MEDIA_TYPES = {
     "gif": "image/gif",
     "jpeg": "image/jpeg",
@@ -186,7 +189,7 @@ _SENDABLE_MIME_TYPES = (
 )
 
 # Anthropic document sources accept only pdf (base64) and plain text; these formats are delivered as text.
-_TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
+_TEXT_FILE_FORMATS = frozenset({"csv", "html", "json", "md", "txt", "xml"})
 
 # Anthropic accepts ``cache_control`` on these block types only; any other block is rejected.
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
@@ -320,8 +323,8 @@ class AnthropicModel(Model):
                 by an explicitly set cache_config.tools_ttl.
             max_tokens: Maximum number of tokens to generate. Defaults to the model's output limit from the
                 model info (``model_info.limits.max_output_tokens``), which can move when the shared model
-                info is updated; set it explicitly to pin it. Required when the model info has no output
-                limit for the model, since the Anthropic API needs the field.
+                info is updated; set it explicitly to pin it. Falls back to 64000, with a one-time warning,
+                when the model info has no output limit for the model.
             model_id: Claude model ID (e.g., "claude-sonnet-4-6").
                 For a complete list of supported models, see
                 https://docs.anthropic.com/en/docs/about-claude/models/all-models.
@@ -368,8 +371,7 @@ class AnthropicModel(Model):
             **model_config: Configuration options for the Anthropic model.
 
         Raises:
-            ValueError: If both ``client`` and ``client_args`` are provided, or if max_tokens is not set and the
-                model info has no output limit for model_id.
+            ValueError: If both ``client`` and ``client_args`` are provided.
         """
         if client is not None and client_args:
             raise ValueError("Only one of 'client' or 'client_args' should be provided, not both.")
@@ -378,7 +380,12 @@ class AnthropicModel(Model):
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
-        self._resolve_max_tokens(self.config)
+        if self._known_max_tokens(self.config) is None:
+            warnings.warn(
+                f"max_tokens=<{_DEFAULT_MAX_TOKENS}> | using default max_tokens, which is subject to change"
+                " | set max_tokens explicitly to pin the value",
+                stacklevel=2,
+            )
 
         if "anthropic_tools" in self.config:
             self._validate_anthropic_tools(self.config["anthropic_tools"])
@@ -396,17 +403,12 @@ class AnthropicModel(Model):
 
         Args:
             **model_config: Configuration overrides.
-
-        Raises:
-            ValueError: If the merged config has no max_tokens and the model info has no output limit for
-                its model_id. The config is left unchanged.
         """
         validate_config_keys(model_config, self.AnthropicConfig)
 
         if "anthropic_tools" in model_config:
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
-        self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
         check_section_ttls({**self.config, **model_config})
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
@@ -416,20 +418,23 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
-        ``accepted_mime_types`` keeps only the media types this provider sends. ``temporary_messages``
-        follows the model id, not the client, so it is also on through the Bedrock and Vertex clients. If those reject
-        the turn-scoped system messages, set
+        ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
+        accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
+        Bedrock and Vertex clients. If those reject the turn-scoped system messages, set
         ``model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))``.
         See :attr:`strands.models.Model.model_info`.
         """
         shared = lookup_model_info(self.config.get("model_id"))
         capabilities = shared.capabilities
+        accepted_mime_types = tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t))
+        if _accepts_mime_type(shared, "text/plain"):
+            accepted_mime_types += ("application/json", "application/xml")
         return ModelInfo.merge(
             super().model_info,
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
-                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                    accepted_mime_types=accepted_mime_types,
                     # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
                     reasoning_provider="anthropic",
                 )
@@ -452,30 +457,23 @@ class AnthropicModel(Model):
 
     @staticmethod
     def _resolve_max_tokens(config: AnthropicConfig) -> int:
-        """The ``max_tokens`` to send: ``params["max_tokens"]``, else configured, else the model info's limit.
+        """The ``max_tokens`` to send: the known value, else the fixed default."""
+        max_tokens = AnthropicModel._known_max_tokens(config)
+        return _DEFAULT_MAX_TOKENS if max_tokens is None else max_tokens
 
-        ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire.
+    @staticmethod
+    def _known_max_tokens(config: AnthropicConfig) -> int | None:
+        """``params["max_tokens"]``, else configured, else the model info's limit, else None.
 
-        Raises:
-            ValueError: If max_tokens is neither configured nor known from the model info.
+        ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire. An
+        explicit ``None`` counts as unset.
         """
         params_max_tokens = (config.get("params") or {}).get("max_tokens")
         if params_max_tokens is not None:
             return cast(int, params_max_tokens)
 
-        if "max_tokens" in config and config["max_tokens"] is None:
-            raise ValueError(
-                "max_tokens=<None> | the Anthropic API requires max_tokens | omit the key to use the model's "
-                "output limit from the model info"
-            )
-
-        max_tokens = resolve_max_tokens(config, config["model_id"])
-        if max_tokens is None:
-            raise ValueError(
-                f"model_id=<{config['model_id']}> | max_tokens is required | the model info has no output token "
-                "limit for this model, set max_tokens explicitly"
-            )
-        return max_tokens
+        without_none = {key: value for key, value in config.items() if key != "max_tokens" or value is not None}
+        return resolve_max_tokens(without_none, config["model_id"])
 
     def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
         """Format an Anthropic content block.

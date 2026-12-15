@@ -518,6 +518,10 @@ response = agent(
 )
 ```
 
+To attach a JSON or XML file, set `format` to `"json"` or `"xml"` and pass
+UTF-8 bytes or an S3 location. `BedrockModel` sends these documents as `txt` in
+messages and tool results. Choose a model that accepts `txt` documents.
+
 For the full list of input types, see the
 [API reference](@api/python/strands.types.content).
 
