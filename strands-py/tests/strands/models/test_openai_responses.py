@@ -8,7 +8,13 @@ import httpx
 import openai
 import pydantic
 import pytest
-from openai.types.responses import Response, ResponseErrorEvent, ResponseFailedEvent, ResponseReasoningItem
+from openai.types.responses import (
+    Response,
+    ResponseErrorEvent,
+    ResponseFailedEvent,
+    ResponseOutputTextAnnotationAddedEvent,
+    ResponseReasoningItem,
+)
 from openai.types.responses.response_error import ResponseError
 
 import strands
@@ -1370,13 +1376,20 @@ async def test_stream_citation_annotations(openai_client, model, agenerator, ali
     """Test that web search citation annotations are streamed as CitationsDelta events."""
     mock_text_event1 = unittest.mock.Mock(type="response.output_text.delta", delta="The answer is here. ")
     mock_text_event2 = unittest.mock.Mock(type="response.output_text.delta", delta="(example.com)")
-    mock_annotation_event = unittest.mock.Mock(
+    mock_annotation_event = ResponseOutputTextAnnotationAddedEvent(
         type="response.output_text.annotation.added",
         annotation={
             "type": "url_citation",
             "title": "Example Source",
             "url": "https://example.com/article",
+            "start_index": 20,
+            "end_index": 33,
         },
+        annotation_index=0,
+        content_index=0,
+        item_id="msg_1",
+        output_index=0,
+        sequence_number=3,
     )
     mock_complete_event = unittest.mock.Mock(
         type="response.completed",
@@ -1412,9 +1425,14 @@ async def test_stream_citation_annotations(openai_client, model, agenerator, ali
 async def test_stream_unsupported_annotation_type(openai_client, model, agenerator, alist, caplog):
     """Test that unsupported annotation types log a warning and are not emitted."""
     mock_text_event = unittest.mock.Mock(type="response.output_text.delta", delta="Some text")
-    mock_annotation_event = unittest.mock.Mock(
+    mock_annotation_event = ResponseOutputTextAnnotationAddedEvent(
         type="response.output_text.annotation.added",
-        annotation={"type": "file_citation", "file_id": "file-123", "filename": "doc.pdf"},
+        annotation={"type": "file_citation", "file_id": "file-123", "filename": "doc.pdf", "index": 9},
+        annotation_index=0,
+        content_index=0,
+        item_id="msg_1",
+        output_index=0,
+        sequence_number=2,
     )
     mock_complete_event = unittest.mock.Mock(
         type="response.completed",
