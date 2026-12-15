@@ -211,10 +211,10 @@ def find_unsupported_native_output_feature(schema: dict[str, Any]) -> str | None
 def to_native_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Convert a JSON schema to the subset native structured output accepts.
 
-    Mirrors ``anthropic.transform_schema``, for every provider: objects get ``additionalProperties: false``, and
-    keywords outside the supported subset are moved into the field description as JSON, where the model can still
-    follow them. Validate the result against the original
-    model, which still enforces every constraint.
+    A port of ``anthropic.transform_schema``, used by every provider, that writes moved keywords as JSON as strands-ts
+    does: objects get ``additionalProperties: false``, and keywords outside the supported subset are moved into the
+    field description, where the model can still follow them. Validate the result against the original model, which
+    still enforces every constraint.
 
     Args:
         schema: A JSON schema, for example from ``BaseModel.model_json_schema()``.
