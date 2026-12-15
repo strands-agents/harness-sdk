@@ -100,7 +100,7 @@ The `client_args` configure the underlying Anthropic client. For a complete list
 </Tab>
 <Tab label="TypeScript">
 
-The `clientConfig` configures the underlying Anthropic client. You can also pass a pre-configured `client` instance directly (see [Custom Client](#custom-client)). For a complete list of available options, please refer to the [Anthropic TypeScript SDK docs](https://platform.claude.com/docs/en/api/sdks/typescript).
+The `clientConfig` configures the underlying Anthropic client. You can pass a pre-configured `client` instance instead (see [Custom Client](#custom-client)); combining it with `apiKey` or `clientConfig` throws an error. For a complete list of available options, please refer to the [Anthropic TypeScript SDK docs](https://platform.claude.com/docs/en/api/sdks/typescript).
 </Tab>
 <Tab label="Rust">
 
@@ -566,8 +566,11 @@ Two constraints are specific to this API:
   automatic placement applies instead.
 - **Maximum of four cache points per request**, shared across the tool definitions, the
   system prompt, and the messages. Automatic placement uses one per part it caches, so
-  hand-placing several of your own alongside it can exceed the limit, and the API rejects
-  the request.
+  hand-placing several of your own alongside it can exceed the limit. In Python and
+  TypeScript, Strands then drops the earliest points and logs a warning. It always keeps
+  the last point ahead of the conversation, the last one in it, and the last point with a
+  1-hour TTL, so a 1-hour TTL you set is not lost. Each dropped point's content is still
+  cached by a later point.
 
 A prompt below the model's minimum cacheable length is not cached: if both cache metrics
 stay at zero, that is the likely cause. See

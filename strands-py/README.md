@@ -20,12 +20,12 @@
     <a href="https://github.com/strands-agents/harness-sdk/graphs/commit-activity"><img alt="GitHub commit activity" src="https://img.shields.io/github/commit-activity/m/strands-agents/harness-sdk"/></a>
     <a href="https://github.com/strands-agents/harness-sdk/issues"><img alt="GitHub open issues" src="https://img.shields.io/github/issues/strands-agents/harness-sdk"/></a>
     <a href="https://github.com/strands-agents/harness-sdk/pulls"><img alt="GitHub open pull requests" src="https://img.shields.io/github/issues-pr/strands-agents/harness-sdk"/></a>
-    <a href="https://github.com/strands-agents/harness-sdk/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/strands-agents/harness-sdk"/></a>
+    <a href="https://github.com/strands-agents/harness-sdk/blob/main/LICENSE.APACHE"><img alt="License" src="https://img.shields.io/github/license/strands-agents/harness-sdk"/></a>
     <a href="https://pypi.org/project/strands-agents/"><img alt="PyPI version" src="https://img.shields.io/pypi/v/strands-agents"/></a>
     <a href="https://python.org"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/strands-agents"/></a>
     <a href="https://discord.gg/strands"><img alt="Strands Discord" src="https://img.shields.io/badge/Discord-Strands-5865F2?logo=discord&logoColor=white"/></a>
   </div>
-  
+
   <p>
     <a href="https://strandsagents.com/">Documentation</a>
     ◆ <a href="https://github.com/strands-agents/samples">Samples</a>
@@ -41,14 +41,18 @@
   </p>
 </div>
 
-Strands Agents is a simple yet powerful SDK that takes a model-driven approach to building and running AI agents. From simple conversational assistants to complex autonomous workflows, from local development to production deployment, Strands Agents scales with your needs.
+Strands Agents is a simple yet powerful SDK that takes a model-driven approach to building and running AI agents. From
+simple conversational assistants to complex autonomous workflows, from local development to production deployment,
+Strands Agents scales with your needs.
 
 ## Feature Overview
 
 - **Lightweight & Flexible**: Simple agent loop that just works and is fully customizable
-- **Model Agnostic**: Support for Amazon Bedrock, Anthropic, Gemini, LiteLLM, Llama, Ollama, OpenAI, Writer, and custom providers
+- **Model Agnostic**: Support for Amazon Bedrock, Anthropic, Gemini, LiteLLM, Llama, Ollama, OpenAI, Writer, and custom
+  providers
 - **Advanced Capabilities**: Multi-agent systems, autonomous agents, and streaming support
-- **Built-in MCP**: Native support for Model Context Protocol (MCP) servers, enabling access to thousands of pre-built tools
+- **Built-in MCP**: Native support for Model Context Protocol (MCP) servers, enabling access to thousands of pre-built
+  tools
 
 ## Quick Start
 
@@ -65,7 +69,9 @@ agent = Agent(tools=[http_request])
 agent("Tell me about the Strands harness features: https://strandsagents.com/docs/user-guide/harness/index.md")
 ```
 
-> **Note**: For the default Amazon Bedrock model provider, you'll need AWS credentials configured and model access enabled for Claude 4 Sonnet in the us-west-2 region. See the [Quickstart Guide](https://strandsagents.com/) for details on configuring other model providers.
+> **Note**: For the default Amazon Bedrock model provider, you'll need AWS credentials configured and model access
+> enabled for Claude 4 Sonnet in the us-west-2 region. See the [Quickstart Guide](https://strandsagents.com/) for
+> details on configuring other model providers.
 
 ## Installation
 
@@ -101,8 +107,7 @@ agent = Agent(tools=[word_count])
 response = agent("How many words are in this sentence?")
 ```
 
-**Hot Reloading from Directory:**
-Enable automatic tool loading and reloading from the `./tools/` directory:
+**Hot Reloading from Directory:** Enable automatic tool loading and reloading from the `./tools/` directory:
 
 ```python
 from strands import Agent
@@ -130,7 +135,10 @@ with aws_docs_client:
    response = agent("Tell me about Amazon Bedrock and how to use it with Python")
 ```
 
-The SDK works with both major versions of the `mcp` package through a built-in compatibility layer, so most code that uses `MCPClient` runs unchanged on either version. A fresh install resolves to mcp 2.x, and pinning `mcp<2` keeps you on 1.x. See [docs/MCP_VERSIONS.md](./docs/MCP_VERSIONS.md) for support status, the behavior differences on 2.x, and migration notes.
+The SDK works with both major versions of the `mcp` package through a built-in compatibility layer, so most code that
+uses `MCPClient` runs unchanged on either version. A fresh install resolves to mcp 2.x, and pinning `mcp<2` keeps you on
+1.x. See [docs/MCP_VERSIONS.md](./docs/MCP_VERSIONS.md) for support status, the behavior differences on 2.x, and
+migration notes.
 
 ### Multiple Model Providers
 
@@ -181,21 +189,23 @@ response = agent("Tell me about Agentic AI")
 ```
 
 Built-in providers:
- - [Amazon Bedrock](https://strandsagents.com/docs/user-guide/concepts/model-providers/amazon-bedrock/)
- - [Anthropic](https://strandsagents.com/docs/user-guide/concepts/model-providers/anthropic/)
- - [Gemini](https://strandsagents.com/docs/user-guide/concepts/model-providers/gemini/)
- - [Cohere](https://strandsagents.com/docs/user-guide/concepts/model-providers/cohere/)
- - [LiteLLM](https://strandsagents.com/docs/user-guide/concepts/model-providers/litellm/)
- - [llama.cpp](https://strandsagents.com/docs/user-guide/concepts/model-providers/llamacpp/)
- - [LlamaAPI](https://strandsagents.com/docs/user-guide/concepts/model-providers/llamaapi/)
- - [MistralAI](https://strandsagents.com/docs/user-guide/concepts/model-providers/mistral/)
- - [Ollama](https://strandsagents.com/docs/user-guide/concepts/model-providers/ollama/)
- - [OpenAI](https://strandsagents.com/docs/user-guide/concepts/model-providers/openai/)
- - [OpenAI Responses API](https://strandsagents.com/docs/user-guide/concepts/model-providers/openai/)
- - [SageMaker](https://strandsagents.com/docs/user-guide/concepts/model-providers/sagemaker/)
- - [Writer](https://strandsagents.com/docs/user-guide/concepts/model-providers/writer/)
 
-Custom providers can be implemented using [Custom Providers](https://strandsagents.com/docs/user-guide/concepts/model-providers/custom_model_provider/)
+- [Amazon Bedrock](https://strandsagents.com/docs/user-guide/concepts/model-providers/amazon-bedrock/)
+- [Anthropic](https://strandsagents.com/docs/user-guide/concepts/model-providers/anthropic/)
+- [Gemini](https://strandsagents.com/docs/user-guide/concepts/model-providers/gemini/)
+- [Cohere](https://strandsagents.com/docs/user-guide/concepts/model-providers/cohere/)
+- [LiteLLM](https://strandsagents.com/docs/user-guide/concepts/model-providers/litellm/)
+- [llama.cpp](https://strandsagents.com/docs/user-guide/concepts/model-providers/llamacpp/)
+- [LlamaAPI](https://strandsagents.com/docs/user-guide/concepts/model-providers/llamaapi/)
+- [MistralAI](https://strandsagents.com/docs/user-guide/concepts/model-providers/mistral/)
+- [Ollama](https://strandsagents.com/docs/user-guide/concepts/model-providers/ollama/)
+- [OpenAI](https://strandsagents.com/docs/user-guide/concepts/model-providers/openai/)
+- [OpenAI Responses API](https://strandsagents.com/docs/user-guide/concepts/model-providers/openai/)
+- [SageMaker](https://strandsagents.com/docs/user-guide/concepts/model-providers/sagemaker/)
+- [Writer](https://strandsagents.com/docs/user-guide/concepts/model-providers/writer/)
+
+Custom providers can be implemented using
+[Custom Providers](https://strandsagents.com/docs/user-guide/concepts/model-providers/custom_model_provider/)
 
 ### Vended tools
 
@@ -209,28 +219,31 @@ agent = Agent(tools=[file_editor, http_request, shell])
 agent("Fetch https://strandsagents.com and save a one-paragraph summary to /tmp/summary.md")
 ```
 
-| Tool | Exports | Description |
-| --- | --- | --- |
-| Shell | `shell`, `make_shell` | Run shell commands |
-| File editor | `file_editor`, `make_file_editor` | View, create, and edit files |
-| HTTP request | `http_request`, `make_http_request` | Make HTTP requests to external APIs |
-| Web fetch | `web_fetch`, `make_web_fetch` | Fetch a web page for the model to read. Requires the `web-fetch` extra |
-| Notebook | `notebook`, `make_notebook` | Keep persistent text notes |
-| Python REPL | `python_repl`, `make_python_repl` | Run Python code |
+| Tool                     | Exports                                                     | Description                                                                                                         |
+| ------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Shell                    | `shell`, `make_shell`                                       | Run shell commands                                                                                                  |
+| File editor              | `file_editor`, `make_file_editor`                           | View, create, and edit files                                                                                        |
+| HTTP request             | `http_request`, `make_http_request`                         | Make HTTP requests to external APIs                                                                                 |
+| Web fetch                | `web_fetch`, `make_web_fetch`                               | Fetch a web page for the model to read. Requires the `web-fetch` extra                                              |
+| Notebook                 | `notebook`, `make_notebook`                                 | Keep persistent text notes                                                                                          |
+| Python REPL              | `python_repl`, `make_python_repl`                           | Run Python code                                                                                                     |
 | Programmatic tool caller | `programmatic_tool_caller`, `make_programmatic_tool_caller` | Let the agent orchestrate its other tools with sandboxed Python code. Requires the `programmatic-tool-caller` extra |
-| Sleep | `sleep`, `make_sleep` | Pause for a bounded, cancellable duration |
-| Handoff to user | `handoff_to_user`, `make_handoff_to_user` | Pause the agent loop and ask the user for input |
-| Stop | `stop`, `make_stop` | End the agent loop when the task is done |
-| Subagent | `subagent`, `make_subagent` | Delegate a self-contained task to a child agent |
-| Swarm | `swarm`, `make_swarm` | Run a team of agents that hand off work to each other |
-| MCP router | `make_mcp_router` | Connect to MCP servers on an allowlist you set |
-| A2A client | `make_a2a_client` | Discover and message remote A2A agents. Requires the `a2a` extra |
+| Sleep                    | `sleep`, `make_sleep`                                       | Pause for a bounded, cancellable duration                                                                           |
+| Handoff to user          | `handoff_to_user`, `make_handoff_to_user`                   | Pause the agent loop and ask the user for input                                                                     |
+| Stop                     | `stop`, `make_stop`                                         | End the agent loop when the task is done                                                                            |
+| Subagent                 | `subagent`, `make_subagent`                                 | Delegate a self-contained task to a child agent                                                                     |
+| Swarm                    | `swarm`, `make_swarm`                                       | Run a team of agents that hand off work to each other                                                               |
+| MCP router               | `make_mcp_router`                                           | Connect to MCP servers on an allowlist you set                                                                      |
+| A2A client               | `make_a2a_client`                                           | Discover and message remote A2A agents. Requires the `a2a` extra                                                    |
 
-Use the `make_*` factories to customize a tool, for example to bind a sandbox or change its name. `shell`, `file_editor`, and `python_repl` run on the host unless you pass a `sandbox` to `Agent`. See [Vended tools](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/) for details on each tool.
+Use the `make_*` factories to customize a tool, for example to bind a sandbox or change its name. `shell`,
+`file_editor`, and `python_repl` run on the host unless you pass a `sandbox` to `Agent`. See
+[Vended tools](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/) for details on each tool.
 
 ### Bidirectional Streaming
 
-Build voice agents that talk with users in real time. A `BidiAgent` holds a persistent connection to a speech model, streams audio both ways, runs tools mid-conversation, and stops speaking when the user interrupts.
+Build voice agents that talk with users in real time. A `BidiAgent` holds a persistent connection to a speech model,
+streams audio both ways, runs tools mid-conversation, and stops speaking when the user interrupts.
 
 Install the extra for your provider. Local audio also needs the PortAudio system library:
 
@@ -267,7 +280,9 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-`run()` keeps the conversation open until you press Ctrl+C or a tool calls `agent.cancel()`. See the [bidirectional streaming quickstart](https://strandsagents.com/docs/user-guide/sdk/bidi/quickstart/) for model configuration, custom I/O, and more.
+`run()` keeps the conversation open until you press Ctrl+C or a tool calls `agent.cancel()`. See the
+[bidirectional streaming quickstart](https://strandsagents.com/docs/user-guide/sdk/bidi/quickstart/) for model
+configuration, custom I/O, and more.
 
 ## Documentation
 
@@ -290,7 +305,9 @@ hatch fmt         # format & lint
 
 ## Contributing ❤️
 
-We welcome contributions! See our [Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md) for details on:
+We welcome contributions! See our
+[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md) for details on:
+
 - Reporting bugs & features
 - Development setup
 - Contributing via Pull Requests
@@ -298,12 +315,15 @@ We welcome contributions! See our [Contributing Guide](https://github.com/strand
 - Reporting of security issues
 
 ## Stay in touch with the team
+
 Come meet the Strands team and other users on [**Discord**](https://discord.com/invite/strands)
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](https://github.com/strands-agents/harness-sdk/blob/main/LICENSE.APACHE) file for details.
+This project is licensed under the Apache License 2.0 - see the
+[LICENSE](https://github.com/strands-agents/harness-sdk/blob/main/LICENSE.APACHE) file for details.
 
 ## Security
 
-See [CONTRIBUTING](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md#security-issue-notifications) for more information.
+See [CONTRIBUTING](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md#security-issue-notifications)
+for more information.

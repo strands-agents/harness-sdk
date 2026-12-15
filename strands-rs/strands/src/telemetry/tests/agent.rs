@@ -572,6 +572,24 @@ async fn ends_tool_span_with_error_when_tool_panics() {
     assert!(is_error(&capture.span("execute_tool panicTool"), "Tool exploded"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn ends_tool_span_with_the_error_type_a_vended_tool_returns() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(tool_turn(
+            "bash",
+            "tool-1",
+            json!({"mode": "execute", "command": "sleep 10", "timeout": 0.1}),
+        ))
+        .with_turn("Done");
+    let tool = crate::vended_tools::bash::bash();
+    tool_agent(model, vec![tool.into()]).invoke("Use tool").await.unwrap();
+    let span = capture.span("execute_tool bash");
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("BashTimeoutError"));
+    assert!(is_error(&span, "Command timed out after 0.1 seconds"));
+}
+
 fn two_tools_turn() -> MockTurn {
     MockTurn::content([
         ContentBlock::from(ToolUseBlock::new("tool1", "id-1", json!({}))),
@@ -1067,6 +1085,24 @@ async fn exports_the_ts_attribute_keys_and_events_of_every_span() {
     assert_eq!(sorted(&shapes), sorted(expected));
     let traces: Vec<_> = result.traces().unwrap().iter().map(trace_shape).collect();
     assert_eq!(json!(traces), reference["traces"]);
+
+    let mut chats = capture.named("chat");
+    chats.sort_by_key(|span| span.start_time);
+    let (throttled, finished) = chats.split_first().unwrap();
+    assert_eq!(
+        attr_str(throttled, "error.type").as_deref(),
+        Some("ModelThrottledError")
+    );
+    let finish_reasons: Vec<_> = finished
+        .iter()
+        .map(|span| attr(span, "gen_ai.response.finish_reasons"))
+        .collect();
+    let one = |reason: &'static str| {
+        Some(opentelemetry::Value::Array(opentelemetry::Array::String(vec![
+            reason.into(),
+        ])))
+    };
+    assert_eq!(finish_reasons, vec![one("toolUse"), one("endTurn"), one("endTurn")]);
 }
 
 /// The span half of "records span and metric telemetry when a tool interrupts": the tool span ends

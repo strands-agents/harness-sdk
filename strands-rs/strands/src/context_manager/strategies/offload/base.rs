@@ -9,7 +9,7 @@
 //! Messages are identified by their index into the history.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
@@ -72,7 +72,6 @@ pub(crate) struct OffloadCore {
     runs_eagerly: bool,
     /// The conditions as given to `when`, for `Debug`.
     pub(crate) offload_conditions: Option<OffloadConditions>,
-    archive: Mutex<Option<Archive>>,
 }
 
 impl OffloadCore {
@@ -102,7 +101,6 @@ impl OffloadCore {
             conditions: resolved,
             runs_eagerly,
             offload_conditions: conditions,
-            archive: Mutex::new(None),
         };
         if core.offload_conditions.is_some() {
             core.check_runnable()?;
@@ -112,14 +110,6 @@ impl OffloadCore {
 
     pub(crate) fn target(&self) -> &OffloadTarget {
         &self.matcher.target
-    }
-
-    pub(crate) fn archive(&self) -> Option<Archive> {
-        self.archive.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    fn set_archive(&self, archive: Option<Archive>) {
-        *self.archive.lock().unwrap_or_else(PoisonError::into_inner) = archive;
     }
 
     /// Rejects conditions that leave the strategy acting on every message, or removing media
@@ -154,7 +144,6 @@ impl OffloadCore {
         agent: &mut LocalAgent,
         archive: Option<&Archive>,
     ) -> Result<()> {
-        self.set_archive(archive.cloned());
         self.check_runnable()?;
         self.conditions.check_fits(agent)?;
         if !self.runs_eagerly {
@@ -168,9 +157,13 @@ impl OffloadCore {
             ));
         }
         let core = self.clone();
+        // The archive of the agent being initialized, so a core shared by several agents writes
+        // each one's arriving messages to its own archive.
+        let hook_archive = archive.cloned();
         agent.add_async_hook::<MessageAddedEvent<'_>>(move |event| {
             let core = core.clone();
             let behavior = behavior.clone();
+            let archive = hook_archive.clone();
             Box::pin(async move {
                 let tracking_id = event.message().tracking_id().to_owned();
                 let agent = event.agent_mut();
@@ -186,7 +179,6 @@ impl OffloadCore {
                 }
                 let threshold = core.conditions.threshold_tokens(agent);
                 let tool_names = build_tool_name_map(agent.messages());
-                let archive = core.archive();
                 core.transform_blocks(
                     behavior.as_ref(),
                     agent,
@@ -205,9 +197,6 @@ impl OffloadCore {
 
     /// Runs the strategy (`apply`).
     pub(crate) async fn apply(&self, behavior: &dyn OffloadBehavior, context: &mut ContextState<'_>) -> Result<bool> {
-        if context.archive.is_some() {
-            self.set_archive(context.archive.clone());
-        }
         if !self.conditions.reached(context) {
             return Ok(false);
         }
@@ -224,7 +213,7 @@ impl OffloadCore {
     /// Per-block execution: walk each message and replace individual blocks above the threshold.
     async fn apply_per_block(&self, behavior: &dyn OffloadBehavior, context: &mut ContextState<'_>) -> Result<bool> {
         let invocation_context = context.invocation_context.clone();
-        let archive = self.archive();
+        let archive = context.archive.clone();
         let agent = &mut *context.agent;
         let tool_names = build_tool_name_map(agent.messages());
         let threshold = self.conditions.threshold_tokens(agent);
@@ -330,6 +319,9 @@ impl OffloadCore {
             // Injected text is written after its message was archived, so a ref to it would point at
             // nothing.
             ContentBlock::Injected(_) => return false,
+            // An empty result archives nothing, so a placeholder for it would carry a reference to
+            // nothing.
+            ContentBlock::ToolResult(result) if result.content.is_empty() => return false,
             ContentBlock::ToolResult(result) if self.is_protected_result(result, tool_names, archive) => return false,
             _ => {}
         }

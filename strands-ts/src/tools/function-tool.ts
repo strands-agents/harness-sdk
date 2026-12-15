@@ -185,18 +185,23 @@ export class FunctionTool extends Tool implements InvokableTool<unknown, JSONVal
         const generator = result as AsyncGenerator<unknown, unknown, unknown>
 
         // Iterate through all yielded values
-        let iterResult = await generator.next()
+        try {
+          let iterResult = await generator.next()
 
-        while (!iterResult.done) {
-          // Each yielded value becomes a ToolStreamEvent
-          yield new ToolStreamEvent({
-            data: iterResult.value,
-          })
-          iterResult = await generator.next()
+          while (!iterResult.done) {
+            // Each yielded value becomes a ToolStreamEvent
+            yield new ToolStreamEvent({
+              data: iterResult.value,
+            })
+            iterResult = await generator.next()
+          }
+
+          // The generator's return value (when done = true) is wrapped in ToolResultBlock
+          return this._wrapInToolResult(iterResult.value, toolUse.toolUseId)
+        } finally {
+          // Closing this stream early closes the callback's generator too, so its cleanup runs.
+          await generator.return(undefined)
         }
-
-        // The generator's return value (when done = true) is wrapped in ToolResultBlock
-        return this._wrapInToolResult(iterResult.value, toolUse.toolUseId)
       } else if (result instanceof Promise) {
         // Handle promise: await and wrap in ToolResultBlock
         const value = await result

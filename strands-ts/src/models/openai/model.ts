@@ -26,6 +26,7 @@ import {
   applyChatCompletionsTools,
   formatChatRequest,
   mapChatChunkToEvents,
+  closeChatContentBlocks,
   warnManagedParams as warnChatManagedParams,
   withResponsesHint,
 } from './chat-adapter.js'
@@ -86,7 +87,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
    * resolves to the other base path.
    */
   private _mantleBaseUrl?: string
-  /** The model id whose replayed reasoning the endpoint rejected; it is not replayed again. */
+  /** The model id whose encrypted reasoning the endpoint rejected; it is not requested or replayed again. */
   private _rejectedReasoningModelId?: string
   /**
    * State retained so `updateConfig` can rebuild the Mantle client on a base-path
@@ -124,6 +125,10 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
 
     if (bedrockMantleConfig && client) {
       throw new Error("'bedrockMantleConfig' cannot be combined with a pre-built 'client'.")
+    }
+
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
     }
 
     if (client) {
@@ -259,6 +264,9 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         messageStarted: false,
         textContentBlockStarted: false,
         toolCalls: new Map(),
+        inlineToolIndex: undefined,
+        inlineToolBlocked: false,
+        deferredText: [],
       }
 
       let bufferedUsage: {
@@ -310,6 +318,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         throw new APIUserAbortError()
       }
 
+      yield* closeChatContentBlocks(streamState)
+
       if (bufferedUsage) {
         yield bufferedUsage
       }
@@ -337,7 +347,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         if (!retry) throw error
         // History keeps the reasoning for another model or a new instance; this one stops replaying it.
         logger.warn(
-          `error=<${String(error)}> | endpoint rejected replayed reasoning | retrying and no longer replaying it`
+          `error=<${String(error)}> | endpoint rejected encrypted reasoning | retrying and no longer requesting or replaying it`
         )
         this._rejectedReasoningModelId = this.modelId ?? DEFAULT_RESPONSES_MODEL_ID
         stream = await this._client.responses.create(retry, { signal: options?.cancelSignal })
@@ -375,7 +385,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
     }
 
     if (kind === 'contextOverflow') {
-      return new ContextWindowOverflowError(err.message)
+      return new ContextWindowOverflowError(err.message, { cause: err })
     }
 
     return error

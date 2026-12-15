@@ -22,6 +22,7 @@ from ..types.traces import AttributeValue
 
 if TYPE_CHECKING:
     from ..agent.invocation_context import InvocationContext
+    from ..types.agent import Limits
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,16 @@ class MultiAgentResult:
         }
 
 
+def _request_kwargs(invocation_context: "InvocationContext | None", limits: "Limits | None") -> dict[str, Any]:
+    """Keyword arguments for the request options that were set, so subclasses that predate them still work."""
+    request_kwargs: dict[str, Any] = {}
+    if invocation_context is not None:
+        request_kwargs["invocation_context"] = invocation_context
+    if limits is not None:
+        request_kwargs["limits"] = limits
+    return request_kwargs
+
+
 class MultiAgentBase(ABC):
     """Base class for multi-agent helpers.
 
@@ -286,20 +297,37 @@ class MultiAgentBase(ABC):
 
     @abstractmethod
     async def invoke_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: "InvocationContext | None" = None,
+        limits: "Limits | None" = None,
+        **kwargs: Any,
     ) -> MultiAgentResult:
         """Invoke asynchronously.
+
+        Implementations must apply ``invocation_context`` and ``limits`` or forward them to their nodes;
+        see ``Graph.stream_async`` for the semantics.
 
         Args:
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs this orchestration as a nested call in the request this handle belongs to.
+            limits: Limits for the request this orchestration starts, shared by every node.
             **kwargs: Additional keyword arguments passed to underlying agents.
         """
         raise NotImplementedError("invoke_async not implemented")
 
     async def stream_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: "InvocationContext | None" = None,
+        limits: "Limits | None" = None,
+        **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events during multi-agent execution.
 
@@ -310,6 +338,8 @@ class MultiAgentBase(ABC):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs this orchestration as a nested call in the request this handle belongs to.
+            limits: Limits for the request this orchestration starts, shared by every node.
             **kwargs: Additional keyword arguments passed to underlying agents.
 
         Yields:
@@ -320,11 +350,19 @@ class MultiAgentBase(ABC):
         """
         # Default implementation for backward compatibility
         # Execute invoke_async and yield the result as a single event
-        result = await self.invoke_async(task, invocation_state, **kwargs)
+        result = await self.invoke_async(
+            task, invocation_state, **_request_kwargs(invocation_context, limits), **kwargs
+        )
         yield {"result": result}
 
     def __call__(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: "InvocationContext | None" = None,
+        limits: "Limits | None" = None,
+        **kwargs: Any,
     ) -> MultiAgentResult:
         """Invoke synchronously.
 
@@ -332,6 +370,8 @@ class MultiAgentBase(ABC):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs this orchestration as a nested call in the request this handle belongs to.
+            limits: Limits for the request this orchestration starts, shared by every node.
             **kwargs: Additional keyword arguments passed to underlying agents.
         """
         if invocation_state is None:
@@ -341,7 +381,9 @@ class MultiAgentBase(ABC):
             invocation_state.update(kwargs)
             warnings.warn("`**kwargs` parameter is deprecating, use `invocation_state` instead.", stacklevel=2)
 
-        return run_async(lambda: self.invoke_async(task, invocation_state))
+        return run_async(
+            lambda: self.invoke_async(task, invocation_state, **_request_kwargs(invocation_context, limits))
+        )
 
     def serialize_state(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of the orchestrator state."""

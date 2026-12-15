@@ -24,6 +24,7 @@ from botocore.session import Session as BotocoreSession
 import strands
 from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
+from strands.event_loop.streaming import process_stream
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
@@ -89,11 +90,6 @@ def model(bedrock_client, model_id):
     _ = bedrock_client
 
     return BedrockModel(model_id=model_id)
-
-
-@pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
 
 
 @pytest.fixture
@@ -343,6 +339,30 @@ def test__init__with_custom_boto_client_config_with_user_agent(session_cls, bedr
     assert isinstance(kwargs["config"], BotocoreConfig)
     assert kwargs["config"].user_agent_extra == "existing-agent strands-agents"
     assert kwargs["config"].read_timeout == 900
+
+
+def test__init__with_custom_boto_client_config_without_read_timeout(session_cls, bedrock_client):
+    """Apply the default read timeout when boto_client_config does not set one (#4394)."""
+    custom_config = BotocoreConfig(retries={"max_attempts": 3, "mode": "standard"})
+
+    _ = BedrockModel(boto_client_config=custom_config)
+
+    client = session_cls.return_value.client
+    _, kwargs = client.call_args
+    assert kwargs["config"].read_timeout == DEFAULT_READ_TIMEOUT
+    assert kwargs["config"].retries == {"max_attempts": 3, "mode": "standard"}
+    assert kwargs["config"].user_agent_extra == "strands-agents"
+
+
+def test__init__with_custom_boto_client_config_explicit_none_read_timeout(session_cls, bedrock_client):
+    """Keep an explicit read_timeout of None so the caller can disable the timeout."""
+    custom_config = BotocoreConfig(read_timeout=None)
+
+    _ = BedrockModel(boto_client_config=custom_config)
+
+    client = session_cls.return_value.client
+    _, kwargs = client.call_args
+    assert kwargs["config"].read_timeout is None
 
 
 def test__init__with_api_key_configures_bearer_auth(session_cls, bedrock_client):
@@ -597,6 +617,25 @@ def test_format_request_with_service_tier(model, messages, model_id):
     assert tru_request == exp_request
 
 
+def test_format_request_with_request_metadata(model, messages, model_id):
+    model.update_config(request_metadata={"team": "orchestrator", "environment": "prod"})
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "inferenceConfig": {},
+        "modelId": model_id,
+        "messages": messages,
+        "requestMetadata": {"team": "orchestrator", "environment": "prod"},
+        "system": [],
+    }
+
+    assert tru_request == exp_request
+
+
+def test_format_request_without_request_metadata(model, messages, model_id):
+    tru_request = model.format_request(messages)
+    assert "requestMetadata" not in tru_request
+
+
 def test_format_request_inference_config(model, messages, model_id, inference_config):
     model.update_config(**inference_config)
     tru_request = model.format_request(messages)
@@ -665,6 +704,31 @@ def test_format_request_explicit_none_max_tokens_opts_out_of_the_default(bedrock
     model = BedrockModel(model_id="anthropic.claude-sonnet-4-6", max_tokens=None)
 
     assert model.format_request(messages)["inferenceConfig"] == {}
+
+
+def test_format_request_merges_additional_args_inference_config_over_the_default_max_tokens(bedrock_client, messages):
+    """https://github.com/strands-agents/harness-sdk/issues/5753"""
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="anthropic.claude-sonnet-4-6", additional_args={"inferenceConfig": {"stopSequences": ["ZZQXJ"]}}
+    )
+
+    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000, "stopSequences": ["ZZQXJ"]}
+
+
+def test_format_request_additional_args_inference_config_keys_win_over_typed_options(bedrock_client, messages):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="anthropic.claude-sonnet-4-6",
+        max_tokens=1,
+        temperature=0.5,
+        additional_args={"inferenceConfig": {"maxTokens": 2}, "performanceConfig": {"latency": "optimized"}},
+    )
+
+    request = model.format_request(messages)
+
+    assert request["inferenceConfig"] == {"maxTokens": 2, "temperature": 0.5}
+    assert request["performanceConfig"] == {"latency": "optimized"}
 
 
 @pytest.mark.parametrize(
@@ -1146,6 +1210,136 @@ async def test_stream_throttling_exception_from_event_stream_error(bedrock_clien
     )
 
 
+def _converse_stream_failing_with(events, code, message):
+    """A Converse event stream that yields events, then fails the way botocore does mid-stream."""
+    yield from events
+    raise EventStreamError({"Error": {"Code": code, "Message": message}}, "ConverseStream")
+
+
+_CONTENT_FILTER_MESSAGE = (
+    "The model returned the following errors: Mantle streaming error for requestId "
+    "00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy"
+)
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_ends_with_content_filtered(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "partial"}, "contentBlockIndex": 0}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    tru_chunks = await alist(model.stream(messages))
+    exp_chunks = [
+        *events,
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "content_filtered"}},
+    ]
+    assert tru_chunks == exp_chunks
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_keeps_partial_text(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "first "}, "contentBlockIndex": 0}},
+        {"contentBlockDelta": {"delta": {"text": "second"}, "contentBlockIndex": 0}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = ("content_filtered", {"role": "assistant", "content": [{"text": "first second"}]})
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_drops_unfinished_tool_use(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "Let me check."}, "contentBlockIndex": 0}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {
+            "contentBlockStart": {
+                "start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}},
+                "contentBlockIndex": 1,
+            }
+        },
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"query": "par'}}, "contentBlockIndex": 1}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = ("content_filtered", {"role": "assistant", "content": [{"text": "Let me check."}]})
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_after_citation_keeps_cited_text(bedrock_client, model, messages, alist):
+    citation = {"location": {"documentChar": {"documentIndex": 0, "start": 0, "end": 5}}, "title": "Doc"}
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "cited "}, "contentBlockIndex": 0}},
+        {"contentBlockDelta": {"delta": {"citation": citation}, "contentBlockIndex": 0}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = (
+        "content_filtered",
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [citation], "content": [{"text": "cited "}]}}],
+        },
+    )
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_at_tool_use_start_drops_tool_use(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "Let me check."}, "contentBlockIndex": 0}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {
+            "contentBlockStart": {
+                "start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}},
+                "contentBlockIndex": 1,
+            }
+        },
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = ("content_filtered", {"role": "assistant", "content": [{"text": "Let me check."}]})
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_other_validation_error_mid_stream_raises(bedrock_client, model, messages, alist):
+    events = [{"messageStart": {"role": "assistant"}}]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", "Malformed input request")
+    }
+
+    with pytest.raises(EventStreamError, match="Malformed input request"):
+        await alist(model.stream(messages))
+
+
 @pytest.mark.asyncio
 async def test_stream_with_invalid_content_throws(bedrock_client, model, alist):
     # We used to hang on None, so ensure we don't regress: https://github.com/strands-agents/harness-sdk/issues/642
@@ -1277,6 +1471,263 @@ async def test_stream_retries_with_separated_tool_result_turns(
     tru_retry_messages = converse_method.call_args_list[1].kwargs["messages"]
     assert tru_retry_messages == separated_tool_result_turn_messages
     assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+
+
+@pytest.mark.asyncio
+async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_use(
+    bedrock_client, alist, messages, test_output_model_cls
+):
+    """Streaming tool-use rejections fall back to unary Converse with the same structured output request.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445.
+    """
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+    bedrock_client.converse.return_value = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "toolUse": {
+                            "toolUseId": "tool123",
+                            "name": "test_tool",
+                            "input": {"input": "value"},
+                        }
+                    }
+                ],
+            }
+        },
+        "stopReason": "tool_use",
+    }
+
+    # Auto rewrites the forced request, so a retry that drops structured output sends a different request.
+    model = BedrockModel(
+        model_id="us.meta.llama4-scout-17b-instruct-v1:0",
+        model_info=ModelInfo(capabilities=ModelCapabilities(forced_tool_choice=False, native_structured_output=False)),
+    )
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+
+    tru_events = await alist(
+        model.stream(
+            messages,
+            [tool_spec],
+            tool_choice={"tool": {"name": tool_spec["name"]}},
+            structured_output_model=test_output_model_cls,
+        )
+    )
+
+    bedrock_client.converse_stream.assert_called_once()
+    bedrock_client.converse.assert_called_once()
+    assert bedrock_client.converse.call_args.kwargs == bedrock_client.converse_stream.call_args.kwargs
+    assert _mechanism(bedrock_client.converse.call_args.kwargs) == "auto"
+    exp_events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tool123", "name": "test_tool"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"input": "value"}'}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use", "additionalModelResponseFields": None}},
+    ]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
+async def test_stream_does_not_fall_back_on_other_validation_errors(bedrock_client, alist, messages):
+    """Only the streaming tool-use rejection triggers the unary fallback."""
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Some other validation problem.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse_stream.assert_called_once()
+    bedrock_client.converse.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_does_not_retry_streaming_tool_use_rejection_from_unary_converse(bedrock_client, alist, messages):
+    """A unary request rejected for streaming tool use propagates instead of retrying forever."""
+    bedrock_client.converse.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "Converse",
+    )
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0", streaming=False)
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse.assert_called_once()
+    bedrock_client.converse_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_remembers_streaming_tool_use_rejection_per_model(bedrock_client, alist, messages):
+    """After one fallback, later turns on the same model skip streaming.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 —
+    every turn on an affected model paid one failed streamed call before this.
+    """
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+    bedrock_client.converse.return_value = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [{"text": "done"}],
+            }
+        },
+        "stopReason": "end_turn",
+    }
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+
+    await alist(model.stream(messages))
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-scout-17b-instruct-v1:0"
+
+    await alist(model.stream(messages))
+
+    bedrock_client.converse_stream.assert_called_once()
+    assert bedrock_client.converse.call_count == 2
+
+
+@pytest.mark.parametrize("first_rejection", ["streaming_tool_use", "turn_separation"])
+@pytest.mark.asyncio
+async def test_stream_composes_streaming_and_turn_separation_fallbacks(
+    bedrock_client,
+    alist,
+    first_rejection,
+    tool_result_turn_messages,
+    separated_tool_result_turn_messages,
+):
+    """Both ValidationException fallbacks compose within a single call, in either order.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
+    https://github.com/strands-agents/harness-sdk/issues/1223 applying to the same
+    model: the first fallback's retry can surface the second rejection, and both
+    memos must still be recorded.
+    """
+    streaming_tool_use_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    turn_separation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": (
+                    "messages.3.content: "
+                    "Conversation blocks and tool result blocks cannot be provided in the same turn."
+                ),
+            }
+        },
+        "ConverseStream",
+    )
+    unary_response = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Done"}]}},
+        "stopReason": "end_turn",
+    }
+    if first_rejection == "streaming_tool_use":
+        bedrock_client.converse_stream.side_effect = [streaming_tool_use_error]
+        bedrock_client.converse.side_effect = [turn_separation_error, unary_response]
+    else:
+        bedrock_client.converse_stream.side_effect = [turn_separation_error, streaming_tool_use_error]
+        bedrock_client.converse.side_effect = [unary_response]
+    model = BedrockModel(model_id="us.meta.llama4-maverick-17b-instruct-v1:0")
+
+    await alist(model.stream(tool_result_turn_messages))
+
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    if first_rejection == "streaming_tool_use":
+        bedrock_client.converse_stream.assert_called_once()
+        assert bedrock_client.converse.call_count == 2
+    else:
+        assert bedrock_client.converse_stream.call_count == 2
+        bedrock_client.converse.assert_called_once()
+    tru_final_messages = bedrock_client.converse.call_args.kwargs["messages"]
+    assert tru_final_messages == separated_tool_result_turn_messages
+
+
+@pytest.mark.asyncio
+async def test_stream_propagates_rejection_after_both_fallbacks_are_spent(
+    bedrock_client,
+    alist,
+    tool_result_turn_messages,
+):
+    """A rejection neither fallback can fix propagates, and the failed separation is not remembered.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
+    https://github.com/strands-agents/harness-sdk/issues/1223: once streaming has
+    flipped to unary and the turns are already separated, a further rejection has
+    no fallback left and must surface.
+    """
+    streaming_tool_use_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    turn_separation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": (
+                    "messages.3.content: "
+                    "Conversation blocks and tool result blocks cannot be provided in the same turn."
+                ),
+            }
+        },
+        "Converse",
+    )
+    bedrock_client.converse_stream.side_effect = [streaming_tool_use_error]
+    bedrock_client.converse.side_effect = [turn_separation_error, turn_separation_error]
+    model = BedrockModel(model_id="us.meta.llama4-maverick-17b-instruct-v1:0")
+
+    with pytest.raises(ClientError):
+        await alist(model.stream(tool_result_turn_messages))
+
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id is None
+    bedrock_client.converse_stream.assert_called_once()
+    assert bedrock_client.converse.call_count == 2
 
 
 def test_format_request_separates_tool_result_turns_for_remembered_model(
@@ -2875,6 +3326,27 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
     assert tru_schema == exp_schema
 
 
+def test_structured_output_request_native_wraps_root_model(bedrock_client, messages):
+    class Tags(pydantic.RootModel[list[str]]):
+        """Tags for the page."""
+
+    model = BedrockModel(model_id="m1")
+    tool_spec = convert_pydantic_to_tool_spec(Tags)
+    forced_request = model.format_request(messages, [tool_spec], tool_choice={"tool": {"name": tool_spec["name"]}})
+
+    tru_output_config = model._structured_output_request(forced_request, "native", Tags)["outputConfig"]
+    tru_schema = json.loads(tru_output_config["textFormat"]["structure"]["jsonSchema"]["schema"])
+    exp_schema = {
+        "type": "object",
+        "description": "Tags for the page.",
+        "title": "Tags",
+        "properties": {"root": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+        "required": ["root"],
+    }
+    assert tru_schema == exp_schema
+
+
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
 @pytest.mark.asyncio
 async def test_add_note_on_client_error(bedrock_client, model, alist, messages):
@@ -3009,6 +3481,10 @@ async def test_add_note_on_validation_exception_throughput(bedrock_client, model
         "This model's maximum context length is 202752 tokens.",
         # Nova wording (#5739)
         "Input Tokens Exceeded: Number of input tokens exceeds maximum length. Please update the input to try again.",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
+        "Request contains 101 image inputs but this model supports at most 100.",
     ],
 )
 @pytest.mark.asyncio
@@ -3025,6 +3501,60 @@ async def test_stream_context_window_overflow(overflow_message, bedrock_client, 
 
     with pytest.raises(ContextWindowOverflowException):
         await alist(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_agent_recovers_from_media_limit_error(bedrock_client):
+    """Replace old tool result images and retry when Bedrock rejects the request for too much media (#6402)."""
+    image = {"image": {"format": "png", "source": {"bytes": b"png"}}}
+    history = [
+        {"role": "user", "content": [{"text": "Take a screenshot."}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "screenshot", "input": {}}}]},
+        {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [image]}}]},
+        {"role": "assistant", "content": [{"text": "Done."}]},
+    ]
+    media_limit_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "The model returned the following errors: "
+                "Too much media: 0 document pages + 101 images > 100",
+            }
+        },
+        "ConverseStream",
+    )
+    answer = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "One."}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "end_turn"}},
+    ]
+    outcomes = iter([media_limit_error, answer])
+    requests = []
+
+    def converse_stream(**request):
+        requests.append(copy.deepcopy(request))
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return {"stream": iter(outcome)}
+
+    bedrock_client.converse_stream.side_effect = converse_stream
+    agent = strands.Agent(model=BedrockModel(model_id="m1"), messages=copy.deepcopy(history), callback_handler=None)
+
+    result = await agent.invoke_async("How many screenshots did you take?")
+
+    assert result.stop_reason == "end_turn"
+    assert len(requests) == 2
+    prompt = {"role": "user", "content": [{"text": "How many screenshots did you take?"}]}
+
+    def sent(tool_result_content):
+        # The request omits the tool result status for this model.
+        tool_result = {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": tool_result_content}}]}
+        return [history[0], history[1], tool_result, history[3], prompt]
+
+    assert requests[0]["messages"] == sent([image])
+    assert requests[1]["messages"] == sent([{"text": "[image: png, 3 bytes]"}])
 
 
 @pytest.mark.asyncio
@@ -3127,6 +3657,65 @@ def test_format_request_message_content_normalizes_non_dict_tool_use_input(model
             "toolUseId": "tool_001",
         }
     }
+
+
+@pytest.mark.parametrize(
+    ("tool_input", "expected"),
+    [
+        ({"sql": "SELECT 1", "": None}, {"sql": "SELECT 1"}),
+        ({"email": {"content": "<p>Hi</p>", "": None}}, {"email": {"content": "<p>Hi</p>"}}),
+        ({"a": 1, " ": "x", "\t": "y"}, {"a": 1}),
+        ({"keep": {"nested": {"ok": True, "": False}}}, {"keep": {"nested": {"ok": True}}}),
+        ({"list": [{"": 1, "v": 2}, {"  ": 3}]}, {"list": [{"v": 2}, {}]}),
+    ],
+)
+def test_format_request_message_content_strips_blank_tool_use_input_keys(model, tool_input, expected):
+    content = {
+        "toolUse": {
+            "toolUseId": "tool_001",
+            "name": "send_message",
+            "input": tool_input,
+        }
+    }
+
+    assert model._format_request_message_content(content) == {
+        "toolUse": {
+            "input": expected,
+            "name": "send_message",
+            "toolUseId": "tool_001",
+        }
+    }
+
+
+def test_format_request_message_content_does_not_mutate_blank_tool_use_input_keys(model):
+    tool_input = {"email": {"content": "<p>Hi</p>", "": None}}
+    content = {
+        "toolUse": {
+            "toolUseId": "tool_001",
+            "name": "send_message",
+            "input": tool_input,
+        }
+    }
+
+    model._format_request_message_content(content)
+
+    assert "" in tool_input["email"], "Original tool input should not be mutated"
+
+
+def test_format_request_message_content_strips_blank_tool_result_json_keys(model):
+    tool_result_json = {"name": "widget", "": "x", "items": [{" ": 1, "id": 2}]}
+    content = {
+        "toolResult": {
+            "toolUseId": "tool_001",
+            "content": [{"json": tool_result_json}],
+            "status": "success",
+        }
+    }
+
+    formatted = model._format_request_message_content(content)
+
+    assert formatted["toolResult"]["content"] == [{"json": {"name": "widget", "items": [{"id": 2}]}}]
+    assert "" in tool_result_json, "Original tool result should not be mutated"
 
 
 def test_format_request_message_content_does_not_mutate_empty_tool_result(model, model_id):
@@ -4822,6 +5411,17 @@ def test_nova_drops_a_system_prompt_ttl_and_warns(bedrock_client):
         )
 
     assert request["system"] == [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+
+
+def test_nova_does_not_warn_about_a_system_prompt_ttl_without_a_system_prompt(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(system_prompt_ttl="1h"))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request([{"role": "user", "content": [{"text": "Hello"}]}])
+
+    assert request["system"] == []
 
 
 def test_nova_drops_the_ttl_of_a_caller_placed_system_cache_point_and_warns(bedrock_client):
@@ -7195,8 +7795,92 @@ def test_format_request_tools_ttl_string_sets_the_section_duration(bedrock_clien
     assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
-def test_format_request_tools_ttl_string_stands_the_system_point_down(bedrock_client, messages, tool_spec):
-    """A shorter tools_ttl leaves the auto system cache point at the provider default."""
+def test_format_request_drops_the_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """Three caller-placed system points plus the tools and message points make five; Bedrock accepts four."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with pytest.warns(UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert [tool for tool in request["toolConfig"]["tools"] if "cachePoint" in tool] == []
+    assert request["system"] == system_blocks
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+    assert system_blocks == [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["system"] == [{"text": "a"}, {"text": "b"}, point, {"text": "c"}, point]
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+
+
+def test_format_request_drops_message_cache_points_over_the_limit_without_tools_or_system(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
+    point = {"cachePoint": {"type": "default"}}
+    messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+    request = model.format_request(messages)
+
+    assert request["system"] == []
+    assert [message["content"] for message in request["messages"]] == [
+        [{"text": "0"}],
+        *([{"text": str(index)}, point] for index in range(1, 5)),
+    ]
+
+
+def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_spec, captured_warnings):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+
+    request = model.format_request(
+        messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "a"}, point, {"text": "b"}, point]
+    )
+
+    assert request["toolConfig"]["tools"][-1] == point
+    assert not any("over the limit" in str(warning.message) for warning in captured_warnings)
+
+
+def test_format_request_messages_ttl_raises_the_system_point_without_tools(bedrock_client, messages):
+    """A longer messages_ttl lifts the inherited system TTL, so the system point does not sit at 5m ahead of 1h."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(messages_ttl="1h"))
+
+    request = model.format_request(messages, system_prompt_content=[{"text": "static"}])
+
+    assert request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default", "ttl": "1h"}}]
+    assert {"cachePoint": {"type": "default", "ttl": "1h"}} in request["messages"][-1]["content"]
+
+
+def test_format_request_messages_ttl_raises_the_deprecated_cache_tools_point(bedrock_client, messages, tool_spec):
+    """A cache_tools carrying no TTL of its own is lifted to a longer messages_ttl too."""
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="global.anthropic.claude-sonnet-4-6",
+        cache_config=CacheConfig(messages_ttl="1h"),
+        cache_tools="default",
+    )
+
+    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+
+
+def test_format_request_tools_ttl_string_lowers_the_system_point(bedrock_client, messages, tool_spec):
+    """A shorter tools_ttl lowers the inherited ttl of the auto system cache point to match."""
     _ = bedrock_client
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
@@ -7206,7 +7890,7 @@ def test_format_request_tools_ttl_string_stands_the_system_point_down(bedrock_cl
     request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
 
     assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert {"cachePoint": {"type": "default"}} in request["system"]
+    assert {"cachePoint": {"type": "default", "ttl": "5m"}} in request["system"]
 
 
 def test_format_request_tools_ttl_true_without_shared_ttl_stays_untimed(bedrock_client, messages, tool_spec):
@@ -7411,12 +8095,10 @@ def test_format_request_does_not_mutate_the_system_blocks_the_caller_owns(bedroc
     assert cache_point == {"type": "default"}
 
 
-def test_format_request_leaves_a_system_cache_point_alone_behind_a_shorter_tools_ttl(
+def test_format_request_fills_a_system_cache_point_with_the_ttl_lowered_to_a_shorter_tools_ttl(
     bedrock_client, messages, tool_spec
 ):
-    """Bedrock rejects a TTL longer than an earlier checkpoint's, so filling the configured ttl in behind a
-    shorter tools TTL would trade one rejected request for another.
-    """
+    """Bedrock rejects a TTL longer than an earlier checkpoint's, so the inherited ttl drops to the tools one."""
     _ = bedrock_client
     model = BedrockModel(
         cache_config=CacheConfig(strategy="anthropic", ttl="1h"), cache_tools=CacheToolsConfig(ttl="5m")
@@ -7426,7 +8108,7 @@ def test_format_request_leaves_a_system_cache_point_alone_behind_a_shorter_tools
     tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
 
     assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"][1] == {"cachePoint": {"type": "default"}}
+    assert tru_request["system"][1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
 def test_format_request_fills_the_configured_ttl_into_an_untimed_tools_cache_point(bedrock_client, messages, tool_spec):
@@ -7525,8 +8207,8 @@ def test_format_request_applies_the_configured_ttl_behind_a_matching_tools_ttl(b
     assert tru_request["system"][1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_applies_the_configured_ttl_when_the_request_carries_no_tools(bedrock_client, messages):
-    """No tool specs means no tools checkpoint ahead of the system one, so nothing constrains the fill-in."""
+def test_format_request_keeps_the_ttl_within_a_shorter_tools_ttl_without_tools(bedrock_client, messages):
+    """The order is settled from the config, so a section's TTL does not change with the tools of one call."""
     _ = bedrock_client
     model = BedrockModel(
         cache_config=CacheConfig(strategy="anthropic", ttl="1h"), cache_tools=CacheToolsConfig(ttl="5m")
@@ -7535,7 +8217,7 @@ def test_format_request_applies_the_configured_ttl_when_the_request_carries_no_t
 
     tru_point = model.format_request(messages, system_prompt_content=system_blocks)["system"][1]
 
-    assert tru_point == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
 def test_format_request_drops_an_empty_system_cache_point_ttl_when_none_is_configured(bedrock_client, messages):
@@ -7553,10 +8235,10 @@ def test_format_request_drops_an_empty_system_cache_point_ttl_when_none_is_confi
     assert tru_point == {"cachePoint": {"type": "default"}}
 
 
-def test_format_request_drops_an_empty_system_cache_point_ttl_behind_a_shorter_tools_ttl(
+def test_format_request_fills_an_empty_system_cache_point_ttl_with_a_shorter_tools_ttl(
     bedrock_client, messages, tool_spec
 ):
-    """The fill-in stands down behind a shorter tools TTL, but the caller's empty TTL still must not ship."""
+    """A caller's empty TTL is filled with the system section's TTL, lowered to the shorter tools one."""
     _ = bedrock_client
     model = BedrockModel(
         cache_config=CacheConfig(strategy="anthropic", ttl="1h"), cache_tools=CacheToolsConfig(ttl="5m")
@@ -7566,7 +8248,7 @@ def test_format_request_drops_an_empty_system_cache_point_ttl_behind_a_shorter_t
     tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
 
     assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"][1] == {"cachePoint": {"type": "default"}}
+    assert tru_request["system"][1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
 def test_format_request_drops_a_null_system_cache_point_ttl(bedrock_client, messages):
@@ -7772,14 +8454,8 @@ def test_format_request_auto_leaves_a_single_point_for_the_deprecated_cache_prom
     assert tru_request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default"}}]
 
 
-def test_format_request_auto_stands_the_system_cache_point_down_behind_a_shorter_tools_ttl(
-    bedrock_client, messages, tool_spec
-):
-    """The auto-injected system point must not land a longer TTL behind a shorter tools checkpoint.
-
-    Guards the bare-inject path: writing cache_config.ttl onto the point at injection time would leave a
-    longer TTL behind the 5m tools point and trip Bedrock's non-increasing rule.
-    """
+def test_format_request_auto_lowers_the_system_cache_point_to_a_shorter_tools_ttl(bedrock_client, messages, tool_spec):
+    """The auto-injected system point must not land a longer TTL behind a shorter tools checkpoint."""
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
         cache_config=CacheConfig(strategy="auto", ttl="1h"),
@@ -7789,7 +8465,7 @@ def test_format_request_auto_stands_the_system_cache_point_down_behind_a_shorter
     tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
 
     assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default"}}]
+    assert tru_request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default", "ttl": "5m"}}]
 
 
 def test_format_request_auto_system_prompt_ttl_string_sets_the_section_duration(bedrock_client, messages):
@@ -7804,23 +8480,32 @@ def test_format_request_auto_system_prompt_ttl_string_sets_the_section_duration(
     assert tru_request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_auto_system_prompt_ttl_string_is_honored_behind_a_differing_tools_ttl(
-    bedrock_client, messages, tool_spec
-):
-    """An explicit system_prompt_ttl string is honored verbatim, unlike a derived TTL which stands down.
+def test_init_rejects_a_system_prompt_ttl_longer_than_the_cache_tools_ttl(bedrock_client):
+    """CacheConfig cannot see the model-level cache_tools, so the model checks the order when it is configured."""
+    _ = bedrock_client
+    with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.system_prompt_ttl=<1h>"):
+        BedrockModel(
+            model_id="global.anthropic.claude-sonnet-4-6",
+            cache_config=CacheConfig(strategy="auto", ttl="5m", system_prompt_ttl="1h"),
+            cache_tools=CacheToolsConfig(ttl="5m"),
+        )
 
-    Mirrors the TS systemPromptTTL contract: the caller owns cross-section ordering when they set the string.
-    """
-    model = BedrockModel(
-        model_id="global.anthropic.claude-sonnet-4-6",
-        cache_config=CacheConfig(strategy="auto", ttl="5m", system_prompt_ttl="1h"),
-        cache_tools=CacheToolsConfig(ttl="5m"),
-    )
 
-    tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
+def test_update_config_rejects_a_cache_config_out_of_order_with_cache_tools_and_keeps_the_config(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_tools=CacheToolsConfig(ttl="5m"))
 
-    assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+        model.update_config(cache_config=CacheConfig(messages_ttl="1h"))
+
+    assert "cache_config" not in model.get_config()
+
+
+def test_section_ttls_are_the_provider_default_without_a_cache_config(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_tools="default")
+
+    assert model._section_ttls() == (None, None, None)
 
 
 def test_nova_model_converts_json_to_text_in_tool_result(bedrock_client):
@@ -7900,6 +8585,50 @@ def test_claude_model_preserves_json_in_tool_result(bedrock_client):
     assert len(tool_result["content"]) == 1
     assert "json" in tool_result["content"][0]
     assert tool_result["content"][0]["json"] == {"key": "value"}
+
+
+@pytest.mark.parametrize(
+    ("json_value", "expected"),
+    [
+        ([{"id": 1}, {"id": 2}], {"$value": [{"id": 1}, {"id": 2}]}),
+        ([], {"$value": []}),
+        ([{"id": 1, " ": "x"}], {"$value": [{"id": 1}]}),
+        (5, {"$value": 5}),
+        (3.14, {"$value": 3.14}),
+        ("x", {"$value": "x"}),
+        (None, {"$value": None}),
+        (True, {"$value": True}),
+        ({"key": "value"}, {"key": "value"}),
+    ],
+)
+def test_bedrock_wraps_non_object_json_in_tool_result(bedrock_client, json_value, expected):
+    """Only object-shaped json blocks pass through; everything else is wrapped.
+
+    Bedrock's ToolResultContentBlock.json is a botocore Document structure and
+    must be an object, so scalars are wrapped in {"$value": ...} just like
+    lists, while dicts go through unchanged.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/4923.
+    """
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "content": [{"json": json_value}],
+                        "toolUseId": "tool_scalar",
+                    }
+                }
+            ],
+        }
+    ]
+
+    formatted_request = model.format_request(messages)
+    tru_tool_result = formatted_request["messages"][0]["content"][0]["toolResult"]
+    exp_tool_result = {"toolUseId": "tool_scalar", "content": [{"json": expected}]}
+    assert tru_tool_result == exp_tool_result
 
 
 def test_nova_model_handles_nested_json_in_tool_result(bedrock_client):

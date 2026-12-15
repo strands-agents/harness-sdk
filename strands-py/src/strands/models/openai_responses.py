@@ -82,6 +82,7 @@ from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
+from .openai import _format_document_filename  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -100,12 +101,41 @@ _REASONING_PROVIDER = "openai_responses"
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
+def _set_encrypted_reasoning(request: dict[str, Any], requested: bool) -> None:
+    """Add encrypted reasoning to a stateless request's include, or remove it, even the caller's, once rejected.
+
+    An explicit ``None`` include opts out of the SDK default.
+    """
+    include = request.get("include", [])
+    if requested and include is not None:
+        # The encrypted reasoning is what lets the next stateless request continue from it.
+        if _ENCRYPTED_REASONING not in include:
+            request["include"] = [*include, _ENCRYPTED_REASONING]
+        return
+    kept = [value for value in include or [] if value != _ENCRYPTED_REASONING]
+    if kept:
+        request["include"] = kept
+    else:
+        request.pop("include", None)
+
+
 class _OpenAIResponsesStreamError(RuntimeError):
     """Error reported by a terminal OpenAI Responses API stream event."""
 
     def __init__(self, message: str | None, code: str | None) -> None:
         super().__init__(message or "OpenAI Responses API response failed")
         self.code = code
+
+
+async def _close_response_stream(response: Any) -> None:
+    """Release the Responses stream after iteration stops.
+
+    ``AsyncStream`` closes the socket in ``close()``. A bare async iterator only has ``aclose()``.
+    """
+    close = getattr(response, "close", None)
+    if close is None:
+        close = response.aclose
+    await close()
 
 
 def _encode_media_to_data_url(data: bytes, format_ext: str, media_type: str = "image") -> str:
@@ -249,7 +279,7 @@ class OpenAIResponsesModel(Model):
         self._custom_client = client
         self.client_args = client_args or {}
         self._bedrock_mantle_config = bedrock_mantle_config
-        # The model id whose replayed reasoning the endpoint rejected; it is not replayed again.
+        # The model id whose encrypted reasoning the endpoint rejected; it is not requested or replayed again.
         self._rejected_reasoning_model_id: str | None = None
 
         if bedrock_mantle_config is not None and client_args:
@@ -425,169 +455,171 @@ class OpenAIResponsesModel(Model):
                 try:
                     response = await client.responses.create(**request)
                 except openai.BadRequestError as rejection:
-                    if not self._rejects_replayed_reasoning(request, rejection):
+                    retry = self._without_rejected_reasoning(request, rejection)
+                    if retry is None:
                         raise
                     # History keeps the reasoning for another model or a new instance; this one stops replaying it.
                     logger.warning(
-                        "error=<%s> | endpoint rejected replayed reasoning | retrying and no longer replaying it",
+                        "error=<%s> | endpoint rejected encrypted reasoning"
+                        " | retrying and no longer requesting or replaying it",
                         rejection,
                     )
                     self._rejected_reasoning_model_id = str(self.config["model_id"])
-                    request = {
-                        **request,
-                        "input": [item for item in request["input"] if item.get("type") != "reasoning"],
-                    }
+                    request = retry
                     response = await client.responses.create(**request)
 
-                logger.debug("streaming response from OpenAI Responses API model")
+                try:
+                    logger.debug("streaming response from OpenAI Responses API model")
 
-                yield self._format_chunk({"chunk_type": "message_start"})
+                    yield self._format_chunk({"chunk_type": "message_start"})
 
-                tool_calls: dict[str, _ToolCallInfo] = {}
-                # Stateless only: a stored conversation keeps its reasoning server-side.
-                capture_reasoning = not request["store"]
-                # Ids of the reasoning items already captured, so the terminal output only adds the rest.
-                captured: set[str] = set()
-                final_usage = None
-                data_type: str | None = None
-                stop_reason: str | None = None
+                    tool_calls: dict[str, _ToolCallInfo] = {}
+                    # Stateless only: a stored conversation keeps its reasoning server-side.
+                    capture_reasoning = not request["store"]
+                    # Ids of the reasoning items already captured, so the terminal output only adds the rest.
+                    captured: set[str] = set()
+                    final_usage = None
+                    data_type: str | None = None
+                    stop_reason: str | None = None
 
-                async for event in response:
-                    if hasattr(event, "type"):
-                        if event.type == "response.created":
-                            # Capture response id for server-side conversation chaining
-                            if hasattr(event, "response"):
-                                response_id = getattr(event.response, "id", None)
-                                if model_state is not None and response_id:
-                                    model_state["response_id"] = response_id
+                    async for event in response:
+                        if hasattr(event, "type"):
+                            if event.type == "response.created":
+                                # Capture response id for server-side conversation chaining
+                                if hasattr(event, "response"):
+                                    response_id = getattr(event.response, "id", None)
+                                    if model_state is not None and response_id:
+                                        model_state["response_id"] = response_id
 
-                        elif event.type in (
-                            "response.reasoning_text.delta",
-                            "response.reasoning_summary_text.delta",
-                            "response.reasoning.delta",
-                        ):
-                            # Reasoning content streaming:
-                            # - reasoning_text: full chain-of-thought (gpt-oss models)
-                            # - reasoning_summary_text: condensed summary (o-series models)
-                            # - reasoning: the reasoning_text variant some OpenAI-compatible servers stream
-                            chunks, data_type = self._stream_switch_content("reasoning_content", data_type)
-                            for chunk in chunks:
-                                yield chunk
-                            if hasattr(event, "delta") and isinstance(event.delta, str):
-                                yield self._format_chunk(
-                                    {
-                                        "chunk_type": "content_delta",
-                                        "data_type": "reasoning_content",
-                                        "data": event.delta,
-                                    }
-                                )
-
-                        elif event.type == "response.output_text.delta":
-                            # Text content streaming
-                            chunks, data_type = self._stream_switch_content("text", data_type)
-                            for chunk in chunks:
-                                yield chunk
-                            if hasattr(event, "delta") and isinstance(event.delta, str):
-                                yield self._format_chunk(
-                                    {"chunk_type": "content_delta", "data_type": "text", "data": event.delta}
-                                )
-
-                        elif event.type == "response.output_text.annotation.added":
-                            if hasattr(event, "annotation"):
-                                if event.annotation.get("type") == "url_citation":
+                            elif event.type in (
+                                "response.reasoning_text.delta",
+                                "response.reasoning_summary_text.delta",
+                                "response.reasoning.delta",
+                            ):
+                                # Reasoning content streaming:
+                                # - reasoning_text: full chain-of-thought (gpt-oss models)
+                                # - reasoning_summary_text: condensed summary (o-series models)
+                                # - reasoning: the reasoning_text variant some OpenAI-compatible servers stream
+                                chunks, data_type = self._stream_switch_content("reasoning_content", data_type)
+                                for chunk in chunks:
+                                    yield chunk
+                                if hasattr(event, "delta") and isinstance(event.delta, str):
                                     yield self._format_chunk(
                                         {
                                             "chunk_type": "content_delta",
-                                            "data_type": "citation",
-                                            "data": event.annotation,
+                                            "data_type": "reasoning_content",
+                                            "data": event.delta,
                                         }
                                     )
-                                else:
-                                    logger.warning(
-                                        "annotation_type=<%s> | unsupported annotation type",
-                                        event.annotation.get("type"),
-                                    )
 
-                        elif event.type == "response.output_item.done":
-                            if capture_reasoning:
-                                chunks, data_type = self._capture_reasoning([event.item], captured, data_type)
+                            elif event.type == "response.output_text.delta":
+                                # Text content streaming
+                                chunks, data_type = self._stream_switch_content("text", data_type)
                                 for chunk in chunks:
                                     yield chunk
+                                if hasattr(event, "delta") and isinstance(event.delta, str):
+                                    yield self._format_chunk(
+                                        {"chunk_type": "content_delta", "data_type": "text", "data": event.delta}
+                                    )
 
-                        elif event.type == "response.output_item.added":
-                            # Tool call started
-                            if (
-                                hasattr(event, "item")
-                                and hasattr(event.item, "type")
-                                and event.item.type == "function_call"
-                            ):
-                                call_id = getattr(event.item, "call_id", "unknown")
-                                tool_calls[call_id] = {
-                                    "name": getattr(event.item, "name", ""),
-                                    "arguments": "",
-                                    "call_id": call_id,
-                                    "item_id": getattr(event.item, "id", ""),
-                                }
+                            elif event.type == "response.output_text.annotation.added":
+                                if hasattr(event, "annotation"):
+                                    if event.annotation.get("type") == "url_citation":
+                                        yield self._format_chunk(
+                                            {
+                                                "chunk_type": "content_delta",
+                                                "data_type": "citation",
+                                                "data": event.annotation,
+                                            }
+                                        )
+                                    else:
+                                        logger.warning(
+                                            "annotation_type=<%s> | unsupported annotation type",
+                                            event.annotation.get("type"),
+                                        )
 
-                        elif event.type == "response.function_call_arguments.delta":
-                            # Tool arguments streaming - accumulate deltas by item_id
-                            if hasattr(event, "delta") and hasattr(event, "item_id"):
-                                for _call_id, call_info in tool_calls.items():
-                                    if call_info["item_id"] == event.item_id:
-                                        call_info["arguments"] += event.delta
-                                        break
-
-                        elif event.type == "response.function_call_arguments.done":
-                            # Tool arguments complete - use final arguments as source of truth
-                            if hasattr(event, "arguments") and hasattr(event, "item_id"):
-                                for _call_id, call_info in tool_calls.items():
-                                    if call_info["item_id"] == event.item_id:
-                                        call_info["arguments"] = event.arguments
-                                        break
-
-                        elif event.type == "response.failed":
-                            error = getattr(event.response, "error", None)
-                            raise _OpenAIResponsesStreamError(
-                                getattr(error, "message", None), getattr(error, "code", None)
-                            )
-
-                        elif event.type == "error":
-                            raise _OpenAIResponsesStreamError(
-                                getattr(event, "message", None), getattr(event, "code", None)
-                            )
-
-                        elif event.type == "response.incomplete":
-                            # Response stopped early (e.g., max tokens reached)
-                            if hasattr(event, "response"):
-                                if hasattr(event.response, "usage"):
-                                    final_usage = event.response.usage
-                                # Check if stopped due to max_output_tokens or a content filter
-                                incomplete_reason = (
-                                    getattr(event.response.incomplete_details, "reason", None)
-                                    if getattr(event.response, "incomplete_details", None)
-                                    else None
-                                )
-                                if incomplete_reason == "max_output_tokens":
-                                    stop_reason = "length"
-                                elif incomplete_reason == "content_filter":
-                                    stop_reason = "content_filter"
+                            elif event.type == "response.output_item.done":
                                 if capture_reasoning:
+                                    chunks, data_type = self._capture_reasoning([event.item], captured, data_type)
+                                    for chunk in chunks:
+                                        yield chunk
+
+                            elif event.type == "response.output_item.added":
+                                # Tool call started
+                                if (
+                                    hasattr(event, "item")
+                                    and hasattr(event.item, "type")
+                                    and event.item.type == "function_call"
+                                ):
+                                    call_id = getattr(event.item, "call_id", "unknown")
+                                    tool_calls[call_id] = {
+                                        "name": getattr(event.item, "name", ""),
+                                        "arguments": "",
+                                        "call_id": call_id,
+                                        "item_id": getattr(event.item, "id", ""),
+                                    }
+
+                            elif event.type == "response.function_call_arguments.delta":
+                                # Tool arguments streaming - accumulate deltas by item_id
+                                if hasattr(event, "delta") and hasattr(event, "item_id"):
+                                    for _call_id, call_info in tool_calls.items():
+                                        if call_info["item_id"] == event.item_id:
+                                            call_info["arguments"] += event.delta
+                                            break
+
+                            elif event.type == "response.function_call_arguments.done":
+                                # Tool arguments complete - use final arguments as source of truth
+                                if hasattr(event, "arguments") and hasattr(event, "item_id"):
+                                    for _call_id, call_info in tool_calls.items():
+                                        if call_info["item_id"] == event.item_id:
+                                            call_info["arguments"] = event.arguments
+                                            break
+
+                            elif event.type == "response.failed":
+                                error = getattr(event.response, "error", None)
+                                raise _OpenAIResponsesStreamError(
+                                    getattr(error, "message", None), getattr(error, "code", None)
+                                )
+
+                            elif event.type == "error":
+                                raise _OpenAIResponsesStreamError(
+                                    getattr(event, "message", None), getattr(event, "code", None)
+                                )
+
+                            elif event.type == "response.incomplete":
+                                # Response stopped early (e.g., max tokens reached)
+                                if hasattr(event, "response"):
+                                    if hasattr(event.response, "usage"):
+                                        final_usage = event.response.usage
+                                    # Check if stopped due to max_output_tokens or a content filter
+                                    incomplete_reason = (
+                                        getattr(event.response.incomplete_details, "reason", None)
+                                        if getattr(event.response, "incomplete_details", None)
+                                        else None
+                                    )
+                                    if incomplete_reason == "max_output_tokens":
+                                        stop_reason = "length"
+                                    elif incomplete_reason == "content_filter":
+                                        stop_reason = "content_filter"
+                                    if capture_reasoning:
+                                        output = getattr(event.response, "output", None)
+                                        chunks, data_type = self._capture_reasoning(output, captured, data_type)
+                                        for chunk in chunks:
+                                            yield chunk
+                                break
+
+                            elif event.type == "response.completed":
+                                # Response complete
+                                if hasattr(event, "response") and hasattr(event.response, "usage"):
+                                    final_usage = event.response.usage
+                                if capture_reasoning and hasattr(event, "response"):
                                     output = getattr(event.response, "output", None)
                                     chunks, data_type = self._capture_reasoning(output, captured, data_type)
                                     for chunk in chunks:
                                         yield chunk
-                            break
-
-                        elif event.type == "response.completed":
-                            # Response complete
-                            if hasattr(event, "response") and hasattr(event.response, "usage"):
-                                final_usage = event.response.usage
-                            if capture_reasoning and hasattr(event, "response"):
-                                output = getattr(event.response, "output", None)
-                                chunks, data_type = self._capture_reasoning(output, captured, data_type)
-                                for chunk in chunks:
-                                    yield chunk
-                            break
+                                break
+                finally:
+                    await _close_response_stream(response)
             except (openai.APIError, _OpenAIResponsesStreamError) as error:
                 error_kind = classify_openai_error(error)
                 if error_kind == "throttling":
@@ -710,7 +742,7 @@ class OpenAIResponsesModel(Model):
             and cache_config is not None
             and cache_config.messages_ttl is not False
             # A native input override stays under the caller's control.
-            and "input" not in cast(dict[str, Any], self.config.get("params", {}))
+            and "input" not in cast(dict[str, Any], self.config.get("params") or {})
         )
         stateful = self.stateful
         # A stored conversation already has its reasoning, so only a stateless request replays it.
@@ -730,7 +762,7 @@ class OpenAIResponsesModel(Model):
             "model": self.config["model_id"],
             "input": input_items,
             "stream": True,
-            **cast(dict[str, Any], self.config.get("params", {})),
+            **cast(dict[str, Any], self.config.get("params") or {}),
             "store": stateful,
         }
 
@@ -738,13 +770,7 @@ class OpenAIResponsesModel(Model):
         if response_id and stateful:
             request["previous_response_id"] = response_id
         elif not stateful:
-            include = request.get("include", [])
-            if include is None:
-                # An explicit null opts out of the SDK default.
-                del request["include"]
-            elif _ENCRYPTED_REASONING not in include:
-                # The encrypted reasoning is what lets the next stateless request continue from it.
-                request["include"] = [*include, _ENCRYPTED_REASONING]
+            _set_encrypted_reasoning(request, requested=model_id != self._rejected_reasoning_model_id)
 
         if system_prompt:
             request.update(self._format_request_system_prompt(system_prompt, request))
@@ -791,7 +817,7 @@ class OpenAIResponsesModel(Model):
         """
         if (
             self.stateful
-            or "input" in cast(dict[str, Any], self.config.get("params", {}))
+            or "input" in cast(dict[str, Any], self.config.get("params") or {})
             or lookup_system_prompt_placement(request["model"]) != "message"
         ):
             return {"instructions": system_prompt}
@@ -1070,9 +1096,7 @@ class OpenAIResponsesModel(Model):
         if "document" in content:
             doc = content["document"]
             data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-            name = doc.get("name", "document")
-            suffix = f".{doc['format']}"
-            filename = name if name.endswith(suffix) else f"{name}{suffix}"
+            filename = _format_document_filename(doc.get("name", "document"), doc["format"])
             return {"type": "input_file", "filename": filename, "file_data": data_url}
 
         if "image" in content:
@@ -1147,9 +1171,7 @@ class OpenAIResponsesModel(Model):
                 has_media = True
                 doc = content["document"]
                 data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-                name = doc.get("name", "document")
-                suffix = f".{doc['format']}"
-                filename = name if name.endswith(suffix) else f"{name}{suffix}"
+                filename = _format_document_filename(doc.get("name", "document"), doc["format"])
                 output_parts.append({"type": "input_file", "filename": filename, "file_data": data_url})
 
         # Return array if has media content, otherwise join as string for simpler text-only cases
@@ -1189,11 +1211,18 @@ class OpenAIResponsesModel(Model):
         return chunks, data_type
 
     @staticmethod
-    def _rejects_replayed_reasoning(request: dict[str, Any], error: openai.BadRequestError) -> bool:
-        """Whether a request that replayed reasoning failed because the endpoint would not take that reasoning."""
+    def _without_rejected_reasoning(request: dict[str, Any], error: openai.BadRequestError) -> dict[str, Any] | None:
+        """Drop the replayed reasoning and its encrypted include, or return None when the error rejects neither."""
         message = str(error).lower()
+        encrypted = "encrypted" in message
         replayed = any(isinstance(item, dict) and item.get("type") == "reasoning" for item in request["input"])
-        return replayed and ("reasoning" in message or "encrypted" in message)
+        requested = _ENCRYPTED_REASONING in (request.get("include") or [])
+        # Non-reasoning models reject the include itself: "Encrypted content is not supported with this model."
+        if not (replayed and (encrypted or "reasoning" in message)) and not (requested and encrypted):
+            return None
+        retry = {**request, "input": [item for item in request["input"] if item.get("type") != "reasoning"]}
+        _set_encrypted_reasoning(retry, requested=False)
+        return retry
 
     def _capture_reasoning(
         self, items: list[Any] | None, captured: set[str], data_type: str | None

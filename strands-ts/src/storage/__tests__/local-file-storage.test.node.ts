@@ -5,10 +5,22 @@ import type { SearchStrategy } from '../search/types.js'
 import { NotASandboxLocalEnvironment } from '../../sandbox/not-a-sandbox-local-environment.js'
 import { SandboxPathNotFoundError } from '../../sandbox/errors.js'
 import { logger } from '../../logging/logger.js'
-import { rm, readFile, stat } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+
+// Lets a test fail or intercept one filesystem call; every other call goes to the real filesystem.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    lstat: vi.fn(actual.lstat),
+    mkdir: vi.fn(actual.mkdir),
+    writeFile: vi.fn(actual.writeFile),
+  }
+})
 
 describe('LocalFileStorage', () => {
   let baseDir: string
@@ -56,6 +68,15 @@ describe('LocalFileStorage', () => {
       await expect(stat(join(baseDir, 'atomic/test.tmp'))).rejects.toThrow()
     })
 
+    it('writes when the directory above the storage root cannot be created, as on a Windows drive root', async () => {
+      vi.mocked(mkdir).mockRejectedValueOnce(Object.assign(new Error('Not permitted'), { code: 'EPERM' }))
+      const data = new TextEncoder().encode('stored')
+
+      await storage.write('key.txt', data)
+
+      expect(await storage.read('key.txt')).toEqual(data)
+    })
+
     it.skipIf(process.platform === 'win32')('cleans up tmp file on rename failure', async () => {
       const { mkdir, chmod, readdir } = await import('node:fs/promises')
       const dir = join(baseDir, 'readonly')
@@ -75,6 +96,178 @@ describe('LocalFileStorage', () => {
     })
   })
 
+  // Regression: https://github.com/strands-agents/harness-sdk/issues/6248
+  describe.skipIf(process.platform === 'win32')('private storage', () => {
+    const data = new TextEncoder().encode('stored')
+    const mode = async (path: string): Promise<number> => (await stat(path)).mode & 0o777
+    let rootDir: string
+    let outsidePath: string
+
+    beforeEach(async () => {
+      // baseDir holds the storage root and a file outside it.
+      rootDir = join(baseDir, 'parent', 'root')
+      storage = new LocalFileStorage(rootDir)
+      await mkdir(baseDir)
+      outsidePath = join(baseDir, 'outside.txt')
+      await writeFile(outsidePath, 'outside')
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.mocked(lstat).mockReset()
+      vi.mocked(writeFile).mockReset()
+    })
+
+    it('creates the storage root, its directories and its files accessible to the owner only', async () => {
+      await storage.write('a/b/key.txt', data)
+
+      for (const dir of [rootDir, join(rootDir, 'a'), join(rootDir, 'a', 'b')]) {
+        expect({ dir, mode: await mode(dir) }).toEqual({ dir, mode: 0o700 })
+      }
+      expect(await mode(join(rootDir, 'a', 'b', 'key.txt'))).toBe(0o600)
+      expect(await mode(join(baseDir, 'parent'))).toBe(await mode(baseDir))
+    })
+
+    it.each([
+      ['the first write is namespaced', (): LocalFileStorage => storage.namespace('a').namespace('b')],
+      ['the base directory ends in a dot segment', (): LocalFileStorage => new LocalFileStorage(`${rootDir}/.`)],
+    ])('creates the storage root accessible to the owner only when %s', async (_, create) => {
+      await create().write('key.txt', data)
+
+      expect(await mode(rootDir)).toBe(0o700)
+      expect(await mode(join(baseDir, 'parent'))).toBe(await mode(baseDir))
+    })
+
+    it('leaves the mode of an existing storage root unchanged', async () => {
+      await mkdir(rootDir, { recursive: true, mode: 0o755 })
+      await chmod(rootDir, 0o755)
+
+      await storage.write('key.txt', data)
+
+      expect(await mode(rootDir)).toBe(0o755)
+    })
+
+    it('refuses to read through a symbolic link swapped in after the check', async () => {
+      await mkdir(rootDir, { recursive: true })
+      await symlink(outsidePath, join(rootDir, 'key.txt'))
+      vi.mocked(lstat).mockRejectedValueOnce(Object.assign(new Error('Not found'), { code: 'ENOENT' }))
+
+      await expect(storage.read('key.txt')).rejects.toMatchObject({
+        name: 'StorageError',
+        message: "Refusing to read 'key.txt' through a symbolic link in local storage",
+        cause: expect.objectContaining({ code: 'ELOOP' }),
+      })
+    })
+
+    it('does not write through a symbolic link planted at the scratch path', async () => {
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+      vi.mocked(writeFile).mockImplementationOnce(async (path, ...rest) => {
+        await symlink(outsidePath, path as string)
+        await actual.writeFile(path, ...rest)
+      })
+
+      await expect(storage.write('key.txt', data)).rejects.toMatchObject({
+        name: 'StorageError',
+        cause: expect.objectContaining({ code: 'EEXIST' }),
+      })
+      expect(await readFile(outsidePath, 'utf8')).toBe('outside')
+      expect(await readdir(rootDir)).toEqual([expect.stringMatching(/^key\.txt\.__strands_tmp_/)])
+    })
+
+    describe('with a symbolic link', () => {
+      let outsideDir: string
+      const links = [
+        [
+          'at the key',
+          'ns/key.txt',
+          (): [string, string] => [join(outsideDir, 'secret.txt'), join(rootDir, 'ns', 'key.txt')],
+        ],
+        [
+          'on a directory below the root',
+          'ns/linked/secret.txt',
+          (): [string, string] => [outsideDir, join(rootDir, 'ns', 'linked')],
+        ],
+      ] as const
+      const plantLinkedDirectory = (): Promise<void> => symlink(outsideDir, join(rootDir, 'ns', 'linked'))
+
+      beforeEach(async () => {
+        outsideDir = join(baseDir, 'outside')
+        await mkdir(outsideDir)
+        await writeFile(join(outsideDir, 'secret.txt'), 'outside')
+        await mkdir(join(rootDir, 'ns'), { recursive: true })
+      })
+
+      it.each(links)('%s, refuses to read and logs it once', async (_, key, link) => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await symlink(...link())
+
+        const error = await storage.read(key).catch((caught: unknown) => caught)
+        await expect(storage.read(key)).rejects.toThrow()
+
+        expect(error).toMatchObject({
+          name: 'StorageError',
+          message: `Refusing to read '${key}' through a symbolic link in local storage`,
+        })
+        // The check before the read raises without a cause; the O_NOFOLLOW refusal carries ELOOP.
+        expect((error as Error).cause).toBeUndefined()
+        expect(warn.mock.calls).toEqual([
+          [`path=<${rootDir}/${key}> | refusing to read symbolic link in local storage`],
+        ])
+      })
+
+      it.each(links)('%s, refuses to write', async (_, key, link) => {
+        await symlink(...link())
+
+        await expect(storage.write(key, data)).rejects.toMatchObject({
+          name: 'StorageError',
+          message: `Refusing to write '${key}' through a symbolic link in local storage`,
+        })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+        expect(await readFile(join(outsideDir, 'secret.txt'), 'utf8')).toBe('outside')
+      })
+
+      it('refuses a namespace whose directory is the link', async () => {
+        vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await plantLinkedDirectory()
+        const namespaced = storage.namespace('ns').namespace('linked')
+
+        await expect(namespaced.read('secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
+        await expect(namespaced.write('pwn.txt', data)).rejects.toMatchObject({ name: 'StorageError' })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+      })
+
+      it('refuses to delete through a linked directory', async () => {
+        await plantLinkedDirectory()
+
+        await expect(storage.delete('ns/linked/secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+      })
+    })
+
+    it('follows a storage root that is itself a symbolic link', async () => {
+      const realDir = join(baseDir, 'real')
+      await mkdir(realDir)
+      await symlink(realDir, join(baseDir, 'link'))
+      const linked = new LocalFileStorage(join(baseDir, 'link'))
+
+      await linked.write('a/key.txt', data)
+
+      expect(await linked.read('a/key.txt')).toEqual(data)
+      expect(await readFile(join(realDir, 'a', 'key.txt'), 'utf8')).toBe('stored')
+    })
+
+    it('refuses to read a named pipe without blocking', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      await mkdir(rootDir, { recursive: true })
+      execFileSync('mkfifo', [join(rootDir, 'pipe')])
+
+      await expect(storage.read('pipe')).rejects.toMatchObject({
+        name: 'StorageError',
+        message: "Refusing to read 'pipe': not a regular file in local storage",
+      })
+    })
+  })
+
   describe('key validation', () => {
     it('rejects keys containing backslashes', async () => {
       await expect(storage.write('foo\\bar', new Uint8Array([1]))).rejects.toThrow('backslashes are not allowed')
@@ -82,6 +275,13 @@ describe('LocalFileStorage', () => {
 
     it('rejects backslash path traversal', async () => {
       await expect(storage.read('foo\\..\\..\\etc\\passwd')).rejects.toThrow('backslashes are not allowed')
+    })
+
+    it('stores a key with a leading slash under the base directory', async () => {
+      await storage.write('/abs/key.txt', new Uint8Array([1]))
+
+      expect(new Uint8Array(await readFile(join(baseDir, 'abs', 'key.txt')))).toEqual(new Uint8Array([1]))
+      expect(await storage.list('')).toEqual(['abs/key.txt'])
     })
   })
 

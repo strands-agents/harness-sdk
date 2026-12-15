@@ -379,6 +379,122 @@ async fn carries_system_prompt_ttl_into_the_auto_injected_system_cache_point() {
     assert_eq!(request["system"][0]["cache_control"], ephemeral_ttl("1h"));
 }
 
+fn three_system_points() -> SystemPrompt {
+    SystemPrompt::Blocks(vec![
+        SystemContentBlock::text("a"),
+        CachePointBlock::new().into(),
+        SystemContentBlock::text("b"),
+        CachePointBlock::new().into(),
+        SystemContentBlock::text("c"),
+        CachePointBlock::new().into(),
+    ])
+}
+
+/// The system blocks as `(text, carries cache_control)`.
+fn system_marks(request: &JsonValue) -> Vec<(&str, bool)> {
+    request["system"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|block| {
+            (
+                block["text"].as_str().unwrap_or_default(),
+                block.get("cache_control").is_some(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn keeps_the_1h_tools_cache_point_and_drops_the_first_system_point_instead() {
+    // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+    let request = ModelRequest {
+        system_prompt: Some(three_system_points()),
+        ..with_tools(vec![Message::user("Hi")])
+    };
+    let request = sent(cached(CacheConfig::builder().tools_ttl("1h").build()), request).await;
+    let found = breakpoints(&request);
+    let sections: Vec<&JsonValue> = found.iter().map(|point| &point[0]).collect();
+    assert_eq!(sections, ["tools", "system", "system", "messages"]);
+    assert_eq!(found[0][2], ephemeral_ttl("1h"));
+    assert_eq!(system_marks(&request), [("a", false), ("b", true), ("c", true)]);
+}
+
+#[tokio::test]
+async fn drops_the_tools_cache_point_when_a_request_would_carry_more_than_four() {
+    // Three caller-placed system points plus the tools and message points make five; the API accepts four.
+    let request = ModelRequest {
+        system_prompt: Some(three_system_points()),
+        ..with_tools(vec![Message::user("Hi")])
+    };
+    let request = sent(cached(CacheConfig::default()), request).await;
+    let found = breakpoints(&request);
+    let sections: Vec<&JsonValue> = found.iter().map(|point| &point[0]).collect();
+    assert_eq!(sections, ["system", "system", "system", "messages"]);
+    // The dropped point leaves its tool in place.
+    assert_eq!(request["tools"].as_array().map(Vec::len), Some(2));
+}
+
+#[tokio::test]
+async fn raises_the_system_cache_point_to_a_longer_messages_ttl_behind_it() {
+    let request = sent(
+        cached(CacheConfig::builder().messages_ttl("1h").build()),
+        with_system("static prompt".into()),
+    )
+    .await;
+    assert_eq!(
+        breakpoints(&request),
+        [
+            json!(["system", "text", ephemeral_ttl("1h")]),
+            json!(["messages", 0, ephemeral_ttl("1h")])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn raises_every_inherited_cache_point_to_a_longer_messages_ttl() {
+    let request = sent(
+        cached(CacheConfig::builder().messages_ttl("1h").build()),
+        ModelRequest {
+            system_prompt: Some("static prompt".into()),
+            ..with_tools(vec![Message::user("Hi")])
+        },
+    )
+    .await;
+    assert_eq!(
+        breakpoints(&request),
+        [
+            json!(["tools", "t2", ephemeral_ttl("1h")]),
+            json!(["system", "text", ephemeral_ttl("1h")]),
+            json!(["messages", 0, ephemeral_ttl("1h")])
+        ]
+    );
+}
+
+#[test]
+fn rejects_ttls_set_on_two_sections_that_put_a_longer_one_after_a_shorter_one_at_configuration() {
+    let error = "cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h> | cache checkpoints are read \
+                 as tools, system prompt, messages, and a longer ttl may not follow a shorter one";
+    let cache = || CacheConfig::builder().tools_ttl("5m").messages_ttl("1h").build();
+    let options = AnthropicModelOptions::builder()
+        .api_key("sk")
+        .cache_config(cache())
+        .build_options();
+    let built = constructing(|| AnthropicModel::with_env(options, &|_| None));
+    assert_eq!(built.unwrap_err().to_string(), error);
+
+    let model = model(&MockClient::capture(), cached(CacheConfig::builder().ttl("1h").build()));
+    let update = AnthropicModelConfig {
+        cache_config: Some(cache()),
+        ..AnthropicModelConfig::default()
+    };
+    assert_eq!(model.update_config(update).unwrap_err().to_string(), error);
+    assert_eq!(
+        model.config().cache_config,
+        Some(CacheConfig::builder().ttl("1h").build())
+    );
+}
+
 #[tokio::test]
 async fn does_not_auto_inject_a_system_cache_point_when_system_prompt_ttl_is_false() {
     let cache = CacheConfig::builder()
@@ -798,6 +914,14 @@ async fn agrees_on_cache_config_across_providers() {
         (
             CacheConfig::builder().tools_ttl(false).messages_ttl(false).build(),
             json!({"tools": [], "messages": []}),
+        ),
+        (
+            CacheConfig::builder().messages_ttl("1h").build(),
+            json!({"tools": ["1h"], "messages": ["1h"]}),
+        ),
+        (
+            CacheConfig::builder().ttl("1h").tools_ttl("5m").build(),
+            json!({"tools": ["5m"], "messages": ["5m"]}),
         ),
     ];
     for (cache_config, expected) in cases {

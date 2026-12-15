@@ -25,7 +25,7 @@ use self::parts::{
     event_name_for_message, message_text, otel_messages, otel_parts, stable_parts, system_prompt_otel_parts,
     system_prompt_stable, to_json,
 };
-use super::span::{Attributes, add_event, end_span, exports, record_attributes, start_span};
+use super::span::{Attributes, SpanError, add_event, end_span, exports, record_attributes, start_span};
 use super::types::AttributeValue;
 use super::utils::{TracerSettings, now_ms};
 use crate::models::streaming::{Metrics, Usage};
@@ -184,7 +184,7 @@ pub(crate) struct StartAgentSpanOptions<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct EndAgentSpanOptions<'a> {
     pub(crate) response: Option<&'a Message>,
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<SpanError>,
     pub(crate) accumulated_usage: Option<Usage>,
     pub(crate) stop_reason: Option<&'a str>,
 }
@@ -198,20 +198,20 @@ pub(crate) struct StartModelInvokeSpanOptions<'a> {
 }
 
 /// Options for [`ModelSpan::end`] (`EndModelSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct EndModelSpanOptions<'a> {
     pub(crate) usage: Option<&'a Usage>,
     pub(crate) metrics: Option<&'a Metrics>,
-    pub(crate) error: Option<&'a str>,
+    pub(crate) error: Option<SpanError>,
     pub(crate) output: Option<&'a Message>,
     pub(crate) stop_reason: Option<&'a str>,
 }
 
 /// Options for [`ToolSpan::end`] (`EndToolCallSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct EndToolCallSpanOptions<'a> {
     pub(crate) tool_result: Option<&'a ToolResultBlock>,
-    pub(crate) error: Option<&'a str>,
+    pub(crate) error: Option<SpanError>,
 }
 
 macro_rules! gen_ai_span {
@@ -638,7 +638,7 @@ impl Tracer {
         }
     }
 
-    fn end_agent_span(&self, span: &Span, options: &EndAgentSpanOptions<'_>) {
+    fn end_agent_span(&self, span: &Span, options: EndAgentSpanOptions<'_>) {
         {
             let mut state = self.lock();
             state.agent_span = None;
@@ -658,7 +658,7 @@ impl Tracer {
         if let Some(response) = options.response {
             self.add_response_event(span, response, options.stop_reason);
         }
-        end_span(span, attributes, options.error.as_deref());
+        end_span(span, attributes, options.error);
     }
 
     /// The agent's final answer.
@@ -686,7 +686,7 @@ impl Tracer {
         );
     }
 
-    fn end_loop_span(&self, span: &Span, generation: u64, cycle: usize, error: Option<&str>) {
+    fn end_loop_span(&self, span: &Span, generation: u64, cycle: usize, error: Option<SpanError>) {
         {
             let mut state = self.lock();
             if state.generation == generation {
@@ -721,6 +721,12 @@ impl Tracer {
             self.add_output_event(span, output, options.stop_reason);
         }
         let mut attributes = Attributes::new();
+        if let Some(stop_reason) = options.stop_reason {
+            attributes.set(
+                "gen_ai.response.finish_reasons",
+                AttributeValue::StringArray(vec![stop_reason.to_owned()]),
+            );
+        }
         if let Some(usage) = options.usage {
             self.usage_attributes(&mut attributes, usage);
             if let Some(metrics) = options.metrics.filter(|metrics| metrics.latency_ms > 0) {
@@ -846,7 +852,7 @@ impl AgentSpan {
                 .accumulated_usage;
             options.accumulated_usage = Some(usage);
         }
-        self.tracer.end_agent_span(&span, &options);
+        self.tracer.end_agent_span(&span, options);
     }
 }
 
@@ -866,11 +872,11 @@ pub(crate) struct LoopSpan {
 
 impl LoopSpan {
     /// Ends the span, with an error when the cycle failed.
-    pub(crate) fn end(mut self, error: Option<&str>) {
+    pub(crate) fn end(mut self, error: Option<SpanError>) {
         self.finish(error);
     }
 
-    fn finish(&mut self, error: Option<&str>) {
+    fn finish(&mut self, error: Option<SpanError>) {
         let Some(span) = self.span.take() else {
             return;
         };
