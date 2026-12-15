@@ -12,7 +12,7 @@ from strands.hooks import AfterInvocationEvent, AfterModelCallEvent, HookRegistr
 from strands.retry import BackoffContext, ConstantBackoff, LinearBackoff, RetryDecision
 from strands.retry.model_retry_strategy import _wait_for_retry_delay
 from strands.types._events import EventLoopThrottleEvent
-from strands.types.exceptions import ModelThrottledException
+from strands.types.exceptions import ModelNetworkException, ModelThrottledException
 
 # ModelRetryStrategy Tests
 
@@ -91,6 +91,17 @@ async def test_model_retry_strategy_retry_on_throttle_exception_first_attempt(mo
     assert mock_sleep.sleep_calls == [2]
     # Should increment attempt
     assert strategy._current_attempt == 1
+
+
+@pytest.mark.asyncio
+async def test_model_retry_strategy_retry_on_network_exception(mock_sleep):
+    strategy = ModelRetryStrategy(max_attempts=3, backoff=ConstantBackoff(delay=0.5))
+    event = AfterModelCallEvent(agent=Mock(), exception=ModelNetworkException("connection dropped"))
+
+    await strategy._handle_after_model_call(event)
+
+    assert event.retry is True
+    assert mock_sleep.sleep_calls == [0.5]
 
 
 @pytest.mark.asyncio

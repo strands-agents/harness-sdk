@@ -244,9 +244,6 @@ const { hidden = false } = Astro.props
   }}
 >
   (function () {
-    // Idempotency guard: multiple instances on one page, run logic once.
-    if (window.__strandsLanguageToggleInit) return;
-    window.__strandsLanguageToggleInit = true;
     // STORAGE_KEY + DEFAULT_LANG injected via define:vars from language-preference.ts.
 
     function getPreference() {
@@ -338,7 +335,16 @@ const { hidden = false } = Astro.props
     }
 
     var current = getPreference();
-    syncRootState(current);
+    // Every instance runs this script right after its own toggle, while the page
+    // is still parsing. Mark the selected option now, before the toggle's first
+    // paint: waiting for DOMContentLoaded showed an empty toggle and then faded
+    // the selected pill in (.lang-option's background transition) on every page.
+    updateToggle(syncRootState(current));
+
+    // Idempotency guard: multiple instances on one page, wire listeners once.
+    if (window.__strandsLanguageToggleInit) return;
+    window.__strandsLanguageToggleInit = true;
+
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function () { applyLanguage(current, false, false); });
     } else {
