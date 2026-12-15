@@ -86,6 +86,13 @@ export interface CedarAuthorizationConfig {
   onError?: OnError | undefined
 }
 
+interface CedarAgent {
+  appState: {
+    get: (key: string) => unknown
+    set: (key: string, value: unknown) => void
+  }
+}
+
 /**
  * Cedar authorization intervention handler. Evaluates policies before each tool call.
  *
@@ -107,13 +114,6 @@ export interface CedarAuthorizationConfig {
  * const cedar = await CedarAuthorization.create({ policies: '...', tools: [searchTool] })
  * ```
  */
-type CedarAgent = {
-  appState: {
-    get: (key: string) => unknown
-    set: (key: string, value: unknown) => void
-  }
-}
-
 export class CedarAuthorization extends InterventionHandler {
   readonly name = 'cedar-authorization'
   override readonly onError: OnError
@@ -265,6 +265,9 @@ export class CedarAuthorization extends InterventionHandler {
       this._callCounts.set(agent, counts)
       if (!this._trackedAgentSet.has(agent)) {
         this._trackedAgentSet.add(agent)
+        for (const ref of this._trackedAgents) {
+          if (!ref.deref()) this._trackedAgents.delete(ref)
+        }
         this._trackedAgents.add(new WeakRef(agent))
       }
     }
