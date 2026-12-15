@@ -140,7 +140,7 @@
       // Sidebar collapsible group expand/collapse (nav.sidebar > details > summary).
       // Skip the inner group-link anchor so its navigation is tracked as a normal link, not an expand.
       var sidebarSummary = e.target.closest('nav.sidebar summary')
-      if (sidebarSummary && !e.target.closest('.group-link')) {
+      if (sidebarSummary && !e.target.closest('.group-link, .product-switcher')) {
         var groupLabelEl = sidebarSummary.querySelector('.group-label, .section-label')
         var groupLabel = (groupLabelEl ? groupLabelEl.textContent : sidebarSummary.textContent).trim()
         dispatchCTAClick('sidebar-expand:' + groupLabel, 'click')

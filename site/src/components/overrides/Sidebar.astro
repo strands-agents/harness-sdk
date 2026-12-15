@@ -4,11 +4,14 @@
  * Leads with the current product/section slug (e.g. "/harness") as a plain-text
  * title linking to the product hub, sitting just above the sidebar search box.
  * The slug is short enough for the rail; the full product name lives in the hub
- * hero (PageTitle.astro).
+ * hero (PageTitle.astro). A caret beside the slug opens a menu of every product's
+ * docs home (docsHref), not its landing page.
  */
 import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter'
+import { Icon } from '@astrojs/starlight/components'
 import SidebarPersister from '@astrojs/starlight/components/SidebarPersister.astro'
 import SidebarSublist from './SidebarSublist.astro'
+import { products } from '../../config/navbar'
 import { currentProduct } from '../../util/current-product'
 import { isSampleGuidePath, sampleGuideLanguageFromPath } from '../../util/sample-guides'
 import { SDK_LANGUAGE_LABELS } from '../../config/languages'
@@ -81,21 +84,36 @@ const staticSlug = isLearning
 </script>
 
 {
-  staticSlug && (
+  (product || staticSlug) && (
     <div class="product-switcher">
-      <div class="product-switcher__btn">
-        <span class="product-switcher__slug">{staticSlug}</span>
-      </div>
-    </div>
-  )
-}
-
-{
-  product && (
-    <div class="product-switcher">
-      <a class="product-switcher__btn" href={product.href}>
-        <span class="product-switcher__slug">{product.slug}</span>
-      </a>
+      {product ? (
+        <a class="product-switcher__btn" href={product.href}>
+          <span class="product-switcher__slug">{product.slug}</span>
+        </a>
+      ) : (
+        <div class="product-switcher__btn">
+          <span class="product-switcher__slug">{staticSlug}</span>
+        </div>
+      )}
+      <details class="product-switcher__menu">
+        <summary class="product-switcher__toggle" aria-label="Switch to another product's docs">
+          <Icon name="down-caret" class="product-switcher__caret" size="1.25rem" />
+        </summary>
+        <ul class="product-switcher__list">
+          {products.map((p) => (
+            <li>
+              <a
+                class="product-switcher__item"
+                href={p.docsHref ?? p.href}
+                aria-current={p.label === product?.label ? 'true' : undefined}
+                style={p.accent ? `--item-accent: var(--card-accent-${p.accent})` : undefined}
+              >
+                {p.slug}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </details>
     </div>
   )
 }
@@ -121,7 +139,86 @@ const staticSlug = isLearning
 <style>
   /* Product/section slug: plain-text title sitting tight above the search box. */
   .product-switcher {
+    position: relative;
+    display: flex;
+    align-items: center;
     margin-bottom: 0.25rem;
+  }
+
+  .product-switcher__toggle {
+    display: flex;
+    align-items: center;
+    padding: 0.25rem;
+    color: var(--sl-color-gray-3);
+    cursor: pointer;
+    list-style: none;
+    border-radius: 0.375rem;
+    transition:
+      background-color 0.15s,
+      color 0.15s;
+  }
+
+  .product-switcher__toggle::-webkit-details-marker {
+    display: none;
+  }
+
+  .product-switcher__toggle::marker {
+    content: '';
+  }
+
+  .product-switcher__toggle:hover,
+  .product-switcher__menu[open] .product-switcher__toggle {
+    color: var(--sl-color-white);
+    background-color: var(--sl-color-gray-6);
+  }
+
+  .product-switcher__caret {
+    transition: transform 0.2s;
+  }
+
+  .product-switcher__menu[open] .product-switcher__caret {
+    transform: rotate(180deg);
+  }
+
+  .product-switcher__list {
+    position: absolute;
+    top: 100%;
+    left: 0.5rem;
+    z-index: var(--sl-z-index-menu);
+    min-width: 12rem;
+    margin: 0.25rem 0 0;
+    padding: 0.375rem;
+    list-style: none;
+    background-color: var(--sl-color-bg-nav);
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  }
+
+  .product-switcher__item {
+    display: block;
+    padding: 0.375rem 0.625rem;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--item-accent, var(--sl-color-text));
+    text-decoration: none;
+    border-radius: 0.25rem;
+  }
+
+  .product-switcher__item:hover,
+  .product-switcher__item:focus-visible {
+    background-color: var(--docs-hover-bg);
+  }
+
+  .product-switcher__item[aria-current='true'] {
+    background-color: var(--sl-color-gray-6);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .product-switcher__caret {
+      transition: none;
+    }
   }
 
   .product-switcher__btn {
@@ -213,6 +310,20 @@ const staticSlug = isLearning
     display: none;
   }
 </style>
+
+<script>
+  const productMenu = document.querySelector<HTMLDetailsElement>('.product-switcher__menu')
+  if (productMenu) {
+    document.addEventListener('click', (e) => {
+      if (productMenu.open && !productMenu.contains(e.target as Node)) productMenu.open = false
+    })
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !productMenu.open) return
+      productMenu.open = false
+      productMenu.querySelector('summary')?.focus()
+    })
+  }
+</script>
 
 <script>
   // Catalog pages (integrations, examples) and changelog pages own the input
