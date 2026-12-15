@@ -697,14 +697,13 @@ describe('retrieval tool', () => {
       })
 
       it('orders the references the way the configured search strategy ranks them', async () => {
-        const prefix = 'context/test-session/scopes/agent/test-agent/'
         const keys: string[] = []
         const strategy: SearchStrategy = {
           search: async (storage) => {
             keys.push(...(await storage.list('')))
             return [
-              { key: `${prefix}tool-b_0`, score: 0.9 },
-              { key: `${prefix}tool-a_0`, score: 0.5 },
+              { key: 'tool-b_0', score: 0.9 },
+              { key: 'tool-a_0', score: 0.5 },
             ]
           },
         }
@@ -712,7 +711,8 @@ describe('retrieval tool', () => {
 
         const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
 
-        expect(keys).toStrictEqual([`${prefix}tool-a_0`, `${prefix}tool-b_0`, `${prefix}tool-c_0`])
+        // A strategy is handed the archive's own scope, so it both sees and returns archive-relative keys.
+        expect(keys).toStrictEqual(['tool-a_0', 'tool-b_0', 'tool-c_0'])
         expect(result.indexOf('[ref: tool-b] showing 0 of 0')).toBeLessThan(
           result.indexOf('[ref: tool-a] showing 1 of 1')
         )

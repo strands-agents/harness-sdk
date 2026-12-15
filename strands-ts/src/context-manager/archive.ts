@@ -67,14 +67,25 @@ export function parseArchiveKey(key: string): ArchiveKey | null {
  * Only views from the built-in `namespace()` carry {@link NAMESPACED}, so a custom backend's own
  * `namespace()` view gets the per-agent prefix. Mirrors `strands-py`, where `_NamespacedStorage` is private.
  */
-function resolveArchiveNamespace(
-  storage: Storage,
-  sessionId: string,
-  agentId: string,
-  customArchiveNamespace: boolean
-): Storage {
+function resolveArchiveNamespace(storage: Storage, prefix: string, customArchiveNamespace: boolean): Storage {
   if (customArchiveNamespace && NAMESPACED in storage) return storage
-  return namespaceStorage(storage, `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`)
+  return namespaceStorage(storage, prefix)
+}
+
+/**
+ * The view an archive searches over.
+ *
+ * A backend's own `namespace()` is an instance scoped to the prefix, so its `search` lists and reads
+ * only the entries in scope. The built-in view cannot: it delegates to the backend's unscoped `search`
+ * and filters the results, so every entry in the backend is read, and a strategy that limits its own
+ * results fills them from the whole backend before the filter runs.
+ *
+ * Search alone, so the root every other operation uses stays the built-in view.
+ */
+function resolveSearchNamespace(storage: Storage, root: Storage, prefix: string): Storage {
+  // Identical only when the root is the caller's own view, which is already the exact archive root.
+  if (root === storage) return root
+  return storage.namespace?.(prefix) ?? root
 }
 
 /**
@@ -85,6 +96,7 @@ function resolveArchiveNamespace(
  */
 export class Archive {
   private readonly _storage: Storage
+  private readonly _searchStorage: Storage
   private readonly _baseStorage: Storage
   private readonly _sessionId: string
 
@@ -92,9 +104,11 @@ export class Archive {
   readonly storageTypeName: string
 
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
+    const prefix = `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
     this._baseStorage = storage
     this._sessionId = sessionId
-    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, options?.customArchiveNamespace ?? false)
+    this._storage = resolveArchiveNamespace(storage, prefix, options?.customArchiveNamespace ?? false)
+    this._searchStorage = resolveSearchNamespace(storage, this._storage, prefix)
     this.storageTypeName = storage.constructor.name || 'unknown'
   }
 
@@ -269,17 +283,18 @@ export class Archive {
 
   /**
    * The archived keys most relevant to `query`, best-first, as the storage's search strategy ranks them.
-   * A storage without `search`, or whose strategy fails, is scanned by keyword instead.
+   * Keys are relative to the archive root. A storage without `search`, or whose strategy fails, is
+   * scanned by keyword instead.
    */
   async search(query: string): Promise<StorageSearchResult[]> {
-    if (this._storage.search) {
+    if (this._searchStorage.search) {
       try {
-        return await this._storage.search(query)
+        return await this._searchStorage.search(query)
       } catch (error) {
         logger.warn(`error=<${error}> | archive search failed, falling back to a keyword scan`)
       }
     }
-    return KeywordSearchStrategy.search(this._storage, query)
+    return KeywordSearchStrategy.search(this._searchStorage, query)
   }
 
   /**
