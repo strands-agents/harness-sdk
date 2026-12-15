@@ -1160,9 +1160,21 @@ async fn repeated_message_level_reduction_keeps_message_0_verbatim() {
 
 #[tokio::test]
 async fn conditions_fire_at_the_configured_utilization() {
-    let cases: [(OffloadConditions, Option<u64>, f64, bool); 4] = [
+    let cases: [(OffloadConditions, Option<u64>, f64, bool); 6] = [
         (utilization("70%"), None, 0.7, true),
         (utilization("70%"), None, 0.69, false),
+        (
+            OffloadConditions::builder().context_utilization(0.7).build(),
+            None,
+            0.7,
+            true,
+        ),
+        (
+            OffloadConditions::builder().context_utilization(0.7).build(),
+            None,
+            0.69,
+            false,
+        ),
         (
             OffloadConditions::builder().context_utilization(50_000).build(),
             Some(100_000),
@@ -1220,10 +1232,11 @@ fn warns_and_skips_the_window_check_on_init_when_the_model_has_no_context_window
 
 #[test]
 fn inits_with_a_window_and_utilization() {
-    let cases: [(Option<u64>, ConditionValue); 3] = [
+    let cases: [(Option<u64>, ConditionValue); 4] = [
         (Some(100_000), 100_000.into()),
         (Some(100_000), "100%".into()),
         (None, "80%".into()),
+        (None, 0.8.into()),
     ];
     for (window, value) in cases {
         let strategy = drop_strategy(OffloadTarget::All)
