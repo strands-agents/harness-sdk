@@ -927,7 +927,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     const preMcpToolNames = new Set(this._toolRegistry.list().map((tool) => tool.name))
     // The client's own list of old names includes tools this agent skipped, so track what was registered.
     const registeredByClient = this._mcpClients.map(() => [] as McpTool[])
-    // Refreshes wait for the next model call, so a turn's hooks, request and tool calls all see one tool list.
+    // While invoking, refreshes wait for the next model call so a turn's hooks, request and tool calls see one list.
     const refreshedByClient: (McpTool[] | undefined)[] = this._mcpClients.map(() => undefined)
     this._applyMcpRefreshes = (): void => {
       for (const [index, refreshed] of refreshedByClient.entries()) {
@@ -959,6 +959,7 @@ export class Agent implements LocalAgent, InvokableAgent {
             return
           }
           refreshedByClient[index] = newTools
+          if (!this._isInvoking) this._applyMcpRefreshes()
         }
         initialization.listingVersion = initialization.refreshVersion
         return client.listTools()
@@ -1540,6 +1541,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       // Reset here, after AgentResultEvent, so consumers can still read cancelSignal on it.
       this.resetCancelState()
       this._isInvoking = false
+      this._applyMcpRefreshes()
     }
   }
 
