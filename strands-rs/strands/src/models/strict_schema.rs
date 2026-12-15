@@ -30,7 +30,7 @@ const UNSUPPORTED_STRICT_KEYWORDS: [&str; 8] = [
     "maxItems",
 ];
 
-/// `Number.MAX_SAFE_INTEGER`, the bound zod adds to every `.int()`.
+/// `2^53 - 1`, the largest integer an `f64` holds exactly.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// One step from a schema node to a child.
@@ -109,9 +109,9 @@ fn is_object_type(schema: &JsonObject) -> bool {
 
 /// A deep copy of `schema` with `additionalProperties: false` applied recursively to object types,
 /// and numeric, length and array size bounds (`maxItems`, `minItems` above 1) moved into each
-/// field's `description`, where the model can still follow them. A `minimum` of
-/// `-(2^53 - 1)` or a `maximum` of `2^53 - 1` (zod's `.int()` bounds) is dropped. The original is
-/// not changed.
+/// field's `description`, where the model can still follow them. A `minimum` of `-(2^53 - 1)` or a
+/// `maximum` of `2^53 - 1` is dropped instead, since it bounds nothing an `f64` can hold. The
+/// original is not changed.
 pub(crate) fn ensure_strict_json_schema(schema: &JsonSchema) -> JsonSchema {
     let mut copy = schema.clone();
     apply_strict(&mut copy, &mut Vec::new(), &HashSet::new());
@@ -611,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_zods_safe_integer_bounds_from_an_integer_only_field() {
+    fn drops_safe_integer_bounds_from_an_integer_only_field() {
         let result = ensure_strict_json_schema(&json!({
             "type": "integer",
             "minimum": -9_007_199_254_740_991_i64,
