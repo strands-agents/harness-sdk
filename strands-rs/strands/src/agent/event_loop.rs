@@ -238,7 +238,8 @@ impl Agent {
         }
         let mut messages = std::mem::take(&mut self.hook_progress.unfired);
         let interrupt_state = self.local.interrupt_state();
-        if in_flight.clear_interrupts_on_drop && !interrupt_state.has_pending_tool_execution() {
+        let resuming_tools = interrupt_state.activated() && interrupt_state.has_pending_tool_execution();
+        if in_flight.clear_interrupts_on_drop && !resuming_tools {
             interrupt_state.deactivate();
         }
         let awaiting_resume = interrupt_state.activated();
@@ -538,12 +539,13 @@ impl Agent {
         };
 
         // A pass that did not stop for interrupts ends the request: its approvals must not carry
-        // over to the next one, unless a tool batch is stored for resume.
+        // over to the next one, unless it resumed a stored tool batch that has not run yet.
         let interrupted = matches!(outcome, Err(Halt::Interrupt(_)));
         self.set_clear_interrupts_on_drop(!interrupted);
         let result = self.finish_pass(run, outcome).await;
         let interrupt_state = self.local.interrupt_state();
-        if !interrupted && !interrupt_state.has_pending_tool_execution() {
+        let resuming_tools = interrupt_state.activated() && interrupt_state.has_pending_tool_execution();
+        if !interrupted && !resuming_tools {
             interrupt_state.deactivate();
         }
         self.set_clear_interrupts_on_drop(false);

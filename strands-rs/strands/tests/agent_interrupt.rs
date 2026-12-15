@@ -501,6 +501,125 @@ mod interrupt_from_before_model_call_event_hook {
         assert_eq!(model.call_count(), 1);
         assert_eq!(entries(&runs), ["work"]);
     }
+
+    /// A `deleteFiles` tool that interrupts for confirmation, and logs when it runs.
+    fn confirming_tool(runs: &Log) -> MockTool {
+        let runs = runs.clone();
+        MockTool::new("deleteFiles", move |context| match context.interrupt("confirm") {
+            Ok(_) => {
+                runs.lock().unwrap().push("ran".to_owned());
+                success(context, "deleted")
+            }
+            Err(interrupt) => interrupt.into(),
+        })
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum EndBeforeInterruptEvent {
+        StreamDropped,
+        AfterToolsHookFailed,
+    }
+
+    /// Runs a request whose tool interrupts, ending it after the batch is stored but before the
+    /// agent stops for the interrupt.
+    async fn end_before_interrupt_event(agent: &mut Agent, end: EndBeforeInterruptEvent, failing: &AtomicBool) {
+        match end {
+            EndBeforeInterruptEvent::StreamDropped => {
+                let mut stream = agent.stream("Delete old files");
+                while let Some(event) = stream.next().await {
+                    if matches!(event.unwrap(), AgentStreamEvent::AfterTools(_)) {
+                        break;
+                    }
+                }
+            }
+            EndBeforeInterruptEvent::AfterToolsHookFailed => {
+                failing.store(true, Ordering::SeqCst);
+                agent.invoke("Delete old files").await.unwrap_err();
+                failing.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn fail_after_tools_when(agent: &Agent, failing: &Arc<AtomicBool>) {
+        let failing = failing.clone();
+        agent.add_hook(
+            move |_: &mut strands::hooks::AfterToolsEvent<'_>| -> Result<(), Error> {
+                if failing.load(Ordering::SeqCst) {
+                    return Err(Error::other("after tools failed"));
+                }
+                Ok(())
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn clears_approvals_when_a_request_ends_after_storing_a_tool_batch() {
+        for end in [
+            EndBeforeInterruptEvent::StreamDropped,
+            EndBeforeInterruptEvent::AfterToolsHookFailed,
+        ] {
+            let model = MockModel::new()
+                .with_turn(tool_use_turn("deleteFiles", "tool-1", json!({})))
+                .with_turn("Must require a new approval");
+            let runs = log();
+            let mut agent = agent(&model, vec![confirming_tool(&runs).into()]);
+            let failing = Arc::new(AtomicBool::new(false));
+            fail_after_tools_when(&agent, &failing);
+            let preapprove = Arc::new(AtomicBool::new(true));
+            let flag = preapprove.clone();
+            agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+                let params = InterruptParams::new("approve");
+                let params = if flag.load(Ordering::SeqCst) {
+                    params.with_response("yes")
+                } else {
+                    params
+                };
+                let _ = event.interrupt(params);
+            });
+
+            end_before_interrupt_event(&mut agent, end, &failing).await;
+            preapprove.store(false, Ordering::SeqCst);
+            let next = agent.invoke("request requiring approval").await.unwrap();
+
+            assert_eq!(next.stop_reason(), StopReason::Interrupt, "{end:?}");
+            assert_eq!(next.interrupts(), [Interrupt::new(APPROVE, "approve")], "{end:?}");
+            assert_eq!(model.call_count(), 1, "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_run_the_tool_of_a_request_that_ended_after_storing_its_batch() {
+        for end in [
+            EndBeforeInterruptEvent::StreamDropped,
+            EndBeforeInterruptEvent::AfterToolsHookFailed,
+        ] {
+            let model = MockModel::new()
+                .with_turn(tool_use_turn("deleteFiles", "tool-1", json!({})))
+                .with_turn("Paris");
+            let runs = log();
+            let mut agent = agent(&model, vec![confirming_tool(&runs).into()]);
+            let failing = Arc::new(AtomicBool::new(false));
+            fail_after_tools_when(&agent, &failing);
+            end_before_interrupt_event(&mut agent, end, &failing).await;
+            approval_gate(&agent);
+
+            let mut result = agent.invoke("What is the capital of France?").await.unwrap();
+            let mut asked = Vec::new();
+            while result.stop_reason() == StopReason::Interrupt {
+                asked.extend(result.interrupts().iter().map(|interrupt| interrupt.id.clone()));
+                let responses: Vec<_> = result
+                    .interrupts()
+                    .iter()
+                    .map(|interrupt| InterruptResponse::new(interrupt.id.clone(), "y"))
+                    .collect();
+                result = agent.invoke(responses).await.unwrap();
+            }
+
+            assert_eq!(result.last_message().content, [ContentBlock::text("Paris")], "{end:?}");
+            assert_eq!(asked, [APPROVE], "{end:?}");
+            assert!(entries(&runs).is_empty(), "{end:?}");
+        }
+    }
 }
 
 mod resume_flow {

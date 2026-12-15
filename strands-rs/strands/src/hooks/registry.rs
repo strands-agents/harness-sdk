@@ -20,7 +20,7 @@ use super::events::{
 };
 use super::types::{HookCallbackOptions, HookCleanup};
 use crate::error::{BoxError, Error, Result};
-use crate::interrupt::{Interrupt, InterruptError};
+use crate::interrupt::{Interrupt, InterruptError, InterruptSource};
 
 type HookResult = std::result::Result<(), BoxError>;
 type SyncCallback<K> = Arc<dyn for<'a, 'b> Fn(&'b mut <K as HookEvent>::Event<'a>) -> HookResult + Send + Sync>;
@@ -595,10 +595,16 @@ impl HookRegistry {
     }
 }
 
+/// Hook interrupt ids come from the name alone. Plugin-raised ones (background tasks) are task-scoped,
+/// so two of them may share a name.
 fn check_duplicate_names(interrupts: &[Interrupt]) -> Result<()> {
+    let hooks: Vec<&Interrupt> = interrupts
+        .iter()
+        .filter(|interrupt| interrupt.source == InterruptSource::Hook)
+        .collect();
     let mut duplicates: Vec<&str> = Vec::new();
-    for (index, interrupt) in interrupts.iter().enumerate() {
-        let repeated = interrupts[..index].iter().any(|earlier| earlier.name == interrupt.name);
+    for (index, interrupt) in hooks.iter().enumerate() {
+        let repeated = hooks[..index].iter().any(|earlier| earlier.name == interrupt.name);
         if repeated && !duplicates.contains(&interrupt.name.as_str()) {
             duplicates.push(&interrupt.name);
         }
