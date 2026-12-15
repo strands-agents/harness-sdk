@@ -287,6 +287,8 @@ _MEDIA_MIME_TYPES: dict[str, dict[str, str]] = {
         "html": "text/html",
         "txt": "text/plain",
         "md": "text/markdown",
+        "json": "application/json",
+        "xml": "application/xml",
     },
     "video": {
         "flv": "video/x-flv",

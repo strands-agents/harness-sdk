@@ -514,6 +514,34 @@ def test_format_request_with_system_prompt(model, messages, model_id, max_tokens
                 "type": "document",
             },
         ),
+        (
+            {
+                "document": {"format": "json", "name": "test doc", "source": {"bytes": b'{"city":"Tokyo"}'}},
+            },
+            {
+                "source": {
+                    "data": '{"city":"Tokyo"}',
+                    "media_type": "text/plain",
+                    "type": "text",
+                },
+                "title": "test doc",
+                "type": "document",
+            },
+        ),
+        (
+            {
+                "document": {"format": "xml", "name": "test doc", "source": {"bytes": b"<city>Tokyo</city>"}},
+            },
+            {
+                "source": {
+                    "data": "<city>Tokyo</city>",
+                    "media_type": "text/plain",
+                    "type": "text",
+                },
+                "title": "test doc",
+                "type": "document",
+            },
+        ),
     ],
 )
 def test_format_request_with_document(content, formatted_content, model, model_id, max_tokens):
@@ -2145,6 +2173,8 @@ _SENDABLE = (
     "text/html",
     "text/markdown",
     "text/plain",
+    "application/json",
+    "application/xml",
 )
 
 
