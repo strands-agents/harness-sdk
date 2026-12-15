@@ -71,22 +71,6 @@ _MODEL_RESTART_WARNING_S = 10
 _MODEL_RESTART_TURN_TIMEOUT_S = 10
 
 
-def _to_bidi_message(message: Message) -> BidiMessage:
-    """Build the model input for a user message from its history entry."""
-    blocks: list[BidiContentBlock] = []
-    for block in message["content"]:
-        if "text" in block:
-            blocks.append(TextBlock(block["text"]))
-        elif "image" in block:
-            blocks.append(ImageBlock(**block["image"]))
-        elif "toolResult" in block:
-            result = block["toolResult"]
-            blocks.append(ToolResultBlock(result["toolUseId"], result["status"], result["content"]))
-        else:
-            raise ValueError(f"block_keys=<{list(block)}> | content block cannot be sent to a bidi model")
-    return BidiMessage(content=blocks)
-
-
 @dataclass(frozen=True)
 class _ReaderError:
     """A model-reader error tagged with the connection generation it was raised on.
@@ -286,13 +270,28 @@ class _AgentLoop:
             }
             await self._agent._append_messages(message)
             # Send what the MessageAddedEvent hooks left in history.
-            content = _to_bidi_message(message)
+            content = self._to_bidi_message(message)
 
             # Let scheduled restarts wait for the response.
             self._awaiting_response = True
             self._update_turn_state()
 
         await self._agent.model.send(content)
+
+    def _to_bidi_message(self, message: Message) -> BidiMessage:
+        """Build the model input for a user message from its history entry."""
+        blocks: list[BidiContentBlock] = []
+        for block in message["content"]:
+            if "text" in block:
+                blocks.append(TextBlock(block["text"]))
+            elif "image" in block:
+                blocks.append(ImageBlock(**block["image"]))
+            elif "toolResult" in block:
+                result = block["toolResult"]
+                blocks.append(ToolResultBlock(result["toolUseId"], result["status"], result["content"]))
+            else:
+                raise ValueError(f"block_keys=<{list(block)}> | content block cannot be sent to a bidi model")
+        return BidiMessage(content=blocks)
 
     async def receive(self) -> AsyncGenerator[BidiOutputEvent, None]:
         """Receive model and tool call events.
@@ -777,7 +776,7 @@ class _AgentLoop:
                 await self._event_queue.put(BidiConnectionStopEvent(connection_id=connection_id, reason="user_request"))
                 return
 
-            await self.send(_to_bidi_message(tool_result_message))
+            await self.send(self._to_bidi_message(tool_result_message))
         except Exception as error:
             await self._event_queue.put(error)
 
