@@ -398,6 +398,24 @@ def test_mcp_refresh_keeps_the_first_slot_of_a_client_registered_again():
     assert list(registry.registry) == ["mcp_a", "after"]
 
 
+def test_mcp_refresh_during_the_first_listing_applies_once_the_tools_are_recorded():
+    """Test that a refresh arriving while process_tools still loads the client neither fails nor goes untracked."""
+    client = MCPClient(MagicMock())
+    registry = ToolRegistry()
+    refreshed = [MockAgentTool("a"), MockAgentTool("b")]
+
+    async def load_tools():
+        client._tools_changed_listeners[registry._registry_id](["a"], refreshed)
+        return [MockAgentTool("a")]
+
+    client.load_tools = load_tools
+    registry.process_tools([client])
+    assert [registry.registry[name] for name in registry.registry] == refreshed
+
+    client._tools_changed_listeners[registry._registry_id](["a", "b"], [])
+    assert list(registry.registry) == []
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])

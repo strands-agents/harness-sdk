@@ -160,12 +160,17 @@ class ToolRegistry:
                     async def get_tools() -> Sequence[AgentTool]:
                         return await tool.load_tools()
 
-                    provider_tools = run_async(get_tools)
+                    # A refresh during the first listing waits until this provider's tools are recorded.
+                    self._hold_provider_refreshes()
+                    try:
+                        provider_tools = run_async(get_tools)
 
-                    for provider_tool in provider_tools:
-                        self.register_tool(provider_tool)
-                        tool_names.append(provider_tool.tool_name)
-                    self._provider_tools[provider_key] = list(provider_tools)
+                        for provider_tool in provider_tools:
+                            self.register_tool(provider_tool)
+                            tool_names.append(provider_tool.tool_name)
+                        self._provider_tools[provider_key] = list(provider_tools)
+                    finally:
+                        self._release_provider_refreshes()
                 # Agent instances - auto-wrap with .as_tool() for convenience
                 elif isinstance(tool, AgentBase) and hasattr(tool, "as_tool") and callable(tool.as_tool):
                     wrapped_tool = tool.as_tool()
@@ -272,30 +277,30 @@ class ToolRegistry:
             tool.is_dynamic,
         )
 
-        # Check duplicate tool name, throw on duplicate tool names except if hot_reloading is enabled
-        if tool.tool_name in self.registry and not tool.supports_hot_reload:
-            raise ValueError(
-                f"Tool name '{tool.tool_name}' already exists. Cannot register tools with exact same name."
-            )
-
-        # Check for normalized name conflicts (- vs _)
-        if self.registry.get(tool.tool_name) is None:
-            normalized_name = tool.tool_name.replace("-", "_")
-
-            matching_tools = [
-                tool_name
-                for (tool_name, tool) in self.registry.items()
-                if tool_name.replace("-", "_") == normalized_name
-            ]
-
-            if matching_tools:
+        with self._lock:
+            # Check duplicate tool name, throw on duplicate tool names except if hot_reloading is enabled
+            if tool.tool_name in self.registry and not tool.supports_hot_reload:
                 raise ValueError(
-                    f"Tool name '{tool.tool_name}' already exists as '{matching_tools[0]}'."
-                    " Cannot add a duplicate tool which differs by a '-' or '_'"
+                    f"Tool name '{tool.tool_name}' already exists. Cannot register tools with exact same name."
                 )
 
-        # Register in main registry
-        with self._lock:
+            # Check for normalized name conflicts (- vs _)
+            if self.registry.get(tool.tool_name) is None:
+                normalized_name = tool.tool_name.replace("-", "_")
+
+                matching_tools = [
+                    tool_name
+                    for (tool_name, tool) in self.registry.items()
+                    if tool_name.replace("-", "_") == normalized_name
+                ]
+
+                if matching_tools:
+                    raise ValueError(
+                        f"Tool name '{tool.tool_name}' already exists as '{matching_tools[0]}'."
+                        " Cannot add a duplicate tool which differs by a '-' or '_'"
+                    )
+
+            # Register in main registry
             self.registry[tool.tool_name] = tool
 
         # Register in dynamic tools if applicable
@@ -327,11 +332,11 @@ class ToolRegistry:
         """
         tool_name = new_tool.tool_name
 
-        if tool_name not in self.registry:
-            raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
-
-        # Update main registry
         with self._lock:
+            if tool_name not in self.registry:
+                raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
+
+            # Update main registry
             self.registry[tool_name] = new_tool
 
         # Update dynamic_tools to match new tool's dynamic status
