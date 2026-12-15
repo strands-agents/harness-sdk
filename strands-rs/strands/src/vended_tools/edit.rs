@@ -57,7 +57,7 @@ pub fn edit() -> FunctionTool {
 }
 
 /// Creates a sandbox-routed edit tool: replaces the one occurrence of `old_str`
-/// with `new_str`, inserted literally.
+/// with `new_str`.
 ///
 /// Line breaks in `old_str` match LF or CRLF, and `new_str` is written with the matched line's
 /// ending. The call fails when `path` is not absolute or has a `..` segment, when `old_str` is
@@ -116,7 +116,7 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
     Ok(format!("Edited {path}.").into())
 }
 
-// The model writes LF and cannot see a file's CRLF, so any line break matches either.
+/// Splits on LF or CRLF; the model writes LF and cannot see a file's CRLF.
 fn split_lines(text: &str) -> Vec<&str> {
     let mut lines: Vec<&str> = text.split('\n').collect();
     let last = lines.len() - 1;
@@ -342,6 +342,11 @@ mod tests {
                     edit_bytes("alpha\r\nbeta\r\n", "beta", "BETA").await,
                     "alpha\r\nBETA\r\n"
                 );
+            }
+
+            #[tokio::test]
+            async fn steps_over_multibyte_characters_before_a_crlf_match() {
+                assert_eq!(edit_bytes("é\r\nb", "\nb", "\nc").await, "é\r\nc");
             }
 
             #[tokio::test]
