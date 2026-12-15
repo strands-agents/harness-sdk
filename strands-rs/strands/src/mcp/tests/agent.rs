@@ -102,6 +102,26 @@ async fn a_refresh_after_the_last_model_call_applies_when_the_invocation_ends() 
     assert_eq!(tool_names(&agent), ["tool_b"]);
 }
 
+#[tokio::test]
+async fn tool_registry_mut_while_idle_applies_a_refresh() {
+    let server = TestServer::with_tools(vec![tool("tool_a", "A")]);
+    let client = client_with(server.clone(), McpClientOptions::default());
+    let mut agent = Agent::builder()
+        .model(MockModel::new())
+        .tools([client.clone()])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.initialize().await.unwrap();
+
+    server.set_tools(vec![tool("tool_b", "B")]);
+    client.handle_tools_changed().await;
+    assert_eq!(tool_names(&agent), ["tool_a"]);
+
+    assert!(agent.tool_registry_mut().get("tool_b").is_some());
+    assert_eq!(tool_names(&agent), ["tool_b"]);
+}
+
 /// An agent with one MCP tool, a user tool and the context manager's retrieval tool.
 async fn refresh_setup() -> (Agent, TestServer, McpClient) {
     let server = TestServer::with_tools(vec![tool("tool_a", "MCP tool_a")]);
