@@ -6,6 +6,7 @@ real OS threads via ``asyncio.run`` to keep exercising the backends' locks.
 """
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -580,6 +581,15 @@ class TestFileStorageWithSandbox:
     async def test_retrieve_rejects_path_traversal(self, storage, tmp_path):
         with pytest.raises(KeyError, match="Reference not found"):
             await storage.retrieve(f"{tmp_path / 'artifacts'}/../secret.txt")
+
+    @pytest.mark.asyncio
+    async def test_retrieve_rejects_path_traversal_from_sidecar_key(self, tmp_path):
+        (tmp_path / "secret.txt").write_text("secret")
+        (tmp_path / "artifacts").mkdir()
+        (tmp_path / "artifacts" / ".metadata.json").write_text(json.dumps({"../secret.txt": "text/plain"}))
+        storage = FileStorage(artifact_dir=str(tmp_path / "artifacts"), sandbox=TestSandbox(str(tmp_path)))
+        with pytest.raises(KeyError, match="Reference not found"):
+            await storage.retrieve("secret")
 
     @pytest.mark.asyncio
     async def test_retrieve_missing_reference(self, storage, tmp_path):
