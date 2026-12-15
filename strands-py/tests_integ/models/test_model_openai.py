@@ -382,7 +382,7 @@ def test_responses_builtin_tool_web_search():
 @pytest.mark.timeout(300)
 @retry_on_flaky(
     "file_search can miss a file for a short while after the vector store reports it indexed.",
-    retry_on=["ALPHA-7742"],
+    retry_on=[lambda e: isinstance(e, AssertionError) and "ALPHA-7742" in str(e)],
 )
 def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
