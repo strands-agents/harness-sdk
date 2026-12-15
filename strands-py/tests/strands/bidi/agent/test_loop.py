@@ -1854,23 +1854,14 @@ async def test_bidi_agent_loop_receive_tool_use(loop, agent, agenerator):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("hooked_content", "exp_sent"),
-    [
-        (
-            [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "[redacted]"}]}}],
-            BidiMessage(content=[ToolResultBlock("t1", "success", [{"text": "[redacted]"}])]),
-        ),
-        ([{"text": "summary"}], BidiMessage(content=[TextBlock("summary")])),
-    ],
-    ids=["tool_result", "text"],
-)
-async def test_tool_results_sent_as_message_added_hooks_leave_them(loop, agent, agenerator, hooked_content, exp_sent):
-    def edit(event: MessageAddedEvent) -> None:
+async def test_tool_results_sent_as_message_added_hooks_leave_them(loop, agent, agenerator):
+    def redact(event: MessageAddedEvent) -> None:
         if event.message.get("metadata") == {"custom": {"bidi": {"kind": "tool_result"}}}:
-            event.message["content"] = hooked_content
+            event.message["content"] = [
+                {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "[redacted]"}]}}
+            ]
 
-    agent.add_hook(edit, MessageAddedEvent)
+    agent.add_hook(redact, MessageAddedEvent)
     tool_use = {"toolUseId": "t1", "name": "time_tool", "input": {}}
     agent.model.receive = unittest.mock.Mock(return_value=agenerator([BidiToolUseBlocksEvent([tool_use])]))
     sent = asyncio.Event()
@@ -1883,8 +1874,31 @@ async def test_tool_results_sent_as_message_added_hooks_leave_them(loop, agent, 
     await asyncio.wait_for(sent.wait(), 2)
     await loop.stop()
 
-    agent.model.send.assert_awaited_once_with(exp_sent)
-    assert [message["content"] for message in agent.messages[2:]] == [[{"toolUse": tool_use}], hooked_content]
+    agent.model.send.assert_awaited_once_with(
+        BidiMessage(content=[ToolResultBlock("t1", "success", [{"text": "[redacted]"}])])
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_results_rejected_when_message_added_hooks_change_tool_use_ids(loop, agent, agenerator):
+    def replace(event: MessageAddedEvent) -> None:
+        if event.message.get("metadata") == {"custom": {"bidi": {"kind": "tool_result"}}}:
+            event.message["content"] = [{"toolResult": {"toolUseId": "t2", "status": "success", "content": []}}]
+
+    agent.add_hook(replace, MessageAddedEvent)
+    tool_use = {"toolUseId": "t1", "name": "time_tool", "input": {}}
+    agent.model.receive = unittest.mock.Mock(return_value=agenerator([BidiToolUseBlocksEvent([tool_use])]))
+
+    await loop.start()
+    events = loop.receive()
+    async for event in events:
+        if isinstance(event, ToolResultMessageEvent):
+            break
+    with pytest.raises(ValueError, match="tool result ids must match the tool use ids"):
+        await asyncio.wait_for(anext(events), 2)
+    await loop.stop()
+
+    agent.model.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

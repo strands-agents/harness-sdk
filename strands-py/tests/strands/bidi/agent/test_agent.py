@@ -609,10 +609,10 @@ async def test_send_sends_message_as_message_added_hooks_leave_it(agent):
         [{"text": "hi"}, {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "ok"}]}}],
         [],
     ],
-    ids=["unsupported", "mixed", "empty"],
+    ids=["unsupported", "tool_result", "empty"],
 )
 async def test_send_rejects_message_hooks_leave_unsendable(agent, hooked_content):
-    """A message MessageAddedEvent hooks leave in a form bidi cannot send raises instead of being sent."""
+    """A message MessageAddedEvent hooks leave empty or with blocks other than text and image raises."""
 
     def edit(event: MessageAddedEvent) -> None:
         event.message["content"] = hooked_content

@@ -245,39 +245,18 @@ class _AgentLoop:
             await self._agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=self._agent))
 
     async def send(self, content: BidiMessage | BidiContentDelta) -> None:
-        """Send user input to the model.
+        """Send a complete message or an individual delta to the model.
 
-        A complete message is recorded in history and sent as the MessageAddedEvent hooks leave it. Deltas are
-        not recorded.
+        User messages are recorded in history and sent as the MessageAddedEvent hooks leave them. The tool
+        runner records tool results with their corresponding tool uses. Deltas are not recorded.
 
         Args:
-            content: User input to send.
+            content: User input or tool result to send.
 
         Raises:
             RuntimeError: If start has not been called.
-            ValueError: If the hooks leave the message in a form bidi cannot send. The message stays in history.
-        """
-        await self._wait_to_send()
-
-        if isinstance(content, BidiMessage):
-            message: Message = {
-                "role": "user",
-                "content": [cast(ContentBlock, block.to_dict()) for block in content.content],
-            }
-            await self._agent._append_messages(message)
-            content = self._to_bidi_message(message)
-
-            # Let scheduled restarts wait for the response.
-            self._awaiting_response = True
-            self._update_turn_state()
-
-        await self._agent.model.send(content)
-
-    async def _wait_to_send(self) -> None:
-        """Wait until the model connection accepts input.
-
-        Raises:
-            RuntimeError: If start has not been called.
+            ValueError: If the hooks leave a user message empty or with blocks other than text and image.
+                The message stays in history.
         """
         if not self._started:
             raise RuntimeError("loop not started | call start before sending")
@@ -286,29 +265,41 @@ class _AgentLoop:
             logger.debug("waiting for model send signal")
             await self._send_gate.wait()
 
-    def _to_bidi_message(self, message: Message) -> BidiMessage:
-        """Build the model input from a history entry.
+        if isinstance(content, BidiMessage) and not isinstance(content.content[0], ToolResultBlock):
+            message: Message = {
+                "role": "user",
+                "content": [cast(ContentBlock, block.to_dict()) for block in content.content],
+            }
+            await self._agent._append_messages(message)
+            content = self._to_user_message(message)
 
-        Raises:
-            ValueError: If the entry has no blocks, a block bidi cannot send, or tool results mixed with other
-                blocks.
-        """
+            # Let scheduled restarts wait for the response.
+            self._awaiting_response = True
+            self._update_turn_state()
+
+        await self._agent.model.send(content)
+
+    def _to_user_message(self, message: Message) -> BidiMessage:
+        """Build the model input for a user message from its history entry."""
         blocks: list[BidiContentBlock] = []
         for block in message["content"]:
             if "text" in block:
                 blocks.append(TextBlock(block["text"]))
             elif "image" in block:
                 blocks.append(ImageBlock(**block["image"]))
-            elif "toolResult" in block:
-                result = block["toolResult"]
-                blocks.append(ToolResultBlock(result["toolUseId"], result["status"], result["content"]))
             else:
-                raise ValueError(f"block_keys=<{list(block)}> | content block cannot be sent to a bidi model")
-
-        if not blocks or len({isinstance(block, ToolResultBlock) for block in blocks}) > 1:
-            raise ValueError("message needs at least one block and cannot mix tool results with other blocks")
-
+                raise ValueError(f"block_keys=<{list(block)}> | a user message holds only text and image blocks")
+        if not blocks:
+            raise ValueError("a user message needs at least one text or image block")
         return BidiMessage(content=blocks)
+
+    def _to_tool_result_message(self, message: Message, tool_uses: list[ToolUse]) -> BidiMessage:
+        """Build the model input for a tool result message from its history entry."""
+        tool_use_ids = [block.get("toolResult", {}).get("toolUseId") for block in message["content"]]
+        if tool_use_ids != [tool_use["toolUseId"] for tool_use in tool_uses]:
+            raise ValueError(f"tool_use_ids=<{tool_use_ids}> | tool result ids must match the tool use ids")
+        results = [block["toolResult"] for block in message["content"]]
+        return BidiMessage(content=[ToolResultBlock(r["toolUseId"], r["status"], r["content"]) for r in results])
 
     async def receive(self) -> AsyncGenerator[BidiOutputEvent, None]:
         """Receive model and tool call events.
@@ -793,8 +784,7 @@ class _AgentLoop:
                 await self._event_queue.put(BidiConnectionStopEvent(connection_id=connection_id, reason="user_request"))
                 return
 
-            await self._wait_to_send()
-            await self._agent.model.send(self._to_bidi_message(tool_result_message))
+            await self.send(self._to_tool_result_message(tool_result_message, tool_uses))
         except Exception as error:
             await self._event_queue.put(error)
 
