@@ -8,7 +8,9 @@ import { describe, expect, it } from 'vitest'
 // matching twice without any test failing: when #6663 wrapped page bodies in
 // [data-language-page-content], and from the start for docs images, whose selector asked for an img
 // whose parent was both the <p> and the zoom control. These checks load each page's built CSS and
-// assert that every top-level table and image on it is matched by a widening rule.
+// assert that every top-level table and image on it is matched by a widening rule. They check
+// matching only, not the cascade: a later or more specific rule that resets max-width still passes,
+// so a green run doesn't prove an element renders wide.
 
 const dist = (path: string) => new URL(`../dist/${path}`, import.meta.url)
 
