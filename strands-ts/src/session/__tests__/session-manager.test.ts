@@ -409,7 +409,7 @@ describe('SessionManager', () => {
         location: { sessionId: 'interop', scope: 'agent', scopeId: 'default' },
       })
       expect(own).toBeNull()
-      expect(adopted?.data.messages?.length).toBe(3)
+      expect(adopted?.data.messages).toHaveLength(3)
     })
 
     it("does not read another agent's scope folder for an explicit agent id", async () => {
