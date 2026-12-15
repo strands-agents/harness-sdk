@@ -29,6 +29,7 @@ from ..types._events import (
 )
 from ..types.citations import CitationsContentBlock
 from ..types.content import ContentBlock, Message, Messages, ReasoningContentBlock, SystemContentBlock
+from ..types.exceptions import ModelNetworkException
 from ..types.streaming import (
     ContentBlockDeltaEvent,
     ContentBlockStart,
@@ -545,6 +546,12 @@ async def process_stream(
             metrics=metrics,
         )
         return
+
+    if not saw_message_stop:
+        # The stream ended without a messageStop: the response is incomplete. Surface it as a
+        # failed model call instead of silently reporting the truncation as a complete end_turn.
+        _record_usage(invocation_context, usage, model_key)
+        raise ModelNetworkException("Model stream ended without a messageStop; the response is incomplete")
 
     _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
