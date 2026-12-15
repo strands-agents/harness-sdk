@@ -614,14 +614,14 @@ async def test_send_sends_message_as_message_added_hooks_leave_it(agent):
 async def test_send_rejects_message_hooks_leave_unsendable(agent, hooked_content):
     """A message MessageAddedEvent hooks leave empty or with blocks other than text and image raises."""
 
-    def edit(event: MessageAddedEvent) -> None:
+    def replace(event: MessageAddedEvent) -> None:
         event.message["content"] = hooked_content
 
-    agent.add_hook(edit, MessageAddedEvent)
+    agent.add_hook(replace, MessageAddedEvent)
     agent.model.send = unittest.mock.AsyncMock()
 
     async with agent:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="a user message"):
             await agent.send("hi")
 
     agent.model.send.assert_not_awaited()
