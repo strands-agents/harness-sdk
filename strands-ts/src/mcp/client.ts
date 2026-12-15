@@ -375,7 +375,6 @@ export class McpClient extends ToolProvider {
   private _clientVersion: string
   /** Assigned through _installTransport; a factory client has none until its first connection attempt. */
   private _transport: McpTransport | undefined
-  /** The unwrapped transport when it is Streamable HTTP, which `_transport` hides behind the task wrapper. */
   private _taskTransport: TaskTransport | undefined
   private _taskSession: TaskEnabledSession | undefined
   /** Caller-supplied Streamable HTTP transports cannot carry the Mcp-Name task routing headers. */
@@ -705,6 +704,9 @@ export class McpClient extends ToolProvider {
 
   /**
    * Disconnects the MCP client from the server and cleans up resources.
+   *
+   * Also ends any agent's ownership of the connection: if an agent's tool call reconnects the client
+   * afterwards, the agent does not close that connection on shutdown, so call `disconnect()` again.
    *
    * @returns A promise that resolves when the disconnection is complete.
    */
