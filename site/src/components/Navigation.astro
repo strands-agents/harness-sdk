@@ -1173,7 +1173,11 @@ const learnCategories = [
       if (!inert) return;
       for (let el = mobileMenu.parentElement; el && el !== document.body; el = el.parentElement) {
         const siblings = Array.from(el.parentElement?.children ?? []) as HTMLElement[];
-        inerted.push(...siblings.filter((sib) => sib !== el && !sib.inert && !sib.querySelector('strands-search')));
+        inerted.push(
+          ...siblings.filter(
+            (sib) => sib !== el && !sib.inert && !sib.matches('strands-search') && !sib.querySelector('strands-search')
+          )
+        );
       }
       inerted.forEach((el) => (el.inert = true));
     };
@@ -1214,10 +1218,9 @@ const learnCategories = [
       hamburgerBtn.focus();
     });
 
-    // Search opens its own modal dialog, and the full bar returns above 78rem.
-    document.querySelectorAll('[data-nav-search]').forEach((el) => {
-      el.addEventListener('click', () => setMenuOpen(false));
-    });
+    // Search opens its own modal dialog (from a nav button or Ctrl/Cmd+K), and the full bar returns
+    // above 78rem.
+    document.addEventListener('strands:search-open', () => setMenuOpen(false));
     window.matchMedia('(min-width: 78rem)').addEventListener('change', (e) => {
       if (e.matches) setMenuOpen(false);
     });

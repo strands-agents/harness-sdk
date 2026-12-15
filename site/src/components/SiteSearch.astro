@@ -26,7 +26,9 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
           </svg>
           <input
             class="search-input"
-            type="search"
+            type="text"
+            inputmode="search"
+            enterkeyhint="search"
             placeholder="Search"
             aria-label="Search"
             autocomplete="off"
@@ -81,7 +83,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
           </div>
         </div>
 
-        <div class="search-main">
+        <div class="search-main" data-search-main>
           <p class="search-status" aria-live="polite" data-search-status></p>
           <ol class="search-results" data-search-results></ol>
           <button type="button" class="search-more" hidden data-search-more>Load more results</button>
@@ -178,6 +180,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     readonly #clearButton = this.querySelector<HTMLButtonElement>('[data-search-clear]')!
     readonly #status = this.querySelector<HTMLElement>('[data-search-status]')!
     readonly #results = this.querySelector<HTMLElement>('[data-search-results]')!
+    readonly #main = this.querySelector<HTMLElement>('[data-search-main]')!
     readonly #more = this.querySelector<HTMLButtonElement>('[data-search-more]')!
     readonly #all = this.querySelector<HTMLButtonElement>('[data-search-all]')!
     readonly #productFilters = [...this.querySelectorAll<HTMLButtonElement>('[data-search-product]')]
@@ -245,6 +248,8 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     open() {
       this.preload().catch(() => {})
       if (!this.#languageChosen) this.#followSiteLanguage()
+      // Lets the nav close its mobile menu first, which would otherwise leave the dialog inert.
+      document.dispatchEvent(new CustomEvent('strands:search-open'))
       this.#dialog.showModal()
       document.body.setAttribute('data-search-open', '')
       this.#input.focus()
@@ -330,7 +335,10 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     /** Shows a page of results: the first page replaces the previous search's, later ones append. */
     #render(page: PagefindResultData[]) {
       const items = page.map((data) => resultItem(data, this.#productNames(data)))
-      if (this.#shown === 0) this.#results.replaceChildren(...items)
+      if (this.#shown === 0) {
+        this.#main.scrollTop = 0
+        this.#results.replaceChildren(...items)
+      }
       else this.#results.append(...items)
       this.#shown += page.length
       this.#more.hidden = this.#shown >= (this.#search?.results.length ?? 0)
@@ -478,7 +486,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     box-sizing: border-box;
     width: 100%;
     height: 3.2rem;
-    padding: 0 3.125rem 0 2.7rem;
+    padding: 0 3.5rem 0 2.7rem;
     border: 1px solid var(--sl-color-gray-5);
     border-radius: 0.5rem;
     background-color: var(--sl-color-black);
@@ -489,19 +497,13 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
   }
 
   .search-input::placeholder {
-    color: var(--sl-color-gray-3);
-    opacity: 0.6;
+    color: var(--sl-color-white);
+    opacity: 0.2;
   }
 
-  .search-input::-webkit-search-cancel-button {
-    appearance: none;
-  }
-
-  /* The old dialog's input showed the site's 2px focus ring. */
+  /* Accent border; the browser's own focus outline draws the ring around it, as in the old dialog. */
   .search-input:focus {
-    border-color: var(--sl-color-white);
-    outline: none;
-    box-shadow: 0 0 0 1px var(--sl-color-white);
+    border-color: var(--sl-color-accent);
   }
 
   .search-clear {
@@ -697,7 +699,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     background-color: var(--sl-color-accent-low);
   }
 
-  .search-results :global(:is(.result-title, .result-section):is(:hover, :focus-within) .result-link) {
+  .search-results :global(:is(.result-title, .result-section):hover .result-link) {
     color: var(--sl-color-text-accent);
   }
 
@@ -717,6 +719,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
   }
 
   .search-results :global(.result-link) {
+    overflow-wrap: anywhere;
     color: var(--sl-color-white);
     font-size: 1.05rem;
     font-weight: 600;
@@ -788,6 +791,10 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     font-size: 0.8rem;
     font-weight: 700;
     cursor: pointer;
+  }
+
+  .search-more:hover {
+    border-color: var(--sl-color-gray-2);
   }
 
   .search-more[hidden] {
