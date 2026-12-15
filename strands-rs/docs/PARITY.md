@@ -1874,16 +1874,13 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-interventions/cedar/__tests__/cedar.test.node.ts`
 
 - Rust tests: `strands/src/vended_interventions/cedar/tests.rs`
-- Ported / total: 43 / 44
+- Ported / total: 44 / 44
 - Gaps:
   - Invocation-state values are typed extensions (`UserId`, `Environment`).
   - Reload tests use a temp dir instead of the fixtures dir.
   - Rust adds generated schemas equal to TS's generator output, deny and evaluation-failure texts captured from TS,
     entity uid validation, a missing `.cedarschema` file, and an empty schema, namespace or schema file treated as
     absent (TS truthiness).
-  - Not ported: "registers each agent only once across repeated reset+invoke cycles" (Rust's `track_state` dedupes
-    natively via `Weak::ptr_eq`, so the invariant is structural and the TS test's private-field assertion has no
-    analogue).
   - Behind the `cedar` feature
 
 ### `src/vended-interventions/dogwood/__tests__/dogwood.test.node.ts`

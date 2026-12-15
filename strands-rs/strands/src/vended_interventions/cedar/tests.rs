@@ -571,6 +571,21 @@ async fn reset_call_counts_clears_only_the_given_agent() {
 }
 
 #[tokio::test]
+async fn registers_each_agent_only_once_across_repeated_reset_invoke_cycles() {
+    let handler = rate_limit(10);
+    let mut sender = Sender::new(&handler, &[1, 1, 1]);
+
+    sender.invoke().await;
+    handler.reset_call_counts(None);
+    sender.invoke().await;
+    handler.reset_call_counts(None);
+    sender.invoke().await;
+
+    assert_eq!(sender.sent.get(), 3);
+    assert_eq!(handler.tracked_states.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn reset_call_counts_without_an_app_state_clears_every_tracked_agent() {
     let handler = rate_limit(3);
     let mut child = Sender::new(&handler, &[2, 2]);
