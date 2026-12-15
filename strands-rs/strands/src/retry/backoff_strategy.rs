@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::js::js_number;
 
 type RandomSource = Arc<dyn Fn() -> f64 + Send + Sync>;
 
@@ -80,14 +81,6 @@ pub enum JitterKind {
 
 fn nanos(duration: Duration) -> f64 {
     duration.as_nanos() as f64
-}
-
-/// A number as JavaScript prints it in an error message.
-fn js_number(number: f64) -> String {
-    if number.is_infinite() {
-        return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
-    }
-    number.to_string()
 }
 
 /// A duration from a count of nanoseconds, rounded; zero for negative or NaN input, saturating.
