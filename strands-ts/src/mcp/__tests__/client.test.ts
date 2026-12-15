@@ -1750,7 +1750,7 @@ describe('tool provider consumers', () => {
     return new McpClient({
       applicationName: 'TestApp',
       continueOnError,
-      transport: () => {
+      transportFactory: () => {
         const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
         transports.push(transport)
         return transport as unknown as Transport
@@ -2062,7 +2062,7 @@ describe('tool provider consumers', () => {
   describe('lazy transport factory', () => {
     it('calls the factory once per connection attempt and never in the constructor', async () => {
       const factory = vi.fn(() => ({ start: vi.fn(), send: vi.fn(), close: vi.fn() }) as unknown as Transport)
-      const client = new McpClient({ applicationName: 'TestApp', transport: factory })
+      const client = new McpClient({ applicationName: 'TestApp', transportFactory: factory })
       expect(factory).toHaveBeenCalledTimes(0)
       expect(client.client).toBe(sdkClient(0))
 
@@ -2080,7 +2080,7 @@ describe('tool provider consumers', () => {
 
     it('disconnects a factory client that never connected', async () => {
       const factory = vi.fn()
-      const client = new McpClient({ applicationName: 'TestApp', transport: factory })
+      const client = new McpClient({ applicationName: 'TestApp', transportFactory: factory })
 
       await client.disconnect()
 
@@ -2093,7 +2093,7 @@ describe('tool provider consumers', () => {
       const client = new McpClient({
         applicationName: 'TestApp',
         continueOnError: true,
-        transport: () => {
+        transportFactory: () => {
           throw new Error('spawn failed')
         },
       })
@@ -2107,7 +2107,7 @@ describe('tool provider consumers', () => {
     it('rejects connect with the error of a throwing first factory call', async () => {
       const client = new McpClient({
         applicationName: 'TestApp',
-        transport: () => {
+        transportFactory: () => {
           throw new Error('spawn failed')
         },
       })
@@ -2116,9 +2116,9 @@ describe('tool provider consumers', () => {
     })
 
     it('still rejects an invalid factory configuration in the constructor', () => {
-      expect(() => new McpClient({ transport: () => ({}) as unknown as Transport, headers: { a: 'b' } })).toThrow(
-        'require "url"'
-      )
+      expect(
+        () => new McpClient({ transportFactory: () => ({}) as unknown as Transport, headers: { a: 'b' } })
+      ).toThrow('require "url"')
     })
   })
 
@@ -2128,7 +2128,7 @@ describe('tool provider consumers', () => {
       return new McpClient({
         applicationName: 'TestApp',
         continueOnError,
-        transport: () => {
+        transportFactory: () => {
           if (++attempts > 1) throw new Error('rebuild failed')
           return { start: vi.fn(), send: vi.fn(), close: vi.fn() } as unknown as Transport
         },
@@ -2256,7 +2256,7 @@ describe('connect retry transport rebuild', () => {
     const client = new McpClient({
       applicationName: 'TestApp',
       continueOnError: true,
-      transport: () => {
+      transportFactory: () => {
         const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
         transports.push(transport)
         return transport as unknown as Transport
@@ -2277,7 +2277,9 @@ describe('connect retry transport rebuild', () => {
   })
 
   it('rejects a transport factory combined with headers', () => {
-    expect(() => new McpClient({ transport: () => mockTransport, headers: { 'x-test': '1' } })).toThrow('require "url"')
+    expect(() => new McpClient({ transportFactory: () => mockTransport, headers: { 'x-test': '1' } })).toThrow(
+      'require "url"'
+    )
   })
 
   it('retries a caller-supplied transport on the same client and transport', async () => {
@@ -2471,8 +2473,20 @@ describe('McpClient transport resolution', () => {
     )
   })
 
-  it('throws when neither transport nor url is provided', () => {
-    expect(() => new McpClient({} as never)).toThrow('either "transport" or "url" must be provided')
+  it('throws when both transportFactory and url are provided', () => {
+    expect(() => new McpClient({ transportFactory: () => mockTransport, url: 'https://mcp.example.com' })).toThrow(
+      'provide either "transportFactory" or "url", not both'
+    )
+  })
+
+  it('throws when both transport and transportFactory are provided', () => {
+    expect(() => new McpClient({ transport: mockTransport, transportFactory: () => mockTransport })).toThrow(
+      'provide either "transport" or "transportFactory", not both'
+    )
+  })
+
+  it('throws when no transport source is provided', () => {
+    expect(() => new McpClient({} as never)).toThrow('one of "transportFactory", "transport" or "url" must be provided')
   })
 
   it('throws when auth is provided with transport', () => {

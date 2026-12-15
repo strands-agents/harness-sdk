@@ -3145,7 +3145,7 @@ describe('normalizeToolUseNames', () => {
       const createFactoryClient = (continueOnError = false): { client: McpClient; transports: TestTransport[] } => {
         const transports: TestTransport[] = []
         const client = new McpClient({
-          transport: () => {
+          transportFactory: () => {
             const transport = createTransport()
             transports.push(transport)
             return transport as never

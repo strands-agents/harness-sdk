@@ -295,8 +295,17 @@ export interface McpClientOptions extends RuntimeConfig {
 
 /** Arguments for configuring an MCP Client. */
 export type McpClientConfig = McpClientOptions & {
-  /** A transport instance that agents never disconnect, or a factory called on each connection attempt, including the first, that returns a fresh transport. Mutually exclusive with `url`. */
-  transport?: McpTransport | (() => McpTransport)
+  /**
+   * @deprecated Agents never disconnect a client built on a transport instance. Prefer `transportFactory`,
+   * so agents close the client on `shutdown()` and reconnect it on next use.
+   */
+  transport?: McpTransport
+
+  /**
+   * Returns a fresh transport. Called on each connection attempt, including the first, never in the
+   * constructor. Mutually exclusive with `transport` and `url`.
+   */
+  transportFactory?: () => McpTransport
 
   /** Server URL. When provided, a StreamableHTTP transport is constructed automatically. */
   url?: string | URL
@@ -424,9 +433,9 @@ export class McpClient extends ToolProvider {
     this._prefix = args.prefix
     this._listMaxPages = args.listMaxPages
     this._toolFilters = args.toolFilters
-    this._callerSuppliedTransport = !!args.transport
+    this._callerSuppliedTransport = !!(args.transport || args.transportFactory)
     this._client = this._createClient()
-    if (typeof args.transport === 'function') {
+    if (args.transportFactory) {
       McpClient._assertTransportConfig(args)
     } else {
       this._installTransport(McpClient._resolveTransport(args))
@@ -481,7 +490,7 @@ export class McpClient extends ToolProvider {
 
   /** Returns how a url or factory client builds a fresh transport, or undefined for a caller-supplied instance. */
   private static _resolveTransportBuilder(args: McpClientConfig): (() => McpTransport) | undefined {
-    if (typeof args.transport === 'function') return args.transport
+    if (args.transportFactory) return args.transportFactory
     if (args.transport) return undefined
     const urlConfig: McpClientConfig = {
       ...(args.url && { url: args.url }),
@@ -494,22 +503,27 @@ export class McpClient extends ToolProvider {
   }
 
   private static _assertTransportConfig(args: McpClientConfig): void {
-    if (args.transport && args.url) {
-      throw new Error('McpClientConfig: provide either "transport" or "url", not both')
+    if (args.transport && args.transportFactory) {
+      throw new Error('McpClientConfig: provide either "transport" or "transportFactory", not both')
     }
-    if (!args.transport && !args.url) {
-      throw new Error('McpClientConfig: either "transport" or "url" must be provided')
+    const supplied = args.transport ? 'transport' : args.transportFactory ? 'transportFactory' : undefined
+    if (supplied && args.url) {
+      throw new Error(`McpClientConfig: provide either "${supplied}" or "url", not both`)
     }
-    if (args.transport && (args.auth || args.authProvider || args.headers)) {
+    if (!supplied && !args.url) {
+      throw new Error('McpClientConfig: one of "transportFactory", "transport" or "url" must be provided')
+    }
+    if (supplied && (args.auth || args.authProvider || args.headers)) {
       throw new Error(
-        'McpClientConfig: "auth", "authProvider", and "headers" require "url" (not compatible with "transport")'
+        `McpClientConfig: "auth", "authProvider", and "headers" require "url" (not compatible with "${supplied}")`
       )
     }
   }
 
   private static _resolveTransport(args: McpClientConfig): McpTransport {
     McpClient._assertTransportConfig(args)
-    if (args.transport) return typeof args.transport === 'function' ? args.transport() : args.transport
+    if (args.transportFactory) return args.transportFactory()
+    if (args.transport) return args.transport
     if (args.auth && args.authProvider) {
       throw new Error('McpClientConfig: provide either "auth" or "authProvider", not both')
     }
@@ -596,10 +610,10 @@ export class McpClient extends ToolProvider {
    * connection failures are swallowed and the client enters a `'failed'` state. Subsequent
    * calls are then no-ops until `connect(true)` is called explicitly to retry.
    *
-   * A client configured with `url` or a `transport` factory retries on a fresh transport and
+   * A client configured with `url` or `transportFactory` retries on a fresh transport and
    * connection. A client configured with a `transport` instance reuses it, so the retry only works
-   * when that transport can be started again (a `StreamableHTTPClientTransport` cannot, so pass a
-   * factory or construct a new `McpClient` instead).
+   * when that transport can be started again (a `StreamableHTTPClientTransport` cannot, so pass
+   * `transportFactory` or construct a new `McpClient` instead).
    *
    * A connect that starts while a {@link McpClient.disconnect} is still closing waits for it.
    *
@@ -730,7 +744,7 @@ export class McpClient extends ToolProvider {
   /**
    * Loads the server's tools with the client's configured prefix and filters, the same as {@link McpClient.listTools}.
    *
-   * A `url` or `transport` factory client that is not connected is connected here, and the last consumer to
+   * A `url` or `transportFactory` client that is not connected is connected here, and the last consumer to
    * leave afterwards (see {@link McpClient.removeConsumer}) disconnects it. A client already connected, or
    * being connected, through {@link McpClient.connect} stays the caller's. So does a client given a
    * `transport` instance, which cannot start again, so this method never marks it for disconnection.
@@ -754,7 +768,7 @@ export class McpClient extends ToolProvider {
   }
 
   /**
-   * Removes a consumer of this client. When the last consumer leaves, a `url` or `transport` factory client
+   * Removes a consumer of this client. When the last consumer leaves, a `url` or `transportFactory` client
    * disconnects if {@link McpClient.loadTools} opened the connection or the connection failed under
    * `continueOnError`, so a later consumer connects on a fresh transport. A connection opened through
    * {@link McpClient.connect} stays open. A Streamable HTTP session is ended on the server before the disconnect.

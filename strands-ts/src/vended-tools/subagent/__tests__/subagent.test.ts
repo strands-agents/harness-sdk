@@ -688,7 +688,7 @@ describe('subagent tool', () => {
       vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({ tools: [] })
       const transportClose = vi.fn()
       const client = new McpClient({
-        transport: () => ({ start: vi.fn(), send: vi.fn(), close: transportClose }) as never,
+        transportFactory: () => ({ start: vi.fn(), send: vi.fn(), close: transportClose }) as never,
       })
       const childModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'child done' })
       const parentModel = new MockMessageModel()
