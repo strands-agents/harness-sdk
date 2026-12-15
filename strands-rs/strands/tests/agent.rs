@@ -475,7 +475,6 @@ mod invoke {
 mod max_tokens_recovery {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use strands::MessageMetadata;
     use strands::hooks::{AfterModelCallEvent, MessageAddedEvent};
 
     use super::*;
@@ -572,13 +571,9 @@ mod max_tokens_recovery {
         let stored = &agent.messages()[1];
         assert_eq!(stored.role, Role::Assistant);
         assert_eq!(stored.content, [truncated("story_tool"), truncated("<unknown>")]);
-        assert_eq!(
-            stored
-                .metadata
-                .as_ref()
-                .and_then(|metadata: &MessageMetadata| metadata.usage),
-            Some(usage)
-        );
+        let expected = with_usage_metadata(Message::new(Role::Assistant, vec![]), usage).metadata;
+        assert_eq!(stored.metadata, expected);
+        assert_eq!(stored.tracking_id(), error.partial_message.tracking_id());
         assert_eq!(error.partial_message.content, tool_uses);
     }
 
