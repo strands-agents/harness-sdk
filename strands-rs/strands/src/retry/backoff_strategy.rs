@@ -157,7 +157,7 @@ pub struct LinearBackoffOptions {
     /// Base delay; the delay grows as `base * attempt`. Default 1 s.
     #[builder(default = Duration::from_secs(1))]
     pub base: Duration,
-    /// Upper bound applied before jitter. Default 30 s.
+    /// Upper bound applied before jitter; `Duration::MAX` disables the cap. Default 30 s.
     #[builder(default = Duration::from_secs(30))]
     pub max: Duration,
     /// Jitter mode. Default [`JitterKind::Full`].
@@ -230,10 +230,10 @@ pub struct ExponentialBackoffOptions {
     /// Base delay; the delay grows as `base * multiplier^(attempt - 1)`. Default 1 s.
     #[builder(default = Duration::from_secs(1))]
     pub base: Duration,
-    /// Upper bound applied before jitter. Default 30 s.
+    /// Upper bound applied before jitter; `Duration::MAX` disables the cap. Default 30 s.
     #[builder(default = Duration::from_secs(30))]
     pub max: Duration,
-    /// Growth factor per attempt. Default 2.
+    /// Growth factor per attempt. Must be finite and non-negative. Default 2.
     #[builder(default = 2.0)]
     pub multiplier: f64,
     /// Jitter mode. Default [`JitterKind::Full`].
