@@ -360,6 +360,29 @@ def test_mcp_refresh_waits_for_apply_and_keeps_the_client_position():
     assert list(registry.registry) == ["before", "after"]
 
 
+def test_mcp_refresh_puts_tools_from_an_empty_client_back_in_its_slot():
+    """Test that a client owning no tools gets its refreshed tools in its configured slot, not at the end."""
+    client_a, client_b = _mcp_client_with_tools([]), _mcp_client_with_tools([MockAgentTool("b_tool")])
+    registry = ToolRegistry()
+    registry.process_tools([MockAgentTool("before"), client_a, client_b, MockAgentTool("after")])
+    registry.register_tool(MockAgentTool("late"))
+    refresh_a = client_a._tools_changed_listeners[registry._registry_id]
+    refresh_b = client_b._tools_changed_listeners[registry._registry_id]
+
+    refresh_b(["b_tool"], [])
+    registry._apply_provider_refreshes()
+    refresh_b([], [MockAgentTool("b_next")])
+    registry._apply_provider_refreshes()
+    assert list(registry.registry) == ["before", "b_next", "after", "late"]
+
+    refresh_b(["b_next"], [])
+    refresh_a([], [MockAgentTool("a_tool")])
+    registry._apply_provider_refreshes()
+    refresh_b([], [MockAgentTool("b_tool")])
+    registry._apply_provider_refreshes()
+    assert list(registry.registry) == ["before", "a_tool", "b_tool", "after", "late"]
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])

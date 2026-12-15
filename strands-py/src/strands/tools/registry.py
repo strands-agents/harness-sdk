@@ -49,6 +49,8 @@ class ToolRegistry:
         self._registry_id = str(uuid.uuid4())
         # Tools each provider owns here, keyed by id(provider), and refreshes waiting for the next model call.
         self._provider_tools: dict[int, list[AgentTool]] = {}
+        # Names registered before each provider, to find its slot once it owns no tools.
+        self._names_before_provider: dict[int, set[str]] = {}
         self._pending_provider_tools: dict[int, list[AgentTool]] = {}
         self._pending_lock = threading.Lock()
 
@@ -145,6 +147,7 @@ class ToolRegistry:
                     self._tool_providers.append(tool)
                     tool.add_consumer(self._registry_id)
                     provider_key = id(tool)
+                    self._names_before_provider[provider_key] = set(self.registry)
                     if isinstance(tool, MCPClient):
                         # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
                         tool._add_tools_changed_listener(
@@ -358,10 +361,16 @@ class ToolRegistry:
         with self._pending_lock:
             pending, self._pending_provider_tools = self._pending_provider_tools, {}
 
-        for provider_key, refreshed in pending.items():
+        provider_keys = [id(provider) for provider in self._tool_providers]
+        for index, provider_key in enumerate(provider_keys):
+            if provider_key not in pending:
+                continue
+            refreshed = pending[provider_key]
             owned = {id(tool) for tool in self._provider_tools.get(provider_key, [])}
             entries = list(self.registry.items())
-            insert_at = next((i for i, (_, tool) in enumerate(entries) if id(tool) in owned), len(entries))
+            insert_at = next((i for i, (_, tool) in enumerate(entries) if id(tool) in owned), None)
+            if insert_at is None:
+                insert_at = self._find_provider_insert_index(index, provider_keys, entries)
             before = entries[:insert_at]
             after = [entry for entry in entries[insert_at:] if id(entry[1]) not in owned]
 
@@ -379,6 +388,22 @@ class ToolRegistry:
             self.registry = dict(before + [(tool.tool_name, tool) for tool in accepted] + after)
             self._provider_tools[provider_key] = accepted
             logger.debug("tool_count=<%d> | applied provider tools refresh", len(accepted))
+
+    def _find_provider_insert_index(
+        self, index: int, provider_keys: list[int], entries: list[tuple[str, AgentTool]]
+    ) -> int:
+        """Find where a provider that owns no tools goes back in: before the first tool registered after its slot."""
+        owned_by_earlier = {id(tool) for key in provider_keys[:index] for tool in self._provider_tools.get(key, [])}
+        owned_by_any = {id(tool) for tools in self._provider_tools.values() for tool in tools}
+        names_before = self._names_before_provider.get(provider_keys[index], set())
+        return next(
+            (
+                i
+                for i, (name, tool) in enumerate(entries)
+                if id(tool) not in owned_by_earlier and (id(tool) in owned_by_any or name not in names_before)
+            ),
+            len(entries),
+        )
 
     def get_tools_dirs(self) -> list[Path]:
         """Get all tool directory paths.
