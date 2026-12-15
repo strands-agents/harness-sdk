@@ -513,6 +513,11 @@ fn full(status: u16, content_type: &str, body: impl Into<Bytes>) -> hyper::Respo
         .unwrap()
 }
 
+/// `option` with `{base}` replaced by the server's URL.
+fn with_base(option: Option<&String>, base: &str) -> Option<String> {
+    option.map(|value| value.replace("{base}", base))
+}
+
 /// A running localhost HTTP test server. Dropping it stops accepting connections.
 pub struct HttpServer {
     pub base: String,
@@ -542,6 +547,14 @@ pub struct HttpOptions {
     /// Ends every legacy SSE stream after this many message events; a reopened stream resumes
     /// the session named by `Last-Event-ID` and announces `/messages2` as the endpoint.
     pub sse_messages_per_stream: Option<usize>,
+    /// The protected resource metadata URL the `/mcp` challenge points at; `None` points at
+    /// none. In this and the next two options `{base}` stands for the server's URL.
+    pub resource_metadata: Option<String>,
+    /// The authorization server the protected resource metadata names; `None` publishes no
+    /// protected resource metadata.
+    pub authorization_server: Option<String>,
+    /// The issuer the authorization server metadata states; `None` publishes no such metadata.
+    pub issuer: Option<String>,
 }
 
 impl Default for HttpOptions {
@@ -550,6 +563,9 @@ impl Default for HttpOptions {
             bearer: None,
             token_expires_in: 3600,
             sse_messages_per_stream: None,
+            resource_metadata: Some("{base}/.well-known/oauth-protected-resource".to_owned()),
+            authorization_server: Some("{base}".to_owned()),
+            issuer: Some("{base}".to_owned()),
         }
     }
 }
@@ -580,17 +596,29 @@ impl Routes {
         self.recorded.record(&request);
         let path = request.uri().path().to_owned();
         let base = self.base.lock().unwrap().clone();
+        let authorization_server = with_base(self.options.authorization_server.as_ref(), &base);
+        let issuer = with_base(self.options.issuer.as_ref(), &base);
         let response = match (request.method().as_str(), path.as_str()) {
-            ("GET", "/.well-known/oauth-protected-resource" | "/.well-known/oauth-protected-resource/mcp") => full(
-                200,
-                "application/json",
-                json!({"resource": format!("{base}/mcp"), "authorization_servers": [base]}).to_string(),
-            ),
-            ("GET", "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration") => full(
+            ("GET", "/.well-known/oauth-protected-resource" | "/.well-known/oauth-protected-resource/mcp")
+                if authorization_server.is_some() =>
+            {
+                full(
+                    200,
+                    "application/json",
+                    json!({"resource": format!("{base}/mcp"), "authorization_servers": [authorization_server]})
+                        .to_string(),
+                )
+            }
+            (
+                "GET",
+                "/.well-known/oauth-authorization-server"
+                | "/.well-known/openid-configuration"
+                | "/tenant/.well-known/oauth-authorization-server",
+            ) if issuer.is_some() => full(
                 200,
                 "application/json",
                 json!({
-                    "issuer": base,
+                    "issuer": issuer,
                     "authorization_endpoint": format!("{base}/authorize"),
                     "token_endpoint": format!("{base}/token"),
                     "response_types_supported": ["code"],
@@ -605,6 +633,12 @@ impl Routes {
                 json!({"access_token": "token-123", "token_type": "Bearer", "expires_in": self.options.token_expires_in})
                     .to_string(),
             ),
+            ("GET", "/.well-known/oauth-authorization-server/unavailable") => full(503, "text/plain", "unavailable"),
+            ("GET", "/redirect") => hyper::Response::builder()
+                .status(307)
+                .header("location", request.uri().query().unwrap_or_default())
+                .body(Full::new(Bytes::new()).boxed())
+                .unwrap(),
             ("GET", "/sse") => self.open_sse(&request),
             ("POST", "/messages" | "/messages2") => self.post_sse(request).await,
             (_, "/mcp") => self.mcp(request, &base).await,
@@ -620,12 +654,13 @@ impl Routes {
                 .get("authorization")
                 .and_then(|value| value.to_str().ok());
             if authorization != Some(&format!("Bearer {bearer}")) {
+                let challenge = match with_base(self.options.resource_metadata.as_ref(), base) {
+                    Some(resource_metadata) => format!("Bearer resource_metadata=\"{resource_metadata}\""),
+                    None => "Bearer".to_owned(),
+                };
                 return hyper::Response::builder()
                     .status(401)
-                    .header(
-                        "www-authenticate",
-                        format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\""),
-                    )
+                    .header("www-authenticate", challenge)
                     .body(Full::new(Bytes::new()).boxed())
                     .unwrap();
             }
@@ -722,8 +757,9 @@ impl Routes {
 }
 
 /// Serves `server` on localhost: streamable HTTP at `/mcp`, legacy SSE at `/sse` and
-/// `/messages`, and OAuth metadata and a token endpoint. With `bearer`, `/mcp` requires
-/// `Authorization: Bearer <bearer>`.
+/// `/messages`, OAuth metadata (also at `/tenant/.well-known/oauth-authorization-server`, and a
+/// `503` for the issuer `/unavailable`), a token endpoint, and `/redirect?<url>` redirecting to
+/// `<url>`. With `bearer`, `/mcp` requires `Authorization: Bearer <bearer>`.
 pub async fn serve_http(server: TestServer, bearer: Option<&str>) -> HttpServer {
     let options = HttpOptions {
         bearer: bearer.map(str::to_owned),

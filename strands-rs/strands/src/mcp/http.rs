@@ -4,19 +4,23 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use reqwest::Url;
-use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::header::{HeaderName, HeaderValue, WWW_AUTHENTICATE};
+use reqwest::{StatusCode, Url};
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::auth::{AuthClient, AuthError, ClientCredentialsConfig};
+use rmcp::transport::auth::{
+    AuthClient, AuthError, AuthorizationMetadata, ClientCredentialsConfig, WWWAuthenticateParams,
+};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError, StreamableHttpPostResponse,
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use sse_stream::{Error as SseError, Sse};
 
 use super::error::McpError;
@@ -343,8 +347,12 @@ impl StreamableHttpClient for CredentialsClient {
     }
 }
 
-fn auth_error(error: &AuthError) -> McpError {
+fn auth_error(error: impl fmt::Display) -> McpError {
     McpError::transport(format!("MCP authorization failed: {error}"))
+}
+
+fn discovery_error(error: reqwest::Error) -> McpError {
+    auth_error(format!("OAuth metadata discovery failed: {}", error.without_url()))
 }
 
 /// RFC 8414 issuer identifiers, tolerating one trailing `/` on either side.
@@ -359,6 +367,112 @@ fn has_http_scheme(url: &str) -> bool {
     })
 }
 
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_DISCOVERY_REDIRECTS: usize = 5;
+
+#[derive(Deserialize)]
+struct ProtectedResourceMetadata {
+    #[serde(default)]
+    authorization_servers: Vec<String>,
+}
+
+/// `path` on the origin of `base`.
+fn at(base: &Url, path: &str) -> Url {
+    let mut url = base.clone();
+    url.set_path(path);
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+/// The JSON document at `url`, or `None` when it is not published there.
+async fn metadata_document<T: DeserializeOwned>(http: &reqwest::Client, url: Url) -> Result<Option<T>, McpError> {
+    let response = http.get(url).send().await.map_err(discovery_error)?;
+    match response.status() {
+        StatusCode::OK => response.json().await.map(Some).map_err(discovery_error),
+        status if status.is_server_error() => Err(auth_error(format!("OAuth metadata discovery failed: {status}"))),
+        _ => Ok(None),
+    }
+}
+
+/// The authorization server the MCP server at `url` names: the first in its protected resource
+/// metadata, else its own origin. Reads only that origin.
+async fn named_authorization_server(http: &reqwest::Client, url: &Url) -> Result<String, McpError> {
+    let challenge = http.get(url.clone()).send().await.map_err(discovery_error)?;
+    let advertised = challenge
+        .headers()
+        .get_all(WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .find_map(|header| WWWAuthenticateParams::parse(header, url).resource_metadata_url)
+        .filter(|advertised| advertised.origin() == url.origin());
+    let path = url.path().trim_end_matches('/');
+    let mut documents = match advertised {
+        Some(advertised) => vec![advertised],
+        None => vec![
+            at(url, &format!("/.well-known/oauth-protected-resource{path}")),
+            at(url, "/.well-known/oauth-protected-resource"),
+        ],
+    };
+    documents.dedup();
+    let origin = url.origin().ascii_serialization();
+    for document in documents {
+        if let Some(resource) = metadata_document::<ProtectedResourceMetadata>(http, document).await? {
+            return Ok(resource.authorization_servers.into_iter().next().unwrap_or(origin));
+        }
+    }
+    Ok(origin)
+}
+
+/// The metadata of the authorization server `issuer`, read from `issuer` itself and only when
+/// the MCP server at `url` names it. Without published metadata the endpoints are the legacy
+/// `/authorize` and `/token` on the issuer's origin.
+async fn pinned_metadata(url: &Url, issuer: &str) -> Result<AuthorizationMetadata, McpError> {
+    let within_origin = reqwest::redirect::Policy::custom(|attempt| {
+        let from = attempt.previous().last().map(Url::origin);
+        if from == Some(attempt.url().origin()) && attempt.previous().len() <= MAX_DISCOVERY_REDIRECTS {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
+    let http = reqwest::Client::builder()
+        .redirect(within_origin)
+        .timeout(DISCOVERY_TIMEOUT)
+        .build()
+        .map_err(discovery_error)?;
+    let named = named_authorization_server(&http, url).await?;
+    if !issuers_match(&named, issuer) {
+        return Err(auth_error(format!(
+            "authorization server {named:?} does not match the configured issuer {issuer:?}"
+        )));
+    }
+    let base = Url::parse(issuer).map_err(|error| auth_error(format!("invalid issuer {issuer:?}: {error}")))?;
+    let path = base.path().trim_end_matches('/');
+    let mut documents = vec![
+        format!("/.well-known/oauth-authorization-server{path}"),
+        format!("/.well-known/openid-configuration{path}"),
+        format!("{path}/.well-known/openid-configuration"),
+    ];
+    documents.dedup();
+    for document in documents {
+        let Some(metadata) = metadata_document::<AuthorizationMetadata>(&http, at(&base, &document)).await? else {
+            continue;
+        };
+        let received = metadata.issuer.as_deref().unwrap_or_default();
+        if !issuers_match(received, issuer) {
+            return Err(auth_error(format!(
+                "authorization server issuer {received:?} does not match the configured issuer {issuer:?}"
+            )));
+        }
+        return Ok(metadata);
+    }
+    let mut metadata = AuthorizationMetadata::default();
+    metadata.authorization_endpoint = at(&base, "/authorize").into();
+    metadata.token_endpoint = at(&base, "/token").into();
+    Ok(metadata)
+}
+
 async fn credentials_client(url: &Url, credentials: &McpClientCredentials) -> Result<CredentialsClient, McpError> {
     let mut manager = if credentials.allow_private_addresses {
         tracing::debug!(
@@ -370,26 +484,16 @@ async fn credentials_client(url: &Url, credentials: &McpClientCredentials) -> Re
         rmcp::transport::AuthorizationManager::new(url.as_str()).await
     }
     .map_err(|error| auth_error(&error))?;
-    let metadata = manager
-        .resolve_metadata()
-        .await
-        .map_err(|error| auth_error(&error))?
-        .metadata;
-    if let Some(issuer) = &credentials.issuer {
-        match metadata.issuer.as_deref() {
-            Some(received) if issuers_match(received, issuer) => {}
-            Some(received) => {
-                return Err(McpError::transport(format!(
-                    "MCP authorization failed: authorization server issuer \"{received}\" does not match the configured issuer \"{issuer}\""
-                )));
-            }
-            None => {
-                return Err(McpError::transport(format!(
-                    "MCP authorization failed: authorization server metadata has no issuer to match the configured issuer \"{issuer}\""
-                )));
-            }
+    let metadata = match &credentials.issuer {
+        Some(issuer) => pinned_metadata(url, issuer).await?,
+        None => {
+            manager
+                .resolve_metadata()
+                .await
+                .map_err(|error| auth_error(&error))?
+                .metadata
         }
-    }
+    };
     manager.set_metadata(metadata);
     let config = ClientCredentialsConfig::ClientSecret {
         client_id: credentials.client_id.clone(),

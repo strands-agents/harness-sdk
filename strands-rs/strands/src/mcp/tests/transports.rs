@@ -187,13 +187,170 @@ fn warns_once_per_host_when_auth_has_no_issuer() {
     assert!(!logs.text().contains("password"), "{}", logs.text());
 }
 
+/// A server whose `/mcp` challenge points at `resource_metadata`, whose protected resource
+/// metadata names `authorization_server`, and whose authorization server metadata states `issuer`.
+async fn serve_oauth(
+    resource_metadata: Option<&str>,
+    authorization_server: Option<&str>,
+    issuer: Option<&str>,
+) -> server::HttpServer {
+    let options = server::HttpOptions {
+        bearer: Some("token-123".to_owned()),
+        resource_metadata: resource_metadata.map(str::to_owned),
+        authorization_server: authorization_server.map(str::to_owned),
+        issuer: issuer.map(str::to_owned),
+        ..server::HttpOptions::default()
+    };
+    server::serve_http_with(TestServer::new(), options).await
+}
+
+const ADVERTISED: Option<&str> = Some("{base}/.well-known/oauth-protected-resource");
+const OTHER_ISSUER: &str = "https://auth.example.com";
+
+/// The connect error of a client with `issuer`, after checking `http` saw no token request.
+async fn refusal(http: &server::HttpServer, issuer: &str) -> String {
+    let client = issuer_client(&http.url("/mcp"), Some(issuer));
+    let error = client.connect(false).await.unwrap_err().to_string();
+    assert_eq!(token_requests(http), 0, "{:?}", http.recorded.paths());
+    error
+}
+
+/// The refusal of a server that names `named` when the credentials belong to `issuer`.
+fn names_another(named: &str, issuer: &str) -> String {
+    format!(
+        "MCP authorization failed: authorization server \"{named}\" does not match the configured issuer \"{issuer}\""
+    )
+}
+
 #[tokio::test]
 async fn refuses_to_send_credentials_to_an_authorization_server_with_another_issuer() {
     let http = serve_http(TestServer::new(), Some("token-123")).await;
-    let client = issuer_client(&http.url("/mcp"), Some("https://auth.example.com"));
-    let error = client.connect(false).await.unwrap_err().to_string();
-    assert!(error.contains("does not match the configured issuer"), "{error}");
-    assert_eq!(token_requests(&http), 0, "{:?}", http.recorded.paths());
+    assert_eq!(
+        refusal(&http, OTHER_ISSUER).await,
+        names_another(&http.base, OTHER_ISSUER)
+    );
+}
+
+#[tokio::test]
+async fn refuses_authorization_server_metadata_at_an_advertised_url_that_claims_the_issuer() {
+    let metadata_url = "{base}/tenant/.well-known/oauth-authorization-server";
+    let http = serve_oauth(ADVERTISED, Some(metadata_url), Some(OTHER_ISSUER)).await;
+    assert_eq!(
+        refusal(&http, OTHER_ISSUER).await,
+        names_another(
+            &http.url("/tenant/.well-known/oauth-authorization-server"),
+            OTHER_ISSUER
+        )
+    );
+    assert_eq!(http.recorded.paths(), ["/mcp", "/.well-known/oauth-protected-resource"]);
+}
+
+#[tokio::test]
+async fn refuses_authorization_server_metadata_that_states_another_issuer() {
+    let http = serve_oauth(ADVERTISED, Some("{base}"), Some(OTHER_ISSUER)).await;
+    assert_eq!(
+        refusal(&http, &http.base).await,
+        format!(
+            "MCP authorization failed: authorization server issuer \"{OTHER_ISSUER}\" does not match the configured issuer \"{}\"",
+            http.base
+        )
+    );
+}
+
+#[tokio::test]
+async fn refuses_an_issuer_whose_metadata_is_unavailable() {
+    let http = serve_oauth(ADVERTISED, Some("{base}/unavailable"), None).await;
+    assert_eq!(
+        refusal(&http, &http.url("/unavailable")).await,
+        "MCP authorization failed: OAuth metadata discovery failed: 503 Service Unavailable"
+    );
+}
+
+#[tokio::test]
+async fn uses_the_token_path_of_an_issuer_without_metadata() {
+    let http = serve_oauth(None, None, None).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&http.base));
+    assert_eq!(echo(&client, "legacy").await, "legacy");
+    assert_eq!(
+        http.recorded.paths()[..6],
+        [
+            "/mcp",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+            "/token"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn uses_the_token_path_of_a_named_issuer_without_metadata() {
+    let issuer = serve_oauth(None, None, None).await;
+    let http = serve_oauth(ADVERTISED, Some(&issuer.base), None).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&issuer.base));
+    assert_eq!(echo(&client, "named").await, "named");
+    assert_eq!((token_requests(&http), token_requests(&issuer)), (0, 1));
+}
+
+#[tokio::test]
+async fn refuses_a_server_without_metadata_that_is_not_the_issuer() {
+    let http = serve_oauth(None, None, None).await;
+    assert_eq!(
+        refusal(&http, OTHER_ISSUER).await,
+        names_another(&http.base, OTHER_ISSUER)
+    );
+}
+
+#[tokio::test]
+async fn tolerates_one_trailing_slash_in_the_issuer() {
+    let http = serve_http(TestServer::new(), Some("token-123")).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&format!("{}/", http.base)));
+    assert_eq!(echo(&client, "configured").await, "configured");
+
+    let http = serve_oauth(ADVERTISED, Some("{base}/"), Some("{base}/")).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&http.base));
+    assert_eq!(echo(&client, "published").await, "published");
+
+    let http = serve_http(TestServer::new(), Some("token-123")).await;
+    let two_slashes = format!("{}//", http.base);
+    assert_eq!(
+        refusal(&http, &two_slashes).await,
+        names_another(&http.base, &two_slashes)
+    );
+}
+
+#[tokio::test]
+async fn ignores_protected_resource_metadata_advertised_on_another_origin() {
+    let other = serve_oauth(ADVERTISED, Some(OTHER_ISSUER), None).await;
+    let advertised = other.url("/.well-known/oauth-protected-resource");
+    let http = serve_oauth(Some(&advertised), Some("{base}"), Some("{base}")).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&http.base));
+    assert_eq!(echo(&client, "same origin").await, "same origin");
+    assert_eq!(other.recorded.paths(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn follows_a_redirect_on_the_origin_of_the_server() {
+    let issuer = serve_oauth(None, None, None).await;
+    let advertised = "{base}/redirect?/.well-known/oauth-protected-resource";
+    let http = serve_oauth(Some(advertised), Some(&issuer.base), None).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&issuer.base));
+    assert_eq!(echo(&client, "followed").await, "followed");
+}
+
+#[tokio::test]
+async fn does_not_follow_a_redirect_to_another_origin() {
+    let other = serve_oauth(ADVERTISED, Some(OTHER_ISSUER), None).await;
+    let advertised = format!(
+        "{{base}}/redirect?{}",
+        other.url("/.well-known/oauth-protected-resource")
+    );
+    let http = serve_oauth(Some(&advertised), Some("{base}"), Some("{base}")).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&http.base));
+    assert_eq!(echo(&client, "not followed").await, "not followed");
+    assert!(http.recorded.paths().contains(&"/redirect".to_owned()));
+    assert_eq!(other.recorded.paths(), Vec::<String>::new());
 }
 
 #[tokio::test]
