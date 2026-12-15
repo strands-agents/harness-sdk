@@ -472,6 +472,170 @@ mod invoke {
     }
 }
 
+mod max_tokens_recovery {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use strands::MessageMetadata;
+    use strands::hooks::{AfterModelCallEvent, MessageAddedEvent};
+
+    use super::*;
+
+    fn truncated(name: &str) -> ContentBlock {
+        ContentBlock::text(format!(
+            "The selected tool {name}'s tool use was incomplete due to maximum token limits being reached."
+        ))
+    }
+
+    fn roles_and_content(agent: &Agent) -> Vec<(Role, Vec<ContentBlock>)> {
+        agent
+            .messages()
+            .iter()
+            .map(|message| (message.role, message.content.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn adds_the_recovered_partial_message_to_history_and_continues_on_the_next_invocation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let tool = MockTool::new("story_tool", move |context| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            ToolResultBlock::success(
+                context.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("unexpected")],
+            )
+            .into()
+        });
+        let model = MockModel::new()
+            .with_turn(
+                MockTurn::content([
+                    ContentBlock::text("Here is a story"),
+                    ContentBlock::ToolUse(ToolUseBlock::new("story_tool", "tool-1", json!({"story": "Once"}))),
+                ])
+                .with_stop_reason(StopReason::MaxTokens),
+            )
+            .with_turn("6");
+        let mut agent = agent_with_tools(model, [tool]);
+        let added = Arc::new(Mutex::new(Vec::new()));
+        let sink = added.clone();
+        agent.add_hook(move |event: &mut MessageAddedEvent<'_>| {
+            sink.lock().unwrap().push(event.message().clone());
+        });
+
+        let error = agent.invoke("Tell me a story!").await.unwrap_err();
+
+        assert!(matches!(error, Error::MaxTokens(_)), "{error}");
+        let recovered = vec![ContentBlock::text("Here is a story"), truncated("story_tool")];
+        assert_eq!(
+            roles_and_content(&agent),
+            [
+                (Role::User, vec![ContentBlock::text("Tell me a story!")]),
+                (Role::Assistant, recovered.clone()),
+            ]
+        );
+        assert_eq!(added.lock().unwrap().last(), Some(&agent.messages()[1]));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let result = agent.invoke("What is 3+3").await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(
+            roles_and_content(&agent),
+            [
+                (Role::User, vec![ContentBlock::text("Tell me a story!")]),
+                (Role::Assistant, recovered),
+                (Role::User, vec![ContentBlock::text("What is 3+3")]),
+                (Role::Assistant, vec![ContentBlock::text("6")]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn replaces_every_tool_use_keeps_metadata_and_leaves_partial_message_unmodified() {
+        let usage = Usage::new(10, 100, 110);
+        let tool_uses = vec![
+            ContentBlock::ToolUse(ToolUseBlock::new("story_tool", "tool-1", json!({}))),
+            ContentBlock::ToolUse(ToolUseBlock::new("", "tool-2", json!({}))),
+        ];
+        let model = MockModel::new().with_turn(
+            MockTurn::content(tool_uses.clone())
+                .with_stop_reason(StopReason::MaxTokens)
+                .with_usage(usage),
+        );
+        let mut agent = agent(model);
+
+        let error = agent.invoke("Tell me a story!").await.unwrap_err();
+
+        let Error::MaxTokens(error) = error else {
+            panic!("expected MaxTokensError, got {error}");
+        };
+        let stored = &agent.messages()[1];
+        assert_eq!(stored.role, Role::Assistant);
+        assert_eq!(stored.content, [truncated("story_tool"), truncated("<unknown>")]);
+        assert_eq!(
+            stored
+                .metadata
+                .as_ref()
+                .and_then(|metadata: &MessageMetadata| metadata.usage),
+            Some(usage)
+        );
+        assert_eq!(error.partial_message.content, tool_uses);
+    }
+
+    #[tokio::test]
+    async fn does_not_add_an_empty_partial_message_to_history() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::content(Vec::<ContentBlock>::new()).with_stop_reason(StopReason::MaxTokens));
+        let mut agent = agent(model);
+
+        let error = agent.invoke("Test").await.unwrap_err();
+
+        assert!(matches!(error, Error::MaxTokens(_)), "{error}");
+        assert_eq!(
+            roles_and_content(&agent),
+            [(Role::User, vec![ContentBlock::text("Test")])]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_add_the_partial_message_when_a_hook_retries_the_model_call() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::text("Partial").with_stop_reason(StopReason::MaxTokens))
+            .with_turn("Complete");
+        let mut agent = agent(model);
+        agent.add_hook(|event: &mut AfterModelCallEvent<'_>| {
+            if matches!(event.error(), Some(Error::MaxTokens(_))) {
+                event.set_retry(true);
+            }
+        });
+
+        let result = agent.invoke("Test").await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(
+            roles_and_content(&agent),
+            [
+                (Role::User, vec![ContentBlock::text("Test")]),
+                (Role::Assistant, vec![ContentBlock::text("Complete")]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_add_a_message_for_other_model_errors() {
+        let model = MockModel::new().with_turn(MockTurn::error(|| Error::other("boom")));
+        let mut agent = agent(model);
+
+        let error = agent.invoke("Test").await.unwrap_err();
+
+        assert_eq!(error.to_string(), "boom");
+        assert_eq!(
+            roles_and_content(&agent),
+            [(Role::User, vec![ContentBlock::text("Test")])]
+        );
+    }
+}
+
 mod api_consistency {
     use super::*;
 
