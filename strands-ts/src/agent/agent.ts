@@ -1003,6 +1003,8 @@ export class Agent implements LocalAgent, InvokableAgent {
    * Whether a hook's `resume` starts another pass. Never once one of the
    * request's limits is reached or the caller's `cancelSignal` has aborted:
    * either stays that way for the rest of the request, so that pass would stop at once.
+   * Never after an immediate cancel that arrived once the pass had ended, since the hook
+   * could not have seen it; a hook that saw a `'cancelled'` result may still resume.
    *
    * @param event - The event whose callbacks may have set `resume`
    * @param invocationContext - The state of the request the pass ran in
@@ -1016,6 +1018,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   ): boolean {
     if (event.resume === undefined) return false
     if (callerCancelSignal?.aborted) return false
+    if (this.isAborted && event.result?.stopReason !== 'cancelled') return false
     const limitStopReason = reachedLimit(invocationContext)
     if (limitStopReason === undefined) return true
     logger.debug(`limit=<${limitStopReason}> | ignoring resume because the request reached its limit`)
@@ -1112,7 +1115,8 @@ export class Agent implements LocalAgent, InvokableAgent {
    * For cancellation driven from outside the agent, prefer the `cancelSignal`
    * option on `invoke` / `stream`.
    *
-   * After an immediate cancel, a hook's `AfterInvocationEvent.resume` still starts
+   * A cancel that lands after the pass ended drops a hook's `AfterInvocationEvent.resume`.
+   * After a pass that an immediate cancel ended, a hook that sets `resume` still starts
    * another pass.
    *
    * @param options - See {@link CancelOptions} for `message`, `afterCurrentTools`, and `cancelBackgroundTasks`.
@@ -1430,8 +1434,8 @@ export class Agent implements LocalAgent, InvokableAgent {
           )) !== undefined
         continuationEvent = hasContinuation ? afterInvocationEvent : undefined
 
-        // A requested cancel drops the continuation (it re-delivers in a later invocation). A hook's
-        // `resume` survives an immediate cancel (BackgroundTasks surfaces interrupts that way), not a deferred one.
+        // A requested cancel drops the continuation (it re-delivers in a later invocation). A hook's `resume`
+        // survives only an immediate cancel that ended the pass, which the hook saw on `result`.
         const cancelRequested = this._cancelRequested
         if (cancelRequested && hasContinuation) {
           await continuations.abandon(afterInvocationEvent, new Error('Continuation abandoned after cancel'))

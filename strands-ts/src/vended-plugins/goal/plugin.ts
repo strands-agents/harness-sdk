@@ -4,7 +4,8 @@
  * satisfy the goal, feeds validator feedback back as a user message and re-enters the
  * agent loop via `AfterInvocationEvent.resume`. Loops until validation passes,
  * `maxAttempts` is reached, `timeout` elapses, one of the request's `limits` is reached,
- * or the invocation is cancelled.
+ * or the invocation is cancelled. A pass ended by a deferred cancel (e.g. the `stop` tool)
+ * is graded once and never retried; a pass ended by an immediate cancel is not graded.
  *
  * @example
  * ```ts
@@ -107,8 +108,8 @@ export type Validator = (
 
 /**
  * Why a goal run ended. `'limit'` means one of the request's `limits` was reached, so no
- * further attempt could run; `'stopped'` means a cancel ended the run: the pass was cancelled,
- * or the cancel was seen when grading finished.
+ * further attempt could run; `'stopped'` means a cancel ended the run before the goal was met:
+ * an immediate cancel ended the pass, or a failed answer was not retried because of a cancel.
  */
 export type GoalStopReason = 'satisfied' | 'maxAttempts' | 'timeout' | 'limit' | 'stopped'
 
@@ -319,29 +320,34 @@ export class GoalLoop implements Plugin {
     // Tells the next After call whether to start a fresh run or continue the
     // current one. Clears stale state from a prior invoke that threw mid-run,
     // and starts a fresh RunState so later hooks (BeforeModelCall, After) can
-    // attach to it without each having to lazy-create.
-    agent.addHook(BeforeInvocationEvent, (event) => {
-      const existing = this._runs.get(agent)
-      // The agent drops a retry when the invocation is cancelled, so the next request starts fresh.
-      const retryDropped =
-        existing?.retryArmedIn !== undefined &&
-        existing.retryArmedIn !== unwrapInvocationContext(event.invocationContext)
-      if (existing?.resumed && !retryDropped) {
-        existing.resumed = false
-        if (existing.retryArmedIn !== undefined) {
-          delete existing.retryArmedIn
-          // Rewind only once the retry actually runs, so a dropped retry leaves the answer in place.
-          if (existing.initialSnapshot) agent.loadSnapshot(existing.initialSnapshot)
+    // attach to it without each having to lazy-create. SDK_FIRST so the rewind
+    // doesn't overwrite what other BeforeInvocationEvent hooks set.
+    agent.addHook(
+      BeforeInvocationEvent,
+      (event) => {
+        const existing = this._runs.get(agent)
+        // The agent drops a retry when the invocation is cancelled, so the next request starts fresh.
+        const retryDropped =
+          existing?.retryArmedIn !== undefined &&
+          existing.retryArmedIn !== unwrapInvocationContext(event.invocationContext)
+        if (existing?.resumed && !retryDropped) {
+          existing.resumed = false
+          if (existing.retryArmedIn !== undefined) {
+            delete existing.retryArmedIn
+            // Rewind only once the retry actually runs, so a dropped retry leaves the answer in place.
+            if (existing.initialSnapshot) agent.loadSnapshot(existing.initialSnapshot)
+          }
+          existing.answerBeforePass = lastAssistantMessage(agent.messages)
+          return
         }
-        existing.answerBeforePass = lastAssistantMessage(agent.messages)
-        return
-      }
-      this._runs.set(agent, {
-        startTime: Date.now(),
-        attempts: [],
-        answerBeforePass: lastAssistantMessage(agent.messages),
-      })
-    })
+        this._runs.set(agent, {
+          startTime: Date.now(),
+          attempts: [],
+          answerBeforePass: lastAssistantMessage(agent.messages),
+        })
+      },
+      { order: HookOrder.SDK_FIRST }
+    )
 
     // On attempt 1 only, snapshot the model-visible session while
     // messages = [user: input] (no assistant turn yet) so retries restore to
@@ -379,8 +385,10 @@ export class GoalLoop implements Plugin {
         return
       }
 
-      // A cancelled pass produced no answer to grade, and resuming it would continue a run the caller gave up on.
-      if (event.result?.stopReason === 'cancelled') {
+      // An immediate cancel interrupted the pass, so it produced no answer to grade. A deferred cancel
+      // (e.g. the `stop` tool) let the pass finish, so its answer is graded once but never retried.
+      const cancelled = event.result?.stopReason === 'cancelled'
+      if (cancelled && agent.cancelSignal.aborted) {
         finishRun(run, 'stopped')
         return
       }
@@ -426,8 +434,8 @@ export class GoalLoop implements Plugin {
         finishRun(run, 'limit')
         return
       }
-      // A cancel that arrived while this answer was graded ends the run instead of a retry.
-      if (agent.cancelSignal.aborted) {
+      // A cancelled pass, or a cancel that arrived while this answer was graded, ends the run instead of a retry.
+      if (cancelled || agent.cancelSignal.aborted) {
         finishRun(run, 'stopped')
         return
       }

@@ -4,7 +4,7 @@ import type { GoalAttempt, GoalResult, ValidationOutcome } from '../plugin.js'
 import { buildJudgePrompt, JUDGE_OUTCOME_SCHEMA } from '../judge.js'
 import { Agent } from '../../../agent/agent.js'
 import { InvocationContextImpl } from '../../../agent/invocation-context.js'
-import { AfterInvocationEvent } from '../../../hooks/events.js'
+import { AfterInvocationEvent, BeforeInvocationEvent } from '../../../hooks/events.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../../__fixtures__/tool-helpers.js'
 import { JsonBlock, Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../../types/messages.js'
@@ -559,6 +559,31 @@ describe('GoalLoop', () => {
       const roles = agent.messages.map((m) => m.role)
       expect(roles).toEqual(['user', 'assistant', 'user', 'assistant'])
     })
+
+    it('rewinds before other BeforeInvocationEvent hooks run, so a retry keeps what they set', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'attempt-1' })
+        .addTurn({ type: 'textBlock', text: 'attempt-2' })
+      const plugin = new GoalLoop({
+        goal: vi.fn().mockReturnValueOnce(false).mockReturnValue(true),
+        preserveContext: false,
+      })
+      const agent = new Agent({ model, plugins: [plugin], printer: false })
+      let pass = 0
+      agent.addHook(BeforeInvocationEvent, () => {
+        agent.systemPrompt = `pass-${++pass}`
+      })
+      const systemPrompts: Array<SystemPrompt | undefined> = []
+      const originalStream = model.stream.bind(model)
+      vi.spyOn(model, 'stream').mockImplementation(async function* (messages, options) {
+        systemPrompts.push(options?.systemPrompt)
+        yield* originalStream(messages, options)
+      })
+
+      await agent.invoke('go')
+
+      expect(systemPrompts).toEqual(['pass-1', 'pass-2'])
+    })
   })
 
   describe('cross-invocation lastResult lifecycle', () => {
@@ -591,10 +616,10 @@ describe('GoalLoop', () => {
     const text = (message: Message): string => (message.content[0] as TextBlock).text
     const history = (agent: Agent): string[] => agent.messages.map((message) => `${message.role}: ${text(message)}`)
 
-    it.each(cancelKinds)('ends the run stopped without grading after %s cancel', async (_kind, options) => {
+    it('ends the run stopped without grading after an immediate cancel', async () => {
       let agent!: Agent
       const stop = createMockTool('stop', () => {
-        agent.cancel(options)
+        agent.cancel()
         return new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('ok')] })
       })
       const model = new MockMessageModel()
@@ -611,6 +636,57 @@ describe('GoalLoop', () => {
       expect(model.callCount).toBe(1)
       expect(plugin.lastResult(agent)).toEqual({ passed: false, stopReason: 'stopped', attempts: [] })
     })
+
+    it.each([
+      [true, 'satisfied'],
+      [false, 'stopped'],
+    ] as const)(
+      'grades a pass the stop tool ended once without retrying (passed=%s → %s)',
+      async (passed, stopReason) => {
+        let agent!: Agent
+        const stop = createMockTool('stop', () => {
+          agent.cancel({ message: 'done', afterCurrentTools: true })
+          return new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('ok')] })
+        })
+        const model = new MockMessageModel()
+          .addTurn({ type: 'toolUseBlock', name: 'stop', toolUseId: 't1', input: {} })
+          .addTurn({ type: 'textBlock', text: 'retry' })
+        const goal = vi.fn((message: Message) => ({ passed: passed && text(message) === 'done' }))
+        const plugin = new GoalLoop({ goal, maxAttempts: 3 })
+        agent = new Agent({ model, tools: [stop], plugins: [plugin], printer: false })
+
+        const result = await agent.invoke('go')
+
+        expect(result.stopReason).toBe('cancelled')
+        expect(goal).toHaveBeenCalledTimes(1)
+        expect(model.callCount).toBe(1)
+        expect(plugin.lastResult(agent)).toEqual({ passed, stopReason, attempts: [{ attempt: 1, passed }] })
+      }
+    )
+
+    it.each(['a later hook', 'the stream consumer'] as const)(
+      'drops an armed retry when %s cancels after it was armed',
+      async (canceller) => {
+        const model = new MockMessageModel()
+          .addTurn({ type: 'textBlock', text: 'answer' })
+          .addTurn({ type: 'textBlock', text: 'retry' })
+        const plugin = new GoalLoop({ goal: () => ({ passed: false, feedback: 'try again' }), maxAttempts: 3 })
+        const agent = new Agent({ model, plugins: [plugin], printer: false })
+        // Registered before the plugin's hook, so on AfterInvocation (reverse order) it runs after the retry is armed.
+        if (canceller === 'a later hook') agent.addHook(AfterInvocationEvent, () => agent.cancel())
+
+        for await (const event of agent.stream('go')) {
+          if (canceller === 'the stream consumer' && event instanceof AfterInvocationEvent) agent.cancel()
+        }
+
+        expect(model.callCount).toBe(1)
+        expect(plugin.lastResult(agent)).toEqual({
+          passed: false,
+          stopReason: 'stopped',
+          attempts: [{ attempt: 1, passed: false, feedback: 'try again' }],
+        })
+      }
+    )
 
     it.each(cancelKinds)(
       'ends the run without retrying or rewinding when %s cancel arrives during grading',

@@ -517,7 +517,7 @@ describe('Agent Cancellation', () => {
       expect(agent.messages).toHaveLength(2)
     })
 
-    it('drops a continuation but still honours a hook resume after an immediate cancel during AfterInvocation', async () => {
+    it('drops a continuation and a hook resume after an immediate cancel during AfterInvocation', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'textBlock', text: 'Plain answer' })
         .addTurn({ type: 'textBlock', text: 'resumed' })
@@ -535,14 +535,11 @@ describe('Agent Cancellation', () => {
 
       const result = await agent.invoke('Go')
 
-      expect(result.lastMessage.content[0]).toEqual(new TextBlock('resumed'))
+      expect(result.stopReason).toBe('endTurn')
+      expect(result.lastMessage.content[0]).toEqual(new TextBlock('Plain answer'))
+      expect(model.callCount).toBe(1)
       expect(onAbandoned).toHaveBeenCalledTimes(1)
-      expect(agent.messages.map((message) => (message.content[0] as TextBlock).text)).toEqual([
-        'Go',
-        'Plain answer',
-        'keep going',
-        'resumed',
-      ])
+      expect(agent.messages.map((message) => (message.content[0] as TextBlock).text)).toEqual(['Go', 'Plain answer'])
     })
 
     it('stops instead of forcing the structured-output tool when the model answered in plain text', async () => {
