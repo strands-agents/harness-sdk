@@ -18,6 +18,7 @@ use aws_sdk_bedrockruntime::config::{AppName, Region, StalledStreamProtectionCon
 use aws_sdk_bedrockruntime::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use aws_smithy_runtime_api::client::auth::http::HTTP_BEARER_AUTH_SCHEME_ID;
 use aws_smithy_types::body::SdkBody;
+use aws_smithy_types::retry::ErrorKind;
 use aws_smithy_types::timeout::TimeoutConfig;
 use tokio::sync::OnceCell;
 
@@ -109,7 +110,12 @@ impl BedrockError {
                     service_error.message().unwrap_or(&message),
                 )
             }
-            SdkError::TimeoutError(_) | SdkError::DispatchFailure(_) | SdkError::ResponseError(_) => {
+            SdkError::TimeoutError(_) | SdkError::ResponseError(_) => Self::network(message),
+            // Only connection failures are network errors; a credentials failure is also a
+            // dispatch failure, and retrying it hides the cause behind "already taken".
+            SdkError::DispatchFailure(failure)
+                if failure.is_io() || failure.is_timeout() || failure.as_other() == Some(ErrorKind::TransientError) =>
+            {
                 Self::network(message)
             }
             _ => Self {
