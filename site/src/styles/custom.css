@@ -212,8 +212,12 @@ main:has(.sample-guide__workshop-header) [data-language-page-content] {
 		max-width: 100%;
 		transform: none;
 	}
-	/* Markdown images sit in a <p>, inside the zoom control when image zoom wraps them. */
-	:root[data-has-sidebar] :where(.sl-markdown-content, .sl-markdown-content > [data-language-page-content]) > p > :is(img, starlight-image-zoom-zoomable > img) {
+	/* Markdown images sit in a <p>, inside the zoom control when image zoom wraps them. Keep the
+	   two paths as separate selectors: `p > :is(img, starlight-image-zoom-zoomable > img)` asks for
+	   an img whose parent is both the <p> and the zoom control, so it matches nothing.
+	   test/wide-content.test.ts checks these rules against built pages. */
+	:root[data-has-sidebar] :where(.sl-markdown-content, .sl-markdown-content > [data-language-page-content]) > p > img,
+	:root[data-has-sidebar] :where(.sl-markdown-content, .sl-markdown-content > [data-language-page-content]) > p > starlight-image-zoom-zoomable > img {
 		max-width: calc(100cqw + 2 * var(--wide-grow));
 		transform: translateX(min(0px, 50cqw - 50%));
 	}
