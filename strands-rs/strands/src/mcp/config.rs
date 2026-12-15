@@ -406,8 +406,12 @@ fn base_options(
         resolved.continue_on_error = continue_on_error;
     }
     if let Some(startup_timeout) = server.startup_timeout {
-        if startup_timeout == 0 {
-            return Err(McpError::other(format!("server '{name}' \"startupTimeout\" must be positive")).into());
+        if startup_timeout == 0 || u128::from(startup_timeout) > super::client::MAX_TIMER_DELAY_MS {
+            return Err(McpError::other(format!(
+                "server '{name}' \"startupTimeout\" must be a positive integer no greater than {}",
+                super::client::MAX_TIMER_DELAY_MS
+            ))
+            .into());
         }
         resolved.startup_timeout = Some(Duration::from_millis(startup_timeout));
     }

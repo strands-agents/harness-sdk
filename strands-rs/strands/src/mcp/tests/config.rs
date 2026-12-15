@@ -120,9 +120,19 @@ async fn passes_startup_timeout_from_config_to_the_client_options() {
 }
 
 #[tokio::test]
-async fn rejects_a_zero_startup_timeout() {
-    let text = error_text(resolve(json_source(json!({"server": {"command": "node", "startupTimeout": 0}}))).await);
-    assert!(text.contains("\"startupTimeout\" must be positive"), "{text}");
+async fn rejects_a_zero_or_over_cap_startup_timeout() {
+    for value in [0u64, 2_147_483_648] {
+        let text = error_text(
+            resolve(json_source(
+                json!({"server": {"command": "node", "startupTimeout": value}}),
+            ))
+            .await,
+        );
+        assert!(
+            text.contains("\"startupTimeout\" must be a positive integer no greater than 2147483647"),
+            "{text}"
+        );
+    }
 }
 
 #[tokio::test]

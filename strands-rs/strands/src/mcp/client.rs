@@ -44,7 +44,7 @@ const NOT_CONNECTED: &str = "MCP server failed to connect. Call connect(true) to
 const MAX_TOOL_NAME_LENGTH: usize = 64;
 const DEFAULT_LIST_MAX_PAGES: u32 = 64;
 const LIST_CHANGED_DEBOUNCE: Duration = Duration::from_millis(300);
-const MAX_TIMER_DELAY_MS: u128 = 2_147_483_647;
+pub(crate) const MAX_TIMER_DELAY_MS: u128 = 2_147_483_647;
 const INVALID_REQUEST: i32 = -32600;
 const INVALID_PARAMS: i32 = -32602;
 
@@ -333,14 +333,14 @@ async fn race<T>(
     }
 }
 
-fn validate_timeout(timeout: Option<Duration>) -> std::result::Result<(), McpError> {
+fn validate_timeout(timeout: Option<Duration>, name: &str) -> std::result::Result<(), McpError> {
     let Some(timeout) = timeout else {
         return Ok(());
     };
     let millis = timeout.as_millis();
     if millis == 0 || millis > MAX_TIMER_DELAY_MS || timeout.subsec_nanos() % 1_000_000 != 0 {
         return Err(McpError::other(format!(
-            "MCP call timeout must be a positive safe integer no greater than {MAX_TIMER_DELAY_MS}"
+            "{name} must be a positive safe integer no greater than {MAX_TIMER_DELAY_MS}"
         )));
     }
     Ok(())
@@ -479,8 +479,9 @@ impl McpClient {
     /// # Errors
     ///
     /// Both or neither of `transport` and `url`; `auth`, `auth_provider` or `headers` without
-    /// `url`; both `auth` and `auth_provider`; an invalid URL or header; a zero
-    /// `startup_timeout`.
+    /// `url`; both `auth` and `auth_provider`; an invalid URL or header; a `startup_timeout`
+    /// that is zero, not a whole number of milliseconds, or over the timer cap (as the per-call
+    /// timeout).
     pub fn new(config: McpClientConfig) -> Result<Self> {
         Self::with_trace_carrier(config, current_trace_carrier)
     }
@@ -492,9 +493,7 @@ impl McpClient {
     }
 
     pub(crate) fn with_trace_carrier(config: McpClientConfig, trace_carrier: TraceCarrierFn) -> Result<Self> {
-        if config.options.startup_timeout == Some(Duration::ZERO) {
-            return Err(McpError::other("MCP startup timeout must be positive").into());
-        }
+        validate_timeout(config.options.startup_timeout, "MCP startup timeout")?;
         let transport = resolve_transport(&config)?;
         Ok(Self::from_parts(transport, config.options, trace_carrier))
     }
@@ -1032,7 +1031,7 @@ impl McpClient {
     /// Arguments that are not a JSON object, an invalid timeout, a failed connection, a
     /// protocol error from the server, a timeout or the cancellation.
     pub async fn call_tool(&self, tool: &McpTool, args: JsonValue, options: McpCallToolOptions) -> Result<JsonValue> {
-        validate_timeout(options.timeout)?;
+        validate_timeout(options.timeout, "MCP call timeout")?;
         let signal = options.cancel_signal.as_ref();
         let (peer, router) = self.live_connection(signal).await?;
         let params = self.prepare_tool_call(tool, args)?;
@@ -1268,7 +1267,10 @@ async fn run_connect(inner: &Arc<Inner>, reconnect: bool) -> std::result::Result
     // server on drop, and HTTP transports close their streams.
     let established = match tokio::time::timeout(inner.settings.startup_timeout, establish(inner)).await {
         Ok(established) => established,
-        Err(_) => Err(McpError::startup_timeout(inner.settings.startup_timeout)),
+        Err(_) => Err(McpError::startup_timeout(
+            &inner.settings.name,
+            inner.settings.startup_timeout,
+        )),
     };
     let (result, stale) = store_connection(inner, generation, established);
     if let Some(service) = stale {

@@ -56,9 +56,12 @@ pub enum McpError {
         message: String,
     },
     /// The server did not finish starting within the startup timeout (`McpStartupTimeoutError`).
-    #[error("MCP server did not start in {timeout_ms} ms")]
+    #[error("MCP client '{client_name}' did not start in {timeout_ms} ms (startup_timeout)")]
     #[non_exhaustive]
     StartupTimeout {
+        /// The name of the client whose startup timed out, since an agent connects several
+        /// concurrently.
+        client_name: String,
         /// The startup budget in milliseconds that was exceeded.
         timeout_ms: u64,
     },
@@ -116,8 +119,9 @@ impl McpError {
         Self::sdk(McpSdkErrorCode::SendFailed, error.to_string())
     }
 
-    pub(crate) fn startup_timeout(timeout: std::time::Duration) -> Self {
+    pub(crate) fn startup_timeout(client_name: &str, timeout: std::time::Duration) -> Self {
         Self::StartupTimeout {
+            client_name: client_name.to_owned(),
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         }
     }
