@@ -414,8 +414,9 @@ class BidiAgent(LocalAgent):
                 hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
-            ValueError: If the input list is empty or an input dictionary does not contain
-                exactly one supported key.
+            ValueError: If the input list is empty, an input dictionary does not contain
+                exactly one supported key, or MessageAddedEvent hooks leave the message in a form bidi
+                cannot send. In the last case the message stays in history.
 
         Example:
             await agent.send("Hello")

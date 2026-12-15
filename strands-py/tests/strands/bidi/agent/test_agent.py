@@ -602,17 +602,29 @@ async def test_send_sends_message_as_message_added_hooks_leave_it(agent):
 
 
 @pytest.mark.asyncio
-async def test_send_rejects_unsupported_block_from_message_added_hook(agent):
-    """A block a hook adds with no bidi form raises instead of being dropped from the send."""
+@pytest.mark.parametrize(
+    "hooked_content",
+    [
+        [{"text": "hi"}, {"document": {"format": "txt", "source": {"bytes": b"doc"}}}],
+        [{"text": "hi"}, {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "ok"}]}}],
+        [],
+    ],
+    ids=["unsupported", "mixed", "empty"],
+)
+async def test_send_rejects_message_hooks_leave_unsendable(agent, hooked_content):
+    """A message MessageAddedEvent hooks leave in a form bidi cannot send raises instead of being sent."""
 
-    def add_document(event: MessageAddedEvent) -> None:
-        event.message["content"].append({"document": {"format": "txt", "source": {"bytes": b"doc"}}})
+    def edit(event: MessageAddedEvent) -> None:
+        event.message["content"] = hooked_content
 
-    agent.add_hook(add_document, MessageAddedEvent)
+    agent.add_hook(edit, MessageAddedEvent)
+    agent.model.send = unittest.mock.AsyncMock()
 
     async with agent:
-        with pytest.raises(ValueError, match="cannot be sent to a bidi model"):
+        with pytest.raises(ValueError):
             await agent.send("hi")
+
+    agent.model.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
