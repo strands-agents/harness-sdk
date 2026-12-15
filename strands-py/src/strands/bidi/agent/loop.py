@@ -14,7 +14,8 @@ from opentelemetry.trace import Span
 
 from ...telemetry.tracer import get_tracer
 from ...types._events import ToolInterruptEvent, ToolResultEvent, ToolResultMessageEvent
-from ...types.content import ContentBlock, Message
+from ...types.content import ContentBlock, Message, TextBlock
+from ...types.media import ImageBlock
 from ...types.tools import ToolResult, ToolResultBlock, ToolUse
 from .. import _telemetry
 from .._async import _TaskGroup, _TaskPool, stop_all
@@ -30,7 +31,7 @@ from ..hooks.events import (
     BidiResponseStopEvent as BidiResponseStopHookEvent,
 )
 from ..models import ConnectionTimeoutError, Restartable
-from ..types.content import BidiContentDelta, BidiMessage, BidiToolMetadata
+from ..types.content import BidiContentBlock, BidiContentDelta, BidiMessage, BidiToolMetadata
 from ..types.events import (
     BidiAudioDeltaEvent,
     BidiBargeInEvent,
@@ -68,6 +69,22 @@ _MODEL_RESTART_WARNING_S = 10
 
 # Max seconds a proactive restart waits for a turn boundary before forcing the swap.
 _MODEL_RESTART_TURN_TIMEOUT_S = 10
+
+
+def _to_bidi_message(message: Message) -> BidiMessage:
+    """Build the model input for a user message from its history entry."""
+    blocks: list[BidiContentBlock] = []
+    for block in message["content"]:
+        if "text" in block:
+            blocks.append(TextBlock(block["text"]))
+        elif "image" in block:
+            blocks.append(ImageBlock(**block["image"]))
+        elif "toolResult" in block:
+            result = block["toolResult"]
+            blocks.append(ToolResultBlock(result["toolUseId"], result["status"], result["content"]))
+        else:
+            raise ValueError(f"block_keys=<{list(block)}> | content block cannot be sent to a bidi model")
+    return BidiMessage(content=blocks)
 
 
 @dataclass(frozen=True)
@@ -268,6 +285,9 @@ class _AgentLoop:
                 "content": [cast(ContentBlock, block.to_dict()) for block in content.content],
             }
             await self._agent._append_messages(message)
+            # Send what MessageAddedEvent hooks left in history; unchanged input is sent as given.
+            if message["content"] != [block.to_dict() for block in content.content]:
+                content = _to_bidi_message(message)
 
             # Let scheduled restarts wait for the response.
             self._awaiting_response = True
@@ -758,18 +778,7 @@ class _AgentLoop:
                 await self._event_queue.put(BidiConnectionStopEvent(connection_id=connection_id, reason="user_request"))
                 return
 
-            await self.send(
-                BidiMessage(
-                    content=[
-                        ToolResultBlock(
-                            tool_use_id=result["toolUseId"],
-                            status=result["status"],
-                            content=result["content"],
-                        )
-                        for result in tool_results
-                    ]
-                )
-            )
+            await self.send(_to_bidi_message(tool_result_message))
         except Exception as error:
             await self._event_queue.put(error)
 

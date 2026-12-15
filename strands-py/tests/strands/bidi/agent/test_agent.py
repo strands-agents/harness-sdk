@@ -583,6 +583,37 @@ async def test_send_preserves_input_identity(agent, content):
 
 
 @pytest.mark.asyncio
+async def test_send_sends_message_as_message_added_hooks_leave_it(agent):
+    """The model gets the user message as MessageAddedEvent hooks left it in history."""
+    image = ImageBlock(format="jpeg", source={"bytes": b"image"})
+
+    def redact(event: MessageAddedEvent) -> None:
+        event.message["content"][1]["text"] = "[REDACTED]"
+
+    agent.add_hook(redact, MessageAddedEvent)
+    agent.model.send = unittest.mock.AsyncMock()
+
+    async with agent:
+        await agent.send([image, "card 4111"])
+
+    agent.model.send.assert_awaited_once_with(BidiMessage(content=[image, TextBlock("[REDACTED]")]))
+
+
+@pytest.mark.asyncio
+async def test_send_rejects_unsupported_block_from_message_added_hook(agent):
+    """A block a hook adds with no bidi form raises instead of being dropped from the send."""
+
+    def add_document(event: MessageAddedEvent) -> None:
+        event.message["content"].append({"document": {"format": "txt", "source": {"bytes": b"doc"}}})
+
+    agent.add_hook(add_document, MessageAddedEvent)
+
+    async with agent:
+        with pytest.raises(ValueError, match="cannot be sent to a bidi model"):
+            await agent.send("hi")
+
+
+@pytest.mark.asyncio
 async def test_send_concurrent_text(agent):
     """Concurrent sends each reach the model and add one user message."""
     await agent.start()
