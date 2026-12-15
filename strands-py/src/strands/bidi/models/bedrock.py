@@ -829,7 +829,8 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
     def _to_strands_user_speech_events(self, state: _NovaSessionState) -> Iterator[BidiOutputEvent]:
         """Open the user transcript when Nova hears speech, seconds before the user's text arrives.
 
-        Speech during the assistant transcript gets its own once that response closes.
+        Speech during the assistant transcript gets its own once that response closes. Nova sends no
+        signal when it ignores speech, so the transcript then stays open and the next utterance joins it.
         """
         state.idle.clear()
         if state.tool_use:

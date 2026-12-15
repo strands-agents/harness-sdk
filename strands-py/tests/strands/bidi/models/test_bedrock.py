@@ -894,6 +894,30 @@ async def test_receive_user_speech_opens_transcript(receiver, stream):
 
 
 @pytest.mark.asyncio
+async def test_receive_user_speech_without_reply(receiver, stream):
+    tru_ignored_events = await drain(
+        receiver, stream, USER_SPEECH_START, {"userSpeechEnd": {"inputAudioOffsetMs": 1200}}
+    )
+    tru_next_events = await drain(
+        receiver,
+        stream,
+        USER_SPEECH_START,
+        content_start("u2", "USER", stage="FINAL"),
+        text_output("Hello"),
+        content_end("AUDIO", "END_TURN"),
+    )
+
+    assert tru_ignored_events == [BidiTranscriptStartEvent("user", "id-3")]
+    exp_next_events = [
+        BidiResponseStartEvent("id-4"),
+        BidiTranscriptDeltaEvent("Hello", "user", "id-3"),
+        BidiTranscriptStopEvent("user", "id-3"),
+        BidiResponseStopEvent("id-4"),
+    ]
+    assert tru_next_events == exp_next_events
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("interrupted", [True, False])
 async def test_receive_user_speech_during_response(receiver, stream, interrupted):
     tru_events = await drain(
