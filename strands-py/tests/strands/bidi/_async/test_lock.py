@@ -8,7 +8,7 @@ from strands.types.exceptions import ConcurrencyException
 
 @pytest.fixture
 def lock() -> _Lock:
-    return _Lock("lock held by caller")
+    return _Lock()
 
 
 @pytest.mark.asyncio
@@ -18,15 +18,15 @@ async def test_lock_raises_when_holder_awaits_task_that_acquires(lock: _Lock) ->
             pass
 
     async with lock:
-        with pytest.raises(ConcurrencyException, match="lock held by caller"):
+        with pytest.raises(ConcurrencyException):
             await asyncio.create_task(acquire())
 
 
 @pytest.mark.asyncio
 async def test_lock_raises_on_reentry_through_another_lock(lock: _Lock) -> None:
     async with lock:
-        async with _Lock("other lock held by caller"):
-            with pytest.raises(ConcurrencyException, match="^lock held by caller$"):
+        async with _Lock():
+            with pytest.raises(ConcurrencyException):
                 async with lock:
                     pass
 

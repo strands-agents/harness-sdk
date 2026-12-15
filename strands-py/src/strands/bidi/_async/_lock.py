@@ -17,14 +17,9 @@ class _Lock:
     holder releases.
     """
 
-    def __init__(self, error: str) -> None:
-        """Set up the lock.
-
-        Args:
-            error: Message of the ConcurrencyException raised on re-entry.
-        """
+    def __init__(self) -> None:
+        """Set up the lock."""
         self._lock = asyncio.Lock()
-        self._error = error
         self._token: object | None = None
 
     async def __aenter__(self) -> None:
@@ -34,7 +29,7 @@ class _Lock:
             ConcurrencyException: If the caller holds the lock, or was started by the task that holds it.
         """
         if self._token in _HELD.get():
-            raise ConcurrencyException(self._error)
+            raise ConcurrencyException("lock already held by the caller")
 
         await self._lock.acquire()
         self._token = object()

@@ -217,7 +217,7 @@ class BidiAgent(LocalAgent):
         self._middleware_registry = MiddlewareRegistry()
 
         # Lock to ensure that paired messages are added to history in sequence without interference
-        self._message_lock = _Lock("send called from a MessageAddedEvent hook | history is locked until the hook ends")
+        self._message_lock = _Lock()
 
         self._started = False
 

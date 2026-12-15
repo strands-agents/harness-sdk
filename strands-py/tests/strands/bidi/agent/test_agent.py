@@ -609,7 +609,7 @@ async def test_send_from_message_added_hook_raises(agent):
     agent.add_hook(send_note, MessageAddedEvent)
 
     async with agent:
-        with pytest.raises(ConcurrencyException, match="MessageAddedEvent hook"):
+        with pytest.raises(ConcurrencyException):
             await agent.send("hi")
 
 
