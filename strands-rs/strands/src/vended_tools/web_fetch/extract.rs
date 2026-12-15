@@ -1,10 +1,11 @@
 //! HTML to markdown for the web fetch tool, on `htmd` (a turndown port) with these options and
 //! rules: ATX headings, fenced code, `-` bullets, inline links; non-content elements dropped; the
-//! `<title>` as a top-level heading; `data:` images reduced to their alt text; images with a
-//! `javascript:` or `vbscript:` source dropped, and links with a `javascript:`, `vbscript:` or
-//! `data:` href reduced to their text. Body text, the page title, image alt text, and link titles
+//! first `<title>` starting the output as a top-level heading and later ones as headings in place;
+//! `data:` images reduced to their alt text; images with a `javascript:` or `vbscript:` source
+//! dropped, and links with a `javascript:`, `vbscript:` or `data:` href reduced to their text. Body text, the page title, image alt text, and link titles
 //! and URLs are escaped so they cannot change the structure of the output.
 
+use std::cell::RefCell;
 use std::sync::LazyLock;
 
 use htmd::element_handler::{HandlerResult, Handlers};
@@ -19,6 +20,11 @@ const DROPPED_ELEMENTS: [&str; 17] = [
     "script", "style", "noscript", "template", "svg", "canvas", "iframe", "object", "embed", "video", "audio", "form",
     "input", "button", "select", "textarea", "nav",
 ];
+
+thread_local! {
+    /// The first title of the page being converted on this thread.
+    static FIRST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 static CONVERTER: LazyLock<HtmlToMarkdown> = LazyLock::new(|| {
     HtmlToMarkdown::builder()
@@ -226,7 +232,14 @@ fn title(_handlers: &dyn Handlers, element: Element<'_>) -> Option<HandlerResult
     if text.is_empty() {
         return Some("".into());
     }
-    Some(format!("\n\n# {text}\n\n").into())
+    FIRST_TITLE.with_borrow_mut(|first_title| {
+        // A later title, as in a feed, is a heading where it stands.
+        if !first_title.is_empty() {
+            return Some(format!("\n\n# {text}\n\n").into());
+        }
+        text.clone_into(first_title);
+        Some("".into())
+    })
 }
 
 /// Escapes a block marker at the start of the block that htmd's text escaping misses.
@@ -293,9 +306,17 @@ fn safe_link(handlers: &dyn Handlers, element: Element<'_>) -> Option<HandlerRes
 /// Converts HTML to markdown for a model to read: trimmed, with one trailing
 /// newline, or empty. When conversion fails the HTML comes back unchanged.
 pub(crate) fn html_to_markdown(html: &str) -> String {
-    match CONVERTER.convert(html) {
+    FIRST_TITLE.with_borrow_mut(String::clear);
+    let converted = CONVERTER.convert(html);
+    let first_title = FIRST_TITLE.take();
+    match converted {
         Ok(markdown) => {
             let markdown = markdown.trim();
+            let markdown = if first_title.is_empty() {
+                markdown.to_owned()
+            } else {
+                format!("# {first_title}\n\n{markdown}").trim().to_owned()
+            };
             if markdown.is_empty() {
                 String::new()
             } else {
@@ -640,7 +661,7 @@ mod tests {
                 "<html><head><title>\n My Page\n</title></head><body><p>body</p></body></html>",
                 "# My Page\n\nbody",
             ),
-            ("<p>a</p><title>Mid</title><p>b</p>", "a\n\n# Mid\n\nb"),
+            ("<p>a</p><title>Mid</title><p>b</p>", "# Mid\n\na\n\nb"),
             (
                 "<title> </title><title>One</title><p>body</p><title># Two</title>",
                 "# One\n\nbody\n\n# # Two",
@@ -654,6 +675,10 @@ mod tests {
                 "# T\n\nbody",
             ),
             ("<svg><title>icon</title></svg><p>body</p>", "body"),
+            (
+                "<pre><code><title>T</title>x</code></pre><p>b</p>",
+                "# T\n\n```\nx\n```\n\nb",
+            ),
             (
                 "<a href=\"https://example.com/a\" title='path C:\\\" end'>link</a>",
                 "[link](https://example.com/a \"path C:\\\\\\\" end\")",
