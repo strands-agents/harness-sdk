@@ -26,7 +26,8 @@ export interface DirectToolCallOptions {
   /**
    * Whether to record this tool call in the agent's message history.
    * Defaults to `true`. Set to `false` to execute the tool without
-   * affecting conversation context.
+   * affecting conversation context. In the default `'throw'` mode, a recorded
+   * call made while the agent is invoking throws `ConcurrentInvocationError`.
    */
   recordDirectToolCall?: boolean
 }
@@ -206,7 +207,7 @@ export class ToolCaller {
     const shouldRecord = options?.recordDirectToolCall ?? true
 
     // If recording, check that the agent is not currently invoking
-    if (shouldRecord && this._agent.isInvoking) {
+    if (shouldRecord && this._agent.concurrentInvocationMode === 'throw' && this._agent.isInvoking) {
       throw new ConcurrentInvocationError(
         'Direct tool call cannot be made while the agent is in the middle of an invocation. ' +
           'Set recordDirectToolCall: false to allow direct tool calls during agent invocation.'

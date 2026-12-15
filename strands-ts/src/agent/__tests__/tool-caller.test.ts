@@ -344,6 +344,26 @@ describe('ToolCaller', () => {
       expect(result.status).toBe('success')
     })
 
+    it('records a direct tool call during invocation in unsafeReentrant mode', async () => {
+      const tool = createMockTool(
+        'quick-tool',
+        () =>
+          new ToolResultBlock({
+            toolUseId: 'test-id',
+            status: 'success',
+            content: [new TextBlock('ok')],
+          })
+      )
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
+      const agent = new Agent({ model, tools: [tool], concurrentInvocationMode: 'unsafeReentrant' })
+
+      Object.defineProperty(agent, 'isInvoking', { get: () => true })
+
+      const result = await agent.tool.quick_tool!.invoke({})
+      expect(result.status).toBe('success')
+      expect(agent.messages).toHaveLength(3)
+    })
+
     it('isInvoking is false on a fresh agent', () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
       const agent = new Agent({ model })
