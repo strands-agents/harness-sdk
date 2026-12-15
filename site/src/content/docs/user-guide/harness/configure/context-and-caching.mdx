@@ -182,7 +182,7 @@ Disable caching to turn off what Strands harness configures:
 
         bedrock_model = BedrockModel(
             model_id="global.anthropic.claude-sonnet-5",
-            cache_config=CacheConfig(tools_ttl=True),
+            cache_config=CacheConfig(),
         )
         agent = Agent(model=bedrock_model)
         ```
