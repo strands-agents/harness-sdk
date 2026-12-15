@@ -147,7 +147,7 @@ class ToolRegistry:
                     self._tool_providers.append(tool)
                     tool.add_consumer(self._registry_id)
                     provider_key = id(tool)
-                    self._names_before_provider[provider_key] = set(self.registry)
+                    self._names_before_provider.setdefault(provider_key, set(self.registry))
                     if isinstance(tool, MCPClient):
                         # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
                         tool._add_tools_changed_listener(

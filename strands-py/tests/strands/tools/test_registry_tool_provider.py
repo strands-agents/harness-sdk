@@ -383,6 +383,19 @@ def test_mcp_refresh_puts_tools_from_an_empty_client_back_in_its_slot():
     assert list(registry.registry) == ["before", "a_tool", "b_tool", "after", "late"]
 
 
+def test_mcp_refresh_keeps_the_first_slot_of_a_client_registered_again():
+    """Test that registering an empty client a second time does not move its slot."""
+    client = _mcp_client_with_tools([])
+    registry = ToolRegistry()
+    registry.process_tools([client, MockAgentTool("after")])
+    registry.process_tools([client])
+
+    client._tools_changed_listeners[registry._registry_id]([], [MockAgentTool("mcp_a")])
+    registry._apply_provider_refreshes()
+
+    assert list(registry.registry) == ["mcp_a", "after"]
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])
