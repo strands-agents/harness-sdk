@@ -46,5 +46,11 @@ describe('language toggle first paint', () => {
       expect(checked(instance)).toEqual(['Python'])
     }
     expect(window.document.documentElement.dataset.langPref).toBe('python')
+
+    // Every instance marks its toggle, but listeners are wired once per page.
+    const events: unknown[] = []
+    window.addEventListener('lang-change', (event) => events.push((event as CustomEvent).detail))
+    window.document.querySelector<HTMLElement>('.lang-option[data-lang="TypeScript"]')?.click()
+    expect(events).toEqual(['TypeScript'])
   })
 })
