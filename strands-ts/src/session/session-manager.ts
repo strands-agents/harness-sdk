@@ -51,6 +51,15 @@ import type { Swarm } from '../multiagent/swarm.js'
 export type SaveLatestStrategy = 'message' | 'invocation' | 'trigger'
 
 /**
+ * Scope folder the other SDKs write for an agent that did not set an id, keyed by this SDK's.
+ *
+ * strands-py defaults an agent's id to `default` where this SDK and strands-rs default to `agent`,
+ * so one session id lands in a different folder in each. Maps each default to the other so a
+ * session started in either is found from the other.
+ */
+const CROSS_SDK_DEFAULT_SCOPE_IDS: Record<string, string> = { agent: 'default', default: 'agent' }
+
+/**
  * Controls when `snapshot_latest` is saved for multi-agent orchestrators.
  *
  * - `'node'`: after every node invocation completes (default; enables resume
@@ -131,6 +140,12 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   private readonly _snapshotTrigger?: SnapshotTriggerCallback | undefined
   private readonly _multiAgentSaveLatestOn: MultiAgentSaveLatestStrategy
   private _multiAgentRestoredIds = new Set<string>()
+  /**
+   * Scope folders adopted from another SDK, keyed by this SDK's agent id. Set when a restore finds
+   * the session only under the other SDK's default folder, so later saves continue the conversation
+   * there instead of forking it into two folders under one session id.
+   */
+  private _adoptedScopeIds = new Map<string, string>()
 
   /**
    * Unique identifier for this plugin.
@@ -210,7 +225,59 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   }
 
   private _location(agent: LocalAgent): SnapshotLocation {
-    return { sessionId: this._sessionId, scope: 'agent', scopeId: agent.id }
+    return {
+      sessionId: this._sessionId,
+      scope: 'agent',
+      scopeId: this._adoptedScopeIds.get(agent.id) ?? agent.id,
+    }
+  }
+
+  /**
+   * Loads an agent's snapshot, falling back to the scope folder the other SDKs write.
+   *
+   * An agent that did not set an id also looks under strands-py's default folder and adopts it for
+   * the rest of the session, so a conversation started in another SDK continues rather than
+   * starting over in a second folder under the same session id.
+   */
+  private async _loadAgentSnapshot(agent: LocalAgent, snapshotId?: string): Promise<Snapshot | null> {
+    const byId = snapshotId !== undefined ? { snapshotId } : {}
+    const location = this._location(agent)
+    const snapshot = await this._snapshotStorage.loadSnapshot({ location, ...byId })
+    if (snapshot) return snapshot
+
+    const otherScopeId = CROSS_SDK_DEFAULT_SCOPE_IDS[location.scopeId]
+    if (otherScopeId === undefined) return null
+
+    const fromOtherSdk = await this._snapshotStorage.loadSnapshot({
+      location: { ...location, scopeId: otherScopeId },
+      ...byId,
+    })
+    if (fromOtherSdk) {
+      logger.info(
+        `agent_id=<${agent.id}>, scope_folder=<${otherScopeId}>, session_id=<${this._sessionId}> | resuming a session another SDK wrote`
+      )
+      this._adoptedScopeIds.set(agent.id, otherScopeId)
+    }
+    return fromOtherSdk
+  }
+
+  /**
+   * Warns when one session id holds a snapshot in both SDKs' default scope folders.
+   *
+   * Two snapshots under one session id are confusing to debug, and only the one this agent
+   * restored is carried forward.
+   */
+  private async _warnOnSplitSession(agent: LocalAgent): Promise<void> {
+    if (this._adoptedScopeIds.has(agent.id)) return
+    const otherScopeId = CROSS_SDK_DEFAULT_SCOPE_IDS[agent.id]
+    if (otherScopeId === undefined) return
+
+    const location = { sessionId: this._sessionId, scope: 'agent' as const, scopeId: otherScopeId }
+    if ((await this._snapshotStorage.loadSnapshot({ location })) === null) return
+
+    logger.warn(
+      `agent_id=<${agent.id}>, other_scope_folder=<${otherScopeId}>, session_id=<${this._sessionId}> | session has a snapshot in both SDKs' default scope folders, continuing this agent's`
+    )
   }
 
   /** Saves a snapshot of the target's current state. */
@@ -263,13 +330,12 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     snapshotId?: string
   }): Promise<boolean> {
     const isAgent = 'messages' in params.target
-    const location = isAgent
-      ? this._location(params.target as LocalAgent)
-      : this._multiAgentLocation(params.target as MultiAgent)
-    const snapshot = await this._snapshotStorage.loadSnapshot({
-      location,
-      ...(params.snapshotId !== undefined && { snapshotId: params.snapshotId }),
-    })
+    const snapshot = isAgent
+      ? await this._loadAgentSnapshot(params.target as LocalAgent, params.snapshotId)
+      : await this._snapshotStorage.loadSnapshot({
+          location: this._multiAgentLocation(params.target as MultiAgent),
+          ...(params.snapshotId !== undefined && { snapshotId: params.snapshotId }),
+        })
 
     if (!snapshot) return false
 
@@ -286,6 +352,10 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   private async _onAgentInitialized(event: InitializedEvent): Promise<void> {
     const hadMessages = event.agent.messages.length > 0
     const restored = await this.restoreSnapshot({ target: event.agent })
+
+    if (restored) {
+      await this._warnOnSplitSession(event.agent)
+    }
 
     if (restored && hadMessages) {
       logger.warn(

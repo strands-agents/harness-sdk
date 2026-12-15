@@ -360,6 +360,81 @@ describe('SessionManager', () => {
     })
   })
 
+  describe('cross-SDK scope folders', () => {
+    /** Writes the snapshot strands-py leaves for an agent that did not set an id. */
+    async function writeForeignSnapshot(scopeId: string, text: string): Promise<void> {
+      await storage.saveSnapshot({
+        location: { sessionId: 'interop', scope: 'agent', scopeId },
+        snapshotId: 'latest',
+        isLatest: true,
+        snapshot: createTestSnapshot({ data: { messages: [{ role: 'user', content: [{ text }] }] } }),
+      })
+    }
+
+    function createAgent(id?: string): Agent {
+      return new Agent({
+        ...(id !== undefined && { id }),
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' }),
+        printer: false,
+        sessionManager: new SessionManager({ sessionId: 'interop', storage: { snapshot: storage } }),
+      })
+    }
+
+    function messageTexts(agent: Agent): string[] {
+      return agent.messages.flatMap((message) =>
+        message.content.filter((block): block is TextBlock => block instanceof TextBlock).map((block) => block.text)
+      )
+    }
+
+    it('resumes the scope folder strands-py writes', async () => {
+      // Guards https://github.com/strands-agents/harness-sdk/issues/6804: strands-py names an
+      // unconfigured agent's scope folder `default`, so with default ids each SDK read its own folder
+      // and silently recalled nothing from the other.
+      await writeForeignSnapshot('default', 'written by strands-py')
+
+      const agent = createAgent()
+      await agent.initialize()
+
+      expect(messageTexts(agent)).toEqual(['written by strands-py'])
+    })
+
+    it('keeps a resumed foreign session in one scope folder', async () => {
+      await writeForeignSnapshot('default', 'written by strands-py')
+
+      const agent = createAgent()
+      await agent.invoke('and another thing')
+
+      const own = await storage.loadSnapshot({ location: { sessionId: 'interop', scope: 'agent', scopeId: 'agent' } })
+      const adopted = await storage.loadSnapshot({
+        location: { sessionId: 'interop', scope: 'agent', scopeId: 'default' },
+      })
+      expect(own).toBeNull()
+      expect(adopted?.data.messages?.length).toBe(3)
+    })
+
+    it("does not read another agent's scope folder for an explicit agent id", async () => {
+      await writeForeignSnapshot('default', 'written by strands-py')
+
+      const agent = createAgent('travel')
+      await agent.initialize()
+
+      expect(agent.messages).toEqual([])
+    })
+
+    it('warns when a session has a snapshot in both default scope folders', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn')
+      await writeForeignSnapshot('default', 'written by strands-py')
+      await writeForeignSnapshot('agent', 'written by strands-ts')
+
+      const agent = createAgent()
+      await agent.initialize()
+
+      expect(messageTexts(agent)).toEqual(['written by strands-ts'])
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('snapshot in both SDKs'))
+      warnSpy.mockRestore()
+    })
+  })
+
   describe('MessageAddedEvent handling', () => {
     beforeEach(() => {
       mockAgent = createMockAgent('test-agent')
