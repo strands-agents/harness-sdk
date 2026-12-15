@@ -964,6 +964,21 @@ def test_format_request_omits_params_set_to_none(openai_client, model_id, messag
     assert tru_request == exp_request
 
 
+def test_format_request_stream_config_wins_over_stream_param_set_to_none(openai_client, model_id, messages):
+    _ = openai_client
+    model = OpenAIModel(model_id=model_id, stream=False, params={"stream": None})
+
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "messages": [{"role": "user", "content": [{"text": "test", "type": "text"}]}],
+        "model": model_id,
+        "stream": False,
+        "tools": [],
+    }
+
+    assert tru_request == exp_request
+
+
 def test_cache_key_maps_to_prompt_cache_key(openai_client, model_id, messages):
     _ = openai_client
     model = OpenAIModel(model_id=model_id, cache_config=CacheConfig(cache_key="tenant-42"))
