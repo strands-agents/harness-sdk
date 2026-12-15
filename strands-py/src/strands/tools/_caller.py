@@ -77,8 +77,10 @@ def _direct_tool_call_scope(agent: "Agent | BidiAgent", *, record: bool) -> Iter
                 agent._concurrency.release_lock()
 
 
-class _DirectToolCall:
+class ToolHandle:
     """One tool on ``agent.tool``, called by the application instead of the model.
+
+    Returned by ``agent.tool.<name>``; not constructed directly.
 
     Call it to block for the result, await ``invoke_async``, or iterate ``stream_async`` for the tool's events. Each
     form records the call in the message history unless ``record_direct_tool_call`` is false. ``user_message_override``
@@ -245,7 +247,7 @@ class _ToolCaller:
             raise ReferenceError("Agent has been garbage collected")
         return agent
 
-    def __getattr__(self, name: str) -> _DirectToolCall:
+    def __getattr__(self, name: str) -> ToolHandle:
         """Look up a tool for a direct call.
 
         This method enables the method-style interface (e.g., `agent.tool.tool_name(param="value")`).
@@ -258,7 +260,7 @@ class _ToolCaller:
         Returns:
             A handle that calls the named tool, blocking or through ``invoke_async`` and ``stream_async``.
         """
-        return _DirectToolCall(self, name)
+        return ToolHandle(self, name)
 
     def _find_normalized_tool_name(self, name: str) -> str:
         """Lookup the tool represented by name, replacing characters with underscores as necessary."""

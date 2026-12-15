@@ -212,10 +212,13 @@ Every tool added to an agent becomes a method accessible directly on the agent o
 result = agent.tool.notebook(mode="read", name="ideas")
 ```
 
-When calling tools directly as methods, always use keyword arguments. Positional arguments are not supported:
+When calling tools directly as methods, always pass tool inputs as keyword arguments.
+Positional arguments never reach the tool: `invoke_async` and `stream_async` raise
+`TypeError`, and the blocking call takes them as its `user_message_override` and
+`record_direct_tool_call` options:
 
 ```python
-# Positional arguments are not supported, this raises an error
+# Positional arguments don't reach the tool
 result = agent.tool.notebook("read", "ideas")
 ```
 

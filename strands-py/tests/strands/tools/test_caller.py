@@ -9,6 +9,7 @@ import pytest
 from strands import Agent, ToolContext, tool
 from strands.bidi.agent import BidiAgent
 from strands.bidi.models import BidiModel
+from strands.tools import ToolHandle
 from strands.tools.tool_provider import ToolProvider
 from strands.tools.tools import PythonAgentTool
 from strands.types.exceptions import ConcurrencyException
@@ -94,6 +95,11 @@ async def test_agent_tool_in_async_context(randint, agent):
     }
 
     assert tru_result == exp_result
+
+
+def test_agent_tool_returns_a_tool_handle(agent):
+    assert agent.tool is agent.tool
+    assert isinstance(agent.tool.test_tool, ToolHandle)
 
 
 @pytest.mark.asyncio
