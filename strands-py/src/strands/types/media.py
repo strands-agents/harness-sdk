@@ -138,7 +138,7 @@ class DocumentContent(TypedDict, total=False):
         source: The source containing the document's binary content.
     """
 
-    format: Literal["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml"]
+    format: DocumentFormat
     name: str
     source: DocumentSource
     citations: CitationsConfig | None

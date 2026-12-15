@@ -12,7 +12,7 @@ import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, Protocol, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast, get_args
 
 import openai
 from openai.types.chat.parsed_chat_completion import ParsedChatCompletion
@@ -23,6 +23,7 @@ from ..agent.agent_metadata import AgentMetadata
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
+from ..types.media import DocumentFormat
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._defaults import resolve_config_metadata
@@ -48,10 +49,8 @@ class Client(Protocol):
         ...
 
 
-# DocumentFormat plus pptx, which Mantle accepts.
-_DOCUMENT_EXTENSIONS = frozenset(
-    {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx"}
-)
+# pptx is not a DocumentFormat, but Mantle accepts it and A2A file parts can carry it.
+_DOCUMENT_EXTENSIONS = frozenset(get_args(DocumentFormat)) | {"pptx"}
 
 
 def _format_document_filename(name: str, document_format: str) -> str:
