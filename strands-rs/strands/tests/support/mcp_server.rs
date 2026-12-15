@@ -555,6 +555,9 @@ pub struct HttpOptions {
     pub authorization_server: Option<String>,
     /// The issuer the authorization server metadata states; `None` publishes no such metadata.
     pub issuer: Option<String>,
+    /// The `(status, body)` to answer a path with, instead of the server's own route; `{base}` in
+    /// a body stands for the server's URL.
+    pub documents: HashMap<String, (u16, String)>,
 }
 
 impl Default for HttpOptions {
@@ -566,6 +569,7 @@ impl Default for HttpOptions {
             resource_metadata: Some("{base}/.well-known/oauth-protected-resource".to_owned()),
             authorization_server: Some("{base}".to_owned()),
             issuer: Some("{base}".to_owned()),
+            documents: HashMap::new(),
         }
     }
 }
@@ -596,6 +600,9 @@ impl Routes {
         self.recorded.record(&request);
         let path = request.uri().path().to_owned();
         let base = self.base.lock().unwrap().clone();
+        if let Some((status, body)) = self.options.documents.get(&path) {
+            return Ok(full(*status, "application/json", body.replace("{base}", &base)));
+        }
         let authorization_server = with_base(self.options.authorization_server.as_ref(), &base);
         let issuer = with_base(self.options.issuer.as_ref(), &base);
         let response = match (request.method().as_str(), path.as_str()) {

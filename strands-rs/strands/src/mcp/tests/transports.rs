@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::logging::forget_warning;
-use crate::mcp::http::HttpAuth;
+use crate::mcp::http::{HttpAuth, is_secure_token_endpoint};
 use crate::mcp::{
     McpAuthProvider, McpCallToolOptions, McpClientCredentials, McpConnectionState, StdioServerParameters,
 };
@@ -351,6 +351,172 @@ async fn does_not_follow_a_redirect_to_another_origin() {
     assert_eq!(echo(&client, "not followed").await, "not followed");
     assert!(http.recorded.paths().contains(&"/redirect".to_owned()));
     assert_eq!(other.recorded.paths(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn reacquires_an_expired_token_from_the_issuer() {
+    let options = server::HttpOptions {
+        token_expires_in: 1,
+        ..server::HttpOptions::default()
+    };
+    let issuer = server::serve_http_with(TestServer::new(), options).await;
+    let http = serve_oauth(ADVERTISED, Some(&issuer.base), None).await;
+    let client = issuer_client(&http.url("/mcp"), Some(&issuer.base));
+    assert_eq!(echo(&client, "first").await, "first");
+    assert_eq!(echo(&client, "second").await, "second");
+    assert_eq!(token_requests(&http), 0, "{:?}", http.recorded.paths());
+    assert!(token_requests(&issuer) > 1, "{:?}", issuer.recorded.paths());
+}
+
+const PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
+const AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-server";
+
+/// A server that answers each `(path, status, body)` instead of its own route; `{base}` in a
+/// body stands for the server's URL.
+async fn serve_documents(documents: &[(&str, u16, JsonValue)]) -> server::HttpServer {
+    let options = server::HttpOptions {
+        bearer: Some("token-123".to_owned()),
+        documents: documents
+            .iter()
+            .map(|(path, status, body)| ((*path).to_owned(), (*status, body.to_string())))
+            .collect(),
+        ..server::HttpOptions::default()
+    };
+    server::serve_http_with(TestServer::new(), options).await
+}
+
+#[tokio::test]
+async fn refuses_a_metadata_document_over_the_size_limit() {
+    let padding = "a".repeat(1024 * 1024);
+    let documents = [
+        (
+            PROTECTED_RESOURCE,
+            json!({"authorization_servers": ["{base}"], "padding": padding}),
+        ),
+        (
+            AUTHORIZATION_SERVER,
+            json!({
+                "issuer": "{base}",
+                "authorization_endpoint": "{base}/authorize",
+                "token_endpoint": "{base}/token",
+                "padding": padding
+            }),
+        ),
+    ];
+    for (path, document) in documents {
+        let http = serve_documents(&[(path, 200, document)]).await;
+        assert_eq!(
+            refusal(&http, &http.base).await,
+            "MCP authorization failed: OAuth metadata discovery failed: response body exceeds 1048576 bytes",
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_server_whose_protected_resource_metadata_is_unavailable() {
+    let http = serve_documents(&[(PROTECTED_RESOURCE, 503, json!(null))]).await;
+    assert_eq!(
+        refusal(&http, &http.base).await,
+        "MCP authorization failed: OAuth metadata discovery failed: 503 Service Unavailable"
+    );
+}
+
+#[tokio::test]
+async fn takes_the_server_origin_when_no_authorization_server_is_listed() {
+    let http = serve_documents(&[(PROTECTED_RESOURCE, 200, json!({"authorization_servers": []}))]).await;
+    assert_eq!(
+        refusal(&http, OTHER_ISSUER).await,
+        names_another(&http.base, OTHER_ISSUER)
+    );
+    let client = issuer_client(&http.url("/mcp"), Some(&http.base));
+    assert_eq!(echo(&client, "origin").await, "origin");
+}
+
+#[tokio::test]
+async fn reads_issuer_metadata_at_the_openid_configuration_suffix() {
+    let http = serve_documents(&[
+        (
+            PROTECTED_RESOURCE,
+            200,
+            json!({"authorization_servers": ["{base}/tenant"]}),
+        ),
+        (
+            "/tenant/.well-known/openid-configuration",
+            200,
+            json!({
+                "issuer": "{base}/tenant",
+                "authorization_endpoint": "{base}/tenant/authorize",
+                "token_endpoint": "{base}/tenant/token"
+            }),
+        ),
+        (
+            "/tenant/token",
+            200,
+            json!({"access_token": "token-123", "token_type": "Bearer"}),
+        ),
+    ])
+    .await;
+    let client = issuer_client(&http.url("/mcp"), Some(&http.url("/tenant")));
+    assert_eq!(echo(&client, "suffix").await, "suffix");
+    assert_eq!(
+        http.recorded.paths()[2..6],
+        [
+            "/.well-known/oauth-authorization-server/tenant",
+            "/.well-known/openid-configuration/tenant",
+            "/tenant/.well-known/openid-configuration",
+            "/tenant/token"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn refuses_issuer_metadata_that_states_no_issuer() {
+    let metadata = json!({"authorization_endpoint": "{base}/authorize", "token_endpoint": "{base}/token"});
+    let http = serve_documents(&[(AUTHORIZATION_SERVER, 200, metadata)]).await;
+    assert_eq!(
+        refusal(&http, &http.base).await,
+        format!(
+            "MCP authorization failed: authorization server issuer \"\" does not match the configured issuer \"{}\"",
+            http.base
+        )
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_token_endpoint_that_is_neither_https_nor_loopback() {
+    let metadata = json!({
+        "issuer": "{base}",
+        "authorization_endpoint": "{base}/authorize",
+        "token_endpoint": "http://auth.invalid/token"
+    });
+    let http = serve_documents(&[(AUTHORIZATION_SERVER, 200, metadata)]).await;
+    assert_eq!(
+        refusal(&http, &http.base).await,
+        "MCP authorization failed: refusing to send client credentials to the non-https token endpoint \"http://auth.invalid/token\"; only loopback hosts are exempt"
+    );
+}
+
+#[test]
+fn sends_the_secret_only_over_https_or_to_a_loopback_host() {
+    for endpoint in [
+        "https://auth.example.com/token",
+        "http://localhost:8080/token",
+        "http://auth.localhost/token",
+        "http://127.0.0.1:8080/token",
+        "http://[::1]:8080/token",
+    ] {
+        assert!(is_secure_token_endpoint(endpoint), "{endpoint}");
+    }
+    for endpoint in [
+        "http://auth.example.com/token",
+        "http://localhost.example.com/token",
+        "http://notlocalhost/token",
+        "http://127.0.0.2/token",
+        "/token",
+    ] {
+        assert!(!is_secure_token_endpoint(endpoint), "{endpoint}");
+    }
 }
 
 #[tokio::test]

@@ -56,7 +56,7 @@ pub struct McpClientCredentials {
     #[builder(default)]
     pub allow_private_addresses: bool,
     /// Issuer URL of the authorization server the credentials belong to. When set, they are only
-    /// sent there.
+    /// sent there, and only to an `https` token endpoint unless it is on a loopback host.
     #[serde(default)]
     pub issuer: Option<String>,
 }
@@ -367,8 +367,19 @@ fn has_http_scheme(url: &str) -> bool {
     })
 }
 
+/// Whether a client secret may go to `endpoint`: over https or to a loopback host, the rule of
+/// the TypeScript client.
+pub(crate) fn is_secure_token_endpoint(endpoint: &str) -> bool {
+    Url::parse(endpoint).is_ok_and(|url| {
+        let loopback = |host: &str| matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost");
+        url.scheme() == "https" || url.host_str().is_some_and(loopback)
+    })
+}
+
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DISCOVERY_REDIRECTS: usize = 5;
+/// The limit rmcp puts on the metadata documents it reads.
+const MAX_DISCOVERY_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 struct ProtectedResourceMetadata {
@@ -387,12 +398,26 @@ fn at(base: &Url, path: &str) -> Url {
 
 /// The JSON document at `url`, or `None` when it is not published there.
 async fn metadata_document<T: DeserializeOwned>(http: &reqwest::Client, url: Url) -> Result<Option<T>, McpError> {
-    let response = http.get(url).send().await.map_err(discovery_error)?;
-    match response.status() {
-        StatusCode::OK => response.json().await.map(Some).map_err(discovery_error),
-        status if status.is_server_error() => Err(auth_error(format!("OAuth metadata discovery failed: {status}"))),
-        _ => Ok(None),
+    let mut response = http.get(url).send().await.map_err(discovery_error)?;
+    let status = response.status();
+    if status.is_server_error() {
+        return Err(auth_error(format!("OAuth metadata discovery failed: {status}")));
     }
+    if status != StatusCode::OK {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(discovery_error)? {
+        if body.len() + chunk.len() > MAX_DISCOVERY_BODY_BYTES {
+            return Err(auth_error(format!(
+                "OAuth metadata discovery failed: response body exceeds {MAX_DISCOVERY_BODY_BYTES} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|error| auth_error(format!("OAuth metadata discovery failed: {error}")))
 }
 
 /// The authorization server the MCP server at `url` names: the first in its protected resource
@@ -494,6 +519,12 @@ async fn credentials_client(url: &Url, credentials: &McpClientCredentials) -> Re
                 .metadata
         }
     };
+    if credentials.issuer.is_some() && !is_secure_token_endpoint(&metadata.token_endpoint) {
+        return Err(auth_error(format!(
+            "refusing to send client credentials to the non-https token endpoint {:?}; only loopback hosts are exempt",
+            metadata.token_endpoint
+        )));
+    }
     manager.set_metadata(metadata);
     let config = ClientCredentialsConfig::ClientSecret {
         client_id: credentials.client_id.clone(),
