@@ -7,7 +7,10 @@
 //! selects the conventions (`gen_ai_latest_experimental`, `gen_ai_tool_definitions`,
 //! `gen_ai_span_attributes_only`, `gen_ai_usage_on_model_spans_only`,
 //! `gen_ai_use_latest_invocation_tokens`), and a Langfuse endpoint records message content as span
-//! attributes. Any `tracing` subscriber sees the spans.
+//! attributes. `gen_ai_usage_on_model_spans_only` keeps `gen_ai.usage.*` off the `invoke_agent`
+//! span; `gen_ai_use_latest_invocation_tokens` makes that span report this invocation's usage
+//! instead of the running total, and is ignored when the former is set. Any `tracing` subscriber
+//! sees the spans.
 //!
 //! `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED` set to `true` (case-insensitive) silences the
 //! Strands spans, for every `tracing` subscriber including `fmt` logs, and metrics; the agent's

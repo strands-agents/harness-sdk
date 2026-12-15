@@ -279,6 +279,12 @@ impl Tracer {
         Self::with_settings(TracerSettings::from_env(), trace_attributes, baggage_attributes)
     }
 
+    /// A tracer with default settings that doesn't read the environment, for the placeholder
+    /// `Agent::new` replaces, so environment warnings log once per agent.
+    pub(crate) fn unconfigured() -> Self {
+        Self::with_settings(TracerSettings::default(), BTreeMap::new(), BTreeMap::new())
+    }
+
     pub(crate) fn with_settings(
         settings: TracerSettings,
         trace_attributes: BTreeMap<String, AttributeValue>,
