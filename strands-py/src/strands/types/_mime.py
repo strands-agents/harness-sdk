@@ -1,7 +1,5 @@
 """MIME types of the Strands media formats."""
 
-# Mirrors TS ``TO_MIME_TYPE`` in ``strands-ts/src/mime.ts``, keyed by block kind and limited to the
-# Python ``*Format`` literals (``three_gp`` instead of ``3gp``; no ``json`` or ``xml`` documents).
 _MEDIA_MIME_TYPES: dict[str, dict[str, str]] = {
     "image": {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"},
     "document": {
