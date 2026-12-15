@@ -63,7 +63,7 @@ from ...types.content import (
 from ...types.exceptions import SnapshotException
 from ...types.media import AudioContent, ImageBlock, ImageContent
 from ...types.tools import AgentTool
-from .._async import _TaskGroup, stop_all
+from .._async import _Lock, _TaskGroup, stop_all
 from ..models.model import BidiModel
 from ..types.agent import BidiAgentInput
 from ..types.content import BidiMessage
@@ -217,7 +217,7 @@ class BidiAgent(LocalAgent):
         self._middleware_registry = MiddlewareRegistry()
 
         # Lock to ensure that paired messages are added to history in sequence without interference
-        self._message_lock = asyncio.Lock()
+        self._message_lock = _Lock("send called from a MessageAddedEvent hook | history is locked until the hook ends")
 
         self._started = False
 
