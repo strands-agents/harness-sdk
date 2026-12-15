@@ -215,8 +215,10 @@ const staticSlug = isLearning
     text-decoration: none;
   }
 
+  /* Repeat the color: the global a:hover rule would otherwise turn it link-green. */
   .product-switcher__item:hover,
   .product-switcher__item:focus-visible {
+    color: var(--item-accent, var(--fg));
     opacity: 0.8;
   }
 
