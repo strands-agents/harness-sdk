@@ -193,15 +193,16 @@ def test__init__no_default_max_tokens_warning_when_the_model_info_has_a_limit(an
     assert not [w for w in captured_warnings if "using default maxTokens" in str(w.message)]
 
 
-def test_default_max_tokens_warning_is_emitted_once(anthropic_client, messages):
+def test_default_max_tokens_warning_is_emitted_once_at_construction(anthropic_client, messages):
     _ = anthropic_client
 
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("default")
-        model = AnthropicModel(model_id="unknown-model")
+        for _ in range(2):
+            model = AnthropicModel(model_id="unknown-model")
         model.get_config()
         model.format_request(messages)
-        AnthropicModel(model_id="unknown-model")
+        model.update_config(model_id="other-unknown-model")
 
     assert len([w for w in captured if "using default maxTokens" in str(w.message)]) == 1
 

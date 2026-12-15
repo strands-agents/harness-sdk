@@ -372,7 +372,12 @@ class AnthropicModel(Model):
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
-        self._resolve_max_tokens(self.config)
+        if self._known_max_tokens(self.config) is None:
+            warnings.warn(
+                f"max_tokens=<{_DEFAULT_MAX_TOKENS}> | using default maxTokens, which is subject to change"
+                " | set maxTokens explicitly to pin the value",
+                stacklevel=2,
+            )
 
         if "anthropic_tools" in self.config:
             self._validate_anthropic_tools(self.config["anthropic_tools"])
@@ -396,7 +401,6 @@ class AnthropicModel(Model):
         if "anthropic_tools" in model_config:
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
-        self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
         check_section_ttls({**self.config, **model_config})
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
@@ -442,26 +446,23 @@ class AnthropicModel(Model):
 
     @staticmethod
     def _resolve_max_tokens(config: AnthropicConfig) -> int:
-        """The ``max_tokens`` to send: ``params["max_tokens"]``, else configured, else the model info's limit.
+        """The ``max_tokens`` to send: the known value, else the fixed default."""
+        max_tokens = AnthropicModel._known_max_tokens(config)
+        return _DEFAULT_MAX_TOKENS if max_tokens is None else max_tokens
+
+    @staticmethod
+    def _known_max_tokens(config: AnthropicConfig) -> int | None:
+        """``params["max_tokens"]``, else configured, else the model info's limit, else None.
 
         ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire. An
-        explicit ``None`` counts as unset, and without a model info limit the fixed default is used.
+        explicit ``None`` counts as unset.
         """
         params_max_tokens = (config.get("params") or {}).get("max_tokens")
         if params_max_tokens is not None:
             return cast(int, params_max_tokens)
 
         without_none = {key: value for key, value in config.items() if key != "max_tokens" or value is not None}
-        max_tokens = resolve_max_tokens(without_none, config["model_id"])
-        if max_tokens is None:
-            max_tokens = _DEFAULT_MAX_TOKENS
-            # Caller depth varies, so stacklevel=1 pins dedup to this line (once per process).
-            warnings.warn(
-                f"max_tokens=<{max_tokens}> | using default maxTokens, which is subject to change"
-                " | set maxTokens explicitly to pin the value",
-                stacklevel=1,
-            )
-        return max_tokens
+        return resolve_max_tokens(without_none, config["model_id"])
 
     def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
         """Format an Anthropic content block.
