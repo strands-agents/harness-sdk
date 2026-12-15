@@ -173,20 +173,40 @@ Key features of the `SlidingWindowConversationManager`:
     rs="should_truncate_results: Some(true)"
   />), the oldest message with tool results is truncated first. Truncation
   depends on content type:
-    - Text payloads keep their head and tail, separated by a <Syntax
-        py="... [truncated: N chars removed] ..."
-        ts='<truncated chars="N"/>'
-        rs='<truncated chars="N"/>'
-      /> marker.
-    - In TypeScript and Rust, images, videos, binary documents, and oversized
-      JSON are replaced by a typed placeholder, for example
-      `[image: png, source: bytes, 12345 bytes]`. Python replaces only images,
-      for example `[image: png, 12345 bytes]`, and keeps other content as is.
-    - The tool result's original `status` and `error` fields are preserved.
 
-    When disabled, full results are preserved but more historical messages may
-    be removed. The [Context Offloader](../plugins/context-offloader) plugin can
-    preserve full content externally when the selected SDK supports it.
+  <Tabs>
+  <Tab label="Python">
+
+  - Text payloads keep their head and tail, separated by a
+    `... [truncated: N chars removed] ...` marker.
+  - Images are replaced by a placeholder, for example `[image: png, 12345 bytes]`.
+    Other content is kept as is.
+  - The tool result's other fields, such as `status`, are preserved.
+
+  </Tab>
+  <Tab label="TypeScript">
+
+  - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>`
+    marker.
+  - Images, videos, binary documents, and oversized JSON are replaced by a typed
+    placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
+  - The tool result's original `status` and `error` fields are preserved.
+
+  </Tab>
+  <Tab label="Rust">
+
+  - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>`
+    marker.
+  - Images, videos, binary documents, and oversized JSON are replaced by a typed
+    placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
+  - The tool result's original `status` and `error` fields are preserved.
+
+  </Tab>
+  </Tabs>
+
+  When disabled, full results are preserved but more historical messages may
+  be removed. The [Context Offloader](../plugins/context-offloader) plugin can
+  preserve full content externally when the selected SDK supports it.
 - **Message Pinning**: Protect specific messages from trimming during context reduction. See [Message Pinning](#message-pinning).
 - **Proactive Compression**: Pass <Syntax
     py='proactive_compression={"compression_threshold": 0.7}'
