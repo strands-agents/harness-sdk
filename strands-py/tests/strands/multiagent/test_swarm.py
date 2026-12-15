@@ -2528,3 +2528,51 @@ def test_swarm_node_reset_executor_state_restores_system_prompt():
     node.reset_executor_state()
 
     assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
+
+
+def test_swarm_new_task_starts_clean_after_rejected_resume(interrupt_hook):
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}]),
+        callback_handler=None,
+        name="test_agent",
+    )
+    swarm = Swarm([agent], hooks=[interrupt_hook])
+
+    assert swarm("old task").status == Status.INTERRUPTED
+    unknown = [{"interruptResponse": {"interruptId": "unknown-id", "response": "approved"}}]
+    with pytest.raises(KeyError, match="no interrupt found"):
+        swarm(unknown)
+
+    paused = swarm("new task")
+    assert paused.status == Status.INTERRUPTED
+    responses = [{"interruptResponse": {"interruptId": paused.interrupts[0].id, "response": "approved"}}]
+    result = swarm(responses)
+
+    assert result.status == Status.COMPLETED
+    assert swarm.state.task == "new task"
+    user_texts = [
+        block["text"] for message in agent.messages if message["role"] == "user" for block in message["content"]
+    ]
+    assert len(user_texts) == 1
+    assert "User Request: new task" in user_texts[0]
+
+
+def test_swarm_new_task_clears_interrupted_node_agent():
+    @tool(context=True)
+    def approve(tool_context) -> str:
+        return tool_context.interrupt("approval", reason="need approval")
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]}
+    model = MockedModelProvider([tool_use, {"role": "assistant", "content": [{"text": "done"}]}])
+    agent = Agent(model=model, tools=[approve], callback_handler=None, name="test_agent")
+    swarm = Swarm([agent])
+
+    assert swarm("old task").status == Status.INTERRUPTED
+    assert agent._interrupt_state.activated
+
+    result = swarm("new task")
+
+    assert result.status == Status.COMPLETED
+    assert agent._interrupt_state.activated is False
+    assert swarm._interrupt_state.activated is False
+    assert swarm.state.task == "new task"

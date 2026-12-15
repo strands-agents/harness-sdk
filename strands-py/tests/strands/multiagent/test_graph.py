@@ -4266,3 +4266,54 @@ async def test_graph_rejects_content_block_tool_use_task():
     assert calls == []
     assert model.index == 0
     assert entry.messages == []
+
+
+def _user_texts(agent):
+    return [block["text"] for message in agent.messages if message["role"] == "user" for block in message["content"]]
+
+
+def test_graph_new_task_starts_clean_after_rejected_resume(interrupt_hook):
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}]),
+        callback_handler=None,
+    )
+    builder = GraphBuilder()
+    builder.add_node(agent, "test_agent")
+    builder.set_hook_providers([interrupt_hook])
+    graph = builder.build()
+
+    assert graph("old task").status == Status.INTERRUPTED
+    unknown = [{"interruptResponse": {"interruptId": "unknown-id", "response": "approved"}}]
+    with pytest.raises(KeyError, match="no interrupt found"):
+        graph(unknown)
+
+    paused = graph("new task")
+    assert paused.status == Status.INTERRUPTED
+    responses = [{"interruptResponse": {"interruptId": paused.interrupts[0].id, "response": "approved"}}]
+    result = graph(responses)
+
+    assert result.status == Status.COMPLETED
+    assert _user_texts(agent) == ["new task"]
+
+
+def test_graph_new_task_clears_interrupted_node_agent():
+    @tool(context=True)
+    def approve(tool_context) -> str:
+        return tool_context.interrupt("approval", reason="need approval")
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]}
+    model = MockedModelProvider([tool_use, {"role": "assistant", "content": [{"text": "done"}]}])
+    agent = Agent(model=model, tools=[approve], callback_handler=None)
+    builder = GraphBuilder()
+    builder.add_node(agent, "test_agent")
+    graph = builder.build()
+
+    assert graph("old task").status == Status.INTERRUPTED
+    assert agent._interrupt_state.activated
+
+    result = graph("new task")
+
+    assert result.status == Status.COMPLETED
+    assert agent._interrupt_state.activated is False
+    assert graph._interrupt_state.activated is False
+    assert agent.messages[-2]["content"] == [{"text": "new task"}]
