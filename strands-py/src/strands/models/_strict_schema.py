@@ -31,7 +31,8 @@ _BOUND_KEYWORDS = frozenset(
     }
 )
 
-# The bounds zod adds to every `.int()`, which MCP servers built on it send; they are dropped rather than moved.
+# The JavaScript safe-integer limits some schema generators add to every integer; they carry no constraint, so they
+# are dropped rather than moved.
 _SAFE_INTEGER_DEFAULTS = {"minimum": -(2**53 - 1), "maximum": 2**53 - 1}
 
 # Keywords whose value is a map of subschemas.
@@ -56,7 +57,7 @@ def ensure_strict_json_schema(
        schema-valued ``additionalProperties``, and ``$ref``
     4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
        ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
-       into each field's ``description``, and drops the ``minimum``/``maximum`` pair zod adds to every ``.int()``.
+       into each field's ``description``, and drops a ``minimum`` of -(2**53 - 1) and a ``maximum`` of 2**53 - 1.
        See ``BedrockModel``'s ``strict_tools`` for which tools still enforce the moved bounds.
 
     Args:
@@ -133,7 +134,7 @@ def _move_bounds_to_description(schema: dict[str, Any]) -> None:
 
 
 def _is_safe_integer_default(keyword: str, value: Any) -> bool:
-    """Return whether ``keyword`` and ``value`` are one of the bounds zod adds to every ``.int()``."""
+    """Return whether ``keyword`` and ``value`` are a ``minimum`` of -(2**53 - 1) or a ``maximum`` of 2**53 - 1."""
     return keyword in _SAFE_INTEGER_DEFAULTS and value == _SAFE_INTEGER_DEFAULTS[keyword]
 
 
