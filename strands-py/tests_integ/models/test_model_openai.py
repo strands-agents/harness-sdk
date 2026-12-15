@@ -1,12 +1,12 @@
 import os
 import tempfile
-import time
 import uuid
 from urllib.parse import urlparse
 
 import openai as openai_sdk
 import pydantic
 import pytest
+from tenacity import Retrying, retry_if_exception_type, retry_if_result, stop_after_delay, wait_fixed
 
 import strands
 from strands import Agent, tool
@@ -97,14 +97,24 @@ def openai_vector_store():
 
     vector_store = client.vector_stores.create(name="test-builtin-tools")
     try:
-        client.vector_stores.files.create(vector_store_id=vector_store.id, file_id=file_obj.id)
+        # A just-created store can briefly 404, and indexing can take well over 30s.
+        retry_not_found = Retrying(
+            retry=retry_if_exception_type(openai_sdk.NotFoundError),
+            stop=stop_after_delay(30),
+            wait=wait_fixed(1),
+            reraise=True,
+        )
+        retry_not_found(client.vector_stores.files.create, vector_store_id=vector_store.id, file_id=file_obj.id)
 
-        for _ in range(30):
-            if client.vector_stores.retrieve(vector_store.id).file_counts.completed > 0:
-                break
-            time.sleep(1)
-        else:
-            pytest.fail("vector store file did not finish indexing within 30s")
+        wait_until_indexed = Retrying(
+            retry=retry_if_exception_type(openai_sdk.NotFoundError)
+            | retry_if_result(lambda vs_file: vs_file.status == "in_progress"),
+            stop=stop_after_delay(120),
+            wait=wait_fixed(1),
+            retry_error_callback=lambda state: state.outcome.result(),
+        )
+        vs_file = wait_until_indexed(client.vector_stores.files.retrieve, file_obj.id, vector_store_id=vector_store.id)
+        assert vs_file.status == "completed", f"vector store file indexing ended as {vs_file.status!r}"
 
         yield vector_store.id
     finally:
@@ -369,6 +379,11 @@ def test_responses_builtin_tool_web_search():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+@pytest.mark.timeout(300)
+@retry_on_flaky(
+    "file_search can miss a file for a short while after the vector store reports it indexed.",
+    retry_on=["ALPHA-7742"],
+)
 def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
     model = OpenAIResponsesModel(
