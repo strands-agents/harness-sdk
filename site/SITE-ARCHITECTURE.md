@@ -85,7 +85,7 @@ Docs CI and pull request previews check out `strands-agents/samples@main` once. 
 deploys do the same by default, but an emergency `content_ref_overrides` input can select an exact
 Samples commit. `samples:sync` reads only that checkout for the rest of the build. Production
 records the resolved Samples revision alongside the external documentation revisions in the
-workflow summary and resulting `gh-pages` commit. Samples commits and merges do not trigger site
+workflow summary. Samples commits and merges do not trigger site
 rebuilds, but the next website build picks them up.
 
 The importer warns when a guide links to a missing file and fails when a guide references a missing image.
@@ -257,15 +257,15 @@ Samples uses the `SAMPLES_SOURCE_DIR` behavior described above.
 If a documentation source's `main` revision breaks sample import, external documentation
 generation, or redirect validation:
 
-1. Copy the last known-good source revision from a successful deployment summary or `gh-pages`
-   commit message.
+1. Copy the last known-good source revision from the summary of a successful
+   `Docs: Deploy to GitHub Pages` run.
 2. Dispatch `Docs: Deploy to GitHub Pages` with that source and revision in
    `content_ref_overrides`.
 3. Repair the upstream repository, then leave the input empty on the next production deploy.
 
 External product revisions are recorded in generated page provenance and generated navigation. The
-production deployment summary and resulting `gh-pages` commit record those revisions together with
-the resolved Samples revision. These are per-build records, not committed inputs. They also keep
+production deployment summary records those revisions together with the resolved Samples
+revision. These are per-build records, not committed inputs. They also keep
 source and asset links internally consistent if a branch advances while a build is running.
 Upstream product commits do not trigger site rebuilds, but the next website build picks them up.
 
