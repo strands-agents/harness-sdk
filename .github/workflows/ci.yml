@@ -82,7 +82,7 @@ jobs:
               - 'clippy.toml'
               - '.github/workflows/strands-rs-*'
               - '.github/workflows/ci.yml'
-            # TS sources and packages strands-rs/conformance/generate.ts writes the Rust fixtures from. On their
+            # Sources the generators under strands-rs/conformance/ write the Rust fixtures from. On their
             # own they run only the Rust "Conformance fixtures" job, not the Rust build and tests.
             rust-ts-fixtures:
               - 'strands-ts/src/**/!(*.md)'
@@ -92,6 +92,8 @@ jobs:
               - 'harness-ts/package-lock.json'
               - 'package-lock.json'
               - 'shared/model-info.json'
+              - 'strands-py/src/**/!(*.md)'
+              - 'strands-rs/conformance/**'
             # SDK runtime sources: changes here also run the harness suites against the local SDK.
             strands-py-src:
               - 'strands-py/src/**/!(*.md)'

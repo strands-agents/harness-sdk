@@ -133,7 +133,7 @@ jobs:
       - name: Check licenses, bans and sources
         run: cargo deny check licenses bans sources
 
-  # Runs even with rust-checks off: the fixtures are written by strands-ts and harness-ts source.
+  # Runs even with rust-checks off: the fixtures are written by strands-ts, harness-ts and strands-py source.
   conformance:
     name: Conformance fixtures
     runs-on: strands-agents_ubuntu-latest_4-core
@@ -166,6 +166,20 @@ jobs:
 
       - name: Regenerate fixtures
         run: npx tsx strands-rs/conformance/generate.ts
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The session tree is written by a real strands-py agent, so a change to what Python snapshots
+      # shows up here as a fixture diff rather than as a stale tree the Rust test keeps passing against.
+      - name: Install strands-py
+        run: pip install --no-cache-dir -e '.[dev]'
+        working-directory: strands-py
+
+      - name: Regenerate the Python session tree
+        run: python strands-rs/conformance/generate_session_tree.py
 
       - name: Fixtures are up to date
         run: git diff --exit-code -- strands-rs/conformance/fixtures
