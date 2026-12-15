@@ -4286,6 +4286,7 @@ def test_graph_new_task_starts_clean_after_rejected_resume(interrupt_hook):
     unknown = [{"interruptResponse": {"interruptId": "unknown-id", "response": "approved"}}]
     with pytest.raises(KeyError, match="no interrupt found"):
         graph(unknown)
+    assert graph._interrupt_state.activated
 
     paused = graph("new task")
     assert paused.status == Status.INTERRUPTED

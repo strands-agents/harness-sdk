@@ -486,13 +486,13 @@ class Swarm(MultiAgentBase):
         self._current_invocation_context = _resolve_invocation_context(limits, invocation_context)
         self.state.invocation_context = self._current_invocation_context
 
+        await self.hooks.invoke_callbacks_async(
+            BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
+        )
         if self._interrupt_state.activated and not _is_interrupt_resume(task):
             # Only a resume continues the pause; a new task starts clean.
             self._clear_interrupts()
             self._resume_from_session = False
-        await self.hooks.invoke_callbacks_async(
-            BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
-        )
         self._interrupt_state.resume(task)
 
         logger.debug("starting swarm execution")

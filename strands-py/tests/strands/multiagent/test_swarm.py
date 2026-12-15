@@ -2542,6 +2542,7 @@ def test_swarm_new_task_starts_clean_after_rejected_resume(interrupt_hook):
     unknown = [{"interruptResponse": {"interruptId": "unknown-id", "response": "approved"}}]
     with pytest.raises(KeyError, match="no interrupt found"):
         swarm(unknown)
+    assert swarm._interrupt_state.activated
 
     paused = swarm("new task")
     assert paused.status == Status.INTERRUPTED
