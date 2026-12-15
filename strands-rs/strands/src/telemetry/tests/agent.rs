@@ -1282,9 +1282,7 @@ async fn keeps_the_chat_span_active_across_every_step_of_the_model_stream() {
     probe_agent(&seen, false).invoke("Hi").await.unwrap();
 
     let chat = (Some("chat"), capture.span("chat").span_context.span_id());
-    let seen = seen.lock().unwrap();
-    assert!(seen.len() > 3, "{seen:?}");
-    assert!(seen.iter().all(|step| *step == chat), "{seen:?}");
+    assert_eq!(*seen.lock().unwrap(), [chat; 16]);
     assert!(tracing::Span::current().is_none());
 }
 
