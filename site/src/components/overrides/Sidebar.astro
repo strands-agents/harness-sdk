@@ -220,6 +220,12 @@ const staticSlug = isLearning
     opacity: 0.8;
   }
 
+  /* Unlike the header menu, this one opens inside a product's docs, so mark where you are. */
+  .product-switcher__item[aria-current='true'] {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .product-switcher__caret {
       transition: none;
@@ -324,8 +330,9 @@ const staticSlug = isLearning
     })
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !productMenu.open) return
+      const hadFocus = productMenu.contains(document.activeElement)
       productMenu.open = false
-      productMenu.querySelector('summary')?.focus()
+      if (hadFocus) productMenu.querySelector('summary')?.focus()
     })
   }
 </script>
