@@ -2368,6 +2368,29 @@ class TestPromptCaching:
         assert [section for section, _, _ in breakpoints] == ["tools", "system", "system", "messages"]
         assert breakpoints[0][2] == {"type": "ephemeral", "ttl": "1h"}
 
+    def test_silently_drops_the_default_tools_point_over_the_limit(self, model, messages, tool_specs):
+        model.update_config(cache_config=CacheConfig())
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+
+        assert [section for section, _, _ in self._breakpoints(request)] == ["system", "system", "system", "messages"]
+
+    def test_warns_when_a_caller_point_on_an_earlier_server_tool_is_dropped(self, model, messages, tool_specs):
+        web_search = {"type": "web_search_20250305", "name": "web_search", "cache_control": {"type": "ephemeral"}}
+        web_fetch = {"type": "web_fetch_20250910", "name": "web_fetch"}
+        model.update_config(cache_config=CacheConfig(), anthropic_tools=[web_search, web_fetch])
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point]
+
+        with pytest.warns(UserWarning, match=re.escape("count=<1>, limit=<4> | dropped the earliest cache points")):
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+
+        assert [tool["name"] for tool in request["tools"] if "cache_control" in tool] == ["web_fetch"]
+
     def test_does_not_count_a_null_cache_control_as_a_cache_point(self, model):
         from strands.models.anthropic import _limit_cache_points
 
@@ -2473,13 +2496,14 @@ class TestPromptCaching:
 
         assert not any(bp[0] == "tools" for bp in breakpoints)
 
-    def test_tools_ttl_defaults_to_off(self, model, messages, tool_specs):
-        """tools_ttl defaults to None (unset), so cache_config alone does not cache the tools yet."""
+    def test_tools_are_cached_when_tools_ttl_is_unset(self, model, messages, tool_specs):
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h"))
 
         breakpoints = self._breakpoints(model.format_request(messages, tool_specs))
 
-        assert not any(bp[0] == "tools" for bp in breakpoints)
+        assert [bp for bp in breakpoints if bp[0] == "tools"] == [
+            ("tools", tool_specs[-1]["name"], {"type": "ephemeral", "ttl": "1h"})
+        ]
 
     def test_tools_ttl_takes_precedence_over_deprecated_cache_tools(self, model, messages, tool_specs):
         """An explicitly set tools_ttl wins over the deprecated cache_tools when both are set."""
@@ -2571,7 +2595,7 @@ class TestPromptCaching:
             {"role": "assistant", "content": [{"text": "two"}]},
             {"role": "user", "content": [{"text": "three"}]},
         ]
-        model.update_config(cache_config=CacheConfig(strategy="auto"))
+        model.update_config(cache_config=CacheConfig(strategy="auto", tools_ttl=False))
 
         request = model.format_request(messages, tool_specs)
 
