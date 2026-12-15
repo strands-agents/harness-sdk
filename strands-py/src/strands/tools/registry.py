@@ -144,33 +144,7 @@ class ToolRegistry:
 
                 # Case 5: ToolProvider
                 elif isinstance(tool, ToolProvider):
-                    from .mcp.mcp_client import MCPClient
-
-                    self._tool_providers.append(tool)
-                    tool.add_consumer(self._registry_id)
-                    provider_key = id(tool)
-                    self._names_before_provider.setdefault(provider_key, set(self.registry))
-                    if isinstance(tool, MCPClient):
-                        # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
-                        tool._add_tools_changed_listener(
-                            self._registry_id,
-                            lambda _previous, refreshed: self._queue_provider_refresh(provider_key, refreshed),
-                        )
-
-                    async def get_tools() -> Sequence[AgentTool]:
-                        return await tool.load_tools()
-
-                    # A refresh during the first listing waits until this provider's tools are recorded.
-                    self._hold_provider_refreshes()
-                    try:
-                        provider_tools = run_async(get_tools)
-
-                        for provider_tool in provider_tools:
-                            self.register_tool(provider_tool)
-                            tool_names.append(provider_tool.tool_name)
-                        self._provider_tools[provider_key] = list(provider_tools)
-                    finally:
-                        self._release_provider_refreshes()
+                    tool_names.extend(self._register_tool_provider(tool))
                 # Agent instances - auto-wrap with .as_tool() for convenience
                 elif isinstance(tool, AgentBase) and hasattr(tool, "as_tool") and callable(tool.as_tool):
                     wrapped_tool = tool.as_tool()
@@ -356,6 +330,35 @@ class ToolRegistry:
         with self._lock:
             self.registry.pop(tool_name, None)
         self.dynamic_tools.pop(tool_name, None)
+
+    def _register_tool_provider(self, provider: ToolProvider) -> list[str]:
+        """Load a provider's tools, recording which it owns and following an MCP client's tool-list changes."""
+        from .mcp.mcp_client import MCPClient
+
+        self._tool_providers.append(provider)
+        provider.add_consumer(self._registry_id)
+        provider_key = id(provider)
+        self._names_before_provider.setdefault(provider_key, set(self.registry))
+        if isinstance(provider, MCPClient):
+            # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
+            provider._add_tools_changed_listener(
+                self._registry_id,
+                lambda _previous, refreshed: self._queue_provider_refresh(provider_key, refreshed),
+            )
+
+        async def get_tools() -> Sequence[AgentTool]:
+            return await provider.load_tools()
+
+        # A refresh during the first listing waits until this provider's tools are recorded.
+        self._hold_provider_refreshes()
+        try:
+            provider_tools = run_async(get_tools)
+            for provider_tool in provider_tools:
+                self.register_tool(provider_tool)
+            self._provider_tools[provider_key] = list(provider_tools)
+        finally:
+            self._release_provider_refreshes()
+        return [provider_tool.tool_name for provider_tool in provider_tools]
 
     def _queue_provider_refresh(self, provider_key: int, tools: Sequence[AgentTool]) -> None:
         """Apply a provider's refreshed tools now, or hold them for the next model call if an invocation runs."""

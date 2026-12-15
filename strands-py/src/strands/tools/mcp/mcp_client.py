@@ -1827,35 +1827,7 @@ class MCPClient(ToolProvider):
 
                     async with AsyncExitStack() as session_scope:
                         if self._refresh_enabled():
-                            # Bounded so a server that accepts the listen request but never
-                            # acknowledges it cannot hold start() past its startup timeout.
-                            subscription_timeout: float = self._startup_timeout
-                            if self._on_tools_changed is None:
-                                # Optional here, so give up while start() still has time to see the session ready.
-                                subscription_timeout = max(self._startup_deadline - time.monotonic(), 0) / 2
-                            try:
-                                subscription = await asyncio.wait_for(
-                                    session_scope.enter_async_context(tools_changed_subscription(session)),
-                                    timeout=subscription_timeout,
-                                )
-                                self._log_debug_with_thread(
-                                    "subscribed=<%s> | tools list-changed notifications ready",
-                                    subscription is not None,
-                                )
-                            except Exception as subscription_error:
-                                # Only an explicit on_tools_changed makes the subscription required.
-                                if self._on_tools_changed is None:
-                                    logger.warning(
-                                        "error=<%r> | failed to open the tools list-changed subscription,"
-                                        " continuing without tool refresh",
-                                        subscription_error,
-                                    )
-                                elif isinstance(subscription_error, asyncio.TimeoutError):
-                                    raise MCPClientInitializationError(
-                                        "timed out opening the tools list-changed subscription"
-                                    ) from subscription_error
-                                else:
-                                    raise
+                            await self._open_tools_changed_subscription(session_scope, session)
 
                         # Signal that the session has been created and is ready for use
                         self._init_future.set_result(None)
@@ -1959,6 +1931,37 @@ class MCPClient(ToolProvider):
                 # The cache is already refreshed; only the notification to the
                 # consumer failed, so name the callback rather than the refresh.
                 logger.warning("the on_tools_changed callback raised", exc_info=True)
+
+    async def _open_tools_changed_subscription(self, session_scope: AsyncExitStack, session: ClientSession) -> None:
+        """Open the server's tools list-changed subscription, required only with an explicit on_tools_changed."""
+        # Bounded so a server that accepts the listen request but never
+        # acknowledges it cannot hold start() past its startup timeout.
+        subscription_timeout: float = self._startup_timeout
+        if self._on_tools_changed is None:
+            # Optional here, so give up while start() still has time to see the session ready.
+            subscription_timeout = max(self._startup_deadline - time.monotonic(), 0) / 2
+        try:
+            subscription = await asyncio.wait_for(
+                session_scope.enter_async_context(tools_changed_subscription(session)),
+                timeout=subscription_timeout,
+            )
+            self._log_debug_with_thread(
+                "subscribed=<%s> | tools list-changed notifications ready",
+                subscription is not None,
+            )
+        except Exception as subscription_error:
+            # Only an explicit on_tools_changed makes the subscription required.
+            if self._on_tools_changed is None:
+                logger.warning(
+                    "error=<%r> | failed to open the tools list-changed subscription, continuing without tool refresh",
+                    subscription_error,
+                )
+            elif isinstance(subscription_error, asyncio.TimeoutError):
+                raise MCPClientInitializationError(
+                    "timed out opening the tools list-changed subscription"
+                ) from subscription_error
+            else:
+                raise
 
     def _background_task(self) -> None:
         """Sets up and runs the event loop in the background thread.

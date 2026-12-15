@@ -1,6 +1,6 @@
 """Unit tests for ToolRegistry ToolProvider functionality."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -494,7 +494,9 @@ def test_mcp_refresh_during_a_tool_call_lands_on_the_next_model_call():
     agent("go")
 
     assert sent_tool_names == [["mcp_a"], ["mcp_b"]]
-    assert agent.messages[2]["content"][0]["toolResult"]["content"][0]["text"] == "a-ran"
+    assert agent.messages[2]["content"] == [
+        {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "a-ran"}]}}
+    ]
 
 
 def test_mcp_refresh_applies_at_once_while_the_agent_is_idle():
@@ -516,7 +518,11 @@ def test_mcp_refresh_applies_at_once_while_the_agent_is_idle():
     client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [secret])
 
     assert agent.tool_names == ["secret"]
-    assert agent.tool.secret(record_direct_tool_call=False)["content"][0]["text"] == "secret-ran"
+    assert agent.tool.secret(record_direct_tool_call=False) == {
+        "toolUseId": ANY,
+        "status": "success",
+        "content": [{"text": "secret-ran"}],
+    }
 
 
 def test_mcp_refresh_after_the_last_model_call_applies_when_the_invocation_ends():
