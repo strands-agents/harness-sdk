@@ -1691,6 +1691,7 @@ class MCPClient(ToolProvider):
         """
         if isinstance(exception, MCPError) and exception.error.code == -32042:
             try:
+                # Validate only; serialize the raw wire data so it matches what the server sent (as TS/Rust do).
                 ElicitationRequiredErrorData.model_validate(exception.error.data)
                 elicitations = exception.error.data["elicitations"]
 
