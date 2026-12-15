@@ -206,7 +206,6 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
         *self.lock() = BudgetState::default();
     }
 
-    // Like Python, a success no hook retried (such as one the loop re-asks) starts a fresh budget.
     fn on_model_success(&self, _: RetryToken) {
         *self.lock() = BudgetState::default();
     }

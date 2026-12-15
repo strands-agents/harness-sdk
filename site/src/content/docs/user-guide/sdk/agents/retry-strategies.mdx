@@ -84,33 +84,33 @@ cargo add tokio --features time
 <Tabs>
 <Tab label="Python">
 
-| Parameter       | Type              | Default                                                                            | Description                                                                                                                            |
-| --------------- | ----------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_attempts`  | `int`             | `6`                                                                                | Total number of attempts including the initial call. Set to `1` to disable retries.                                                    |
-| `initial_delay` | `float`           | `4`                                                                                | Seconds to wait before the first retry. Subsequent retries double this value.                                                          |
-| `max_delay`     | `float`           | `240`                                                                              | Maximum seconds to wait between retries. Caps the exponential growth.                                                                  |
-| `backoff`       | `BackoffStrategy` | `ExponentialBackoff(base_delay=initial_delay, max_delay=max_delay, jitter="none")` | Computes delay between retries. Cannot be combined with `initial_delay` or `max_delay`. See [Backoff Strategies](#backoff-strategies). |
+| Parameter       | Type              | Default                                                                            | Description                                                                                                                                          |
+| --------------- | ----------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_attempts`  | `int`             | `6`                                                                                | Retryable failures counted before giving up, the initial call's included; hook retries and loop re-asks do not count. Set to `1` to disable retries. |
+| `initial_delay` | `float`           | `4`                                                                                | Seconds to wait before the first retry. Subsequent retries double this value.                                                                        |
+| `max_delay`     | `float`           | `240`                                                                              | Maximum seconds to wait between retries. Caps the exponential growth.                                                                                |
+| `backoff`       | `BackoffStrategy` | `ExponentialBackoff(base_delay=initial_delay, max_delay=max_delay, jitter="none")` | Computes delay between retries. Cannot be combined with `initial_delay` or `max_delay`. See [Backoff Strategies](#backoff-strategies).               |
 
 </Tab>
 <Tab label="TypeScript">
 
 `DefaultModelRetryStrategy` accepts:
 
-| Parameter     | Type              | Default                                                   | Description                                                                    |
-| ------------- | ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `maxAttempts` | `number`          | `6`                                                       | Total number of attempts including the initial call. Must be `>= 1`.           |
-| `backoff`     | `BackoffStrategy` | `new ExponentialBackoff({ baseMs: 4000, maxMs: 240000 })` | Computes delay between retries. See [Backoff Strategies](#backoff-strategies). |
+| Parameter     | Type              | Default                                                   | Description                                                                                                                           |
+| ------------- | ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxAttempts` | `number`          | `6`                                                       | Retryable failures counted before giving up, the initial call's included; hook retries and loop re-asks do not count. Must be `>= 1`. |
+| `backoff`     | `BackoffStrategy` | `new ExponentialBackoff({ baseMs: 4000, maxMs: 240000 })` | Computes delay between retries. See [Backoff Strategies](#backoff-strategies).                                                        |
 
 </Tab>
 <Tab label="Rust">
 
 `DefaultModelRetryStrategyOptions` accepts:
 
-| Parameter      | Type                       | Default                         | Description                                                           |
-| -------------- | -------------------------- | ------------------------------- | --------------------------------------------------------------------- |
-| `max_attempts` | `u32`                      | `6`                             | Total attempts, including the initial call.                           |
-| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                       |
-| `is_retryable` | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it. |
+| Parameter      | Type                       | Default                         | Description                                                                                                           |
+| -------------- | -------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `max_attempts` | `u32`                      | `6`                             | Retryable failures counted before giving up, the initial call's included; hook retries and loop re-asks do not count. |
+| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                                                                       |
+| `is_retryable` | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it.                                                 |
 
 </Tab>
 </Tabs>
@@ -141,7 +141,7 @@ agent = Agent(
 )
 ```
 
-For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. As in every SDK, `attempt` counts only the failures the strategy itself retries, so retries requested by other hooks do not advance it:
+For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. `attempt` counts only the failures the strategy itself retries, so retries requested by other hooks do not advance it:
 
 ```python
 from strands.retry import BackoffContext

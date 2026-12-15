@@ -122,7 +122,6 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
 
   /** @internal */
   override async retryModel(event: AfterModelCallEvent): Promise<void> {
-    // Like Python, a success no hook retried (such as one the loop re-asks) starts a fresh budget.
     if (!event.retry && event.error === undefined) this._resetBudget()
     await super.retryModel(event)
   }

@@ -110,7 +110,8 @@ pub(crate) struct ModelAttempt<'a> {
 /// Runs `strategy` for one model attempt and returns whether to retry.
 ///
 /// Resets per-budget state on the first attempt before any short-circuit, leaves an existing retry
-/// request and successes alone, and waits for the decided delay before answering `true`.
+/// request alone, tells the strategy about a success, and waits for the decided delay before
+/// answering `true`.
 pub(crate) async fn retry_model(
     strategy: &dyn ModelRetryStrategy,
     attempt: ModelAttempt<'_>,
