@@ -543,6 +543,7 @@ impl Agent {
             response: ok.map(AgentResult::last_message),
             error: result.as_ref().err().map(SpanError::from),
             accumulated_usage: None,
+            latest_invocation_usage: None,
             stop_reason: ok.map(|result| result.stop_reason()).as_ref().map(StopReason::as_str),
         });
         result

@@ -1753,6 +1753,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     test), and `telemetry-disabled.test.node.ts` in `strands/src/telemetry/tests/telemetry_disabled.rs` (4 / 5; the env
     comes through an injected lookup and the meter cases pass the provider in place of the global one).
   - Not ported: "exports no decision span when STRANDS_OTEL_DISABLED is set" (decision models come later)
+  - The usage cases TS added after the pin ([#6539](https://github.com/strands-agents/harness-sdk/pull/6539),
+    [#6564](https://github.com/strands-agents/harness-sdk/pull/6564)) are ported (`usage_on_model_spans_only`,
+    `latest_invocation_tokens`; their warnings are read from `SpanCapture::warnings`) and not counted until the pin
+    moves, except "leaves usage off the multi-agent and node spans" (Graph and Swarm come later)
 
 ### `src/telemetry/__tests__/local-trace.test.ts`
 

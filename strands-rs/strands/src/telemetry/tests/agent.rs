@@ -650,6 +650,68 @@ async fn passes_accumulated_usage_to_end_agent_span() {
     assert_eq!(attr_i64(&chat, "gen_ai.usage.input_tokens"), Some(10));
 }
 
+/// Sets `OTEL_SEMCONV_STABILITY_OPT_IN` for the agent's tracer.
+fn opt_in(agent: &mut Agent, value: &str) {
+    let settings =
+        TracerSettings::from_lookup(&|key| (key == "OTEL_SEMCONV_STABILITY_OPT_IN").then(|| value.to_owned()));
+    agent
+        .local_mut()
+        .set_tracer(Tracer::with_settings(settings, BTreeMap::new(), BTreeMap::new()));
+}
+
+/// The agent span total tokens of two invocations, with `opt_in` set when given.
+async fn agent_span_totals_over_two_invocations(opt_in_value: Option<&str>) -> Vec<Option<i64>> {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(MockTurn::text("One").with_usage(Usage::new(10, 5, 15)))
+        .with_turn(MockTurn::text("Two").with_usage(Usage::new(20, 7, 27)));
+    let mut agent = agent(model);
+    if let Some(value) = opt_in_value {
+        opt_in(&mut agent, value);
+    }
+    agent.invoke("First").await.unwrap();
+    agent.invoke("Second").await.unwrap();
+    let mut spans = capture.named(AGENT_SPAN);
+    spans.sort_by_key(|span| span.start_time);
+    spans
+        .iter()
+        .map(|span| attr_i64(span, "gen_ai.usage.total_tokens"))
+        .collect()
+}
+
+#[tokio::test]
+async fn passes_the_usage_of_each_invocation_to_end_agent_span_alongside_the_accumulated_usage() {
+    assert_eq!(agent_span_totals_over_two_invocations(None).await, [Some(15), Some(42)]);
+    assert_eq!(
+        agent_span_totals_over_two_invocations(Some("gen_ai_use_latest_invocation_tokens")).await,
+        [Some(15), Some(27)]
+    );
+}
+
+#[tokio::test]
+async fn counts_each_model_call_once_across_the_trace_with_gen_ai_usage_on_model_spans_only() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(tool_turn("calculator", "tool-1", json!({"a": 1, "b": 2})).with_usage(Usage::new(100, 50, 150)))
+        .with_turn(MockTurn::text("The answer is 3").with_usage(Usage::new(200, 75, 275)));
+    let mut agent = tool_agent(model, vec![ok_tool("calculator", "3").into()]);
+    opt_in(&mut agent, "gen_ai_usage_on_model_spans_only");
+    agent.invoke("Add 1 and 2").await.unwrap();
+    let agent_span = capture.span(AGENT_SPAN);
+    assert!(
+        !agent_span
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str().starts_with("gen_ai.usage."))
+    );
+    assert_eq!(capture.named("chat").len(), 2);
+    let spans = capture.spans();
+    let sum = |key: &str| spans.iter().filter_map(|span| attr_i64(span, key)).sum::<i64>();
+    assert_eq!(sum("gen_ai.usage.input_tokens"), 300);
+    assert_eq!(sum("gen_ai.usage.output_tokens"), 125);
+    assert_eq!(sum("gen_ai.usage.total_tokens"), 425);
+}
+
 async fn completes_without(span_name: &'static str) {
     let capture = capture_spans_except(move |metadata| metadata.name() != span_name);
     let model = MockModel::new()
