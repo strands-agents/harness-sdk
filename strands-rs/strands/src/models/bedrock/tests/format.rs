@@ -391,12 +391,13 @@ async fn moves_bounds_into_the_description_without_warning_and_leaves_them_when_
 
 #[tokio::test]
 async fn warns_with_the_tool_name_and_keyword_when_a_schema_keeps_an_open_additional_properties() {
-    let warning = "tool=<calc>, keywords=<additionalProperties> | tool schema uses keywords bedrock strict mode rejects, request may fail";
+    // A tool name of its own: warn_once dedupes by message, and another test warns for `calc`.
+    let warning = "tool=<labels>, keywords=<additionalProperties> | tool schema uses keywords bedrock strict mode rejects, request may fail";
     crate::logging::forget_warning(warning);
     let (logs, _guard) = crate::test_support::record_logs();
     last_tools(
         strict(Some(true)),
-        vec![calc(json!({
+        vec![ToolSpec::new("labels", "Labels").with_input_schema(json!({
             "type": "object",
             "properties": {"m": {"type": "object", "additionalProperties": {"type": "string"}}}
         }))],
