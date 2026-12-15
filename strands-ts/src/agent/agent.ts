@@ -582,7 +582,8 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
   private readonly _toolProviders: ToolProvider[]
-  private _consumerId?: string
+  /** Id this agent registers with tool providers; only agents with providers take a UUID. */
+  private readonly _consumerId: string | undefined
   private readonly _consumedProviders = new Set<ToolProvider>()
   private _initialized: boolean
   private _isInvoking: boolean = false
@@ -665,6 +666,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     this._toolRegistry = new ToolRegistry(tools, { sortToolSpecs: config?.sortTools ?? false })
     this._mcpClients = mcpClients
     this._toolProviders = toolProviders
+    this._consumerId = mcpClients.length > 0 || toolProviders.length > 0 ? globalThis.crypto.randomUUID() : undefined
 
     // Initialize hooks registry
     this._hooksRegistry = new HookRegistryImplementation()
@@ -932,7 +934,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       this._mcpClients.map((client, index) => {
         const initialization = initializationByClient[index]!
         this._consumedProviders.add(client)
-        client.addConsumer(this.consumerId)
+        client.addConsumer(this._consumerId!)
         client.onToolsChanged = (_oldTools, newTools): void => {
           if (!initialization.committed) {
             initialization.pending = newTools
@@ -961,7 +963,7 @@ export class Agent implements LocalAgent, InvokableAgent {
 
     for (const provider of this._toolProviders) {
       this._consumedProviders.add(provider)
-      await provider.addConsumer(this.consumerId)
+      await provider.addConsumer(this._consumerId!)
       this._toolRegistry.add(await provider.loadTools())
     }
 
@@ -1051,11 +1053,6 @@ export class Agent implements LocalAgent, InvokableAgent {
       )
     }
     this._isInvoking = true
-  }
-
-  /** Id this agent registers with tool providers. Generated on first use so agents without providers take no UUID. */
-  private get consumerId(): string {
-    return (this._consumerId ??= globalThis.crypto.randomUUID())
   }
 
   /**
@@ -1308,8 +1305,9 @@ export class Agent implements LocalAgent, InvokableAgent {
    * Runs the agent's shutdown procedures at end of life. Safe to call more
    * than once, and a no-op when there is nothing to release.
    *
-   * Removes this agent as a consumer of each {@link ToolProvider}. Tools vended by a released provider may no
-   * longer work, so treat an agent that has providers as end-of-life after shutdown.
+   * Removes this agent as a consumer of each {@link ToolProvider} and flushes the memory manager. The agent is
+   * no longer usable after shutdown: tools from a released provider, such as an MCP client the agent closed,
+   * may stop working.
    *
    * Call it directly when you own the agent's lifecycle (e.g. draining on a shutdown signal), or bind
    * the agent with `await using` to run it automatically on scope exit.
@@ -1326,7 +1324,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     this._consumedProviders.clear()
     const removals = providers.map(async (provider) => {
       try {
-        await provider.removeConsumer(this.consumerId)
+        await provider.removeConsumer(this._consumerId!)
       } catch (error) {
         logger.warn(
           `provider=<${provider.constructor.name}>, error=<${error}> | failed to remove tool provider consumer`
