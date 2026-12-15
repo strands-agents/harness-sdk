@@ -102,7 +102,9 @@ export class HookRegistryImplementation implements HookRegistry {
     if (collectedInterrupts.length > 0) {
       const seen = new Set<string>()
       const duplicates = new Set<string>()
-      for (const interrupt of collectedInterrupts) {
+      // Hook interrupt ids come from the name alone. Plugin-raised ones (background tasks) are
+      // task-scoped, so two of them may share a name.
+      for (const interrupt of collectedInterrupts.filter((interrupt) => interrupt.source === 'hook')) {
         if (seen.has(interrupt.name)) {
           duplicates.add(interrupt.name)
         }
