@@ -7,6 +7,17 @@ import { parseExternalDocsConfig } from '../scripts/external-docs/schema'
 import { SDK_LANGUAGES } from '../src/config/languages'
 import { GET as getPageMarkdown, buildNotFoundMarkdown } from '../src/pages/[...slug]/index.md'
 import { buildLlmsTxt } from '../src/pages/llms.txt'
+import {
+  LLMS_SCOPES,
+  buildVariantLlmsTxt,
+  docInScope,
+  docLanguages,
+  filterMarkdownToLanguage,
+  llmsPath,
+  llmsVariants,
+  scopeById,
+} from '../src/util/llms'
+import { resolveHref } from '../src/util/links'
 import type { CollectionEntry } from 'astro:content'
 import { leafSlugs, type GeneratedExternalDocsNavigation } from '../src/external-docs-navigation'
 import type { StarlightSidebarItem } from '../src/sidebar'
@@ -214,6 +225,276 @@ describe('llms.txt output', () => {
         expect(llmsFull.includes(markdownPath), slug).toBe(published)
         expect(existsSync(new URL(`../dist/${slug}/index.md`, import.meta.url)), slug).toBe(published)
       }
+    }
+  })
+})
+
+function docWithLanguages(
+  id: string,
+  title: string,
+  languages?: string | string[],
+  unsupportedLanguages?: string | string[]
+): CollectionEntry<'docs'> {
+  const entry = doc(id, title)
+  return {
+    ...entry,
+    data: { ...entry.data, ...(languages && { languages }), ...(unsupportedLanguages && { unsupportedLanguages }) },
+  } as CollectionEntry<'docs'>
+}
+
+describe('focused llms files', () => {
+  const harness = scopeById('harness')
+  const box = scopeById('box')
+
+  it('lists every focused file in the root llms.txt', () => {
+    const content = buildLlmsTxt([], [], [], [], [])
+
+    expect(content).toContain('## Focused files')
+    for (const variant of llmsVariants()) {
+      expect(content, llmsPath(variant)).toContain(`(${llmsPath(variant)})`)
+      expect(content, llmsPath(variant, true)).toContain(`(${llmsPath(variant, true)})`)
+    }
+  })
+
+  it('keeps the root llms.txt section order, with the focused files first', () => {
+    const sidebarDoc = doc('docs/user-guide/sdk/agents', 'Agents')
+    const apiDoc = doc('docs/api/python/strands.agent', 'Agent API')
+    const unlistedDoc = doc('docs/user-guide/sdk/unlisted', 'Unlisted')
+    const sidebar: StarlightSidebarItem[] = [
+      { label: 'Harness SDK', items: [{ label: 'Agents', slug: sidebarDoc.id }] },
+    ]
+    const content = buildLlmsTxt([sidebarDoc, apiDoc, unlistedDoc], sidebar, [], [], [])
+    const headings = content.split('\n').filter((line) => line.startsWith('#'))
+
+    expect(headings).toEqual([
+      '# Strands Agents',
+      '## Focused files',
+      '## Frequently asked questions',
+      '## Product landing pages',
+      '## Harness SDK',
+      '## Api Python',
+      '## Additional documentation',
+      '## Changelog',
+    ])
+  })
+
+  it('combines the harness and Harness SDK, with one file per SDK language', () => {
+    expect(harness.products).toEqual(['Harness', 'Harness SDK'])
+    expect(llmsVariants().map((variant) => llmsPath(variant))).toEqual([
+      '/harness/llms.txt',
+      '/harness/python/llms.txt',
+      '/harness/typescript/llms.txt',
+      '/harness/rust/llms.txt',
+      '/box/llms.txt',
+      '/shell/llms.txt',
+      '/stash/llms.txt',
+      '/evals/llms.txt',
+      '/decider/llms.txt',
+    ])
+  })
+
+  it('assigns a page to a scope by its product', () => {
+    expect(docInScope(doc('docs/user-guide/harness/quickstart', 'Harness'), harness)).toBe(true)
+    expect(docInScope(doc('docs/user-guide/sdk/tools', 'Tools'), harness)).toBe(true)
+    expect(docInScope(doc('docs/api/python/strands.agent', 'API'), harness)).toBe(true)
+    expect(docInScope(doc('docs/integrations/tools/exa', 'Exa'), harness)).toBe(true)
+    expect(docInScope(doc('docs/user-guide/box/policies', 'Policies'), harness)).toBe(false)
+    expect(docInScope(doc('docs/user-guide/box/policies', 'Policies'), box)).toBe(true)
+    expect(docInScope(doc('docs/labs/strands-decider/overview', 'Decider'), scopeById('decider'))).toBe(true)
+    expect(docInScope(doc('docs/contribute', 'Contribute'), harness)).toBe(false)
+  })
+
+  it('reads a page language from its path, then frontmatter, then unsupported languages', () => {
+    expect(docLanguages(doc('docs/user-guide/sdk/quickstart/rust', 'Rust'))).toEqual(['rust'])
+    expect(docLanguages(docWithLanguages('docs/user-guide/sdk/a', 'A', 'Python'))).toEqual(['python'])
+    expect(docLanguages(docWithLanguages('docs/user-guide/sdk/b', 'B', undefined, ['rust']))).toEqual([
+      'python',
+      'typescript',
+    ])
+    expect(docLanguages(doc('docs/user-guide/sdk/c', 'C'))).toEqual(['python', 'typescript', 'rust'])
+  })
+
+  it('keeps only the scope and language pages in a focused llms.txt', () => {
+    const sdkAll = doc('docs/user-guide/sdk/agents', 'Agents')
+    const sdkPython = docWithLanguages('docs/user-guide/sdk/python-only', 'Python only', 'Python')
+    const boxDoc = doc('docs/user-guide/box/policies', 'Policies')
+    const sidebar: StarlightSidebarItem[] = [
+      { label: 'Harness SDK', items: [{ label: 'Agents', slug: sdkAll.id }] },
+      {
+        label: 'Box',
+        items: [
+          { label: 'Policies', slug: boxDoc.id },
+          { label: 'Box home', link: '/box/' },
+        ],
+      },
+    ]
+    const docs = [sdkAll, sdkPython, boxDoc]
+
+    const all = buildVariantLlmsTxt({ scope: harness }, docs, sidebar, [], [])
+    expect(all).toContain(`/${sdkAll.id}/index.md`)
+    expect(all).toContain(`/${sdkPython.id}/index.md`)
+    expect(all).not.toContain(`/${boxDoc.id}/index.md`)
+    expect(all).not.toContain('## Box')
+    expect(all).toContain('## Language-specific files')
+    expect(all).toContain('/harness/typescript/llms.txt')
+    expect(all).not.toContain('## Frequently asked questions')
+    expect(all).toContain('/harness/index.md')
+    expect(all).toContain('/harness-sdk/index.md')
+    expect(all).not.toContain('/box/index.md')
+
+    const typescript = buildVariantLlmsTxt({ scope: harness, language: 'typescript' }, docs, sidebar, [], [])
+    expect(typescript).toContain(`/${sdkAll.id}/index.md`)
+    expect(typescript).not.toContain(`/${sdkPython.id}/index.md`)
+    expect(typescript).toContain('/harness/llms.txt')
+    expect(typescript).not.toContain('## Language-specific files')
+  })
+})
+
+describe('filterMarkdownToLanguage', () => {
+  const markdown = [
+    'Intro',
+    '',
+    '(( tab "Python" ))',
+    'py code',
+    '(( /tab "Python" ))',
+    '',
+    '(( tab "TypeScript" ))',
+    'ts code',
+    '(( /tab "TypeScript" ))',
+    '',
+    '(( tab "OpenAI" ))',
+    'provider text',
+    '(( /tab "OpenAI" ))',
+    '',
+    'Outro',
+    '',
+    '## Implementation',
+    '',
+    '### Python',
+    '',
+    '- [repo/a.py](https://example.com/a.py)',
+    '',
+    '### TypeScript',
+    '',
+    '- [repo/a.ts](https://example.com/a.ts)',
+    '',
+  ].join('\n')
+
+  it('drops other languages and unwraps the kept language', () => {
+    const python = filterMarkdownToLanguage(markdown, 'python')
+
+    expect(python).toContain('py code')
+    expect(python).not.toContain('ts code')
+    expect(python).not.toContain('(( tab "Python" ))')
+    expect(python).not.toContain('(( /tab "Python" ))')
+    expect(python).toContain('(( tab "OpenAI" ))\nprovider text\n(( /tab "OpenAI" ))')
+    expect(python).toContain('Outro')
+    expect(python).toContain('### Python\n\n- [repo/a.py]')
+    expect(python).not.toContain('### TypeScript')
+  })
+
+  it('drops sections headed by another language, but not code comments', () => {
+    const landing = [
+      '## Run your first agent',
+      '',
+      '### Python',
+      '',
+      '```python',
+      '# TypeScript',
+      'agent = create_harness()',
+      '```',
+      '',
+      '### TypeScript',
+      '',
+      '```typescript',
+      'const agent = await createHarness()',
+      '```',
+      '',
+      '## Capabilities',
+      '',
+      'Tools.',
+    ].join('\n')
+    const python = filterMarkdownToLanguage(landing, 'python')
+
+    expect(python).toContain('### Python')
+    expect(python).toContain('# TypeScript\nagent = create_harness()')
+    expect(python).not.toContain('createHarness')
+    expect(python).not.toContain('### TypeScript')
+    expect(python).toContain('## Capabilities\n\nTools.')
+  })
+
+  it('drops the Implementation section when no source matches the language', () => {
+    const rust = filterMarkdownToLanguage(markdown, 'rust')
+
+    expect(rust).not.toContain('py code')
+    expect(rust).not.toContain('ts code')
+    expect(rust).not.toContain('## Implementation')
+  })
+})
+
+describe('focused llms links in docs', () => {
+  it('keeps the folder of a focused file link', () => {
+    expect(resolveHref('/harness/python/llms.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe(
+      '/harness/python/llms.txt'
+    )
+    expect(resolveHref('/box/llms-full.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe(
+      '/box/llms-full.txt'
+    )
+    expect(resolveHref('/llms.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe('/llms.txt')
+    expect(resolveHref('../../llms.txt', '/docs/user-guide/build-with-ai/', new Set()).resolvedHref).toBe('/llms.txt')
+  })
+})
+
+describe('focused llms output', () => {
+  const read = (path: string) => readFileSync(new URL(`../dist${path}`, import.meta.url), 'utf8')
+
+  it('publishes every focused file', () => {
+    for (const variant of llmsVariants()) {
+      expect(existsSync(new URL(`../dist${llmsPath(variant)}`, import.meta.url)), llmsPath(variant)).toBe(true)
+      expect(existsSync(new URL(`../dist${llmsPath(variant, true)}`, import.meta.url)), llmsPath(variant, true)).toBe(
+        true
+      )
+    }
+  })
+
+  it('lists every live page of a product in its focused llms.txt', async () => {
+    const docs = await getCollection('docs', ({ id, data }) => id !== '404' && !data.draft)
+    for (const scope of LLMS_SCOPES) {
+      const llms = read(llmsPath({ scope }))
+      const missing = docs
+        .filter((entry) => docInScope(entry, scope))
+        .filter((entry) => existsSync(new URL(`../dist/${entry.id}/index.md`, import.meta.url)))
+        .filter((entry) => !llms.includes(`/${entry.id}/index.md`))
+        .map((entry) => entry.id)
+      expect(missing, scope.id).toEqual([])
+    }
+  })
+
+  it('keeps only one SDK language in each harness language file', () => {
+    for (const language of scopeById('harness').languages) {
+      const full = read(`/harness/${language}/llms-full.txt`)
+      expect(full.length, language).toBeGreaterThan(10_000)
+      for (const label of ['Python', 'TypeScript', 'Rust']) {
+        expect(full, `${language}: ${label} tab marker`).not.toContain(`(( tab "${label}" ))`)
+      }
+    }
+  })
+
+  it('points the root files and the harness landing pages to the language files', () => {
+    for (const path of [
+      '/llms.txt',
+      '/llms-full.txt',
+      '/harness/index.md',
+      '/harness-sdk/index.md',
+      '/harness/llms.txt',
+    ]) {
+      const content = read(path)
+      for (const language of ['python', 'typescript', 'rust']) {
+        expect(content, `${path}: ${language}`).toContain(`/harness/${language}/llms.txt`)
+      }
+    }
+    for (const slug of ['box', 'shell', 'stash', 'evals', 'decider']) {
+      expect(read(`/${slug}/index.md`), slug).toContain(`/${slug}/llms.txt`)
     }
   })
 })

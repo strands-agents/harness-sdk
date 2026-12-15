@@ -75,3 +75,49 @@ or
 
 [python-mcp]: ./sdk/quickstart/python/#connect-your-ai-coding-assistant
 [typescript-mcp]: ./sdk/quickstart/typescript/#connect-your-ai-coding-assistant
+
+## Which docs file should I give the agent?
+
+Strands also publishes its docs as plain text, following the
+[llms.txt convention](https://llmstxt.org/). An `llms.txt` file lists pages, with a
+link to each page in Markdown. An `llms-full.txt` file holds the full text. Give the
+agent the smallest file that covers what you are building:
+
+The harness files cover both the Strands harness and the Harness SDK.
+
+| You are building with | Page list | Full text |
+|---|---|---|
+| Harness in Python | [llms.txt][py] | [llms-full.txt][py-full] |
+| Harness in TypeScript | [llms.txt][ts] | [llms-full.txt][ts-full] |
+| Harness in Rust | [llms.txt][rs] | [llms-full.txt][rs-full] |
+| Harness, every language | [llms.txt][harness] | [llms-full.txt][hfull] |
+| Strands Box | [llms.txt][box] | [llms-full.txt][box-full] |
+| Strands Shell | [llms.txt][shell] | [llms-full.txt][shell-full] |
+| Strands Stash | [llms.txt][stash] | [llms-full.txt][stash-full] |
+| Strands Evals | [llms.txt][evals] | [llms-full.txt][evals-full] |
+| Strands Decider | [llms.txt][decider] | [llms-full.txt][decider-full] |
+
+The root [`/llms.txt`][all] lists every page of every product, and the documentation
+MCP server searches it. The root [`/llms-full.txt`][all-full] holds the full text of
+every product. It is larger than most context windows, so use a focused file instead.
+
+[py]: /harness/python/llms.txt
+[py-full]: /harness/python/llms-full.txt
+[ts]: /harness/typescript/llms.txt
+[ts-full]: /harness/typescript/llms-full.txt
+[rs]: /harness/rust/llms.txt
+[rs-full]: /harness/rust/llms-full.txt
+[harness]: /harness/llms.txt
+[hfull]: /harness/llms-full.txt
+[box]: /box/llms.txt
+[box-full]: /box/llms-full.txt
+[shell]: /shell/llms.txt
+[shell-full]: /shell/llms-full.txt
+[stash]: /stash/llms.txt
+[stash-full]: /stash/llms-full.txt
+[evals]: /evals/llms.txt
+[evals-full]: /evals/llms-full.txt
+[decider]: /decider/llms.txt
+[decider-full]: /decider/llms-full.txt
+[all]: /llms.txt
+[all-full]: /llms-full.txt

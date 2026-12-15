@@ -357,7 +357,12 @@ export function resolveHref(
   currentPath: string,
   docSlugs: Set<string>
 ): { resolvedHref: string; found: boolean } {
-  // Special case: known static files that should resolve with base path
+  // Special case: known static files that should resolve with base path. A
+  // site-absolute path keeps its folder, so focused files such as
+  // `/harness/python/llms.txt` don't collapse to the root `/llms.txt`.
+  if (/^\/(?:[a-z0-9-]+\/)+llms(?:-full)?\.txt$/.test(href)) {
+    return { resolvedHref: href, found: true }
+  }
   const knownStaticFiles = ['llms.txt', 'llms-full.txt']
   for (const file of knownStaticFiles) {
     if (href === file || href === `/${file}` || href.endsWith(`/${file}`)) {

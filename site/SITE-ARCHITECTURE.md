@@ -1120,8 +1120,10 @@ Our implementation renders documentation through Astro's container API, applies 
 
 ### Endpoints
 
-- `/llms.txt` - Index with every live doc plus generated sample guides, blog posts, and changelog entries
-- `/llms-full.txt` - Complete docs, generated sample guide, and blog content (excludes API reference)
+- `/llms.txt` - Index with every live doc plus generated sample guides, blog posts, and changelog entries. The Strands documentation MCP server (`strands-mcp`) indexes every link in this file, so it keeps listing every page. It opens with a "Focused files" section that links the files below.
+- `/llms-full.txt` - Complete docs, generated sample guide, and blog content (excludes API reference). It opens by pointing readers to the focused files, because it is larger than most context windows.
+- `/<product>/llms.txt`, `/<product>/llms-full.txt` - Focused files for one product: `harness` (Strands harness and Harness SDK together), `box`, `shell`, `stash`, `evals`, `decider`. They hold the product's landing page, docs, and changelog streams; the harness files also hold the API reference, integrations, learning pages, and examples. Blog posts and the FAQ stay in the root files only.
+- `/harness/<language>/llms.txt`, `/harness/<language>/llms-full.txt` - The harness files narrowed to `python`, `typescript`, or `rust`. A page is included when it documents that language (path segment, then `languages`, then every language minus `unsupportedLanguages`). The full text drops other languages' tabs.
 - `/{slug}/index.md` - Any doc page in raw markdown format
 - `/examples/{sample}/index.md` - Any generated sample guide in raw markdown format
 - `/integrations.json` - Integrations catalog feed built from the `catalog` collection, described by `/integrations.schema.json`
@@ -1131,8 +1133,10 @@ Our implementation renders documentation through Astro's container API, applies 
 
 | File | Purpose |
 |------|---------|
+| `src/util/llms.ts` | Product scopes, page membership and language rules, and the shared index and full-text builders |
 | `src/pages/llms.txt.ts` | Generates a sidebar-ordered index, then appends any remaining live docs |
 | `src/pages/llms-full.txt.ts` | Renders all docs inline |
+| `src/pages/[...scope]/llms.txt.ts`, `src/pages/[...scope]/llms-full.txt.ts` | Focused files for each product and harness language |
 | `src/pages/[...slug]/index.md.ts` | Dynamic endpoint for individual pages |
 | `src/pages/examples/[...sample]/index.md.ts` | Dynamic endpoint for generated sample guides |
 | `src/pages/integrations.json.ts`, `src/pages/integrations.schema.json.ts` | Integrations feed and its JSON Schema (`src/util/catalog-feed.ts`) |
@@ -1155,7 +1159,7 @@ Uses [Turndown](https://github.com/mixmark-io/turndown) with custom rules:
 The `src/util/links.ts` module was extended:
 - `toRawMarkdownUrl()` - Converts paths to index.md URLs, skips files with extensions
 - `isLocalLink()` - Identifies links that should be converted (excludes .txt, external, anchors)
-- `resolveHref()` - Special-cases `llms.txt` and `llms-full.txt` for proper resolution
+- `resolveHref()` - Special-cases `llms.txt` and `llms-full.txt` for proper resolution; a site-absolute path such as `/harness/python/llms.txt` keeps its folder
 - `getSiteOrigin()` - Returns the value of the `SITE_DOMAIN` environment variable (trailing slash stripped), or an empty string if unset. Used by `llms.txt` and `llms-full.txt` to produce absolute URLs when a domain is known.
 
 ### Absolute URLs via `SITE_DOMAIN`
