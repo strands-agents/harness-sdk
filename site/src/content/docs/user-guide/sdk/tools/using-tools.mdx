@@ -225,6 +225,25 @@ If a tool name contains hyphens, you can invoke the tool using underscores inste
 # Directly invoke a tool named "read-all"
 result = agent.tool.read_all(path="/path/to/file.txt")
 ```
+
+From async code, await `invoke_async` for the result, or iterate `stream_async` to
+consume intermediate events. The last event carries the result:
+
+```python
+result = await agent.tool.notebook.invoke_async(mode="read", name="ideas")
+
+async for event in agent.tool.notebook.stream_async(mode="read", name="ideas"):
+    if tool_stream := event.get("tool_stream_event"):
+        print(tool_stream["data"])
+    elif "tool_result" in event:
+        result = event["tool_result"]
+```
+
+By default, direct calls are recorded in the agent's message history. Pass
+`record_direct_tool_call=False` to skip recording. This is required when calling tools
+during an active agent invocation (otherwise `ConcurrencyException` is raised). A recorded
+`stream_async` call holds the agent until the stream ends, so close a stream you stop
+reading early, for example with `contextlib.aclosing`.
 </Tab>
 <Tab label="TypeScript">
 

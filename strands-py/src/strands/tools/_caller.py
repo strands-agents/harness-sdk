@@ -4,25 +4,217 @@ Example:
     ```
     agent = Agent(tools=[my_tool])
     agent.tool.my_tool()
+    await agent.tool.my_tool.invoke_async()
+    async for event in agent.tool.my_tool.stream_async():
+        ...
     ```
 """
 
+import contextlib
 import json
 import random
 import weakref
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator, Iterator
+from typing import TYPE_CHECKING, Any, cast
 
 from .._async import run_async
 from ..tools.executors._executor import ToolExecutor
 from ..types._events import ToolInterruptEvent
 from ..types.content import ContentBlock, Message
+from ..types.events import ToolResultEvent
 from ..types.exceptions import ConcurrencyException
 from ..types.tools import ToolResult, ToolUse
 
 if TYPE_CHECKING:
     from ..agent import Agent
     from ..bidi.agent import BidiAgent
+
+
+def _reserve_message_history(agent: "Agent | BidiAgent") -> bool:
+    """Take the agent's invocation lock for a recorded direct tool call.
+
+    Returns:
+        Whether the lock was taken; a bidirectional agent has none.
+
+    Raises:
+        ConcurrencyException: If the agent is invoking, or the bidirectional agent is running.
+    """
+    from ..agent import Agent  # Locally imported to avoid circular reference
+
+    if isinstance(agent, Agent):
+        if not agent._concurrency.try_acquire_lock():
+            raise ConcurrencyException(
+                "Direct tool call cannot be made while the agent is in the middle of an invocation. "
+                "Set record_direct_tool_call=False to allow direct tool calls during agent invocation."
+            )
+        return True
+    if agent._started:
+        raise ConcurrencyException(
+            "Direct tool call cannot be recorded while the bidirectional agent is running. "
+            "Set record_direct_tool_call=False to allow direct tool calls during an active session."
+        )
+    return False
+
+
+@contextlib.contextmanager
+def _direct_tool_call_scope(agent: "Agent | BidiAgent", *, record: bool) -> Iterator[None]:
+    """Hold the agent for one direct tool call.
+
+    A recorded call holds the invocation lock, and the call counts as running so agent.cancel() reaches the tool
+    through its cancel_signal.
+    """
+    from ..agent import Agent  # Locally imported to avoid circular reference
+
+    acquired_lock = record and _reserve_message_history(agent)
+    if isinstance(agent, Agent):
+        agent._enter_invocation(direct_tool_call=True)
+    try:
+        yield
+    finally:
+        if isinstance(agent, Agent):
+            agent._exit_invocation(direct_tool_call=True)
+            if acquired_lock:
+                agent._concurrency.release_lock()
+
+
+class _DirectToolCall:
+    """One tool on ``agent.tool``, called by the application instead of the model.
+
+    Call it to block for the result, await ``invoke_async``, or iterate ``stream_async`` for the tool's events. Each
+    form records the call in the message history unless ``record_direct_tool_call`` is false.
+    """
+
+    def __init__(self, caller: "_ToolCaller", name: str) -> None:
+        """Initialize instance.
+
+        Args:
+            caller: The tool caller the tool was looked up on.
+            name: The attribute name used for the tool, which may use underscores in place of hyphens.
+        """
+        self._caller = caller
+        self._name = name
+
+    def __call__(
+        self,
+        user_message_override: str | None = None,
+        record_direct_tool_call: bool | None = None,
+        **kwargs: Any,
+    ) -> ToolResult:
+        """Call the tool and block until it returns.
+
+        Args:
+            user_message_override: Optional custom message to record instead of default
+            record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
+                attribute if provided.
+            **kwargs: Keyword arguments to pass to the tool.
+
+        Returns:
+            The result returned by the tool.
+
+        Raises:
+            AttributeError: If the tool doesn't exist.
+            ConcurrencyException: If the call is recorded while the agent is invoking.
+            RuntimeError: If the agent is interrupted or the tool raises an interrupt.
+        """
+        return run_async(
+            lambda: self.invoke_async(
+                user_message_override=user_message_override,
+                record_direct_tool_call=record_direct_tool_call,
+                **kwargs,
+            )
+        )
+
+    async def invoke_async(
+        self,
+        *,
+        user_message_override: str | None = None,
+        record_direct_tool_call: bool | None = None,
+        **kwargs: Any,
+    ) -> ToolResult:
+        """Call the tool and return its result without blocking the event loop.
+
+        Args:
+            user_message_override: Optional custom message to record instead of default
+            record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
+                attribute if provided.
+            **kwargs: Keyword arguments to pass to the tool.
+
+        Returns:
+            The result returned by the tool.
+
+        Raises:
+            AttributeError: If the tool doesn't exist.
+            ConcurrencyException: If the call is recorded while the agent is invoking.
+            RuntimeError: If the agent is interrupted or the tool raises an interrupt.
+        """
+        last_event: dict[str, Any] = {}
+        async for event in self.stream_async(
+            user_message_override=user_message_override, record_direct_tool_call=record_direct_tool_call, **kwargs
+        ):
+            last_event = event
+        return cast(ToolResult, last_event["tool_result"])
+
+    async def stream_async(
+        self,
+        *,
+        user_message_override: str | None = None,
+        record_direct_tool_call: bool | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Call the tool and yield its events as it runs.
+
+        Tool events have the same shape as in ``Agent.stream_async``. The last event is
+        ``{"type": "tool_result", "tool_result": ToolResult}``, yielded once the call is recorded. A recorded call
+        holds the agent's invocation lock until the stream ends; close a stream you leave early, for example with
+        ``contextlib.aclosing``, so the lock is released right away.
+
+        Args:
+            user_message_override: Optional custom message to record instead of default
+            record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
+                attribute if provided.
+            **kwargs: Keyword arguments to pass to the tool.
+
+        Yields:
+            Tool events, then the tool result event.
+
+        Raises:
+            AttributeError: If the tool doesn't exist.
+            ConcurrencyException: If the call is recorded while the agent is invoking.
+            RuntimeError: If the agent is interrupted or the tool raises an interrupt.
+        """
+        from ..agent import Agent  # Locally imported to avoid circular reference
+
+        agent = self._caller._agent
+        if agent._interrupt_state.activated:
+            raise RuntimeError("cannot directly call tool during interrupt")
+
+        should_record = agent.record_direct_tool_call if record_direct_tool_call is None else record_direct_tool_call
+
+        with _direct_tool_call_scope(agent, record=should_record):
+            # Create unique tool ID and set up the tool request
+            tool_use: ToolUse = {
+                "toolUseId": f"tooluse_{self._name}_{random.randint(100000000, 999999999)}",
+                "name": self._caller._find_normalized_tool_name(self._name),
+                "input": kwargs.copy(),
+            }
+            tool_results: list[ToolResult] = []
+
+            async for event in ToolExecutor._stream(agent, tool_use, tool_results, kwargs):
+                if isinstance(event, ToolInterruptEvent):
+                    agent._interrupt_state.deactivate()
+                    raise RuntimeError("cannot raise interrupt in direct tool call")
+                if event.is_callback_event:
+                    yield event.as_dict()
+
+            tool_result = tool_results[0]
+            if should_record:
+                await self._caller._record_tool_execution(tool_use, tool_result, user_message_override)
+
+            # TODO: https://github.com/strands-agents/harness-sdk/issues/1311
+            if isinstance(agent, Agent):
+                agent.conversation_manager.apply_management(agent)
+
+        yield ToolResultEvent(tool_result).as_dict()
 
 
 class _ToolCaller:
@@ -46,115 +238,20 @@ class _ToolCaller:
             raise ReferenceError("Agent has been garbage collected")
         return agent
 
-    def __getattr__(self, name: str) -> Callable[..., Any]:
-        """Call tool as a function.
+    def __getattr__(self, name: str) -> _DirectToolCall:
+        """Look up a tool for a direct call.
 
         This method enables the method-style interface (e.g., `agent.tool.tool_name(param="value")`).
         It matches underscore-separated names to hyphenated tool names (e.g., 'some_thing' matches 'some-thing').
+        The name resolves when the tool is called, so a missing tool raises then.
 
         Args:
             name: The name of the attribute (tool) being accessed.
 
         Returns:
-            A function that when called will execute the named tool.
-
-        Raises:
-            AttributeError: If no tool with the given name exists or if multiple tools match the given name.
+            A handle that calls the named tool, blocking or through ``invoke_async`` and ``stream_async``.
         """
-
-        def caller(
-            user_message_override: str | None = None,
-            record_direct_tool_call: bool | None = None,
-            **kwargs: Any,
-        ) -> Any:
-            """Call a tool directly by name.
-
-            Args:
-                user_message_override: Optional custom message to record instead of default
-                record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
-                    attribute if provided.
-                **kwargs: Keyword arguments to pass to the tool.
-
-            Returns:
-                The result returned by the tool.
-
-            Raises:
-                AttributeError: If the tool doesn't exist.
-            """
-            if self._agent._interrupt_state.activated:
-                raise RuntimeError("cannot directly call tool during interrupt")
-
-            if record_direct_tool_call is not None:
-                should_record_direct_tool_call = record_direct_tool_call
-            else:
-                should_record_direct_tool_call = self._agent.record_direct_tool_call
-
-            should_lock = should_record_direct_tool_call
-
-            from ..agent import Agent  # Locally imported to avoid circular reference
-
-            agent = self._agent
-            acquired_lock = False
-            if should_lock:
-                if isinstance(agent, Agent):
-                    acquired_lock = agent._concurrency.try_acquire_lock()
-                    if not acquired_lock:
-                        raise ConcurrencyException(
-                            "Direct tool call cannot be made while the agent is in the middle of an invocation. "
-                            "Set record_direct_tool_call=False to allow direct tool calls during agent invocation."
-                        )
-                elif agent._started:
-                    raise ConcurrencyException(
-                        "Direct tool call cannot be recorded while the bidirectional agent is running. "
-                        "Set record_direct_tool_call=False to allow direct tool calls during an active session."
-                    )
-
-            # Counted as an active invocation so agent.cancel() reaches the tool through its cancel_signal.
-            if isinstance(agent, Agent):
-                agent._enter_invocation(direct_tool_call=True)
-
-            try:
-                normalized_name = self._find_normalized_tool_name(name)
-
-                # Create unique tool ID and set up the tool request
-                tool_id = f"tooluse_{name}_{random.randint(100000000, 999999999)}"
-                tool_use: ToolUse = {
-                    "toolUseId": tool_id,
-                    "name": normalized_name,
-                    "input": kwargs.copy(),
-                }
-                tool_results: list[ToolResult] = []
-                invocation_state = kwargs
-
-                async def acall() -> ToolResult:
-                    async for event in ToolExecutor._stream(agent, tool_use, tool_results, invocation_state):
-                        if isinstance(event, ToolInterruptEvent):
-                            agent._interrupt_state.deactivate()
-                            raise RuntimeError("cannot raise interrupt in direct tool call")
-
-                    tool_result = tool_results[0]
-
-                    if should_record_direct_tool_call:
-                        # Create a record of this tool execution in the message history
-                        await self._record_tool_execution(tool_use, tool_result, user_message_override)
-
-                    return tool_result
-
-                tool_result = run_async(acall)
-
-                # TODO: https://github.com/strands-agents/harness-sdk/issues/1311
-                if isinstance(agent, Agent):
-                    agent.conversation_manager.apply_management(agent)
-
-                return tool_result
-
-            finally:
-                if isinstance(agent, Agent):
-                    agent._exit_invocation(direct_tool_call=True)
-                if acquired_lock and isinstance(agent, Agent):
-                    agent._concurrency.release_lock()
-
-        return caller
+        return _DirectToolCall(self, name)
 
     def _find_normalized_tool_name(self, name: str) -> str:
         """Lookup the tool represented by name, replacing characters with underscores as necessary."""
