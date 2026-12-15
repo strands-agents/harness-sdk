@@ -27,6 +27,7 @@ from ..types.tools import ToolChoice, ToolSpec, ToolUse
 from ._cache_points import (
     cache_control,
     cache_point,
+    defaults_tools_point,
     limit_cache_points,
     messages_with_cache_point,
     section_ttls,
@@ -464,8 +465,8 @@ class LiteLLMModel(OpenAIModel):
             **kwargs,
         )
         if takes_cache_points:
-            _add_tools_cache_point(request, cache_config)
-            _limit_cache_points(request, cache_config is not None and cache_config.tools_ttl is None)
+            tools_marked = _add_tools_cache_point(request, cache_config)
+            _limit_cache_points(request, tools_marked and defaults_tools_point(cache_config))
         self._drop_rejected_cache_key(request)
         return request
 
@@ -987,13 +988,14 @@ def _without_message_cache_points(messages: Messages) -> Messages:
     return [{**message, "content": [b for b in message["content"] if "cachePoint" not in b]} for message in messages]
 
 
-def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | None) -> None:
-    """Mark the last tool with ``cache_control`` unless ``tools_ttl`` is False."""
+def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | None) -> bool:
+    """Mark the last tool with ``cache_control`` unless ``tools_ttl`` is False, and return whether it was marked."""
     if cache_config is None or cache_config.tools_ttl is False or not request.get("tools"):
-        return
+        return False
     ttl = section_ttls(cache_config).tools
     marked = {**request["tools"][-1], "cache_control": cache_control(ttl)}
     request["tools"] = [*request["tools"][:-1], marked]
+    return True
 
 
 def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:

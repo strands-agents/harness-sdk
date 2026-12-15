@@ -2379,6 +2379,18 @@ class TestPromptCaching:
 
         assert [section for section, _, _ in self._breakpoints(request)] == ["system", "system", "system", "messages"]
 
+    def test_warns_when_a_caller_point_on_an_earlier_server_tool_is_dropped(self, model, messages, tool_specs):
+        web_search = {"type": "web_search_20250305", "name": "web_search", "cache_control": {"type": "ephemeral"}}
+        web_fetch = {"type": "web_fetch_20250910", "name": "web_fetch"}
+        model.update_config(cache_config=CacheConfig(), anthropic_tools=[web_search, web_fetch])
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point]
+
+        with pytest.warns(UserWarning, match=re.escape("count=<1>, limit=<4> | dropped the earliest cache points")):
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+
+        assert [tool["name"] for tool in request["tools"] if "cache_control" in tool] == ["web_fetch"]
+
     def test_does_not_count_a_null_cache_control_as_a_cache_point(self, model):
         from strands.models.anthropic import _limit_cache_points
 

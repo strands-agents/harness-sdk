@@ -40,6 +40,13 @@ class SectionTTLs(NamedTuple):
     messages: str | None
 
 
+def defaults_tools_point(
+    cache_config: "CacheConfig | None", cache_tools: "str | CacheToolsConfig | None" = None
+) -> bool:
+    """Whether the tools are cached by default: a ``cache_config`` without ``tools_ttl`` or ``cache_tools`` set."""
+    return cache_config is not None and cache_config.tools_ttl is None and not cache_tools
+
+
 def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConfig | None" = None) -> SectionTTLs:
     """The TTL of each cache section, resolved so that no checkpoint carries a longer TTL than one ahead of it.
 
@@ -62,7 +69,7 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
     """
     tools_ttl = cache_config.tools_ttl
     from_cache_tools = tools_ttl is None and bool(cache_tools)
-    tools_defaulted = tools_ttl is None and not cache_tools
+    tools_defaulted = defaults_tools_point(cache_config, cache_tools)
     if tools_ttl is None and cache_tools:
         tools_ttl = (None if isinstance(cache_tools, str) else cache_tools.ttl) or True
     elif tools_defaulted:
@@ -154,7 +161,8 @@ def limit_cache_points(
         is_point: Whether a part carries a cache point.
         point_ttl: The TTL of a part's cache point, or None when it has none.
         without_point: The part without its cache point, or None to drop the whole part.
-        default_tools_point: Whether the tools point is one the caller never asked for, so dropping it is silent.
+        default_tools_point: Whether the last part of the tools section carries a point the caller never asked for,
+            so dropping it is silent. Points the caller placed on earlier tools are still reported.
 
     Returns:
         The sections with the extra points dropped, or None when the request is within the limit.
@@ -174,7 +182,8 @@ def limit_cache_points(
     kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
     dropped = {point for point in points if point not in kept}
     dropped = set(sorted(dropped)[:excess])
-    reported = len(dropped) - (default_tools_point and points[0][0] == 0 and points[0] in dropped)
+    default = (0, len(sections[0]) - 1) if default_tools_point and sections[0] else None
+    reported = len(dropped) - (default in dropped)
     if reported:
         # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
         warnings.warn(

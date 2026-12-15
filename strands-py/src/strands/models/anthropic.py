@@ -37,7 +37,14 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import SectionTTLs, cache_control, check_section_ttls, limit_cache_points, section_ttls
+from ._cache_points import (
+    SectionTTLs,
+    cache_control,
+    check_section_ttls,
+    defaults_tools_point,
+    limit_cache_points,
+    section_ttls,
+)
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -874,7 +881,8 @@ class AnthropicModel(Model):
             )
 
         # A cache_control on the final tool caches all of them, so one cache point suffices.
-        if tools and (tools_cache_control := self._resolve_tools_cache()):
+        tools_cache_control = self._resolve_tools_cache() if tools else None
+        if tools_cache_control:
             tools[-1]["cache_control"] = tools_cache_control
 
         system = self._format_system_prompt(system_prompt, system_prompt_content)
@@ -889,9 +897,10 @@ class AnthropicModel(Model):
             "tools": tools,
         }
 
-        cache_config = self.config.get("cache_config")
         _limit_cache_points(
-            request, cache_config is not None and cache_config.tools_ttl is None and not self.config.get("cache_tools")
+            request,
+            bool(tools_cache_control)
+            and defaults_tools_point(self.config.get("cache_config"), self.config.get("cache_tools")),
         )
 
         if self.model_info.capabilities.server_side_summary is True and any(

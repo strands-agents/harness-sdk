@@ -48,6 +48,7 @@ from ._cache_points import (
     SectionTTLs,
     cache_point,
     check_section_ttls,
+    defaults_tools_point,
     limit_cache_points,
     section_ttls,
     step_back_over_documents,
@@ -869,9 +870,10 @@ class BedrockModel(Model):
             "inferenceConfig": inference_config,
         }
         # Before additional_args, whose objects belong to the caller and are sent as written.
-        cache_config = self.config.get("cache_config")
         _limit_cache_points(
-            request, cache_config is not None and cache_config.tools_ttl is None and not self.config.get("cache_tools")
+            request,
+            bool(tools_cache_point)
+            and defaults_tools_point(self.config.get("cache_config"), self.config.get("cache_tools")),
         )
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
