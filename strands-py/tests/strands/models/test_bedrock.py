@@ -26,6 +26,7 @@ from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
 from strands.event_loop.streaming import process_stream
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
+from strands.models._model_info import lookup_model_info
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
     DEFAULT_BEDROCK_REGION,
@@ -3608,6 +3609,57 @@ def test_format_request_cleans_tool_result_content_blocks(model, model_id):
     assert "status" not in tool_result
 
 
+def test_format_request_sends_json_and_xml_documents_as_txt_in_tool_results(model):
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "tool123",
+                        "content": [
+                            {
+                                "document": {
+                                    "name": "record",
+                                    "format": "json",
+                                    "source": {"bytes": b'{"city":"Tokyo"}'},
+                                }
+                            },
+                            {
+                                "document": {
+                                    "name": "city",
+                                    "format": "xml",
+                                    "source": {"location": {"type": "s3", "uri": "s3://bucket/city.xml"}},
+                                }
+                            },
+                        ],
+                    }
+                }
+            ],
+        }
+    ]
+
+    tru_content = model.format_request(messages)["messages"][0]["content"][0]["toolResult"]["content"]
+    exp_content = [
+        {
+            "document": {
+                "name": "record",
+                "format": "txt",
+                "source": {"bytes": b'{"city":"Tokyo"}'},
+            }
+        },
+        {
+            "document": {
+                "name": "city",
+                "format": "txt",
+                "source": {"s3Location": {"uri": "s3://bucket/city.xml"}},
+            }
+        },
+    ]
+
+    assert tru_content == exp_content
+
+
 def test_format_request_message_content_normalizes_empty_tool_result_content(model, model_id):
     """Test that _format_request_message_content replaces empty toolResult content with a minimal text block.
 
@@ -4205,6 +4257,79 @@ def test_format_request_audio_s3_location(model, model_id):
             }
         },
     }
+
+
+def test_format_request_sends_json_and_xml_documents_as_txt(model):
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "document": {
+                        "name": "record",
+                        "format": "json",
+                        "source": {"bytes": b'{"city":"Tokyo"}'},
+                        "citations": {"enabled": True},
+                        "context": "Customer data",
+                    }
+                },
+                {
+                    "document": {
+                        "name": "city",
+                        "format": "xml",
+                        "source": {
+                            "location": {
+                                "type": "s3",
+                                "uri": "s3://my-bucket/city.xml",
+                                "bucketOwner": "123456789012",
+                            }
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "report",
+                        "format": "pdf",
+                        "source": {"bytes": b"%PDF"},
+                    }
+                },
+            ],
+        }
+    ]
+
+    tru_content = model.format_request(messages)["messages"][0]["content"]
+    exp_content = [
+        {
+            "document": {
+                "name": "record",
+                "format": "txt",
+                "source": {"bytes": b'{"city":"Tokyo"}'},
+                "citations": {"enabled": True},
+                "context": "Customer data",
+            }
+        },
+        {
+            "document": {
+                "name": "city",
+                "format": "txt",
+                "source": {
+                    "s3Location": {
+                        "uri": "s3://my-bucket/city.xml",
+                        "bucketOwner": "123456789012",
+                    }
+                },
+            }
+        },
+        {
+            "document": {
+                "name": "report",
+                "format": "pdf",
+                "source": {"bytes": b"%PDF"},
+            }
+        },
+    ]
+
+    assert tru_content == exp_content
 
 
 def test_format_request_document_s3_location(model, model_id):
@@ -5199,6 +5324,36 @@ def test_model_info_reads_cache_points_for_claude_from_the_shared_model_info(bed
     model = BedrockModel(model_id="us.anthropic.claude-sonnet-4-6")
 
     assert model.model_info.capabilities.prompt_caching == "cache_points"
+
+
+def test_model_info_accepts_json_and_xml_when_the_model_accepts_plain_text(bedrock_client):
+    _ = bedrock_client
+    model_id = "us.anthropic.claude-sonnet-4-6"
+    shared_mime_types = lookup_model_info(model_id).capabilities.accepted_mime_types
+
+    accepted_mime_types = BedrockModel(model_id=model_id).model_info.capabilities.accepted_mime_types
+
+    assert shared_mime_types is not None
+    assert accepted_mime_types == (*shared_mime_types, "application/json", "application/xml")
+
+
+def test_model_info_does_not_accept_json_and_xml_for_a_text_only_model(bedrock_client):
+    _ = bedrock_client
+
+    model = BedrockModel(model_id="amazon.nova-micro-v1:0")
+
+    assert model.model_info.capabilities.accepted_mime_types == ()
+
+
+def test_model_info_keeps_an_explicit_accepted_mime_types_override(bedrock_client):
+    _ = bedrock_client
+    accepted_mime_types = ("text/plain",)
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-6",
+        model_info=ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=accepted_mime_types)),
+    )
+
+    assert model.model_info.capabilities.accepted_mime_types == accepted_mime_types
 
 
 def test_model_info_leaves_caching_unknown_for_other_model_ids(bedrock_client):

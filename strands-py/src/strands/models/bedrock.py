@@ -54,7 +54,7 @@ from ._cache_points import (
     step_back_over_documents,
 )
 from ._defaults import resolve_config_metadata, resolve_max_tokens
-from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo, _accepts_mime_type
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
@@ -636,26 +636,34 @@ class BedrockModel(Model):
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Reports server-side summary as off, how Converse caches the model, and the reasoning it takes back.
+        """Reports server-side summary as off, Converse caching, reasoning, and text document aliases.
 
         Claude-signed reasoning is taken back on a Claude model id, and on a model id that names no vendor, such as an
         application inference profile ARN. Reasoning produced through such an id is not tagged, so it is not kept from
-        other vendors. A ``model_info`` override still wins over all of these.
+        other vendors. JSON and XML documents are accepted whenever the model accepts plain text because Converse
+        receives them with the ``txt`` format. A ``model_info`` override still wins over all of these.
         """
         # A foundation-model or system profile ARN ends in a vendor-qualified id; an application profile's does not.
         model_id = self.config.get("model_id")
         names_no_vendor = isinstance(model_id, str) and "." not in model_id.rsplit("/", 1)[-1]
-        reasoning = ModelCapabilities(
-            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None
-        )
         info = super().model_info
+        accepted_mime_types = info.capabilities.accepted_mime_types
+        accepted_mime_types_with_text_aliases = (
+            tuple(dict.fromkeys((*accepted_mime_types, "application/json", "application/xml")))
+            if accepted_mime_types is not None and _accepts_mime_type(info, "text/plain")
+            else None
+        )
+        capabilities = ModelCapabilities(
+            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None,
+            accepted_mime_types=accepted_mime_types_with_text_aliases,
+        )
         return ModelInfo.merge(
             info,
             SERVER_SIDE_SUMMARY_OFF,
             None
             if self._takes_gpt_cache_points(info)
             else _converse_cache_model_info(str(self.config.get("model_id", ""))),
-            ModelInfo(capabilities=reasoning),
+            ModelInfo(capabilities=capabilities),
             self.config.get("model_info"),
         )
 
@@ -1671,7 +1679,7 @@ class BedrockModel(Model):
             if "name" in document:
                 result["name"] = document["name"]
             if "format" in document:
-                result["format"] = document["format"]
+                result["format"] = "txt" if document["format"] in ("json", "xml") else document["format"]
 
             # Handle source - supports bytes or location
             if "source" in document:

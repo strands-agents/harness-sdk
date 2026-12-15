@@ -189,7 +189,7 @@ _SENDABLE_MIME_TYPES = (
 )
 
 # Anthropic document sources accept only pdf (base64) and plain text; these formats are delivered as text.
-_TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
+_TEXT_FILE_FORMATS = frozenset({"csv", "html", "json", "md", "txt", "xml"})
 
 # Anthropic accepts ``cache_control`` on these block types only; any other block is rejected.
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
@@ -418,20 +418,23 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
-        ``accepted_mime_types`` keeps only the media types this provider sends. ``temporary_messages``
-        follows the model id, not the client, so it is also on through the Bedrock and Vertex clients. If those reject
-        the turn-scoped system messages, set
+        ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
+        accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
+        Bedrock and Vertex clients. If those reject the turn-scoped system messages, set
         ``model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))``.
         See :attr:`strands.models.Model.model_info`.
         """
         shared = lookup_model_info(self.config.get("model_id"))
         capabilities = shared.capabilities
+        accepted_mime_types = tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t))
+        if _accepts_mime_type(shared, "text/plain"):
+            accepted_mime_types += ("application/json", "application/xml")
         return ModelInfo.merge(
             super().model_info,
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
-                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                    accepted_mime_types=accepted_mime_types,
                     # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
                     reasoning_provider="anthropic",
                 )

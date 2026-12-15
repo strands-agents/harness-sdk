@@ -544,6 +544,34 @@ def test_format_request_with_system_prompt(model, messages, model_id, max_tokens
                 "type": "document",
             },
         ),
+        (
+            {
+                "document": {"format": "json", "name": "test doc", "source": {"bytes": b'{"city":"Tokyo"}'}},
+            },
+            {
+                "source": {
+                    "data": '{"city":"Tokyo"}',
+                    "media_type": "text/plain",
+                    "type": "text",
+                },
+                "title": "test doc",
+                "type": "document",
+            },
+        ),
+        (
+            {
+                "document": {"format": "xml", "name": "test doc", "source": {"bytes": b"<city>Tokyo</city>"}},
+            },
+            {
+                "source": {
+                    "data": "<city>Tokyo</city>",
+                    "media_type": "text/plain",
+                    "type": "text",
+                },
+                "title": "test doc",
+                "type": "document",
+            },
+        ),
     ],
 )
 def test_format_request_with_document(content, formatted_content, model, model_id, max_tokens):
@@ -2175,6 +2203,8 @@ _SENDABLE = (
     "text/html",
     "text/markdown",
     "text/plain",
+    "application/json",
+    "application/xml",
 )
 
 
@@ -2186,6 +2216,16 @@ def test_model_info_keeps_only_the_listed_types_the_provider_sends(anthropic_cli
 
     assert model.model_info.capabilities.accepted_mime_types == _SENDABLE
     assert not _accepts_mime_type(model.model_info, _OFFICE_TYPES[1])
+
+
+def test_model_info_omits_text_document_aliases_when_plain_text_is_not_accepted(anthropic_client):
+    _ = anthropic_client
+    shared = ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("image/png",)))
+
+    with unittest.mock.patch.object(strands.models.anthropic, "lookup_model_info", return_value=shared):
+        accepted_mime_types = AnthropicModel(model_id="m1", max_tokens=1).model_info.capabilities.accepted_mime_types
+
+    assert accepted_mime_types == ("image/png",)
 
 
 @pytest.mark.parametrize("model_id", ["claude-sonnet-4-20250514", "claude-mythos-preview"])
