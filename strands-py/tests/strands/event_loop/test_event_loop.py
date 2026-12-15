@@ -3082,10 +3082,27 @@ async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_fini
 
 
 @pytest.mark.asyncio
-async def test_stream_async_early_aclose_finalizes_nested_generators_and_spans(agent, model):
+async def test_stream_async_early_aclose_finalizes_nested_generators_and_spans():
     """Closing Agent.stream_async early must finalize nested async generators and end cycle/model spans."""
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
     inner_finalized = False
     created_spans = []
+
+    class _EarlyCloseModel(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            nonlocal inner_finalized
+            try:
+                yield {"messageStart": {"role": "assistant"}}
+                yield {"contentBlockStart": {"start": {}}}
+                yield {"contentBlockDelta": {"delta": {"text": "hello"}}}
+                yield {"contentBlockDelta": {"delta": {"text": " world"}}}
+                yield {"contentBlockStop": {}}
+                yield {"messageStop": {"stopReason": "end_turn"}}
+            finally:
+                inner_finalized = True
+
+    agent = strands.Agent(model=_EarlyCloseModel([]), callback_handler=None)
 
     tracer = strands.event_loop.event_loop.get_tracer()
     orig_start_cycle = tracer.start_event_loop_cycle_span
@@ -3100,20 +3117,6 @@ async def test_stream_async_early_aclose_finalizes_nested_generators_and_spans(a
         span = orig_start_model(*args, **kwargs)
         created_spans.append(span)
         return span
-
-    async def model_stream(*args, **kwargs):
-        nonlocal inner_finalized
-        try:
-            yield {"messageStart": {"role": "assistant"}}
-            yield {"contentBlockStart": {"start": {}}}
-            yield {"contentBlockDelta": {"delta": {"text": "hello"}}}
-            yield {"contentBlockDelta": {"delta": {"text": " world"}}}
-            yield {"contentBlockStop": {}}
-            yield {"messageStop": {"stopReason": "end_turn"}}
-        finally:
-            inner_finalized = True
-
-    model.stream.side_effect = model_stream
 
     with (
         unittest.mock.patch.object(tracer, "start_event_loop_cycle_span", side_effect=record_cycle_span),

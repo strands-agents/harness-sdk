@@ -1,5 +1,6 @@
 """Utilities for handling streaming responses from language models."""
 
+import contextlib
 import copy
 import json
 import logging
@@ -486,48 +487,49 @@ async def process_stream(
     # Set while reported usage is not yet in the invocation context, for a stream that raises or whose consumer stops.
     usage_unrecorded = False
     try:
-        async for chunk in chunks:
-            # Check for cancellation during stream processing
-            if cancel_signal and cancel_signal.is_set():
-                logger.debug("cancellation detected during stream processing")
-                _record_usage(invocation_context, usage, model_key)
-                usage_unrecorded = False
-                # Return cancelled stop reason with cancellation message
-                # The incomplete message in state["message"] is discarded and never added to agent.messages
-                yield ModelStopReason(
-                    stop_reason="cancelled",
-                    message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
-                    usage=usage,
-                    metrics=metrics,
-                )
-                return
+        async with contextlib.aclosing(chunks) if hasattr(chunks, "aclose") else contextlib.nullcontext():
+            async for chunk in chunks:
+                # Check for cancellation during stream processing
+                if cancel_signal and cancel_signal.is_set():
+                    logger.debug("cancellation detected during stream processing")
+                    _record_usage(invocation_context, usage, model_key)
+                    usage_unrecorded = False
+                    # Return cancelled stop reason with cancellation message
+                    # The incomplete message in state["message"] is discarded and never added to agent.messages
+                    yield ModelStopReason(
+                        stop_reason="cancelled",
+                        message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+                        usage=usage,
+                        metrics=metrics,
+                    )
+                    return
 
-            # Track first byte time when we get first content
-            if first_byte_time is None and ("contentBlockDelta" in chunk or "contentBlockStart" in chunk):
-                first_byte_time = time.time()
-            # Read before the chunk is yielded, so a consumer that stops on it still gets its usage counted.
-            if "metadata" in chunk:
-                time_to_first_byte_ms = (
-                    int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
-                )
-                usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
-                usage_unrecorded = True
-            yield ModelStreamChunkEvent(chunk=chunk)
+                # Track first byte time when we get first content
+                if first_byte_time is None and ("contentBlockDelta" in chunk or "contentBlockStart" in chunk):
+                    first_byte_time = time.time()
+                # Read before the chunk is yielded, so a consumer that stops on it still gets its usage counted.
+                if "metadata" in chunk:
+                    time_to_first_byte_ms = (
+                        int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
+                    )
+                    usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
+                    usage_unrecorded = True
+                yield ModelStreamChunkEvent(chunk=chunk)
 
-            if "messageStart" in chunk:
-                state["message"] = handle_message_start(chunk["messageStart"], state["message"])
-            elif "contentBlockStart" in chunk:
-                state["current_tool_use"] = handle_content_block_start(chunk["contentBlockStart"])
-            elif "contentBlockDelta" in chunk:
-                state, typed_event = handle_content_block_delta(chunk["contentBlockDelta"], state)
-                yield typed_event
-            elif "contentBlockStop" in chunk:
-                state = handle_content_block_stop(state)
-            elif "messageStop" in chunk:
-                saw_message_stop = True
-                stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
-            elif "redactContent" in chunk:
-                handle_redact_content(chunk["redactContent"], state)
+                if "messageStart" in chunk:
+                    state["message"] = handle_message_start(chunk["messageStart"], state["message"])
+                elif "contentBlockStart" in chunk:
+                    state["current_tool_use"] = handle_content_block_start(chunk["contentBlockStart"])
+                elif "contentBlockDelta" in chunk:
+                    state, typed_event = handle_content_block_delta(chunk["contentBlockDelta"], state)
+                    yield typed_event
+                elif "contentBlockStop" in chunk:
+                    state = handle_content_block_stop(state)
+                elif "messageStop" in chunk:
+                    saw_message_stop = True
+                    stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
+                elif "redactContent" in chunk:
+                    handle_redact_content(chunk["redactContent"], state)
     except BaseException:
         # Usage the provider already reported is spent even though the call didn't finish.
         if usage_unrecorded:
@@ -603,7 +605,7 @@ async def stream_messages(
     # Lazy: _model_proxy imports this module at load time.
     from ..models._model_proxy import ModelProxy
 
-    async for event in ModelProxy(model).stream(
+    stream = ModelProxy(model).stream(
         messages,
         tool_specs,
         system_prompt,
@@ -616,5 +618,7 @@ async def stream_messages(
         agent_metadata=agent_metadata,
         structured_output_model=structured_output_model,
         invocation_context=invocation_context,
-    ):
-        yield event
+    )
+    async with contextlib.aclosing(stream) if hasattr(stream, "aclose") else contextlib.nullcontext():
+        async for event in stream:
+            yield event
