@@ -16,7 +16,7 @@ from typing import Any, Protocol, TypeVar, cast, get_args
 
 import openai
 from openai.types.chat.parsed_chat_completion import ParsedChatCompletion
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from typing_extensions import Unpack, override
 
 from ..agent.agent_metadata import AgentMetadata
@@ -95,6 +95,39 @@ def _apply_chat_completions_tools(client: Any, request: dict[str, Any]) -> ChatC
         )
         request["reasoning_effort"] = "none"
     return limit
+
+
+_JSON_WHITESPACE = " \t\n\r"
+
+
+def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
+    """Parse content that holds one JSON document repeated, which Chat Completions occasionally returns.
+
+    Raises the original error for anything else.
+    """
+    details = error.errors()[0]
+    content = details.get("input")
+    if error.error_count() != 1 or details["type"] != "json_invalid" or not isinstance(content, str):
+        raise error
+
+    decoder = json.JSONDecoder()
+    documents: list[Any] = []
+    first = ""
+    remaining = content.strip(_JSON_WHITESPACE)
+    while remaining:
+        try:
+            document, end = decoder.raw_decode(remaining)
+        except json.JSONDecodeError:
+            raise error from None
+        first = first or remaining[:end]
+        documents.append(document)
+        remaining = remaining[end:].lstrip(_JSON_WHITESPACE)
+
+    if len(documents) < 2 or any(document != documents[0] for document in documents):
+        raise error
+    parsed = output_model.model_validate_json(first)
+    logger.warning("document_count=<%d> | OpenAI returned the structured output repeated", len(documents))
+    return parsed
 
 
 def _with_responses_hint(error: openai.BadRequestError, model_id: str) -> openai.BadRequestError:
@@ -1117,6 +1150,9 @@ class OpenAIModel(Model):
                     logger.warning("OpenAI threw context window overflow error")
                     raise ContextWindowOverflowException(str(error)) from error
                 raise
+            except ValidationError as error:
+                yield {"output": _parse_repeated_json(output_model, error)}
+                return
 
         parsed: T | None = None
         # Find the first choice with tool_calls

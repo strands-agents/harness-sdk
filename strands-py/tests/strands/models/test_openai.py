@@ -1824,6 +1824,66 @@ async def test_structured_output_forwards_request_params(openai_client, model_id
     )
 
 
+def _validation_error(output_model_cls, content):
+    try:
+        output_model_cls.model_validate_json(content)
+    except pydantic.ValidationError as error:
+        return error
+    raise AssertionError("content is valid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"John","age":30}',
+        ' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n',
+    ],
+)
+async def test_structured_output_repeated_document(
+    openai_client, model, messages, test_output_model_cls, alist, content
+):
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John"}',
+    ],
+)
+async def test_structured_output_invalid_content_raises(openai_client, model, messages, test_output_model_cls, content):
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(
+    openai_client, model, messages, test_output_model_cls
+):
+    content = '{"name":"John","age":"thirty"}\n{"name":"John","age":"thirty"}'
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value.errors()[0]["type"] == "int_parsing"
+
+
 def test_config_validation_warns_on_unknown_keys(openai_client, captured_warnings):
     """Test that unknown config keys emit a warning."""
     OpenAIModel({"api_key": "test"}, model_id="test-model", invalid_param="test")
