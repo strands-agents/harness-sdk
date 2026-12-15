@@ -168,17 +168,33 @@ describe('A2AExecutor', () => {
       expect(options?.invocationState).toEqual({ a2aRequestContext: context })
     })
 
-    it('re-throws when agent throws, publishing only the initial task event', async () => {
+    it('ends the task as failed when the agent throws', async () => {
       const model = new MockMessageModel().addTurn(new Error('Agent failed'))
       const agent = new Agent({ model, printer: false })
       const executor = new A2AExecutor({ agent })
       const eventBus = createMockEventBus()
 
-      await expect(executor.execute(createRequestContext('Hello'), eventBus)).rejects.toThrow('Agent failed')
+      await executor.execute(createRequestContext('Hello'), eventBus)
 
-      // Only the initial task registration event is published before the error
       expect(eventBus.events).toStrictEqual([
         { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'working' } },
+        {
+          kind: 'status-update',
+          taskId: 'task-1',
+          contextId: 'ctx-1',
+          status: {
+            state: 'failed',
+            message: {
+              kind: 'message',
+              role: 'agent',
+              messageId: expect.any(String),
+              taskId: 'task-1',
+              contextId: 'ctx-1',
+              parts: [{ kind: 'text', text: 'Agent execution error: Agent failed' }],
+            },
+          },
+          final: true,
+        },
       ])
     })
 
@@ -249,6 +265,81 @@ describe('A2AExecutor', () => {
 
       await expect(executor.execute(context, eventBus)).rejects.toThrow('No content blocks available')
       expect(eventBus.events).toStrictEqual([])
+    })
+  })
+
+  describe('agent failures through the request handler', () => {
+    const card: AgentCard = {
+      name: 'Failing Agent',
+      description: '',
+      version: '0.0.1',
+      protocolVersion: '0.2.0',
+      url: '',
+      defaultInputModes: ['text/plain'],
+      defaultOutputModes: ['text/plain'],
+      skills: [],
+      capabilities: { streaming: true },
+    }
+
+    const message: A2AMessage = {
+      kind: 'message',
+      messageId: 'msg-1',
+      role: 'user',
+      contextId: 'ctx-1',
+      parts: [{ kind: 'text', text: 'Hello' }],
+    }
+
+    function failingExecutor(): A2AExecutor {
+      return new A2AExecutor({
+        agentFactory: () =>
+          new Agent({ model: new MockMessageModel().addTurn(new Error('Agent failed')), printer: false }),
+      })
+    }
+
+    it('ends the task the client holds as failed', async () => {
+      const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), failingExecutor())
+
+      const accepted = (await handler.sendMessage({ message, configuration: { blocking: false } })) as Task
+
+      await vi.waitFor(async () => {
+        expect((await handler.getTask({ id: accepted.id })).status.state).toBe('failed')
+      })
+      const failed = await handler.getTask({ id: accepted.id })
+      expect(failed.status.message?.parts).toStrictEqual([
+        { kind: 'text', text: 'Agent execution error: Agent failed' },
+      ])
+    })
+
+    it('reports a streamed failure under the id of the task', async () => {
+      const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), failingExecutor())
+
+      const events = []
+      for await (const event of handler.sendMessageStream({ message })) {
+        events.push(event)
+      }
+
+      const taskIds = events.map((event) => (event.kind === 'task' ? event.id : event.taskId))
+      expect(new Set(taskIds).size).toBe(1)
+      expect(events.at(-1)).toMatchObject({ kind: 'status-update', status: { state: 'failed' }, final: true })
+    })
+
+    it('ends the task as failed when the agent cannot be created', async () => {
+      const executor = new A2AExecutor({
+        agentFactory: () => {
+          throw new Error('Factory down')
+        },
+      })
+      const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), executor)
+
+      const accepted = (await handler.sendMessage({ message, configuration: { blocking: false } })) as Task
+
+      await vi.waitFor(async () => {
+        expect((await handler.getTask({ id: accepted.id })).status.state).toBe('failed')
+      })
+      const failed = await handler.getTask({ id: accepted.id })
+      expect(failed.status.message?.parts).toStrictEqual([
+        { kind: 'text', text: 'Agent execution error: Factory down' },
+      ])
     })
   })
 
@@ -744,14 +835,23 @@ describe('A2AExecutor context isolation', () => {
       expect(resumedWith).toStrictEqual([])
     })
 
-    it('rethrows a failed run even when the task was waiting for input', async () => {
+    it('ends the task as failed when a run fails while the task was waiting for input', async () => {
       const model = new MockMessageModel().addTurn(new Error('Agent failed'))
       const executor = new A2AExecutor({ agentFactory: () => new Agent({ model, printer: false }) })
       const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const eventBus = createMockEventBus()
 
-      await expect(executor.execute({ ...createRequestContext('Hello'), task }, createMockEventBus())).rejects.toThrow(
-        'Agent failed'
-      )
+      await executor.execute({ ...createRequestContext('Hello'), task }, eventBus)
+
+      expect(eventBus.events.at(-1)).toMatchObject({
+        kind: 'status-update',
+        taskId: 'task-1',
+        status: {
+          state: 'failed',
+          message: { parts: [{ kind: 'text', text: 'Agent execution error: Agent failed' }] },
+        },
+        final: true,
+      })
     })
 
     it('rethrows an A2AError raised by the run instead of refusing the message', async () => {
