@@ -14,7 +14,10 @@
  * over time, but existing fields will not be removed or repurposed.
  */
 export interface BackoffContext {
-  /** 1-based index of the attempt that just failed. Must be \>= 1. */
+  /**
+   * 1-based count of the failures the retry strategy has retried, including the one that just failed.
+   * Retries requested by other hooks do not advance it. Must be \>= 1.
+   */
   attempt: number
   /** Total milliseconds elapsed since the first attempt started. */
   elapsedMs: number

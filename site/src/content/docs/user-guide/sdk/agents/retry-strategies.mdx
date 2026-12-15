@@ -141,7 +141,7 @@ agent = Agent(
 )
 ```
 
-For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. Unlike TypeScript, `attempt` counts only the failures the strategy itself retries, so retries requested by other hooks do not advance it:
+For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. As in every SDK, `attempt` counts only the failures the strategy itself retries, so retries requested by other hooks do not advance it:
 
 ```python
 from strands.retry import BackoffContext
@@ -294,8 +294,6 @@ class TimeoutRetryStrategy(ModelRetryStrategy):
 agent = Agent(retry_strategy=TimeoutRetryStrategy())
 ```
 
-The default policy counts only the failures it retries, so retries requested by other hooks do not consume its `max_attempts` budget.
-
 A retry-strategy instance carries per-turn state and must not be shared across agents. Create a new instance per agent.
 
 </Tab>
@@ -313,7 +311,7 @@ specific error types.
 --8<-- "user-guide/sdk/agents/retry-strategies.ts:custom_subclass"
 ```
 
-For full control over the retry decision (custom backoff state, attempt-aware logic), subclass the abstract `ModelRetryStrategy` directly and implement `computeRetryDecision`. The base class handles short-circuits, per-turn state reset, and sleeping between attempts.
+For full control over the retry decision (custom backoff state, attempt-aware logic), subclass the abstract `ModelRetryStrategy` directly and implement `computeRetryDecision`. The base class handles short-circuits, calls `onFirstModelAttempt` so you can clear per-budget state when a fresh budget starts (a new turn or a model-routing switch), and sleeps between attempts.
 
 A retry-strategy instance carries per-turn state and must not be shared across agents. Create a new instance per agent.
 
@@ -333,6 +331,10 @@ agents. Create a new instance per agent.
 
 </Tab>
 </Tabs>
+
+In every SDK, the default strategy counts only the failures it retries, so retries requested by
+other hooks and the agent loop's re-asks do not use up its attempt budget. A successful model call
+starts a fresh budget.
 
 ### Using a Hook
 
