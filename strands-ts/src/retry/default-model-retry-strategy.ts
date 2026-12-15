@@ -23,8 +23,8 @@ const DEFAULT_BACKOFF_MAX_MS = 240_000
  */
 export interface DefaultModelRetryStrategyOptions {
   /**
-   * Total model attempts before giving up and re-raising the error.
-   * Must be \>= 1. Default {@link DEFAULT_MAX_ATTEMPTS}.
+   * Retryable failures in a row (the first call's included) before giving up and re-raising the
+   * error. Loop re-asks and hook-requested retries do not count. Must be \>= 1. Default {@link DEFAULT_MAX_ATTEMPTS}.
    */
   maxAttempts?: number
   /**
@@ -120,7 +120,18 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
     return { retry: true, waitMs }
   }
 
+  /** @internal */
+  override async retryModel(event: AfterModelCallEvent): Promise<void> {
+    // Like Python, a success no hook retried (such as one the loop re-asks) starts a fresh budget.
+    if (!event.retry && event.error === undefined) this._resetBudget()
+    await super.retryModel(event)
+  }
+
   protected override onFirstModelAttempt(): void {
+    this._resetBudget()
+  }
+
+  private _resetBudget(): void {
     this._currentAttempt = 0
     this._lastDelayMs = undefined
     this._firstFailureAt = undefined

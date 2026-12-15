@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 use super::backoff_strategy::{BackoffContext, BackoffStrategy, ExponentialBackoff, ExponentialBackoffOptions};
-use super::model_retry_strategy::{ModelRetryContext, ModelRetryStrategy};
+use super::model_retry_strategy::{ModelRetryContext, ModelRetryStrategy, RetryToken};
 use super::retry_strategy::RetryDecision;
 use crate::error::{Error, Result};
 
@@ -33,8 +33,8 @@ crate::callback::callback! {
 /// Options for [`DefaultModelRetryStrategy`] (`DefaultModelRetryStrategyOptions`).
 #[derive(Clone, bon::Builder)]
 pub struct DefaultModelRetryStrategyOptions {
-    /// Total model attempts before giving up and returning the error. Must be at least 1.
-    /// Default 6.
+    /// Retryable failures in a row (the first call's included) before giving up and returning the
+    /// error. Loop re-asks and hook-requested retries do not count. Must be at least 1. Default 6.
     #[builder(default = DEFAULT_MAX_ATTEMPTS)]
     pub max_attempts: u32,
     /// Backoff between retries. Default: exponential from 4 s, capped at 240 s, with full jitter.
@@ -119,7 +119,7 @@ impl DefaultModelRetryStrategy {
         })
     }
 
-    /// Total model attempts before giving up.
+    /// Retryable failures in a row before giving up.
     #[must_use]
     pub fn max_attempts(&self) -> u32 {
         self.max_attempts
@@ -203,6 +203,11 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
     }
 
     fn on_first_model_attempt(&self) {
+        *self.lock() = BudgetState::default();
+    }
+
+    // Like Python, a success no hook retried (such as one the loop re-asks) starts a fresh budget.
+    fn on_model_success(&self, _: RetryToken) {
         *self.lock() = BudgetState::default();
     }
 }

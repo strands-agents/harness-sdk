@@ -8,6 +8,7 @@ import type { RetryDecision } from '../retry-strategy.js'
 import { ConstantBackoff, type BackoffStrategy } from '../backoff-strategy.js'
 import { AfterModelCallEvent } from '../../hooks/events.js'
 import { ModelThrottledError, ModelNetworkError } from '../../errors.js'
+import { Message } from '../../types/messages.js'
 import { createMockAgent, invokeTrackedHook, type MockAgent } from '../../__fixtures__/agent-helpers.js'
 
 function makeErrorEvent(agent: MockAgent, error: Error, attemptCount: number): AfterModelCallEvent {
@@ -308,6 +309,42 @@ describe('DefaultModelRetryStrategy', () => {
 
     expect(events.map((event) => event.retry)).toStrictEqual([true, true, undefined])
     expect(nextDelay.mock.calls.map(([context]) => context.attempt)).toStrictEqual([1, 2])
+  })
+
+  it('resets its budget on a success without calling onFirstModelAttempt', async () => {
+    const nextDelay = vi.fn<BackoffStrategy['nextDelay']>().mockReturnValue(1)
+    const onFirstModelAttempt = vi.fn()
+    class Spying extends DefaultModelRetryStrategy {
+      protected override onFirstModelAttempt(): void {
+        onFirstModelAttempt()
+        super.onFirstModelAttempt()
+      }
+    }
+    const strategy = new Spying({ maxAttempts: 3, backoff: { nextDelay } })
+    const agent = createMockAgent()
+    strategy.initAgent(agent)
+
+    const failure = makeErrorEvent(agent, new ModelThrottledError('x'), 1)
+    const pending = invokeTrackedHook(agent, failure)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    const success = new AfterModelCallEvent({
+      agent,
+      model: {} as never,
+      attemptCount: 2,
+      stopData: { message: new Message({ role: 'assistant', content: [] }), stopReason: 'toolUse' },
+      invocationState: {},
+    })
+    await invokeTrackedHook(agent, success)
+    const next = invokeTrackedHook(agent, makeErrorEvent(agent, new ModelThrottledError('x'), 3))
+    await vi.advanceTimersByTimeAsync(1)
+    await next
+
+    expect(nextDelay.mock.calls.map(([context]) => context)).toStrictEqual([
+      { attempt: 1, elapsedMs: expect.any(Number) },
+      { attempt: 1, elapsedMs: expect.any(Number) },
+    ])
+    expect(onFirstModelAttempt).toHaveBeenCalledOnce()
   })
 
   it('lets subclasses expand the retryable set by overriding isRetryable', async () => {
