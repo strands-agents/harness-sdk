@@ -374,8 +374,8 @@ class AnthropicModel(Model):
         self.config = AnthropicModel.AnthropicConfig(**model_config)
         if self._known_max_tokens(self.config) is None:
             warnings.warn(
-                f"max_tokens=<{_DEFAULT_MAX_TOKENS}> | using default maxTokens, which is subject to change"
-                " | set maxTokens explicitly to pin the value",
+                f"max_tokens=<{_DEFAULT_MAX_TOKENS}> | using default max_tokens, which is subject to change"
+                " | set max_tokens explicitly to pin the value",
                 stacklevel=2,
             )
 

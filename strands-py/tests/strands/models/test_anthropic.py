@@ -158,7 +158,7 @@ def test__init__explicit_max_tokens_wins_over_the_model_info_output_limit(anthro
     assert model.format_request(messages)["max_tokens"] == 1
 
 
-_DEFAULT_MAX_TOKENS_WARNING = r"max_tokens=<64000> \| using default maxTokens, which is subject to change"
+_DEFAULT_MAX_TOKENS_WARNING = r"max_tokens=<64000> \| using default max_tokens, which is subject to change"
 
 
 @pytest.mark.parametrize(
@@ -190,7 +190,7 @@ def test__init__no_default_max_tokens_warning_when_the_model_info_has_a_limit(an
 
     AnthropicModel(model_id="claude-sonnet-4-6").get_config()
 
-    assert not [w for w in captured_warnings if "using default maxTokens" in str(w.message)]
+    assert not [w for w in captured_warnings if "using default max_tokens" in str(w.message)]
 
 
 def test_default_max_tokens_warning_is_emitted_once_at_construction(anthropic_client, messages):
@@ -204,7 +204,7 @@ def test_default_max_tokens_warning_is_emitted_once_at_construction(anthropic_cl
         model.format_request(messages)
         model.update_config(model_id="other-unknown-model")
 
-    assert len([w for w in captured if "using default maxTokens" in str(w.message)]) == 1
+    assert len([w for w in captured if "using default max_tokens" in str(w.message)]) == 1
 
 
 def test_update_config_re_resolves_the_default_max_tokens(anthropic_client, messages):
