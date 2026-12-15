@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from ..tools.structured_output.structured_output_utils import _output_json_schema
 from ._model_info import ModelInfo
+from ._strict_schema import _append_to_description
 
 logger = logging.getLogger(__name__)
 
@@ -210,9 +211,9 @@ def find_unsupported_native_output_feature(schema: dict[str, Any]) -> str | None
 def to_native_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Convert a JSON schema to the subset native structured output accepts.
 
-    Mirrors ``anthropic.transform_schema``, which ``AnthropicModel`` uses directly, for providers without the
-    ``anthropic`` package: objects get ``additionalProperties: false``, and keywords outside the supported subset are
-    moved into the field description, where the model can still follow them. Validate the result against the original
+    Mirrors ``anthropic.transform_schema``, for every provider: objects get ``additionalProperties: false``, and
+    keywords outside the supported subset are moved into the field description as JSON, where the model can still
+    follow them. Validate the result against the original
     model, which still enforces every constraint.
 
     Args:
@@ -254,9 +255,7 @@ def to_native_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
         _convert_array(remaining, converted)
 
     if remaining:
-        unsupported = "{" + ", ".join(f"{key}: {value}" for key, value in remaining.items()) + "}"
-        description = converted.get("description")
-        converted["description"] = f"{description}\n\n{unsupported}" if description is not None else unsupported
+        _append_to_description(converted, list(remaining.items()))
 
     return converted
 

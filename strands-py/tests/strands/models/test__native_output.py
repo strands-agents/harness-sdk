@@ -189,12 +189,19 @@ def test_find_unsupported_native_output_feature(schema, exp_feature):
 
 
 @pytest.mark.skipif(ANTHROPIC_VERSION < (2, 7), reason="to_native_output_schema mirrors anthropic>=2.7.0")
-@pytest.mark.parametrize("output_model", [Person, Team, WithNestedDict, WithMixedLiteral])
+@pytest.mark.parametrize("output_model", [Person, WithMixedLiteral])
 def test_to_native_output_schema_matches_anthropic_transform_schema(output_model):
     tru_schema = to_native_output_schema(output_model.model_json_schema())
     exp_schema = anthropic.transform_schema(output_model)
 
     assert tru_schema == exp_schema
+
+
+def test_to_native_output_schema_writes_moved_keywords_as_json():
+    tru_schema = to_native_output_schema(Team.model_json_schema())
+
+    assert tru_schema["properties"]["code"]["description"] == 'Team code\n\n{pattern: "^[A-Z]+$"}'
+    assert tru_schema["properties"]["lead"]["description"] == "{default: null}"
 
 
 def test_to_native_output_schema_untyped_node():
