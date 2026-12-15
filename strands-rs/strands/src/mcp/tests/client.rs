@@ -694,6 +694,27 @@ fn throws_when_both_auth_and_auth_provider_are_provided() {
 }
 
 #[test]
+fn throws_when_issuer_is_j() {
+    for issuer in ["", "auth.example.com", "ftp://auth.example.com"] {
+        let error = config_error(McpClientConfig {
+            url: Some("https://mcp.example.com".to_owned()),
+            auth: Some(
+                McpClientCredentials::builder()
+                    .client_id("id")
+                    .client_secret("secret")
+                    .issuer(issuer)
+                    .build(),
+            ),
+            ..McpClientConfig::default()
+        });
+        assert!(
+            error.contains("\"auth.issuer\" must be an http:// or https:// URL"),
+            "{issuer:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn throws_on_an_invalid_url() {
     let error = config_error(McpClientConfig {
         url: Some("not a url".to_owned()),

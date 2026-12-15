@@ -12,7 +12,7 @@ use reqwest::Url;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::auth::{AuthClient, AuthError, ClientCredentialsConfig, OAuthState};
+use rmcp::transport::auth::{AuthClient, AuthError, ClientCredentialsConfig};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError, StreamableHttpPostResponse,
 };
@@ -22,6 +22,7 @@ use sse_stream::{Error as SseError, Sse};
 use super::error::McpError;
 use super::transport::{BoxedTransport, McpTransport};
 use crate::error::BoxError;
+use crate::logging::warn_once;
 use crate::types::JsonValue;
 
 /// OAuth client credentials for machine-to-machine authentication (`McpClientCredentials`).
@@ -50,6 +51,10 @@ pub struct McpClientCredentials {
     #[serde(default)]
     #[builder(default)]
     pub allow_private_addresses: bool,
+    /// Issuer URL of the authorization server the credentials belong to. When set, they are only
+    /// sent there.
+    #[serde(default)]
+    pub issuer: Option<String>,
 }
 
 impl fmt::Debug for McpClientCredentials {
@@ -59,6 +64,7 @@ impl fmt::Debug for McpClientCredentials {
             .field("client_secret", &"<redacted>")
             .field("scopes", &self.scopes)
             .field("allow_private_addresses", &self.allow_private_addresses)
+            .field("issuer", &self.issuer)
             .finish()
     }
 }
@@ -341,8 +347,20 @@ fn auth_error(error: &AuthError) -> McpError {
     McpError::transport(format!("MCP authorization failed: {error}"))
 }
 
+/// RFC 8414 issuer identifiers, tolerating one trailing `/` on either side.
+fn issuers_match(a: &str, b: &str) -> bool {
+    a == b || a.strip_suffix('/') == Some(b) || b.strip_suffix('/') == Some(a)
+}
+
+fn has_http_scheme(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+    })
+}
+
 async fn credentials_client(url: &Url, credentials: &McpClientCredentials) -> Result<CredentialsClient, McpError> {
-    let manager = if credentials.allow_private_addresses {
+    let mut manager = if credentials.allow_private_addresses {
         tracing::debug!(
             "client_id=<{}> | allowing private addresses in mcp authorization metadata",
             credentials.client_id
@@ -352,20 +370,43 @@ async fn credentials_client(url: &Url, credentials: &McpClientCredentials) -> Re
         rmcp::transport::AuthorizationManager::new(url.as_str()).await
     }
     .map_err(|error| auth_error(&error))?;
-    let mut state = OAuthState::Unauthorized(manager);
+    let metadata = manager
+        .resolve_metadata()
+        .await
+        .map_err(|error| auth_error(&error))?
+        .metadata;
+    if let Some(issuer) = &credentials.issuer {
+        match metadata.issuer.as_deref() {
+            Some(received) if issuers_match(received, issuer) => {}
+            Some(received) => {
+                return Err(McpError::transport(format!(
+                    "MCP authorization failed: authorization server issuer \"{received}\" does not match the configured issuer \"{issuer}\""
+                )));
+            }
+            None => {
+                return Err(McpError::transport(format!(
+                    "MCP authorization failed: authorization server metadata has no issuer to match the configured issuer \"{issuer}\""
+                )));
+            }
+        }
+    }
+    manager.set_metadata(metadata);
     let config = ClientCredentialsConfig::ClientSecret {
         client_id: credentials.client_id.clone(),
         client_secret: credentials.client_secret.clone(),
         scopes: credentials.scopes.clone().unwrap_or_default(),
         resource: Some(url.to_string()),
     };
-    state
-        .authenticate_client_credentials(config.clone())
+    manager
+        .validate_client_credentials_metadata(&config)
+        .map_err(|error| auth_error(&error))?;
+    manager
+        .configure_client_credentials(&config)
+        .map_err(|error| auth_error(&error))?;
+    manager
+        .exchange_client_credentials(&config)
         .await
         .map_err(|error| auth_error(&error))?;
-    let manager = state
-        .into_authorization_manager()
-        .ok_or_else(|| McpError::transport("MCP authorization failed: no authorized session"))?;
     Ok(CredentialsClient {
         auth: AuthClient::new(reqwest::Client::new(), manager),
         config: Arc::new(config),
@@ -419,6 +460,20 @@ pub(crate) fn streamable_http(
 ) -> Result<McpTransport, McpError> {
     let url = Url::parse(url).map_err(|error| McpError::other(format!("Invalid URL \"{url}\": {error}")))?;
     let headers = header_map(headers)?;
+    if let HttpAuth::Credentials(credentials) = &auth {
+        match &credentials.issuer {
+            Some(issuer) if !has_http_scheme(issuer) => {
+                return Err(McpError::other(
+                    "McpClientConfig: \"auth.issuer\" must be an http:// or https:// URL",
+                ));
+            }
+            Some(_) => {}
+            None => warn_once(&format!(
+                "host=<{}> | oauth client credentials have no issuer, the mcp server decides which authorization server receives them | set the auth issuer to pin the authorization server",
+                url.host_str().unwrap_or_default()
+            )),
+        }
+    }
     let factory = Arc::new(move || -> BoxFuture<'static, Result<BoxedTransport, McpError>> {
         Box::pin(start(url.clone(), headers.clone(), auth.clone()))
     });

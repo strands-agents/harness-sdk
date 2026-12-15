@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
+use crate::logging::forget_warning;
 use crate::mcp::http::HttpAuth;
 use crate::mcp::{
     McpAuthProvider, McpCallToolOptions, McpClientCredentials, McpConnectionState, StdioServerParameters,
 };
+use crate::test_support::record_logs;
 
 /// A provider that always supplies the same token.
 pub(super) struct StaticToken(pub(super) String);
@@ -128,7 +130,7 @@ fn credentials_client(url: &str, scopes: Option<Vec<String>>) -> McpClient {
         client_id: "client".to_owned(),
         client_secret: "secret".to_owned(),
         scopes,
-        allow_private_addresses: false,
+        ..McpClientCredentials::default()
     };
     let auth = HttpAuth::Credentials(credentials);
     let transport = crate::mcp::http::streamable_http(url, &BTreeMap::new(), auth).unwrap();
@@ -148,6 +150,50 @@ async fn passes_scopes_as_space_separated_string() {
     let http = serve_http(TestServer::new(), Some("token-123")).await;
     let client = credentials_client(&http.url("/mcp"), Some(vec!["read".to_owned(), "write".to_owned()]));
     assert_eq!(echo(&client, "scoped").await, "scoped");
+}
+
+fn issuer_client(url: &str, issuer: Option<&str>) -> McpClient {
+    url_client(McpClientConfig {
+        url: Some(url.to_owned()),
+        auth: Some(McpClientCredentials {
+            client_id: "client".to_owned(),
+            client_secret: "secret".to_owned(),
+            issuer: issuer.map(str::to_owned),
+            ..McpClientCredentials::default()
+        }),
+        ..McpClientConfig::default()
+    })
+}
+
+#[tokio::test]
+async fn passes_issuer_as_expected_issuer_without_warning() {
+    let http = serve_http(TestServer::new(), Some("token-123")).await;
+    let (logs, _guard) = record_logs();
+    let client = issuer_client(&http.url("/mcp"), Some(&http.base));
+    assert_eq!(echo(&client, "pinned").await, "pinned");
+    assert!(http.recorded.paths().contains(&"/token".to_owned()));
+    assert!(!logs.text().contains("have no issuer"), "{}", logs.text());
+}
+
+#[test]
+fn warns_once_per_host_when_auth_has_no_issuer() {
+    let warning = "host=<no-issuer.example.com> | oauth client credentials have no issuer, the mcp server decides which authorization server receives them | set the auth issuer to pin the authorization server";
+    forget_warning(warning);
+    let (logs, _guard) = record_logs();
+    let url = "https://user:password@no-issuer.example.com/mcp?key=value";
+    issuer_client(url, None);
+    issuer_client(url, None);
+    assert_eq!(logs.text().matches(warning).count(), 1, "{}", logs.text());
+    assert!(!logs.text().contains("password"), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn refuses_to_send_credentials_to_an_authorization_server_with_another_issuer() {
+    let http = serve_http(TestServer::new(), Some("token-123")).await;
+    let client = issuer_client(&http.url("/mcp"), Some("https://auth.example.com"));
+    let error = client.connect(false).await.unwrap_err().to_string();
+    assert!(error.contains("does not match the configured issuer"), "{error}");
+    assert_eq!(token_requests(&http), 0, "{:?}", http.recorded.paths());
 }
 
 #[tokio::test]

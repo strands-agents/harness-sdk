@@ -241,6 +241,11 @@ Configure the URL, headers, and optional OAuth client credentials:
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-transports.rs:streamable_http"
 ```
+
+Set `issuer` to the issuer URL of the authorization server that issued the credentials.
+The client then requests tokens only through that authorization server and stops if
+the MCP server points anywhere else. Without `issuer`, the credentials go to whichever
+authorization server the MCP server advertises, and `McpClient` logs a warning.
 </Tab>
 </Tabs>
 
