@@ -1942,6 +1942,50 @@ async fn emergency_truncate_truncates_when_the_messages_alone_fill_the_window() 
 }
 
 #[tokio::test]
+async fn drop_all_repairs_alternation_when_a_pass_fails_after_removing_an_earlier_run() {
+    let (u0, a0, u1) = (user(&large()), assistant("short-0"), user(&large()));
+    let (a1, u2, a2, u3) = (
+        assistant("short-1"),
+        user(&large()),
+        assistant("short-2"),
+        user(&large()),
+    );
+    let target = u1.tracking_id().to_owned();
+    let counts = std::sync::atomic::AtomicUsize::new(0);
+    // The second count of u1: the first sizes it against the threshold, the second is the removal's.
+    let model = TestModel::new().with_count_failing_when(move |messages| {
+        matches!(messages, [message] if message.tracking_id() == target)
+            && counts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
+    });
+    let mut agent = agent_with(Arc::new(model), vec![u0, a0, u1, a1, u2, a2, u3]);
+    let strategy = drop_strategy(OffloadTarget::All).when(threshold(2500)).unwrap();
+
+    let mut context = ContextState::new(&mut agent, 0.5);
+    assert!(strategy.apply(&mut context).await.is_err());
+
+    // u2 was removed and its marker folded into a1 before u1's count failed, leaving a1 and a2
+    // adjacent; the repair merges them.
+    let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+    assert_eq!(
+        roles,
+        [Role::User, Role::Assistant, Role::User, Role::Assistant, Role::User]
+    );
+}
+
+#[tokio::test]
+async fn drop_all_leaves_the_history_alone_when_the_first_run_fails() {
+    let messages = vec![user(&large()), assistant("short-0"), user(&large()), user(&large())];
+    let mut agent = agent_with(Arc::new(TestModel::new().with_failing_count()), messages.clone());
+    let strategy = drop_strategy(OffloadTarget::All).when(threshold(2500)).unwrap();
+
+    let mut context = ContextState::new(&mut agent, 0.5);
+    assert!(strategy.apply(&mut context).await.is_err());
+
+    // Nothing was spliced out, so the consecutive user messages the caller already had stay as they are.
+    assert_eq!(agent.messages(), messages.as_slice());
+}
+
+#[tokio::test]
 async fn emergency_truncate_skips_when_the_messages_fit_and_the_request_does_not() {
     // The pipeline's utilization carries the system prompt and tool specs, which dropping messages
     // cannot shrink.
