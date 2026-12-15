@@ -188,6 +188,14 @@ class BidiAgent(LocalAgent):
 
         # Initialize hooks registry
         self.hooks = HookRegistry()
+
+        self._session_manager = session_manager
+        if self._session_manager:
+            self._session_id: str = getattr(self._session_manager, "session_id", uuid.uuid4().hex[:8])
+            self.hooks.add_hook(self._session_manager)
+        else:
+            self._session_id = uuid.uuid4().hex[:8]
+
         if hooks:
             for hook in hooks:
                 if isinstance(hook, HookProvider):
@@ -198,13 +206,6 @@ class BidiAgent(LocalAgent):
                     raise ValueError(
                         f"Invalid hook: {hook!r}. Must be a HookProvider instance or a callable hook callback."
                     )
-
-        self._session_manager = session_manager
-        if self._session_manager:
-            self._session_id: str = getattr(self._session_manager, "session_id", uuid.uuid4().hex[:8])
-            self.hooks.add_hook(self._session_manager)
-        else:
-            self._session_id = uuid.uuid4().hex[:8]
 
         self._loop = _AgentLoop(self)
 
