@@ -218,16 +218,13 @@ function formatTools(
     if (!deferral || deferred.size === 0 || spec.name !== SEARCH_TOOLS_TOOL_NAME) {
       return [functionTool(spec, deferred.has(spec.name))]
     }
-    return deferral.onServer || configured ? [] : [clientToolSearch(spec, deferral.listing)]
+    if (deferral.onServer || configured) return []
+    // The loader as a client tool search that lists the deferred tools, since the model can't see them.
+    const description = withToolListing(spec.description, deferral.listing)
+    return [{ type: 'tool_search', execution: 'client', description, parameters: spec.inputSchema ?? {} }]
   })
   if (deferral?.onServer && !configured) tools.push({ type: 'tool_search' })
   return tools
-}
-
-/** The loader as a client tool search that lists the deferred tools, since the model can't see them. */
-function clientToolSearch(spec: ToolSpec, listing: string): Tool {
-  const description = withToolListing(spec.description, listing)
-  return { type: 'tool_search', execution: 'client', description, parameters: spec.inputSchema ?? {} }
 }
 
 /** A tool spec as a function tool. */
@@ -255,7 +252,7 @@ function deferredToolsRequest(
   options: StreamOptions | undefined,
   modelInfo: ModelInfo
 ): DeferredToolsRequest | undefined {
-  if (!searchesNatively(options, modelInfo)) return undefined
+  if (modelInfo.capabilities?.deferredToolLoading !== 'native' || options?.toolSearch === undefined) return undefined
   const deferred = options?.deferredTools ?? new Set<string>()
   const toolSpecs = options?.toolSpecs ?? []
   const contextWindow = modelInfo.limits?.contextWindow || DEFAULT_CONTEXT_WINDOW_LIMIT
@@ -270,11 +267,6 @@ function deferredToolsRequest(
     ),
     ...loadingSearchCalls(messages),
   }
-}
-
-/** Whether the call defers natively: on a model that defers tools natively, when it searches. */
-function searchesNatively(options: StreamOptions | undefined, modelInfo: ModelInfo): boolean {
-  return modelInfo.capabilities?.deferredToolLoading === 'native' && options?.toolSearch !== undefined
 }
 
 /**
@@ -299,16 +291,16 @@ function loadingSearchCalls(messages: Message[]): { searchCalls: Set<string>; se
   const searchLoaded = new Set<string>()
   for (const block of messages.flatMap((message) => message.content)) {
     if (block.type === 'toolUseBlock' && block.name === SEARCH_TOOLS_TOOL_NAME) searches.add(block.toolUseId)
-    if (block.type === 'toolResultBlock' && searches.has(block.toolUseId) && onlyReferences(block)) {
+    const onlyReferences =
+      block.type === 'toolResultBlock' &&
+      block.content.length > 0 &&
+      block.content.every((content) => content.type === 'toolReferenceBlock')
+    if (onlyReferences && searches.has(block.toolUseId)) {
       searchCalls.add(block.toolUseId)
       for (const content of block.content) if (content.type === 'toolReferenceBlock') searchLoaded.add(content.name)
     }
   }
   return { searchCalls, searchLoaded }
-}
-
-function onlyReferences(block: ToolResultBlock): boolean {
-  return block.content.length > 0 && block.content.every((content) => content.type === 'toolReferenceBlock')
 }
 
 function systemPromptText(systemPrompt: StreamOptions['systemPrompt']): string | undefined {

@@ -21,10 +21,11 @@ import { DEFAULT_CONTEXT_WINDOW_LIMIT } from '../../models/defaults.js'
 import { heuristicJson, type Model, type StreamOptions } from '../../models/model.js'
 import { lookupModel, type DeferredToolLoading } from '../../models/model-info.js'
 import { ownsServerTool } from '../../models/tool-references.js'
-import { createLoadTools, isLoadTools, LOAD_TOOLS_TOOL_NAME } from '../../tools/load-tools.js'
+import { createLoadTools, isLoadTools } from '../../tools/load-tools.js'
 import {
   createSearchTools,
   isSearchTools,
+  loaderFor,
   SEARCH_TOOLS_TOOL_NAME,
   toolListing,
   withToolListing,
@@ -278,7 +279,7 @@ export class DeferredToolLoadingStrategy implements DeferStrategy {
     deferred: ReadonlySet<string>
   } {
     const deferred = this._toDefer(agent, toolSpecs, model)
-    const withoutLoader = { toolSpecs: toolSpecs.filter((spec) => spec.name !== this._loader) }
+    const withoutLoader = { toolSpecs: toolSpecs.filter((spec) => spec.name !== loaderFor(this._config.search)) }
     const delivery = deferredToolLoading(model)
     if (deferred.size === 0 || (delivery === 'unsupported' && this._config.search !== 'client')) {
       return { tools: withoutLoader, deferred: new Set<string>() }
@@ -292,11 +293,6 @@ export class DeferredToolLoadingStrategy implements DeferStrategy {
       },
       deferred,
     }
-  }
-
-  /** The tool the model loads deferred tools with. */
-  private get _loader(): string {
-    return this._config.search ? SEARCH_TOOLS_TOOL_NAME : LOAD_TOOLS_TOOL_NAME
   }
 
   /** Defers this call's tools, or sends every spec without the loader when the call defers none. */
@@ -501,7 +497,9 @@ function searchedOnly(
   tools: Pick<StreamOptions, 'toolSpecs' | 'deferredTools' | 'toolSearch'>
   deferred: ReadonlySet<string>
 } {
-  const loaded = loadOrder(messages).filter((name) => deferred.has(name))
+  // Each loaded tool once, in the order it was first loaded.
+  const loads = new Set(messages.flatMap((message) => message.content.flatMap(blockLoads)))
+  const loaded = [...loads].filter((name) => deferred.has(name))
   const specs = new Map(toolSpecs.map((spec) => [spec.name, spec]))
   const listing = toolListing(
     toolSpecs.filter((spec) => deferred.has(spec.name) && !loaded.includes(spec.name)),
@@ -525,11 +523,6 @@ function checkConditionNames(conditions: DeferConditions | undefined): void {
       throw new Error(`unknown condition "${name}": expected ${CONDITION_NAMES.join(' or ')}`)
     }
   }
-}
-
-/** The tools these messages loaded, each once, in the order they were first loaded. */
-function loadOrder(messages: readonly Message[]): string[] {
-  return [...new Set(messages.flatMap((message) => message.content.flatMap(blockLoads)))]
 }
 
 /**
