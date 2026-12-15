@@ -42,6 +42,13 @@ export function searchFilters(selection: SearchSelection, languageProducts: Read
   return filters
 }
 
+/** A search's filters as `key:value` labels for analytics, e.g. `product:Box`. */
+export function filterLabels(filters: PagefindFilters): string[] {
+  return Object.entries(filters).flatMap(([key, value]) =>
+    (typeof value === 'string' ? [value] : value.any).map((item) => `${key}:${item}`)
+  )
+}
+
 /** Selects or deselects one product, keeping the products in chip order. */
 export function toggleProduct(selected: readonly string[], product: string, order: readonly string[]): string[] {
   const next = new Set(selected)

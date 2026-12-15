@@ -16,55 +16,69 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
   <dialog class="search-dialog" aria-label="Search">
     <div class="search-frame">
       <div class="search-bar">
-        <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.3-4.3" stroke-linecap="round"></path>
-        </svg>
-        <input
-          class="search-input"
-          type="search"
-          placeholder="Search the docs"
-          aria-label="Search"
-          autocomplete="off"
-          spellcheck="false"
-          data-search-input
-        />
+        <div class="search-field">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 7-7 7 7 0 0 1-7 7Z"></path>
+          </svg>
+          <input
+            class="search-input"
+            type="search"
+            placeholder="Search"
+            aria-label="Search"
+            autocomplete="off"
+            spellcheck="false"
+            data-search-input
+          />
+          <button type="button" class="search-clear" aria-label="Clear search" hidden data-search-clear>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="m13.41 12 6.3-6.29a1 1 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1 1 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 1.42 1.42l6.29-6.3 6.29 6.3a1 1 0 0 0 1.42-1.42L13.41 12Z"></path>
+            </svg>
+          </button>
+        </div>
         <button type="button" class="search-cancel" data-search-close>Cancel</button>
       </div>
 
-      <div class="search-chips" role="group" aria-label="Products">
-        <button type="button" class="search-chip" aria-pressed={String(selected.size === 0)} data-search-all>
-          All <span class="search-count" data-search-count></span>
-        </button>
-        {
-          options.map((option) => (
-            <button
-              type="button"
-              class="search-chip"
-              aria-pressed={String(selected.has(option.label))}
-              data-search-product={option.label}
-              data-has-languages={option.hasLanguages ? '' : undefined}
-            >
-              {option.label} <span class="search-count" data-search-count />
+      {/* Shown once there's a query, so an empty dialog is only the search box. */}
+      <div class="search-body">
+        <div class="search-filters">
+          <div class="search-filter-group" role="group" aria-labelledby="search-products-label">
+            <p class="search-filter-label" id="search-products-label">Products</p>
+            <button type="button" class="search-filter" aria-pressed={String(selected.size === 0)} data-search-all>
+              All <span class="search-count" data-search-count></span>
             </button>
-          ))
-        }
-      </div>
+            {
+              options.map((option) => (
+                <button
+                  type="button"
+                  class="search-filter"
+                  aria-pressed={String(selected.has(option.label))}
+                  data-search-product={option.label}
+                  data-has-languages={option.hasLanguages ? '' : undefined}
+                >
+                  {option.label} <span class="search-count" data-search-count />
+                </button>
+              ))
+            }
+          </div>
+          <div class="search-filter-group" role="group" aria-labelledby="search-languages-label" hidden={!languagesShown} data-search-languages>
+            <p class="search-filter-label" id="search-languages-label">Language</p>
+            <button type="button" class="search-filter" aria-pressed="true" data-search-language="">All languages</button>
+            {
+              SDK_LANGUAGE_LABEL_LIST.map((language) => (
+                <button type="button" class="search-filter" aria-pressed="false" data-search-language={language}>
+                  {language}
+                </button>
+              ))
+            }
+          </div>
+        </div>
 
-      {/* Always laid out, and only made visible, so it never moves the results when it appears. */}
-      <div class="search-chips search-languages" role="group" aria-label="Languages" data-shown={String(languagesShown)} data-search-languages>
-        <button type="button" class="search-chip" aria-pressed="true" data-search-language="">All languages</button>
-        {
-          SDK_LANGUAGE_LABEL_LIST.map((language) => (
-            <button type="button" class="search-chip" aria-pressed="false" data-search-language={language}>
-              {language}
-            </button>
-          ))
-        }
+        <div class="search-main">
+          <p class="search-status" aria-live="polite" data-search-status></p>
+          <ol class="search-results" data-search-results></ol>
+          <button type="button" class="search-more" hidden data-search-more>Load more results</button>
+        </div>
       </div>
-
-      <p class="search-status" aria-live="polite" data-search-status></p>
-      <ol class="search-results" data-search-results></ol>
-      <button type="button" class="search-more" hidden data-search-more>Show more results</button>
     </div>
   </dialog>
 </strands-search>
@@ -72,6 +86,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 <script>
   import {
     appendExcerpt,
+    filterLabels,
     resultSections,
     searchFilters,
     toggleProduct,
@@ -136,38 +151,34 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 
   function resultItem(data: PagefindResultData, products: string) {
     const item = element('li', 'result')
-    const heading = element('div', 'result-heading')
-    heading.append(link(data.url, 'result-title', data.meta.title ?? data.url))
-    if (products) heading.append(element('span', 'result-products', products))
-    item.append(heading, excerptParagraph('result-excerpt', data.excerpt))
-
-    const sections = resultSections(data.url, data.sub_results).slice(0, SECTION_LIMIT)
-    if (sections.length === 0) return item
-    const list = element('ul', 'result-sections')
-    for (const section of sections) {
-      const entry = element('li', 'result-section')
-      entry.append(link(section.url, 'result-section-title', section.title), excerptParagraph('result-excerpt', section.excerpt))
-      list.append(entry)
+    const title = element('div', 'result-title')
+    title.append(link(data.url, 'result-link', data.meta.title ?? data.url))
+    if (products) title.append(element('span', 'result-products', products))
+    item.append(title, excerptParagraph('result-excerpt', data.excerpt))
+    for (const section of resultSections(data.url, data.sub_results).slice(0, SECTION_LIMIT)) {
+      const entry = element('div', 'result-section')
+      entry.append(link(section.url, 'result-link', section.title), excerptParagraph('result-excerpt', section.excerpt))
+      item.append(entry)
     }
-    item.append(list)
     return item
   }
 
   class StrandsSearch extends HTMLElement implements StrandsSearchElement {
     readonly #dialog = this.querySelector('dialog')!
     readonly #input = this.querySelector<HTMLInputElement>('[data-search-input]')!
+    readonly #clearButton = this.querySelector<HTMLButtonElement>('[data-search-clear]')!
     readonly #status = this.querySelector<HTMLElement>('[data-search-status]')!
     readonly #results = this.querySelector<HTMLElement>('[data-search-results]')!
     readonly #more = this.querySelector<HTMLButtonElement>('[data-search-more]')!
     readonly #all = this.querySelector<HTMLButtonElement>('[data-search-all]')!
-    readonly #productChips = [...this.querySelectorAll<HTMLButtonElement>('[data-search-product]')]
-    readonly #languageRow = this.querySelector<HTMLElement>('[data-search-languages]')!
-    readonly #languageChips = [...this.querySelectorAll<HTMLButtonElement>('[data-search-language]')]
-    readonly #order = this.#productChips.map((chip) => chip.dataset.searchProduct!)
+    readonly #productFilters = [...this.querySelectorAll<HTMLButtonElement>('[data-search-product]')]
+    readonly #languageGroup = this.querySelector<HTMLElement>('[data-search-languages]')!
+    readonly #languageFilters = [...this.querySelectorAll<HTMLButtonElement>('[data-search-language]')]
+    readonly #order = this.#productFilters.map((filter) => filter.dataset.searchProduct!)
     readonly #languageProducts = new Set(
-      this.#productChips.filter((chip) => chip.hasAttribute('data-has-languages')).map((chip) => chip.dataset.searchProduct!)
+      this.#productFilters.filter((filter) => filter.hasAttribute('data-has-languages')).map((filter) => filter.dataset.searchProduct!)
     )
-    #products = this.#productChips.filter((chip) => chip.getAttribute('aria-pressed') === 'true').map((chip) => chip.dataset.searchProduct!)
+    #products = this.#productFilters.filter((filter) => filter.getAttribute('aria-pressed') === 'true').map((filter) => filter.dataset.searchProduct!)
     #language: string | undefined
     #pagefind: Promise<Pagefind> | undefined
     #pagefindReady = false
@@ -179,15 +190,20 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     connectedCallback() {
       this.#input.addEventListener('input', () => this.#run())
       this.#all.addEventListener('click', () => this.#selectProducts([]))
-      for (const chip of this.#productChips) {
-        const product = chip.dataset.searchProduct!
-        chip.addEventListener('click', () => this.#selectProducts(toggleProduct(this.#products, product, this.#order)))
+      for (const filter of this.#productFilters) {
+        const product = filter.dataset.searchProduct!
+        filter.addEventListener('click', () => this.#selectProducts(toggleProduct(this.#products, product, this.#order)))
       }
-      for (const chip of this.#languageChips) {
-        chip.addEventListener('click', () => this.#selectLanguage(chip.dataset.searchLanguage || undefined))
+      for (const filter of this.#languageFilters) {
+        filter.addEventListener('click', () => this.#selectLanguage(filter.dataset.searchLanguage || undefined))
       }
       this.#more.addEventListener('click', () => this.#showMore())
       this.querySelector('[data-search-close]')!.addEventListener('click', () => this.close())
+      this.#clearButton.addEventListener('click', () => {
+        this.#input.value = ''
+        this.#input.focus()
+        this.#run()
+      })
       // A click on the backdrop targets the dialog itself; following a result closes it too.
       this.#dialog.addEventListener('click', (event) => {
         if (event.target === this.#dialog || (event.target as Element).closest('a')) this.close()
@@ -225,14 +241,14 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     #selectProducts(products: string[]) {
       this.#products = products
       this.#all.setAttribute('aria-pressed', String(products.length === 0))
-      for (const chip of this.#productChips) chip.setAttribute('aria-pressed', String(products.includes(chip.dataset.searchProduct!)))
-      this.#languageRow.dataset.shown = String(products.some((product) => this.#languageProducts.has(product)))
+      for (const filter of this.#productFilters) filter.setAttribute('aria-pressed', String(products.includes(filter.dataset.searchProduct!)))
+      this.#languageGroup.hidden = !products.some((product) => this.#languageProducts.has(product))
       this.#run()
     }
 
     #selectLanguage(language: string | undefined) {
       this.#language = language
-      for (const chip of this.#languageChips) chip.setAttribute('aria-pressed', String((chip.dataset.searchLanguage || undefined) === language))
+      for (const filter of this.#languageFilters) filter.setAttribute('aria-pressed', String((filter.dataset.searchLanguage || undefined) === language))
       this.#run()
     }
 
@@ -242,6 +258,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       const term = this.#input.value.trim()
       this.#more.hidden = true
       this.#dialog.toggleAttribute('data-has-query', term !== '')
+      this.#clearButton.hidden = term === ''
       if (!term) return this.#clear()
 
       // Earlier results stay up, dimmed, until the new page replaces them in one step.
@@ -261,7 +278,8 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
         this.#render(page)
         this.#showCounts(search)
         this.#status.textContent = this.#summary(term, search)
-        document.dispatchEvent(new CustomEvent('strands:search', { detail: { term, resultCount: search.results.length } }))
+        const detail = { term, resultCount: search.results.length, filters: filterLabels(filters) }
+        document.dispatchEvent(new CustomEvent('strands:search', { detail }))
       } catch {
         if (isCurrent()) this.#fail()
       } finally {
@@ -273,11 +291,15 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       const generation = this.#generation
       const search = this.#search
       if (!search) return
+      // Disabled while a page loads, so a second click can't fetch the same page again.
+      this.#more.disabled = true
       try {
         const page = await loadPage(search, this.#shown)
         if (generation === this.#generation) this.#render(page)
       } catch {
         if (generation === this.#generation) this.#fail()
+      } finally {
+        this.#more.disabled = false
       }
     }
 
@@ -291,6 +313,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     }
 
     #fail() {
+      this.#results.removeAttribute('aria-busy')
       this.#search = null
       this.#shown = 0
       this.#results.replaceChildren()
@@ -320,29 +343,30 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     #showCounts(search: PagefindSearch) {
       const counts = search.totalFilters.product ?? {}
       this.#setCount(this.#all, search.unfilteredResultCount)
-      for (const chip of this.#productChips) this.#setCount(chip, counts[chip.dataset.searchProduct!] ?? 0)
+      for (const filter of this.#productFilters) this.#setCount(filter, counts[filter.dataset.searchProduct!] ?? 0)
     }
 
-    #setCount(chip: HTMLElement, count: number | undefined) {
-      chip.querySelector('[data-search-count]')!.textContent = count === undefined ? '' : String(count)
-      chip.toggleAttribute('data-empty', count === 0)
+    #setCount(filter: HTMLElement, count: number | undefined) {
+      filter.querySelector('[data-search-count]')!.textContent = count === undefined ? '' : String(count)
+      filter.toggleAttribute('data-empty', count === 0)
     }
 
     #summary(term: string, search: PagefindSearch) {
       const count = search.results.length
-      if (count > 0) return `${count} ${count === 1 ? 'result' : 'results'} for “${term}”`
+      if (count > 0) return `${count} ${count === 1 ? 'result' : 'results'} for ${term}`
       if (search.unfilteredResultCount > 0) return `No results in the selected filters. Choose All to see ${search.unfilteredResultCount}.`
-      return `No results for “${term}”`
+      return `No results for ${term}`
     }
 
     #clear() {
+      this.#results.removeAttribute('aria-busy')
       this.#search = null
       this.#shown = 0
       this.#results.replaceChildren()
       this.#more.hidden = true
       this.#status.textContent = ''
       this.#setCount(this.#all, undefined)
-      for (const chip of this.#productChips) this.#setCount(chip, undefined)
+      for (const filter of this.#productFilters) this.#setCount(filter, undefined)
     }
   }
 
@@ -350,7 +374,12 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 </script>
 
 <style>
+  /* Sizes and colours follow the Starlight search dialog this replaces (Pagefind's default UI at its
+     0.8 scale), so it looks the same apart from the filters. */
   strands-search {
+    --search-page-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 10h1a1 1 0 1 0 0-2H9a1 1 0 0 0 0 2Zm0 2a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2H9Zm11-3V8l-6-6a1 1 0 0 0-1 0H7a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V9Zm-6-4 3 3h-2a1 1 0 0 1-1-1V5Zm4 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5v3a3 3 0 0 0 3 3h3v9Zm-3-3H9a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2Z'/%3E%3C/svg%3E");
+    --search-tree: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='black' stroke-linecap='round' viewBox='0 0 16 1000' preserveAspectRatio='xMinYMin slice'%3E%3Cpath d='M8 0v1000m6-988H8'/%3E%3C/svg%3E");
+    --search-tree-end: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 16 16'%3E%3Cpath d='M8 0v12m6 0H8'/%3E%3C/svg%3E");
     display: contents;
   }
 
@@ -366,9 +395,11 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     height: 100%;
     max-height: 100%;
     border: 1px solid var(--sl-color-hairline-shade);
-    background-color: var(--sl-color-bg);
+    background-color: var(--sl-color-black);
     color: var(--sl-color-gray-2);
     font-family: var(--sl-font);
+    font-size: 1rem;
+    line-height: 1.75;
     box-shadow: var(--sl-shadow-lg, 0 1rem 3rem rgb(0 0 0 / 0.3));
   }
 
@@ -380,218 +411,346 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
   .search-frame {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 1rem;
     box-sizing: border-box;
     height: 100%;
     padding: 1rem;
-    overflow-y: auto;
-  }
-
-  /* Only the frame scrolls; its rows keep their height however many results there are. */
-  .search-frame > * {
-    flex: none;
   }
 
   .search-bar {
-    position: relative;
     display: flex;
+    flex: none;
     align-items: center;
     gap: 0.5rem;
   }
 
+  .search-field {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
   .search-icon {
     position: absolute;
-    margin-inline-start: 0.875rem;
-    color: var(--sl-color-gray-3);
+    inset-block: 0;
+    inset-inline-start: 1rem;
+    width: 1rem;
+    height: 100%;
+    color: var(--sl-color-gray-1);
     pointer-events: none;
   }
 
   .search-input {
-    flex: 1;
-    min-width: 0;
     box-sizing: border-box;
-    height: 2.75rem;
-    padding-inline: 2.5rem 0.75rem;
+    width: 100%;
+    height: 3.2rem;
+    padding: 0 3.125rem 0 2.7rem;
     border: 1px solid var(--sl-color-gray-5);
     border-radius: 0.5rem;
     background-color: var(--sl-color-black);
     color: var(--sl-color-white);
     font: inherit;
-    font-size: 1rem;
+    font-size: 1.05rem;
+    appearance: none;
   }
 
+  .search-input::placeholder {
+    color: var(--sl-color-gray-3);
+    opacity: 0.6;
+  }
+
+  .search-input::-webkit-search-cancel-button {
+    appearance: none;
+  }
+
+  /* The old dialog's input showed the site's 2px focus ring. */
   .search-input:focus {
-    outline: 2px solid var(--sl-color-accent);
-    outline-offset: -1px;
-    border-color: transparent;
+    border-color: var(--sl-color-white);
+    outline: none;
+    box-shadow: 0 0 0 1px var(--sl-color-white);
+  }
+
+  .search-clear {
+    position: absolute;
+    inset-block: 0.125rem;
+    inset-inline-end: 0.125rem;
+    width: 3rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.5rem;
+    background: none;
+    color: var(--sl-color-text-accent);
+    cursor: pointer;
+  }
+
+  .search-clear svg {
+    width: 50%;
+    height: 50%;
+    vertical-align: middle;
+  }
+
+  .search-clear:focus-visible {
+    outline: 1px solid var(--sl-color-accent);
   }
 
   .search-cancel {
     border: 0;
-    padding: 0.5rem 0.25rem;
+    padding: 0.25rem;
     background: none;
     color: var(--sl-color-text-accent);
     font: inherit;
     cursor: pointer;
   }
 
-  /* Phones: one swipeable row per filter. Wider screens wrap them (see the media query). */
-  .search-chips {
+  .search-body {
     display: flex;
-    gap: 0.375rem;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-height: 0;
+  }
+
+  .search-dialog:not([data-has-query]) .search-body {
+    display: none;
+  }
+
+  /* Phones: one swipeable row of filters above the results. Wider screens make it a sidebar. */
+  .search-filters {
+    display: flex;
+    flex: none;
+    gap: 0.25rem;
     overflow-x: auto;
-    padding-inline-end: 1.5rem;
     scrollbar-width: none;
-    mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
   }
 
-  .search-languages[data-shown='false'] {
-    visibility: hidden;
+  .search-filter-group {
+    display: flex;
+    gap: 0.25rem;
   }
 
-  .search-chip {
-    display: inline-flex;
+  .search-filter-group[hidden] {
+    display: none;
+  }
+
+  .search-filter-label {
+    display: none;
+    margin: 0;
+    padding: 0.25rem 0.5rem;
+    color: var(--sl-color-white);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    line-height: 1.75;
+    text-transform: uppercase;
+  }
+
+  /* Styled like the docs sidebar's links: a selected filter looks like the current page. */
+  .search-filter {
+    display: flex;
     flex: none;
     align-items: center;
-    gap: 0.375rem;
-    height: 1.875rem;
-    padding-inline: 0.75rem;
-    border: 1px solid var(--sl-color-gray-5);
-    border-radius: 999px;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.25rem 0.5rem;
+    border: 0;
+    border-radius: 0.25rem;
     background: none;
     color: var(--sl-color-gray-2);
     font: inherit;
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    text-align: start;
     white-space: nowrap;
     cursor: pointer;
   }
 
-  .search-chip:hover {
-    border-color: var(--sl-color-gray-3);
+  .search-filter:hover {
+    background-color: var(--docs-hover-bg, var(--sl-color-gray-6));
     color: var(--sl-color-white);
   }
 
-  .search-chip[aria-pressed='true'] {
-    border-color: var(--sl-color-accent);
-    background-color: var(--sl-color-accent-low);
-    color: var(--sl-color-white);
+  .search-filter[aria-pressed='true'] {
+    background-color: var(--sl-color-accent);
+    color: var(--docs-active-fg, var(--sl-color-black));
+    font-weight: 600;
   }
 
-  .search-chip:focus-visible,
-  .search-more:focus-visible {
+  .search-filter:focus-visible {
     outline: 2px solid var(--sl-color-accent);
-    outline-offset: 2px;
+    outline-offset: 1px;
   }
 
-  /* Reserves room for a count before one arrives, so chips never change width or re-wrap. */
+  /* Reserves room for a count before one arrives, so filters never change width. */
   .search-count {
     min-width: 3ch;
-    color: var(--sl-color-gray-3);
+    font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
+    text-align: end;
+    opacity: 0.75;
   }
 
-  .search-chip[data-empty]:not([aria-pressed='true']) {
-    opacity: 0.55;
+  .search-filter[data-empty]:not([aria-pressed='true']) {
+    opacity: 0.5;
+  }
+
+  .search-main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .search-status {
-    min-height: 1.25rem;
     margin: 0;
-    color: var(--sl-color-gray-3);
-    font-size: 0.8125rem;
+    padding-bottom: 1rem;
+    color: var(--sl-color-gray-2);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .search-status:empty {
+    display: none;
+  }
+
+  .search-results {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
   .search-results[aria-busy='true'] {
     opacity: 0.5;
   }
 
-  .search-results {
+  .search-results :global(.result) {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    gap: 1px;
   }
 
-  .search-results :global(.result) {
-    padding: 0.75rem 0.875rem;
-    border: 1px solid var(--sl-color-hairline-shade);
-    border-radius: 0.5rem;
+  /* Each block is one link, whose ::after covers the block. */
+  .search-results :global(:is(.result-title, .result-section)) {
+    position: relative;
+    background-color: var(--sl-color-black);
   }
 
-  .search-results :global(.result-heading) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.25rem 0.75rem;
+  .search-results :global(:is(.result-title, .result-section):is(:hover, :focus-within)) {
+    outline: 1px solid var(--sl-color-accent-high);
   }
 
-  .search-results :global(.result-title),
-  .search-results :global(.result-section-title) {
+  .search-results :global(:is(.result-title, .result-section):focus-within) {
+    background-color: var(--sl-color-accent-low);
+  }
+
+  .search-results :global(.result-title) {
+    padding: 0.75rem 1rem 0.75rem 3rem;
+    border-radius: 0.25rem 0.25rem 0 0;
+  }
+
+  .search-results :global(.result-title::before) {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0.75rem;
+    width: 1.5rem;
+    background-color: var(--sl-color-gray-3);
+    mask: var(--search-page-icon) center / 1.5rem no-repeat;
+  }
+
+  .search-results :global(.result-link) {
     color: var(--sl-color-white);
+    font-size: 1.05rem;
     font-weight: 600;
     text-decoration: none;
   }
 
-  .search-results :global(.result-title:hover),
-  .search-results :global(.result-section-title:hover) {
-    color: var(--sl-color-text-accent);
+  .search-results :global(.result-link::after) {
+    content: '';
+    position: absolute;
+    inset: 0;
   }
 
   .search-results :global(.result-products) {
+    display: block;
     color: var(--sl-color-gray-3);
     font-size: 0.75rem;
+    line-height: 1.5;
   }
 
   .search-results :global(.result-excerpt) {
-    margin: 0.25rem 0 0;
-    font-size: 0.875rem;
-    line-height: 1.5;
+    margin: 0.2rem 0 0;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+
+  .search-results :global(.result-section) {
+    padding: 0.5rem 1rem 0.5rem 3rem;
+  }
+
+  .search-results :global(.result-section .result-link) {
+    font-size: 0.945rem;
+  }
+
+  .search-results :global(.result-section::before) {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0.5rem;
+    width: 2rem;
+    background-color: var(--sl-color-gray-4);
+    mask: var(--search-tree) 0 0 / 100% no-repeat;
+  }
+
+  .search-results :global(.result-section:last-child) {
+    border-radius: 0 0 0.25rem 0.25rem;
+  }
+
+  .search-results :global(.result-section:last-child::before) {
+    mask-image: var(--search-tree-end);
   }
 
   .search-results :global(mark) {
     background: none;
-    color: var(--sl-color-white);
+    color: var(--sl-color-gray-2);
     font-weight: 600;
   }
 
-  .search-results :global(.result-sections) {
-    margin: 0.5rem 0 0;
-    padding: 0 0 0 0.875rem;
-    border-inline-start: 1px solid var(--sl-color-gray-5);
-    list-style: none;
-  }
-
-  .search-results :global(.result-section + .result-section) {
-    margin-top: 0.5rem;
-  }
-
-  .search-results :global(.result-section-title) {
-    font-size: 0.875rem;
-  }
-
   .search-more {
-    align-self: center;
-    padding: 0.5rem 1rem;
+    display: block;
+    width: 100%;
+    height: 2.4rem;
+    margin-top: 2rem;
+    padding: 0 0.6rem;
     border: 1px solid var(--sl-color-gray-5);
     border-radius: 0.5rem;
-    background: none;
-    color: var(--sl-color-white);
+    background-color: var(--sl-color-black);
+    color: var(--sl-color-gray-2);
     font: inherit;
-    font-size: 0.875rem;
+    font-size: 0.8rem;
+    font-weight: 700;
     cursor: pointer;
+  }
+
+  .search-more[hidden] {
+    display: none;
+  }
+
+  .search-more:focus-visible {
+    outline: 2px solid var(--sl-color-accent);
+    outline-offset: 2px;
   }
 
   @media (min-width: 50rem) {
     .search-dialog {
       margin: 4rem auto auto;
       width: 90%;
-      max-width: 46rem;
+      max-width: 50rem;
       height: max-content;
       max-height: calc(100% - 8rem);
-      border-radius: 0.75rem;
+      border-radius: 0.5rem;
     }
 
     /* Hugs the empty dialog; once there's a query it takes its full height, so results and filter
@@ -601,17 +760,32 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     }
 
     .search-frame {
-      padding: 1.25rem;
+      padding: 1.5rem;
     }
 
     .search-cancel {
       display: none;
     }
 
-    .search-chips {
-      flex-wrap: wrap;
-      padding-inline-end: 0;
-      mask-image: none;
+    .search-body {
+      flex-direction: row;
+      gap: 1.5rem;
+    }
+
+    .search-filters {
+      flex-direction: column;
+      gap: 1rem;
+      width: 10.5rem;
+      overflow: hidden auto;
+    }
+
+    .search-filter-group {
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .search-filter-label {
+      display: block;
     }
   }
 </style>

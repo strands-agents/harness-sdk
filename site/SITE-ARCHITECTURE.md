@@ -366,7 +366,7 @@ for every configured product, as above, to start the development server offline.
 
 ### 11. Site Search (`src/components/SiteSearch.astro`)
 
-**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. Above the results, readers pick one or more products (All, each navbar product, and Blog), and, while Harness or Harness SDK is selected, an SDK language. Each product chip shows its hit count for the current query.
+**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. With no query it shows only the search box, like Starlight's dialog did. Once there's a query, a sidebar beside the results lets readers pick one or more products (All, each navbar product, and Blog), and, while Harness or Harness SDK is selected, an SDK language. Each product shows its hit count for the current query. On phones the filters are one swipeable row above the results. Search box, results and sizes follow the Starlight dialog it replaces.
 
 **Defaults:** The dialog starts with the current page's product selected. On a Harness or Harness SDK page both start selected, on a blog page Blog does, and on a page without a product (home, integrations, community) nothing is selected, so it searches everything. Nothing is saved between pages.
 
@@ -379,9 +379,9 @@ for every configured product, as above, to start the development server offline.
 
 **Why its own dialog:** The dialog calls Pagefind's search API (`pagefind.js`) and renders the results itself, so neither Pagefind's UI nor its stylesheet loads. Its styles are scoped to the component and use the site's tokens from `fonts.css`, so they can't leak into the pages around it. Pagefind's default UI ANDs values of the same filter (two products return nothing) and can't start with a selection.
 
-**No load-in shift:** The chips and the starting selection are in the page HTML. The language row keeps its space when hidden, chip counts have reserved width, and results render once per query with the filters already applied. A newer keystroke or filter click supersedes an older search. The index loads when a nav search button is hovered or focused, or when the dialog opens.
+**No load-in shift:** The filters and the starting selection are in the page HTML, and the language filter sits in the sidebar, so showing it never moves the results. Counts have reserved width, the desktop dialog keeps one width and, once there's a query, one height. Results render once per query with the filters already applied, and earlier results stay dimmed until then. A newer keystroke or filter click supersedes an older search. The index loads when a nav search button is hovered or focused, or when the dialog opens.
 
-**Analytics:** After each search the dialog dispatches a `strands:search` event (`{ term, resultCount }`) on `document`, which `Analytics.astro` reports.
+**Analytics:** After each search the dialog dispatches a `strands:search` event (`{ term, resultCount, filters }`, with filters as `product:Box` / `language:Python` labels) on `document`, which `Analytics.astro` reports as the search's `searchFilter`.
 
 ## Configuration (`astro.config.mjs`)
 

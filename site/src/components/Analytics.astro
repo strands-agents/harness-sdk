@@ -76,11 +76,11 @@
     )
   }
 
-  function dispatchSearchEvent(searchTerm, resultCount) {
+  function dispatchSearchEvent(searchTerm, resultCount, searchFilter) {
     dispatchXdmEvent('web.awsm.search', {
       searchOperations: {
         searchTerm: searchTerm,
-        searchFilter: [],
+        searchFilter: searchFilter || [],
         resultCount: resultCount,
       },
     })
@@ -219,12 +219,12 @@
   function setupSearchTracking() {
     var searchTimeout = null
 
-    // SiteSearch.astro dispatches strands:search after each completed search. The
+    // SiteSearch.astro dispatches strands:search after each completed search, with its filters. The
     // 800ms debounce reports the term the user settled on, not every keystroke.
     document.addEventListener('strands:search', function (e) {
       clearTimeout(searchTimeout)
       searchTimeout = setTimeout(function () {
-        dispatchSearchEvent(e.detail.term, e.detail.resultCount)
+        dispatchSearchEvent(e.detail.term, e.detail.resultCount, e.detail.filters)
       }, 800)
     })
   }

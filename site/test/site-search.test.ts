@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
-import { appendExcerpt, resultSections, searchFilters, toggleProduct } from '../src/util/site-search'
+import { appendExcerpt, filterLabels, resultSections, searchFilters, toggleProduct } from '../src/util/site-search'
 
 const languageProducts = new Set(['Harness', 'Harness SDK'])
 
@@ -23,6 +23,17 @@ describe('searchFilters', () => {
     expect(searchFilters({ products: ['Box'], language: 'Rust' }, languageProducts)).toEqual({
       product: { any: ['Box'] },
     })
+  })
+})
+
+describe('filterLabels', () => {
+  it('lists each filter value as key:value', () => {
+    expect(filterLabels({ product: { any: ['Harness', 'Harness SDK'] }, language: 'Python' })).toEqual([
+      'product:Harness',
+      'product:Harness SDK',
+      'language:Python',
+    ])
+    expect(filterLabels({})).toEqual([])
   })
 })
 
