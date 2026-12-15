@@ -6,3 +6,6 @@ mod agent_local;
 #[cfg(feature = "otel")]
 mod config;
 mod meter;
+#[cfg(feature = "otel")]
+mod telemetry_disabled;
+mod utils;

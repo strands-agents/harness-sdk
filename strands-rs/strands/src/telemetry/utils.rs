@@ -29,6 +29,33 @@ pub(crate) fn service_meter() -> opentelemetry::metrics::Meter {
         .meter_with_scope(opentelemetry::InstrumentationScope::builder(service_name()).build())
 }
 
+/// The meter the agent's instruments record on: `provider`'s, scoped to the service name, or a
+/// no-op meter when telemetry is disabled.
+#[cfg(feature = "otel")]
+pub(crate) fn agent_meter_from(
+    env: EnvLookup<'_>,
+    provider: &dyn opentelemetry::metrics::MeterProvider,
+) -> opentelemetry::metrics::Meter {
+    use opentelemetry::metrics::{MeterProvider as _, NoopMeterProvider};
+
+    let scope = opentelemetry::InstrumentationScope::builder(service_name_from(env)).build();
+    if telemetry_disabled_from(env) {
+        NoopMeterProvider::new().meter_with_scope(scope)
+    } else {
+        provider.meter_with_scope(scope)
+    }
+}
+
+/// Whether `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED` is `true` (case-insensitive, trimmed).
+///
+/// `OTEL_SDK_DISABLED` is the OpenTelemetry-standard flag; `STRANDS_OTEL_DISABLED` silences only
+/// Strands' spans and metrics, for a host that owns its own OpenTelemetry setup.
+pub(crate) fn telemetry_disabled_from(env: EnvLookup<'_>) -> bool {
+    ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"]
+        .into_iter()
+        .any(|name| env(name).is_some_and(|value| value.trim().eq_ignore_ascii_case("true")))
+}
+
 /// Milliseconds since the Unix epoch (`Date.now()`).
 pub(crate) fn now_ms() -> u64 {
     u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0)
@@ -47,6 +74,9 @@ pub(crate) struct TracerSettings {
     /// Langfuse or `gen_ai_span_attributes_only`: aggregated message content becomes span
     /// attributes instead of events.
     pub(crate) span_attributes_only: bool,
+    /// `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED`: no Strands spans; the caller's span stays
+    /// current.
+    pub(crate) disabled: bool,
 }
 
 impl TracerSettings {
@@ -64,6 +94,7 @@ impl TracerSettings {
             include_tool_definitions: has("gen_ai_tool_definitions"),
             is_langfuse,
             span_attributes_only: is_langfuse || has("gen_ai_span_attributes_only"),
+            disabled: telemetry_disabled_from(env),
         }
     }
 }

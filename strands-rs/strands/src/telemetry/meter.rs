@@ -418,7 +418,10 @@ impl Meter {
         Self {
             metrics: AgentMetrics::default(),
             #[cfg(feature = "otel")]
-            instruments: Instruments::new(&super::utils::service_meter()),
+            instruments: Instruments::new(&super::utils::agent_meter_from(
+                &super::utils::process_env,
+                &*opentelemetry::global::meter_provider(),
+            )),
         }
     }
 
