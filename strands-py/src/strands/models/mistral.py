@@ -24,6 +24,7 @@ from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._openai_cache import _resolve_cache_key
 from ._validation import (
+    _citations_as_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -265,7 +266,7 @@ class MistralModel(Model):
             tool_calls: list[dict[str, Any]] = []
             tool_messages: list[dict[str, Any]] = []
 
-            for content in contents:
+            for content in map(_citations_as_text, contents):
                 # Check for location sources and skip with warning
                 if _has_location_source(content):
                     skipped["Location sources are not supported by Mistral | skipping content block"] += 1
