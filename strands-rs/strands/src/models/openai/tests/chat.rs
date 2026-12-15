@@ -565,14 +565,14 @@ mod tool_calling {
         ]);
         let model = chat_model(&client);
         assert_eq!(
-            types(&collect(&model, hi()).await.unwrap()),
+            collect(&model, hi()).await.unwrap(),
             vec![
-                "modelMessageStartEvent",
-                "modelContentBlockStartEvent",
-                "modelContentBlockDeltaEvent",
-                "modelContentBlockDeltaEvent",
-                "modelContentBlockStopEvent",
-                "modelMessageStopEvent",
+                json!({"type": "modelMessageStartEvent", "role": "assistant"}),
+                json!({"type": "modelContentBlockStartEvent", "start": {"type": "toolUseStart", "name": "get_weather", "toolUseId": "call_1"}}),
+                json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "toolUseInputDelta", "input": "{\"city\":"}}),
+                json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "toolUseInputDelta", "input": "\"Seattle\"}"}}),
+                json!({"type": "modelContentBlockStopEvent"}),
+                json!({"type": "modelMessageStopEvent", "stopReason": "toolUse"}),
             ]
         );
         let (_, result) = aggregate(&model, hi()).await.unwrap();
@@ -604,6 +604,100 @@ mod tool_calling {
                 {"toolUse": {"name": "get_weather", "toolUseId": "call_1", "input": {"city": "Taipei"}}},
                 {"toolUse": {"name": "get_weather", "toolUseId": "call_2", "input": {"city": "Kaohsiung"}}}
             ])
+        );
+    }
+
+    /// Argument fragments go to the call with their index, even when calls interleave.
+    #[tokio::test]
+    async fn keeps_interleaved_parallel_tool_call_arguments_separate() {
+        let client = MockClient::replying(vec![
+            role("assistant"),
+            tool_call(
+                json!({"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": ""}}),
+            ),
+            tool_call(
+                json!({"index": 1, "id": "call_2", "type": "function", "function": {"name": "get_time", "arguments": ""}}),
+            ),
+            tool_call(json!({"index": 0, "function": {"arguments": "{\"city\":"}})),
+            tool_call(json!({"index": 1, "function": {"arguments": "{\"tz\":"}})),
+            tool_call(json!({"index": 0, "function": {"arguments": "\"Seattle\"}"}})),
+            tool_call(json!({"index": 1, "function": {"arguments": "\"PST\"}"}})),
+            finish("tool_calls"),
+        ]);
+        let (_, result) = aggregate(&chat_model(&client), hi()).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&result.message.content).unwrap(),
+            json!([
+                {"toolUse": {"name": "get_weather", "toolUseId": "call_1", "input": {"city": "Seattle"}}},
+                {"toolUse": {"name": "get_time", "toolUseId": "call_2", "input": {"tz": "PST"}}}
+            ])
+        );
+    }
+
+    /// Leading text, then each parallel call complete in its own chunk, keeps the text and every
+    /// call ([#6803](https://github.com/strands-agents/harness-sdk/issues/6803)).
+    #[tokio::test]
+    async fn keeps_text_and_every_complete_parallel_tool_call() {
+        let mut chunks = vec![role("assistant"), content("Checking the weather.")];
+        for (index, city) in ["Seattle", "Paris", "Tokyo"].into_iter().enumerate() {
+            chunks.push(tool_call(json!({
+                "index": index,
+                "id": format!("call_{index}"),
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": format!("{{\"city\":\"{city}\"}}")},
+            })));
+        }
+        chunks.push(finish("tool_calls"));
+        let (_, result) = aggregate(&chat_model(&MockClient::replying(chunks)), hi())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&result.message.content).unwrap(),
+            json!([
+                {"text": "Checking the weather."},
+                {"toolUse": {"name": "get_weather", "toolUseId": "call_0", "input": {"city": "Seattle"}}},
+                {"toolUse": {"name": "get_weather", "toolUseId": "call_1", "input": {"city": "Paris"}}},
+                {"toolUse": {"name": "get_weather", "toolUseId": "call_2", "input": {"city": "Tokyo"}}}
+            ])
+        );
+    }
+
+    /// A call carried on the finish chunk is buffered before the calls are emitted.
+    #[tokio::test]
+    async fn keeps_a_tool_call_that_arrives_on_the_finish_chunk() {
+        let client = MockClient::replying(vec![
+            role("assistant"),
+            json!({"choices": [{
+                "finish_reason": "tool_calls",
+                "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Seattle\"}"}}]},
+                "index": 0,
+            }]}),
+        ]);
+        let (_, result) = aggregate(&chat_model(&client), hi()).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&result.message.content).unwrap(),
+            json!([{"toolUse": {"name": "get_weather", "toolUseId": "call_1", "input": {"city": "Seattle"}}}])
+        );
+    }
+
+    /// A second finish chunk emits no buffered call again.
+    #[tokio::test]
+    async fn emits_buffered_tool_calls_once_across_two_finish_chunks() {
+        let client = MockClient::replying(vec![
+            role("assistant"),
+            tool_call(
+                json!({"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}),
+            ),
+            finish("tool_calls"),
+            finish("tool_calls"),
+        ]);
+        let events = collect(&chat_model(&client), hi()).await.unwrap();
+        assert_eq!(
+            types(&events)
+                .iter()
+                .filter(|kind| **kind == "modelContentBlockStartEvent")
+                .count(),
+            1
         );
     }
 

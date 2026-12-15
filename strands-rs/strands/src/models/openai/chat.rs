@@ -391,7 +391,7 @@ fn format_assistant_message(content: &[ContentBlock]) -> Result<Option<JsonValue
 pub(super) struct ChatStreamState {
     message_started: bool,
     text_content_block_started: bool,
-    /// Tool calls buffered until the finish reason, in the order their index first arrived.
+    /// Tool calls buffered until the finish reason, in the order they started. Indexes can repeat.
     tool_calls: Vec<ChatToolCall>,
 }
 
