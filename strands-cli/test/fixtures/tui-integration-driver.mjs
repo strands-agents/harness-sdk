@@ -368,10 +368,11 @@ async function main() {
         terminal.write('\r')
         const idle = `${idleGeneration}_${idleTurns}`
         const deadline = Date.now() + 150_000
-        while (readLiveIdle() !== idle) {
+        let seen
+        while ((seen = readLiveIdle()) !== idle) {
           if (returnCode !== undefined || Date.now() > deadline) {
             throw new Error(
-              `missing idle ${idle}; returncode=${returnCode}; screen=${screen.text}; output=${transcript}`
+              `missing idle ${idle}; last idle=${seen}; returncode=${returnCode}; screen=${screen.text}; output=${transcript}`
             )
           }
           await sleep(25)
