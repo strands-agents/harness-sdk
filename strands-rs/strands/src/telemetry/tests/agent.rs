@@ -689,6 +689,32 @@ async fn passes_the_usage_of_each_invocation_to_end_agent_span_alongside_the_acc
 }
 
 #[tokio::test]
+async fn reports_the_latest_invocation_usage_on_the_agent_span_when_its_stream_is_dropped() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(MockTurn::text("One").with_usage(Usage::new(10, 5, 15)))
+        .with_turn(MockTurn::text("Two").with_usage(Usage::new(20, 7, 27)));
+    let mut agent = agent(model);
+    opt_in(&mut agent, "gen_ai_use_latest_invocation_tokens");
+    agent.invoke("First").await.unwrap();
+    {
+        let mut stream = agent.stream("Second");
+        while let Some(event) = stream.next().await {
+            if matches!(event.unwrap(), AgentStreamEvent::AfterModelCall(_)) {
+                break;
+            }
+        }
+    }
+    let mut spans = capture.named(AGENT_SPAN);
+    spans.sort_by_key(|span| span.start_time);
+    let totals: Vec<_> = spans
+        .iter()
+        .map(|span| attr_i64(span, "gen_ai.usage.total_tokens"))
+        .collect();
+    assert_eq!(totals, [Some(15), Some(27)]);
+}
+
+#[tokio::test]
 async fn counts_each_model_call_once_across_the_trace_with_gen_ai_usage_on_model_spans_only() {
     let capture = capture_spans();
     let model = MockModel::new()

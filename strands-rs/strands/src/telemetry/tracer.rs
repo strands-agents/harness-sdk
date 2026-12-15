@@ -869,12 +869,14 @@ impl AgentSpan {
         let Some(span) = self.span.take() else {
             return;
         };
-        if options.accumulated_usage.is_none()
+        if (options.accumulated_usage.is_none() || options.latest_invocation_usage.is_none())
             && let Some(meter) = &self.meter
         {
             let metrics = meter.lock().unwrap_or_else(PoisonError::into_inner).metrics();
-            options.accumulated_usage = Some(metrics.accumulated_usage);
-            options.latest_invocation_usage = metrics.latest_agent_invocation().map(|invocation| invocation.usage);
+            options.accumulated_usage.get_or_insert(metrics.accumulated_usage);
+            if options.latest_invocation_usage.is_none() {
+                options.latest_invocation_usage = metrics.latest_agent_invocation().map(|invocation| invocation.usage);
+            }
         }
         self.tracer.end_agent_span(&span, options);
     }
