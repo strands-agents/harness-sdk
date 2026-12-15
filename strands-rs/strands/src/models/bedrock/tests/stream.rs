@@ -1123,8 +1123,14 @@ async fn keeps_max_tokens_when_the_response_with_tool_use_is_cut_off() {
     ]);
     let events = events_json(&model, request(hello(), Options::default())).await;
     assert_eq!(
-        events.last(),
-        Some(&json!({"type": "modelMessageStopEvent", "stopReason": "maxTokens"}))
+        events,
+        [
+            json!({"type": "modelMessageStartEvent", "role": "assistant"}),
+            json!({"type": "modelContentBlockStartEvent", "start": {"type": "toolUseStart", "name": "t1", "toolUseId": "tooluse_a"}}),
+            json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "toolUseInputDelta", "input": "{}"}}),
+            json!({"type": "modelContentBlockStopEvent"}),
+            json!({"type": "modelMessageStopEvent", "stopReason": "maxTokens"}),
+        ]
     );
 }
 
@@ -1163,8 +1169,10 @@ async fn does_not_stop_a_closed_text_block_again_on_a_content_filter_error() {
     ]);
     let events = events_json(&model, request(hello(), Options::default())).await;
     assert_eq!(
-        events[2..],
+        events,
         [
+            json!({"type": "modelMessageStartEvent", "role": "assistant"}),
+            json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "textDelta", "text": "done"}}),
             json!({"type": "modelContentBlockStopEvent"}),
             json!({"type": "modelMessageStopEvent", "stopReason": "contentFiltered"}),
         ]
@@ -1201,6 +1209,23 @@ async fn drops_an_unfinished_tool_use_block_on_a_content_filter_error() {
         assert_eq!(stop_reason, crate::types::StopReason::ContentFiltered, "{started_only}");
         assert_eq!(content, json!([{"text": "Let me check."}]), "{started_only}");
     }
+}
+
+// Same as TS: the model keeps the finished tool use; the agent loop swaps the message for a placeholder.
+#[tokio::test]
+async fn keeps_a_finished_tool_use_block_on_a_content_filter_error() {
+    let (stop_reason, content) = aggregated(vec![
+        json!({"messageStart": {"role": "assistant"}}),
+        tool_use_start(),
+        tool_use_input(),
+        json!({"contentBlockStop": {}}),
+        content_filter_error(),
+    ])
+    .await;
+    assert_eq!(
+        (stop_reason, content),
+        (crate::types::StopReason::ContentFiltered, json!([tool_use_block()]))
+    );
 }
 
 #[tokio::test]

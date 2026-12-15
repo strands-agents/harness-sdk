@@ -418,6 +418,38 @@ async fn turns_an_in_stream_throttling_exception_into_its_chunk() {
 }
 
 #[tokio::test]
+async fn ends_an_in_stream_content_filter_exception_as_content_filtered_through_the_provider() {
+    let frames = vec![
+        event("messageStart", &json!({"role": "assistant"})),
+        event(
+            "contentBlockDelta",
+            &json!({"contentBlockIndex": 0, "delta": {"text": "partial"}}),
+        ),
+        exception(
+            "validationException",
+            "The model returned the following errors: Mantle streaming error for requestId 00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy",
+        ),
+    ];
+    let (endpoint, _requests) = responder(vec![event_stream_response(&frames)]);
+    let model = crate::models::bedrock::BedrockModel::builder()
+        .model_id("us.amazon.nova-lite-v1:0")
+        .endpoint_url(endpoint)
+        .sdk_config(shared_config(Some("us-east-1")))
+        .build();
+    let mut stream = model.stream_aggregated(request(hello(), Options::default()));
+    let mut result = None;
+    while let Some(item) = stream.next().await {
+        if let crate::models::AggregatedEvent::Done(done) = item.unwrap() {
+            result = Some((done.stop_reason, done.message.text()));
+        }
+    }
+    assert_eq!(
+        result,
+        Some((crate::types::StopReason::ContentFiltered, "partial".to_owned()))
+    );
+}
+
+#[tokio::test]
 async fn streams_through_the_provider_end_to_end() {
     let frames = vec![
         event("messageStart", &json!({"role": "assistant"})),
