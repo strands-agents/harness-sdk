@@ -63,7 +63,7 @@ from ...types.content import (
 from ...types.exceptions import SnapshotException
 from ...types.media import AudioContent, ImageBlock, ImageContent
 from ...types.tools import AgentTool
-from .._async import _TaskGroup, stop_all
+from .._async import _Lock, _TaskGroup, stop_all
 from ..models.model import BidiModel
 from ..types.agent import BidiAgentInput
 from ..types.content import BidiMessage
@@ -218,7 +218,7 @@ class BidiAgent(LocalAgent):
         self._middleware_registry = MiddlewareRegistry()
 
         # Lock to ensure that paired messages are added to history in sequence without interference
-        self._message_lock = asyncio.Lock()
+        self._message_lock = _Lock()
 
         self._started = False
 
@@ -410,6 +410,8 @@ class BidiAgent(LocalAgent):
                 - list: A non-empty list of strings, text or image blocks, or their dictionary forms
 
         Raises:
+            ConcurrencyException: If content blocks are sent from a MessageAddedEvent hook, or from a task the
+                hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
             ValueError: If the input list is empty or an input dictionary does not contain
