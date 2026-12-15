@@ -158,21 +158,53 @@ def test__init__explicit_max_tokens_wins_over_the_model_info_output_limit(anthro
     assert model.format_request(messages)["max_tokens"] == 1
 
 
+_DEFAULT_MAX_TOKENS_WARNING = r"max_tokens=<64000> \| using default max_tokens, which is subject to change"
+
+
 @pytest.mark.parametrize(
     "model_id", ["unknown-model", "claude-mythos-preview"], ids=["unknown model", "listed model without a limit"]
 )
-def test__init__raises_without_max_tokens_when_the_model_info_has_no_output_limit(anthropic_client, model_id):
+def test__init__falls_back_to_the_default_max_tokens_when_the_model_info_has_no_output_limit(
+    anthropic_client, messages, model_id
+):
     _ = anthropic_client
 
-    with pytest.raises(ValueError, match=rf"model_id=<{model_id}> \| max_tokens is required"):
-        AnthropicModel(model_id=model_id)
+    with pytest.warns(UserWarning, match=_DEFAULT_MAX_TOKENS_WARNING):
+        model = AnthropicModel(model_id=model_id)
+
+    assert model.get_config()["max_tokens"] == 64_000
+    assert model.format_request(messages)["max_tokens"] == 64_000
 
 
-def test__init__raises_for_an_explicit_none_max_tokens(anthropic_client):
+def test__init__treats_an_explicit_none_max_tokens_as_unset(anthropic_client, messages):
     _ = anthropic_client
 
-    with pytest.raises(ValueError, match=r"max_tokens=<None> \| the Anthropic API requires max_tokens"):
-        AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=None)
+    model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=None)
+
+    assert model.get_config()["max_tokens"] == 128_000
+    assert model.format_request(messages)["max_tokens"] == 128_000
+
+
+def test__init__no_default_max_tokens_warning_when_the_model_info_has_a_limit(anthropic_client, captured_warnings):
+    _ = anthropic_client
+
+    AnthropicModel(model_id="claude-sonnet-4-6").get_config()
+
+    assert not [w for w in captured_warnings if "using default max_tokens" in str(w.message)]
+
+
+def test_default_max_tokens_warning_is_emitted_once_at_construction(anthropic_client, messages):
+    _ = anthropic_client
+
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("default")
+        for _ in range(2):
+            model = AnthropicModel(model_id="unknown-model")
+        model.get_config()
+        model.format_request(messages)
+        model.update_config(model_id="other-unknown-model")
+
+    assert len([w for w in captured if "using default max_tokens" in str(w.message)]) == 1
 
 
 def test_update_config_re_resolves_the_default_max_tokens(anthropic_client, messages):
@@ -185,23 +217,21 @@ def test_update_config_re_resolves_the_default_max_tokens(anthropic_client, mess
 
 
 @pytest.mark.parametrize(
-    ("model_config", "match"),
+    ("init_config", "model_config", "expected"),
     [
-        ({"model_id": "unknown-model"}, "max_tokens is required"),
-        ({"max_tokens": None}, r"max_tokens=<None>"),
+        ({}, {"model_id": "unknown-model"}, 64_000),
+        ({"max_tokens": 1}, {"max_tokens": None}, 128_000),
     ],
+    ids=["model info has no limit", "explicit none"],
 )
-def test_update_config_raises_and_leaves_the_config_unchanged(anthropic_client, messages, model_config, match):
+def test_update_config_falls_back_without_max_tokens(anthropic_client, messages, init_config, model_config, expected):
     _ = anthropic_client
-    model = AnthropicModel(model_id="claude-sonnet-4-6", params={"temperature": 0.5})
-    exp_config = model.get_config()
-    exp_request = model.format_request(messages)
+    model = AnthropicModel(model_id="claude-sonnet-4-6", **init_config)
 
-    with pytest.raises(ValueError, match=match):
-        model.update_config(**model_config)
+    model.update_config(**model_config)
 
-    assert model.get_config() == exp_config
-    assert model.format_request(messages) == exp_request
+    assert model.get_config()["max_tokens"] == expected
+    assert model.format_request(messages)["max_tokens"] == expected
 
 
 def test__init__uses_params_max_tokens_when_the_model_info_has_no_output_limit(anthropic_client, messages):
