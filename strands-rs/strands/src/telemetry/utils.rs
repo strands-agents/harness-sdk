@@ -30,11 +30,11 @@ pub(crate) fn service_meter() -> opentelemetry::metrics::Meter {
 }
 
 /// The meter the agent's instruments record on: `provider`'s, scoped to the service name, or a
-/// no-op meter when telemetry is disabled.
+/// no-op meter, without calling `provider`, when telemetry is disabled.
 #[cfg(feature = "otel")]
 pub(crate) fn agent_meter_from(
     env: EnvLookup<'_>,
-    provider: &dyn opentelemetry::metrics::MeterProvider,
+    provider: impl FnOnce() -> std::sync::Arc<dyn opentelemetry::metrics::MeterProvider + Send + Sync>,
 ) -> opentelemetry::metrics::Meter {
     use opentelemetry::metrics::{MeterProvider as _, NoopMeterProvider};
 
@@ -42,7 +42,7 @@ pub(crate) fn agent_meter_from(
     if telemetry_disabled_from(env) {
         NoopMeterProvider::new().meter_with_scope(scope)
     } else {
-        provider.meter_with_scope(scope)
+        provider().meter_with_scope(scope)
     }
 }
 

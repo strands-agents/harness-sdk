@@ -420,7 +420,7 @@ impl Meter {
             #[cfg(feature = "otel")]
             instruments: Instruments::new(&super::utils::agent_meter_from(
                 &super::utils::process_env,
-                &*opentelemetry::global::meter_provider(),
+                opentelemetry::global::meter_provider,
             )),
         }
     }

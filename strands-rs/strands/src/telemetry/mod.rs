@@ -9,7 +9,8 @@
 //! attributes. Any `tracing` subscriber sees the spans.
 //!
 //! `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED` set to `true` (case-insensitive) silences the
-//! Strands spans and metrics; the agent's [`AgentMetrics`] and [`AgentTrace`] are still collected.
+//! Strands spans, for every `tracing` subscriber including `fmt` logs, and metrics; the agent's
+//! [`AgentMetrics`] and [`AgentTrace`] are still collected.
 //! `OTEL_SDK_DISABLED` is the OpenTelemetry-standard flag, which OpenTelemetry distributions that
 //! honor it apply to the host application's telemetry as well; `STRANDS_OTEL_DISABLED` silences
 //! only Strands, so the host's own pipeline keeps recording. Both are read when an agent or

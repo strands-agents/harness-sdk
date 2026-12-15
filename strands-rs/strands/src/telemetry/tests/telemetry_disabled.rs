@@ -2,18 +2,23 @@
 //! the tracer and meter are built, through an injected lookup.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use opentelemetry::metrics::MeterProvider;
 
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
+use opentelemetry_sdk::trace::SpanData;
 use serde_json::json;
 use tracing::Instrument;
 
+use crate::telemetry::AgentTrace;
 use crate::telemetry::test_support::capture_spans;
 use crate::telemetry::utils::{TracerSettings, agent_meter_from};
 use crate::telemetry::{Meter, Tracer};
 use crate::test_support::MockTool;
 use crate::testing::{MockModel, MockTurn};
 use crate::types::{ToolResultBlock, ToolUseBlock};
-use crate::{Agent, ToolSource};
+use crate::{Agent, AgentResult, ToolSource};
 
 fn lookup(env: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let env: BTreeMap<String, String> = env
@@ -45,24 +50,44 @@ async fn exports_strands_spans_to_the_host_owned_provider_when_no_disable_var_is
     assert!(capture.spans().iter().any(|span| span.name.starts_with("invoke_agent")));
 }
 
+/// Runs a host span around an agent whose `hostWork` tool records a host span of its own.
+async fn run_host_request(env: &[(&str, &str)]) -> (Vec<SpanData>, AgentResult) {
+    let capture = capture_spans();
+    let host_work = MockTool::new("hostWork").with_result(|context| {
+        drop(tracing::info_span!("host.inner"));
+        ToolResultBlock::success(context.tool_use().tool_use_id.clone(), vec![]).into()
+    });
+    let model = MockModel::new()
+        .with_turn(MockTurn::content([ToolUseBlock::new("hostWork", "tool-1", json!({}))]))
+        .with_turn("finished");
+    let mut agent = agent_with_env(model, vec![host_work.into()], env);
+    let outer_span = tracing::info_span!("host.request");
+    let result = agent.invoke("go").instrument(outer_span.clone()).await.unwrap();
+    drop(outer_span);
+    (capture.spans(), result)
+}
+
+fn trace_shape(trace: &AgentTrace) -> serde_json::Value {
+    let children: Vec<_> = trace.children.iter().map(trace_shape).collect();
+    json!({"name": trace.name, "children": children})
+}
+
+fn local_record(result: &AgentResult) -> serde_json::Value {
+    let metrics = result.metrics().unwrap();
+    let tools: Vec<_> = metrics
+        .tool_metrics
+        .iter()
+        .map(|(name, tool)| json!([name, tool.call_count, tool.success_count]))
+        .collect();
+    let traces: Vec<_> = result.traces().unwrap().iter().map(trace_shape).collect();
+    json!({"cycles": metrics.cycle_count, "tools": tools, "traces": traces})
+}
+
 #[tokio::test]
 async fn keeps_host_spans_parented_and_exports_no_strands_spans_when_set() {
+    let (_, enabled) = run_host_request(&[]).await;
     for disable_var in ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"] {
-        let capture = capture_spans();
-        let host_work = MockTool::new("hostWork").with_result(|context| {
-            drop(tracing::info_span!("host.inner"));
-            ToolResultBlock::success(context.tool_use().tool_use_id.clone(), vec![]).into()
-        });
-        let model = MockModel::new()
-            .with_turn(MockTurn::content([ToolUseBlock::new("hostWork", "tool-1", json!({}))]))
-            .with_turn("finished");
-        let mut agent = agent_with_env(model, vec![host_work.into()], &[(disable_var, "true")]);
-
-        let outer_span = tracing::info_span!("host.request");
-        let result = agent.invoke("go").instrument(outer_span.clone()).await.unwrap();
-        drop(outer_span);
-
-        let mut spans = capture.spans();
+        let (mut spans, result) = run_host_request(&[(disable_var, "true")]).await;
         spans.sort_by(|a, b| a.name.cmp(&b.name));
         let names: Vec<&str> = spans.iter().map(|span| span.name.as_ref()).collect();
         assert_eq!(names, ["host.inner", "host.request"], "{disable_var}");
@@ -73,7 +98,7 @@ async fn keeps_host_spans_parented_and_exports_no_strands_spans_when_set() {
             "{disable_var}"
         );
         assert_eq!(inner.parent_span_id, outer.span_context.span_id(), "{disable_var}");
-        assert!(!result.traces().unwrap_or_default().is_empty(), "{disable_var}");
+        assert_eq!(local_record(&result), local_record(&enabled), "{disable_var}");
     }
 }
 
@@ -84,7 +109,12 @@ fn exported_scopes(env: &[(&str, &str)]) -> Vec<String> {
     let provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(exporter.clone()).build())
         .build();
-    let mut meter = Meter::with_otel_meter(&agent_meter_from(&lookup(env), &provider));
+    let disabled = env.iter().any(|(key, _)| key.ends_with("_DISABLED"));
+    let global = || -> Arc<dyn MeterProvider + Send + Sync> {
+        assert!(!disabled, "consulted the meter provider while disabled");
+        Arc::new(provider.clone())
+    };
+    let mut meter = Meter::with_otel_meter(&agent_meter_from(&lookup(env), global));
     meter.start_new_invocation();
     provider.force_flush().unwrap();
     exporter
