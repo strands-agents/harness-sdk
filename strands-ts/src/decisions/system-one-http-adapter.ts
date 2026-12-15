@@ -1,4 +1,10 @@
-import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+  normalizeError,
+} from '../errors.js'
 import { Message, type ContentBlock, type ToolResultContent } from '../types/messages.js'
 import { Uncertain, type AnswerOf, type DecisionInput, type DecisionResult, type Question } from './types.js'
 
@@ -255,7 +261,7 @@ async function readPayload(response: Response): Promise<unknown> {
     return JSON.parse(text) as unknown
   } catch (error) {
     if (response.ok) {
-      throw new ModelError('decision provider returned a non-JSON response', { cause: error })
+      throw new DecisionProviderResponseError('decision provider returned a non-JSON response', { cause: error })
     }
     return text
   }
@@ -300,7 +306,9 @@ function parseResult<const Q extends Record<string, Question>>(
   const rawAnswers = requireRecord(response['answers'], 'decision provider answers')
   const parsedAnswers = Object.keys(questions).map((id) => {
     const question = questions[id]!
-    if (!Object.hasOwn(rawAnswers, id)) throw new ModelError(`decision provider omitted answer for question id=<${id}>`)
+    if (!Object.hasOwn(rawAnswers, id)) {
+      throw new DecisionProviderResponseError(`decision provider omitted answer for question id=<${id}>`)
+    }
     const parsed = parseAnswer(rawAnswers[id], question, id)
     const minConfidence = resolveMinConfidence(question, defaultMinConfidence)
     const answer = minConfidence !== undefined && parsed.confidence < minConfidence ? new Uncertain() : parsed.answer
@@ -331,7 +339,7 @@ function parseAnswer(rawAnswer: unknown, question: Question, id: string): Parsed
 
 function parseNoulAnswer(answer: Record<string, unknown>, id: string): ParsedAnswer {
   if (answer['type'] !== 'noul') {
-    throw new ModelError(`answer for boolean question id=<${id}> must have type 'noul'`)
+    throw new DecisionProviderResponseError(`answer for boolean question id=<${id}> must have type 'noul'`)
   }
   const probability = requireProbability(answer['noul'], `noul for question id=<${id}>`)
   return {
@@ -343,17 +351,19 @@ function parseNoulAnswer(answer: Record<string, unknown>, id: string): ParsedAns
 
 function parseChoiceAnswer(answer: Record<string, unknown>, choices: readonly string[], id: string): ParsedAnswer {
   if (answer['type'] !== 'choice') {
-    throw new ModelError(`answer for choice question id=<${id}> must have type 'choice'`)
+    throw new DecisionProviderResponseError(`answer for choice question id=<${id}> must have type 'choice'`)
   }
   const selected = answer['choice']
   if (typeof selected !== 'string' || !choices.includes(selected)) {
-    throw new ModelError(`answer for choice question id=<${id}> selected an unknown choice`)
+    throw new DecisionProviderResponseError(`answer for choice question id=<${id}> selected an unknown choice`)
   }
 
   const rawProbabilities = requireRecord(answer['probabilities'], `probabilities for question id=<${id}>`)
   const probabilityKeys = Object.keys(rawProbabilities)
   if (probabilityKeys.length !== choices.length || choices.some((choice) => !Object.hasOwn(rawProbabilities, choice))) {
-    throw new ModelError(`probabilities for question id=<${id}> must contain exactly the requested choices`)
+    throw new DecisionProviderResponseError(
+      `probabilities for question id=<${id}> must contain exactly the requested choices`
+    )
   }
 
   const probabilities = Object.fromEntries(
@@ -369,12 +379,12 @@ function parseChoiceAnswer(answer: Record<string, unknown>, choices: readonly st
     ? choices.length * PROBABILITY_ROUNDING_TOLERANCE + PROBABILITY_TOLERANCE
     : PROBABILITY_TOLERANCE
   if (Math.abs(sum - 1) > tolerance) {
-    throw new ModelError(`probabilities for question id=<${id}> must sum to 1`)
+    throw new DecisionProviderResponseError(`probabilities for question id=<${id}> must sum to 1`)
   }
   const selectedProbability = probabilities[selected]!
   const maxProbability = Math.max(...probabilityValues)
   if (selectedProbability + PROBABILITY_TOLERANCE < maxProbability) {
-    throw new ModelError(`choice for question id=<${id}> must have the highest probability`)
+    throw new DecisionProviderResponseError(`choice for question id=<${id}> must have the highest probability`)
   }
 
   const providerConfidence = requireProbability(answer['confidence'], `confidence for question id=<${id}>`)
@@ -408,7 +418,7 @@ function isTokenCount(value: unknown): value is number {
 
 /** @internal */
 export function requireRecord(value: unknown, name: string): Record<string, unknown> {
-  if (!isRecord(value)) throw new ModelError(`${name} must be an object`)
+  if (!isRecord(value)) throw new DecisionProviderResponseError(`${name} must be an object`)
   return value
 }
 
@@ -419,20 +429,20 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 function requireNonEmptyString(value: unknown, name: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new ModelError(`${name} must be a non-empty string`)
+    throw new DecisionProviderResponseError(`${name} must be a non-empty string`)
   }
   return value
 }
 
 function requireProbability(value: unknown, name: string): number {
   const probability = requireNonNegativeNumber(value, name)
-  if (probability > 1) throw new ModelError(`${name} must be in [0.0, 1.0]`)
+  if (probability > 1) throw new DecisionProviderResponseError(`${name} must be in [0.0, 1.0]`)
   return probability
 }
 
 function requireNonNegativeNumber(value: unknown, name: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new ModelError(`${name} must be a non-negative finite number`)
+    throw new DecisionProviderResponseError(`${name} must be a non-negative finite number`)
   }
   return value
 }
