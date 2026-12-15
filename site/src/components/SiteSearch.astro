@@ -4,9 +4,13 @@
  * directly and renders its own results, so no Pagefind UI or stylesheet loads. Pages are tagged by
  * SearchFacets.astro. The nav's search buttons open it, and so do Ctrl+K / Cmd+K.
  */
-import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
+import pythonIcon from '../assets/lang/python.svg?raw'
+import rustIcon from '../assets/lang/rust.svg?raw'
+import typescriptIcon from '../assets/lang/typescript.svg?raw'
+import { SDK_LANGUAGES, sdkLanguageLabel, type SdkLanguage } from '../config/languages'
 import { defaultSearchProducts, pageSearchProducts, searchProductOptions } from '../util/search-facets'
 
+const LANGUAGE_ICONS: Record<SdkLanguage, string> = { python: pythonIcon, typescript: typescriptIcon, rust: rustIcon }
 const options = searchProductOptions()
 const selected = new Set(defaultSearchProducts(pageSearchProducts(Astro.url.pathname, Astro.locals.blogPostProducts)))
 const languagesShown = options.some((option) => option.hasLanguages && selected.has(option.label))
@@ -64,9 +68,12 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
             <p class="search-filter-label" id="search-languages-label">Language</p>
             <button type="button" class="search-filter" aria-pressed="true" data-search-language="">All languages</button>
             {
-              SDK_LANGUAGE_LABEL_LIST.map((language) => (
-                <button type="button" class="search-filter" aria-pressed="false" data-search-language={language}>
-                  {language}
+              SDK_LANGUAGES.map((language) => (
+                <button type="button" class="search-filter" aria-pressed="false" data-search-language={sdkLanguageLabel(language)}>
+                  <span class="search-filter-name">
+                    <span class="search-language-icon" set:html={LANGUAGE_ICONS[language]} />
+                    {sdkLanguageLabel(language)}
+                  </span>
                 </button>
               ))
             }
@@ -589,6 +596,24 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     opacity: 0.75;
   }
 
+  .search-filter-name {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  /* Language logos, as in the header's language toggle. Shown only in the desktop sidebar, where
+     there's room; the phone filter row stays text only. */
+  .search-language-icon {
+    display: none;
+  }
+
+  .search-language-icon :global(svg) {
+    display: block;
+    width: 1rem;
+    height: 1rem;
+  }
+
   .search-filter[data-empty]:not([aria-pressed='true']) {
     opacity: 0.5;
   }
@@ -786,6 +811,10 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 
     .search-filter-label {
       display: block;
+    }
+
+    .search-language-icon {
+      display: inline-flex;
     }
   }
 </style>
