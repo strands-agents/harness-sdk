@@ -749,7 +749,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     result counts as cancelled only after the task's own signal fired (DIVERGENCES).
   - `expect.poll` waits by yielding to the runtime.
   - Rust adds a delegation tool staying in the foreground with the selector stripped (the TS delegation routing case
-    runs with background tasks on)
+    runs with background tasks on).
+  - "rejects the management tool name $toolName when another tool has it", added after the pin
+    ([#6385](https://github.com/strands-agents/harness-sdk/pull/6385)), is ported (one loop test over both rows; the
+    message names `manage_tool_name`, DIVERGENCES.md) and not counted until the pin moves
 
 ### `src/context-manager/__tests__/archive.test.ts`
 
