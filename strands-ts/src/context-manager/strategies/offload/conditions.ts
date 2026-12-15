@@ -95,19 +95,19 @@ const CONDITION_RULES = {
     shareInRange: (share: number): boolean => share > 0 && share <= 1,
     minCount: MIN_UTILIZATION_TOKENS,
     expected: `a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least ${MIN_UTILIZATION_TOKENS}`,
-    fractionShare: true,
+    numberShare: true,
   },
   blockThreshold: {
     shareInRange: (share: number): boolean => share > 0 && share < 1,
     minCount: 1,
     expected: 'a "N%" string below "100%" or a whole token count above 0',
-    fractionShare: false,
+    numberShare: false,
   },
   preserveRecent: {
     shareInRange: (share: number): boolean => share >= 0 && share < 1,
     minCount: 0,
     expected: 'a "N%" string below "100%" or a whole message count',
-    fractionShare: false,
+    numberShare: false,
   },
 } satisfies Record<ConditionName, object>
 
@@ -137,7 +137,7 @@ export function parseCondition(name: ConditionName, raw: unknown, label: string 
 /** The share a value written in the rule's share form stands for, or undefined when it is not in that form. */
 function toShare(rule: ConditionRule, raw: unknown): number | undefined {
   if (typeof raw === 'string' && PERCENT_PATTERN.test(raw)) return Number(raw.slice(0, -1)) / 100
-  if (rule.fractionShare && typeof raw === 'number' && raw > 0 && raw <= 1) return raw
+  if (rule.numberShare && typeof raw === 'number' && raw > 0 && raw <= 1) return raw
   return undefined
 }
 
@@ -148,7 +148,7 @@ function shareHint(rule: ConditionRule, raw: unknown): string {
   if (raw > 1 && !Number.isInteger(raw)) return ''
   const share = raw <= 1 ? raw : raw / 100
   const percent = Number((share * 100).toPrecision(6))
-  if (rule.fractionShare) return `; for ${percent}%, write ${share} or "${percent}%"`
+  if (rule.numberShare) return `; for ${percent}%, write ${share} or "${percent}%"`
   return `; for ${percent}%, write "${percent}%"`
 }
 

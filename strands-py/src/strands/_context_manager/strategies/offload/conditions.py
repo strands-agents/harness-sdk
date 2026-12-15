@@ -109,7 +109,9 @@ def parse_condition(name: str, raw: Any) -> ParsedCondition | None:
     share = _share(rule, raw)
     if share is not None and rule.share_in_range(share):
         return ParsedCondition(share, True)
-    if _is_whole(rule, raw) and raw >= rule.min_count:
+    # A whole float is a count only where a number can be a share, as in strands-ts.
+    whole = isinstance(raw, int) or (rule.number_share and isinstance(raw, float) and raw.is_integer())
+    if whole and not isinstance(raw, bool) and raw >= rule.min_count:
         return ParsedCondition(int(raw), False)
     shown = f'"{raw}"' if isinstance(raw, str) else raw
     raise ValueError(f"{name}={shown} is invalid: expected {rule.expected}{_share_hint(rule, raw)}")
@@ -122,13 +124,6 @@ def _share(rule: _ConditionRule, raw: Any) -> float | None:
     if rule.number_share and isinstance(raw, (int, float)) and not isinstance(raw, bool) and 0 < raw <= 1:
         return float(raw)
     return None
-
-
-def _is_whole(rule: _ConditionRule, raw: Any) -> bool:
-    """Whether ``raw`` is a whole number; a whole float counts only where a number can be a share, as in strands-ts."""
-    if isinstance(raw, bool):
-        return False
-    return isinstance(raw, int) or (rule.number_share and isinstance(raw, float) and raw.is_integer())
 
 
 def _share_hint(rule: _ConditionRule, raw: Any) -> str:

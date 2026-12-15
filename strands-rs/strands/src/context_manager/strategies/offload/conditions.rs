@@ -135,7 +135,7 @@ impl ConditionName {
     }
 
     /// Whether a number above 0 up to 1 is a share rather than a count.
-    fn fraction_share(self) -> bool {
+    fn number_share(self) -> bool {
         self == Self::ContextUtilization
     }
 
@@ -249,7 +249,7 @@ pub(crate) fn parse_condition_as(
 fn to_share(name: ConditionName, raw: &ConditionValue) -> Option<f64> {
     match raw {
         ConditionValue::Text(text) => parse_percent(text).map(|percent| percent / 100.0),
-        ConditionValue::Number(number) => (name.fraction_share() && *number > 0.0 && *number <= 1.0).then_some(*number),
+        ConditionValue::Number(number) => (name.number_share() && *number > 0.0 && *number <= 1.0).then_some(*number),
     }
 }
 
@@ -267,7 +267,7 @@ fn share_hint(name: ConditionName, raw: &ConditionValue) -> String {
     }
     let share = if *number <= 1.0 { *number } else { number / 100.0 };
     let percent = js_number(to_precision_6(share * 100.0));
-    if name.fraction_share() {
+    if name.number_share() {
         return format!("; for {percent}%, write {} or \"{percent}%\"", js_number(share));
     }
     format!("; for {percent}%, write \"{percent}%\"")
