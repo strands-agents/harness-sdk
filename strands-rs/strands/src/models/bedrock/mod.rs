@@ -984,16 +984,25 @@ fn record_rejected_mechanism(
         && handle_rejected_mechanism("bedrock", model_id, mechanism, schema, &error.message)
 }
 
-/// Turns any error whose message names a context overflow into a [`ContextWindowOverflowError`].
+/// Turns any error whose message names a context overflow into a [`ContextWindowOverflowError`],
+/// keeping the underlying provider error as its source.
 fn map_stream_error(error: Error) -> Error {
     let message = error.to_string();
-    if BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES
+    if !BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES
         .iter()
         .any(|pattern| message.contains(pattern))
     {
-        return ContextWindowOverflowError::new(message).into();
+        return error;
     }
-    error
+    // `BedrockError` is wrapped in `ModelError` by `From<BedrockError>`; unwrap it so the
+    // overflow's source is the Bedrock error itself rather than an extra `ModelError` hop.
+    let overflow = ContextWindowOverflowError::new(message);
+    match error {
+        Error::Model(ModelError {
+            source: Some(source), ..
+        }) => overflow.with_source(source).into(),
+        other => overflow.with_source(other).into(),
+    }
 }
 
 /// Model ids whose CountTokens calls are skipped for the life of the process

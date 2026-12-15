@@ -56,6 +56,41 @@ async fn formats_basic_request_correctly() {
 }
 
 #[tokio::test]
+async fn uses_params_max_tokens_when_the_model_info_has_no_output_limit() {
+    let client = MockClient::capture();
+    let provider = model(
+        &client,
+        config()
+            .model_id("claude-unknown-9")
+            .params(json!({"max_tokens": 1000}))
+            .build(),
+    );
+    collect(&provider, request(vec![Message::user("Hello")])).await.unwrap();
+    assert_eq!(provider.config().max_tokens, Some(1000));
+    assert_eq!(provider.get_config().max_tokens, Some(1000));
+    assert_eq!(client.last()["max_tokens"], 1000);
+}
+
+#[tokio::test]
+async fn get_config_reports_params_max_tokens_the_value_sent() {
+    for explicit_max_tokens in [None, Some(500)] {
+        let client = MockClient::capture();
+        let provider = model(
+            &client,
+            config()
+                .model_id("claude-sonnet-4-6")
+                .params(json!({"max_tokens": 1000}))
+                .maybe_max_tokens(explicit_max_tokens)
+                .build(),
+        );
+        collect(&provider, request(vec![Message::user("Hello")])).await.unwrap();
+        assert_eq!(provider.config().max_tokens, Some(1000), "{explicit_max_tokens:?}");
+        assert_eq!(provider.get_config().max_tokens, Some(1000), "{explicit_max_tokens:?}");
+        assert_eq!(client.last()["max_tokens"], 1000, "{explicit_max_tokens:?}");
+    }
+}
+
+#[tokio::test]
 async fn never_sends_the_durable_message_id_to_the_provider() {
     let message = Message::user("Hello")
         .with_tracking_id("durable-1")

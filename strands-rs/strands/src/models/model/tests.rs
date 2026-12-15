@@ -420,12 +420,12 @@ async fn yields_complete_reasoning_block() {
     let model = provider(vec![
         message_start(),
         block_start(),
+        reasoning(ReasoningContentDelta::new().with_text("Thinking about")),
         reasoning(
             ReasoningContentDelta::new()
-                .with_text("Thinking about")
+                .with_text(" the problem")
                 .with_signature("sig1"),
         ),
-        reasoning(ReasoningContentDelta::new().with_text(" the problem")),
         block_stop(),
         message_stop(StopReason::EndTurn),
         metadata(usage(10, 10)),
@@ -478,7 +478,7 @@ async fn reasoning_replaces_the_signature_with_the_latest_one() {
         message_start(),
         block_start(),
         reasoning(ReasoningContentDelta::new().with_text("a").with_signature("s1")),
-        reasoning(ReasoningContentDelta::new().with_text("b").with_signature("s2")),
+        reasoning(ReasoningContentDelta::new().with_signature("s2")),
         block_stop(),
         message_stop(StopReason::EndTurn),
     ]);
@@ -486,8 +486,174 @@ async fn reasoning_replaces_the_signature_with_the_latest_one() {
     assert_eq!(
         result.message.content,
         [ContentBlock::Reasoning(
-            ReasoningBlock::new().with_text("ab").with_signature("s2")
+            ReasoningBlock::new().with_text("a").with_signature("s2")
         )]
+    );
+}
+
+// Guards against https://github.com/strands-agents/harness-sdk/issues/5498: Bedrock can stream two
+// signed reasoning blocks under one content block index without a stop between them.
+#[tokio::test]
+async fn keeps_each_block_and_its_signature_distinct() {
+    for separate_stops in [true, false] {
+        let mut events = vec![
+            message_start(),
+            reasoning(ReasoningContentDelta::new().with_text("first")),
+            reasoning(ReasoningContentDelta::new().with_signature("SIG1")),
+        ];
+        if separate_stops {
+            events.push(block_stop());
+        }
+        events.extend([
+            reasoning(ReasoningContentDelta::new().with_text("second")),
+            reasoning(ReasoningContentDelta::new().with_signature("SIG2")),
+            block_stop(),
+            message_stop(StopReason::EndTurn),
+        ]);
+        let result = collect(&provider(events), hi()).await.ok();
+        assert_eq!(
+            result.message.content,
+            [
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("first").with_signature("SIG1")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("second").with_signature("SIG2")),
+            ],
+            "separate_stops={separate_stops}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn starts_a_new_block_on_signed_reasoning_deltas_and_passes_every_delta_through() {
+    let cases = [
+        (
+            "redacted content after a signature",
+            vec![
+                ReasoningContentDelta::new().with_text("first"),
+                ReasoningContentDelta::new().with_signature("SIG1"),
+                ReasoningContentDelta::new().with_redacted_content(vec![1, 2]),
+            ],
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("first").with_signature("SIG1")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_redacted_content(vec![1, 2])),
+            ],
+        ),
+        (
+            "text after a signature-only block",
+            vec![
+                ReasoningContentDelta::new().with_signature("SIG1"),
+                ReasoningContentDelta::new().with_text("second"),
+            ],
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_signature("SIG1")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("second")),
+            ],
+        ),
+        (
+            "more text after a delta that carries text and signature",
+            vec![
+                ReasoningContentDelta::new()
+                    .with_text("Thinking about")
+                    .with_signature("sig1"),
+                ReasoningContentDelta::new().with_text(" the problem"),
+            ],
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("Thinking about").with_signature("sig1")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text(" the problem")),
+            ],
+        ),
+        (
+            "deltas that carry text and signature together",
+            vec![
+                ReasoningContentDelta::new().with_text("first").with_signature("SIG1"),
+                ReasoningContentDelta::new().with_text("second").with_signature("SIG2"),
+            ],
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("first").with_signature("SIG1")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("second").with_signature("SIG2")),
+            ],
+        ),
+    ];
+    for (name, deltas, expected) in cases {
+        let mut events = vec![message_start()];
+        events.extend(deltas.iter().cloned().map(reasoning));
+        events.extend([block_stop(), message_stop(StopReason::EndTurn)]);
+        let collected = collect(&provider(events), hi()).await;
+        let streamed_deltas: Vec<ReasoningContentDelta> = collected
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                AggregatedEvent::ModelStreamEvent(E::ContentBlockDelta(event)) => match &event.delta {
+                    ContentBlockDelta::ReasoningContent(delta) => Some(delta.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed_deltas, deltas, "{name}");
+        assert_eq!(collected.ok().message.content, expected, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn yields_the_finished_block_before_the_delta_that_starts_the_next_one() {
+    let model = provider(vec![
+        message_start(),
+        reasoning(ReasoningContentDelta::new().with_text("first")),
+        reasoning(ReasoningContentDelta::new().with_signature("SIG1")),
+        reasoning(ReasoningContentDelta::new().with_text("second")),
+        block_stop(),
+        message_stop(StopReason::EndTurn),
+    ]);
+    let collected = collect(&model, hi()).await;
+    let first_block_index = collected
+        .items
+        .iter()
+        .position(|item| matches!(item, AggregatedEvent::ContentBlock(ContentBlock::Reasoning(_))))
+        .unwrap();
+    let second_delta_index = collected
+        .items
+        .iter()
+        .position(|item| {
+            matches!(
+                item,
+                AggregatedEvent::ModelStreamEvent(E::ContentBlockDelta(event))
+                    if matches!(
+                        &event.delta,
+                        ContentBlockDelta::ReasoningContent(delta) if delta.text.as_deref() == Some("second")
+                    )
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        collected.items[first_block_index],
+        AggregatedEvent::ContentBlock(ContentBlock::Reasoning(
+            ReasoningBlock::new().with_text("first").with_signature("SIG1")
+        ))
+    );
+    assert_eq!(first_block_index, second_delta_index - 1);
+}
+
+#[tokio::test]
+async fn leaves_a_pending_tool_use_intact() {
+    let model = provider(vec![
+        message_start(),
+        tool_start("tool-1", "test"),
+        tool_input(r#"{"value":"#),
+        reasoning(ReasoningContentDelta::new().with_text("first")),
+        reasoning(ReasoningContentDelta::new().with_signature("SIG1")),
+        reasoning(ReasoningContentDelta::new().with_text("second")),
+        tool_input("1}"),
+        block_stop(),
+        message_stop(StopReason::ToolUse),
+    ]);
+    let result = collect(&model, hi()).await.ok();
+    // Trailing reasoning under a pending tool use is dropped; see #6856.
+    assert_eq!(
+        result.message.content,
+        [
+            ContentBlock::Reasoning(ReasoningBlock::new().with_text("first").with_signature("SIG1")),
+            ContentBlock::ToolUse(ToolUseBlock::new("test", "tool-1", json!({"value": 1}))),
+        ]
     );
 }
 

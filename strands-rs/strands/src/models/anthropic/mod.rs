@@ -503,7 +503,7 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         .model_info
         .as_ref()
         .is_some_and(|info| info.limits.max_output_tokens.is_some());
-    if config.max_tokens.is_none() && !pinned_by_info {
+    if config.max_tokens.is_none() && params_max_tokens(&config).is_none() && !pinned_by_info {
         warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
     }
     Ok(config)
@@ -572,9 +572,19 @@ fn model_id_of(config: &AnthropicModelConfig) -> &str {
     config.model_id.as_deref().unwrap_or(MODEL_DEFAULTS.anthropic.model_id)
 }
 
-/// The `max_tokens` to send: the configured value, else the model's output ceiling, else the
-/// fixed default. Resolved on each read so it follows a model id change.
+/// The `max_tokens` set through `params`, which counts as configured because it overrides
+/// `max_tokens` on the wire.
+fn params_max_tokens(config: &AnthropicModelConfig) -> Option<u64> {
+    config.params.as_ref()?.get("max_tokens")?.as_u64()
+}
+
+/// The `max_tokens` to send: `params.max_tokens` (merged over the request last, so it is what goes
+/// on the wire), else the configured value, else the model's output ceiling, else the fixed
+/// default. Resolved on each read so it follows a model id change.
 fn resolved_max_tokens(config: &AnthropicModelConfig) -> u64 {
+    if let Some(max_tokens) = params_max_tokens(config) {
+        return max_tokens;
+    }
     resolve_max_tokens(&config.to_base(), model_id_of(config))
         .or(MODEL_DEFAULTS.anthropic.max_tokens)
         .unwrap_or(64_000)
@@ -717,7 +727,11 @@ fn translate_error(error: AttemptError) -> Error {
         .iter()
         .any(|phrase| lowered.contains(phrase))
     {
-        return ContextWindowOverflowError::new(message).into();
+        let overflow = ContextWindowOverflowError::new(message);
+        return match error {
+            AttemptError::Http(error) => overflow.with_source(error).into(),
+            AttemptError::Sdk(error) => overflow.with_source(error).into(),
+        };
     }
     match error {
         AttemptError::Http(error) if is_throttle(&error) => {
