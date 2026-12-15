@@ -223,12 +223,14 @@ async fn sends_correct_user_agent_header() {
 }
 
 #[tokio::test]
-async fn requires_a_non_empty_prompt() {
-    let server = serve("text/html", b"<p>content</p>").await;
-    let tool = agentic_tool(Some(MockModel::new()), MakeWebFetchOptions::default());
-    let message = error_text(&tool, json!({"url": server.url, "prompt": "   "}), &agent()).await;
-    assert_eq!(message, "web_fetch: agentic mode requires a non-empty prompt.");
-    assert!(server.requests().is_empty());
+async fn empty_or_missing_prompt_returns_the_page_without_the_analyst() {
+    let server = serve("text/plain", b"page content").await;
+    let model = MockModel::new();
+    let tool = agentic_tool(Some(model.clone()), MakeWebFetchOptions::default());
+    for input in [json!({"url": server.url, "prompt": "   "}), json!({"url": server.url})] {
+        assert_eq!(ok_text(&tool, input, &agent()).await, "page content");
+    }
+    assert!(model.requests().is_empty());
 }
 
 #[tokio::test]

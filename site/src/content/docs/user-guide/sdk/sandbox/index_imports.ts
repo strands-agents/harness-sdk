@@ -10,6 +10,12 @@ import { Agent } from '@strands-agents/sdk'
 import { DockerSandbox } from '@strands-agents/sdk/sandbox/docker'
 // --8<-- [end:docker_constructor_imports]
 
+// --8<-- [start:docker_private_ranges_imports]
+import { Agent } from '@strands-agents/sdk'
+import { DockerSandbox } from '@strands-agents/sdk/sandbox/docker'
+import { makeWebFetch } from '@strands-agents/sdk/vended-tools/web-fetch'
+// --8<-- [end:docker_private_ranges_imports]
+
 // --8<-- [start:ssh_constructor_imports]
 import { Agent } from '@strands-agents/sdk'
 import { SshSandbox } from '@strands-agents/sdk/sandbox/ssh'

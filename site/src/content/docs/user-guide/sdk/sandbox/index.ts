@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { Agent, tool, type Tool } from '@strands-agents/sdk'
 import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
 import { makeFileEditor } from '@strands-agents/sdk/vended-tools/file-editor'
+import { makeWebFetch } from '@strands-agents/sdk/vended-tools/web-fetch'
 import { PosixShellSandbox } from '@strands-agents/sdk/sandbox'
 import type {
   ExecuteOptions,
@@ -74,6 +75,16 @@ function dockerConstructor() {
   const agent = new Agent({ sandbox })
   void agent.invoke('Run the test suite and summarize any failures')
   // --8<-- [end:docker_constructor]
+}
+
+function dockerPrivateRanges() {
+  // --8<-- [start:docker_private_ranges]
+  const agent = new Agent({
+    sandbox: new DockerSandbox({ container: 'agent-sandbox' }),
+    tools: [makeWebFetch({ sandbox: true })],
+  })
+  void agent.invoke('Summarize the page at http://169.254.169.254/latest/meta-data/')
+  // --8<-- [end:docker_private_ranges]
 }
 
 function sshConstructor() {
@@ -161,6 +172,7 @@ async function streaming() {
 export {
   basicUsage,
   dockerConstructor,
+  dockerPrivateRanges,
   sshConstructor,
   programmaticAccess,
   FirecrackerSandbox,
