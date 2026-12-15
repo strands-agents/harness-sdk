@@ -613,7 +613,7 @@ async fn drop_all_keeps_a_tool_use_whose_result_preserve_recent_protects() {
     assert!(apply(&strategy, &mut agent, 0.5).await);
     let marker = offload_placeholder(OffloadMethod::Drop, &format_dropped_messages(removed), None, removed);
     let mut carrier = tool_use.content.clone();
-    carrier.push(ContentBlock::Text(marker));
+    carrier.insert(0, ContentBlock::Text(marker));
     let expected = vec![q1, tool_use.with_content(carrier), result.clone(), a3];
     assert_eq!(agent.messages(), expected.as_slice());
     assert_eq!(agent.messages()[2].tracking_id(), result.tracking_id());
@@ -1045,6 +1045,41 @@ fn insert_marker_appends_to_the_assistant_message_after_the_gap() {
         messages[1].content,
         [ContentBlock::text("a1"), ContentBlock::text("marker")]
     );
+}
+
+// A text block after a toolUse reads as assistant prefill to Anthropic models with thinking enabled.
+#[test]
+fn insert_marker_places_the_marker_before_trailing_tool_use_blocks() {
+    let calls = [
+        ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-1", JsonValue::Object(JsonObject::new()))),
+        ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-2", JsonValue::Object(JsonObject::new()))),
+    ];
+    let carrier = Message::new(
+        Role::Assistant,
+        [ContentBlock::text("a1")].into_iter().chain(calls.clone()).collect(),
+    );
+    let mut messages = vec![user("task"), carrier, user("u1")];
+
+    insert_marker(&mut messages, 1, TextBlock::new("marker"));
+
+    assert_eq!(
+        messages[1].content,
+        [ContentBlock::text("a1"), ContentBlock::text("marker")]
+            .into_iter()
+            .chain(calls)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn insert_marker_places_the_marker_first_when_the_carrier_is_all_tool_use_blocks() {
+    let call = ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-1", JsonValue::Object(JsonObject::new())));
+    let carrier = Message::new(Role::Assistant, vec![call.clone()]);
+    let mut messages = vec![user("task"), carrier, user("u1")];
+
+    insert_marker(&mut messages, 1, TextBlock::new("marker"));
+
+    assert_eq!(messages[1].content, [ContentBlock::text("marker"), call]);
 }
 
 #[test]
