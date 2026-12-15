@@ -214,6 +214,11 @@ def test_context_window_limit_none_when_not_configured(model):
     assert model.context_window_limit is None
 
 
+def test_asks_native_output_from_start_false_by_default(model):
+    """A provider that does not override the hook keeps the structured output tool on the first model call."""
+    assert model._asks_native_output_from_start(Person) is False
+
+
 def test_stateful_false(model):
     """Model.stateful defaults to False."""
     assert not model.stateful

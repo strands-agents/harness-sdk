@@ -224,7 +224,16 @@ async def test_steer_uses_agent_aux_model_when_no_custom_model(mock_agent_class)
 
 
 def _proceed_reply(request, decision="proceed"):
-    """A Converse stream that answers through the request's structured output tool."""
+    """A Converse stream that answers the way the request asks: native output text, or the structured output tool."""
+    if "toolConfig" not in request:
+        return {
+            "stream": [
+                {"messageStart": {"role": "assistant"}},
+                {"contentBlockDelta": {"delta": {"text": json.dumps({"decision": decision, "reason": "ok"})}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        }
     name = request["toolConfig"]["tools"][0]["toolSpec"]["name"]
     return {
         "stream": [
@@ -342,6 +351,8 @@ async def test_steer_before_tool_retry_keeps_its_cache_point(first_reply, exp_re
         region_name="us-west-2",
         cache_config=CacheConfig(strategy="auto"),
     )
+    # The first call uses the structured output tool, so the retry can answer a tool result.
+    model._asks_native_output_from_start = lambda output_model: False
     model.client.converse_stream = lambda **request: requests.append(request) or next(replies)(request)
     handler = LLMSteeringHandler("Test prompt", model=model)
 

@@ -63,6 +63,9 @@ class StructuredOutputContext:
         self.structured_output_registered: bool = False
         self.forced_mode: bool = False
         self.force_attempted: bool = False
+        # Whether the current cycle's model call asks for native structured output; decided once per cycle, so the
+        # request and the acceptance of its JSON text reply agree.
+        self.native_output_requested: bool = False
         self.tool_choice: ToolChoice | None = None
         self.stop_loop: bool = False
         self.expected_tool_name: str | None = None
