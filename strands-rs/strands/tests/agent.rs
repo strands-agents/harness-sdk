@@ -1095,6 +1095,18 @@ mod multimodal_input {
         let user = &agent.messages()[0];
         assert_eq!(user.role, Role::User);
         assert_eq!(user.content, blocks(every_block_type()));
+        assert_eq!(user.content[0], ContentBlock::text("Text content"));
+        assert_eq!(
+            user.content[1],
+            ToolResultBlock::success(
+                "id-1",
+                vec![
+                    ToolResultContent::text("Result"),
+                    ToolResultContent::json(json!({"result": 42}))
+                ]
+            )
+            .into()
+        );
     }
 
     #[tokio::test]
