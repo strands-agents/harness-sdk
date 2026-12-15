@@ -31,8 +31,8 @@ _BOUND_KEYWORDS = frozenset(
     }
 )
 
-# The JavaScript safe-integer limits some schema generators add to every integer; they carry no constraint, so they
-# are dropped rather than moved.
+# The safe-integer range, ±(2**53 - 1), that some schema generators add to every integer by default; it tells the
+# model nothing, so it is dropped rather than moved.
 _SAFE_INTEGER_DEFAULTS = {"minimum": -(2**53 - 1), "maximum": 2**53 - 1}
 
 # Keywords whose value is a map of subschemas.
