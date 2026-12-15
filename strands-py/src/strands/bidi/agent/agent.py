@@ -409,6 +409,8 @@ class BidiAgent(LocalAgent):
                 - list: A non-empty list of strings, text or image blocks, or their dictionary forms
 
         Raises:
+            ConcurrencyException: If text or images are sent from a MessageAddedEvent hook, or from a task the
+                hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
             ValueError: If the input list is empty or an input dictionary does not contain
