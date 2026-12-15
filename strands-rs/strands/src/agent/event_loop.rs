@@ -1399,7 +1399,7 @@ struct ModelTerminal {
     invoked: Arc<Mutex<Option<Arc<dyn Model>>>>,
     latest_call_tools: CallToolsRecord,
     meter: Arc<Mutex<Meter>>,
-    /// The metadata of the last call that finished, for the agent to meter if the chain fails.
+    /// The metadata of the last call that finished, for the agent to meter if the chain fails or is dropped.
     finished: Arc<Mutex<Option<ModelMetadataEvent>>>,
 }
 
