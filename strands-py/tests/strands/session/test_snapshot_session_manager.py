@@ -1969,6 +1969,7 @@ async def test_bidi_agent_message_strategy_keeps_a_message_added_during_a_replac
     await first_write_started.wait()
     append = asyncio.create_task(agent._append_messages({"role": "user", "content": [{"text": "later"}]}))
     await asyncio.wait([append], timeout=0.1)
+    assert not append.done()
     release_first_write.set()
     await asyncio.gather(update, append)
 
