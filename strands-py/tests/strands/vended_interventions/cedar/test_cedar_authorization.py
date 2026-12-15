@@ -666,3 +666,66 @@ class TestEntities:
                 policies="permit(principal, action, resource);",
                 entities=[{"uid": {"type": "", "id": "test"}}],
             )
+
+
+class TestNamespace:
+    def test_namespaced_action_and_resource_types(self):
+        entities = [
+            {"uid": {"type": "Agent::Role", "id": "admin"}, "attrs": {}, "parents": []},
+            {
+                "uid": {"type": "Agent::User", "id": "alice"},
+                "attrs": {},
+                "parents": [{"type": "Agent::Role", "id": "admin"}],
+            },
+            {"uid": {"type": "Agent::Resource", "id": "default"}, "attrs": {}, "parents": []},
+        ]
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal in Agent::Role::"admin", action == Agent::Action::"search", resource);',
+            entities=entities,
+            principal_resolver=lambda state: (
+                {"type": "Agent::User", "id": state["user_id"]} if state.get("user_id") else None
+            ),
+        )
+        result = cedar.before_tool_call(_make_event("search", invocation_state={"user_id": "alice"}))
+        assert result.type == "proceed"
+
+    def test_namespaced_deny_when_principal_not_in_role(self):
+        entities = [
+            {"uid": {"type": "Agent::Role", "id": "admin"}, "attrs": {}, "parents": []},
+            {"uid": {"type": "Agent::User", "id": "bob"}, "attrs": {}, "parents": []},
+            {"uid": {"type": "Agent::Resource", "id": "default"}, "attrs": {}, "parents": []},
+        ]
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal in Agent::Role::"admin", action == Agent::Action::"search", resource);',
+            entities=entities,
+            principal_resolver=lambda state: (
+                {"type": "Agent::User", "id": state["user_id"]} if state.get("user_id") else None
+            ),
+        )
+        result = cedar.before_tool_call(_make_event("search", invocation_state={"user_id": "bob"}))
+        assert result.type == "deny"
+
+    def test_default_principal_is_namespaced(self):
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal == Agent::User::"anonymous", action, resource);',
+        )
+        result = cedar.before_tool_call(_make_event("search"))
+        assert result.type == "proceed"
+
+    def test_empty_namespace_is_same_as_unset(self):
+        cedar = CedarAuthorization(
+            namespace="",
+            policies='permit(principal, action == Action::"search", resource);',
+        )
+        result = cedar.before_tool_call(_make_event("search"))
+        assert result.type == "proceed"
+
+    def test_namespace_with_quotes_rejected(self):
+        with pytest.raises(ValueError, match="double quotes"):
+            CedarAuthorization(
+                namespace='Evil"Namespace',
+                policies="permit(principal, action, resource);",
+            )
