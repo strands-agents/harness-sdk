@@ -13,6 +13,7 @@
 //!   [`StrategyPresetName`] presets.
 
 mod archive;
+pub(crate) mod compression;
 mod content_rendering;
 #[allow(clippy::module_inception, reason = "mirrors context-manager/context-manager.ts")]
 mod context_manager;

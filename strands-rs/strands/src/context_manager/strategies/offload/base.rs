@@ -20,6 +20,7 @@ use super::target::{
 };
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::context_manager::archive::Archive;
+use crate::context_manager::compression::pin_message::is_pinned;
 use crate::context_manager::message_trimming::{
     FormattedPlaceholder, collect_removable_with_pair, remove_messages, repair_alternation,
 };
@@ -28,7 +29,6 @@ use crate::context_manager::placeholder::{
 };
 use crate::context_manager::retrieval_tool::RETRIEVAL_TOOL_NAME;
 use crate::context_manager::types::{ContextState, ContextStrategy};
-use crate::conversation_manager::compression::pin_message::is_pinned;
 use crate::error::{Error, Result};
 use crate::hooks::MessageAddedEvent;
 use crate::logging::warn_once;

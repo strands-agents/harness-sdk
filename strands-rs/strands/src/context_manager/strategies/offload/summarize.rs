@@ -14,6 +14,7 @@ use super::conditions::OffloadConditions;
 use super::target::{OffloadTarget, media_kind};
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::context_manager::archive::Archive;
+use crate::context_manager::compression::pin_message::is_pinned;
 use crate::context_manager::content_rendering::{format_tool_result_label, tool_result_to_content_blocks};
 use crate::context_manager::message_trimming::{
     FormattedPlaceholder, Placeholder, PlaceholderText, archive_removed, remove_messages, remove_messages_keeping,
@@ -21,7 +22,6 @@ use crate::context_manager::message_trimming::{
 };
 use crate::context_manager::placeholder::{REMOVED_MESSAGES, format_offloaded, format_summarized, is_offloaded};
 use crate::context_manager::types::{ContextState, ContextStrategy};
-use crate::conversation_manager::compression::pin_message::is_pinned;
 use crate::error::Result;
 use crate::models::model_proxy::CallTools;
 use crate::models::{Model, SummarizeOptions, SummarizeResult, is_js_whitespace};

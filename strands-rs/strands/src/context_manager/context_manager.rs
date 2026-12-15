@@ -102,9 +102,9 @@ enum ArchiveStorage {
 /// have run. Offloaded content is archived, and the `retrieve_context` tool lets the model read it
 /// back.
 ///
-/// Configure it through `AgentConfig::context_manager`; with one present no separate
-/// conversation manager is needed. Cheap to clone: clones are handles to the same manager and
-/// compare equal; separately built managers never do.
+/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one whose only
+/// strategy is the emergency truncation. Cheap to clone: clones are handles to the same manager
+/// and compare equal; separately built managers never do.
 ///
 /// ```
 /// use strands::Agent;
@@ -124,6 +124,7 @@ pub struct ContextManager {
     strategies: Arc<[Arc<dyn ContextStrategy>]>,
     archive_storage: ArchiveStorage,
     enable_retrieval_tool: bool,
+    marks_turn_opener: bool,
     last_archive: Arc<Mutex<Option<Archive>>>,
 }
 
@@ -204,12 +205,18 @@ async fn run_strategies(
     invocation_context: Option<&InvocationContext>,
 ) -> Result<bool> {
     let model = agent.model().clone();
-    let input_tokens = match precomputed_input_tokens {
-        Some(tokens) => tokens,
-        None => count_request_tokens(agent, agent.messages()).await?,
-    };
     let agent_id = agent.id().to_owned();
-    let mut state = ContextState::new(agent, model.estimate_utilization(input_tokens))
+    let input_tokens = match precomputed_input_tokens {
+        Some(tokens) => Ok(tokens),
+        None => count_request_tokens(agent, agent.messages()).await,
+    };
+    // A count the provider cannot give is not fatal: reducing ahead of the limit is an
+    // optimization, and an overflow pass needs no measurement at all, so the pipeline runs on a
+    // zero count rather than failing the turn.
+    if let Err(error) = &input_tokens {
+        tracing::warn!("agent_id=<{agent_id}>, error=<{error}> | token count failed, utilization unknown");
+    }
+    let mut state = ContextState::new(agent, model.estimate_utilization(input_tokens.unwrap_or(0)))
         .with_overflow(overflow)
         .with_archive(archive)
         .with_invocation_context(InvocationContext::auxiliary(invocation_context));
@@ -278,8 +285,28 @@ impl ContextManager {
             strategies: strategies.into(),
             archive_storage,
             enable_retrieval_tool,
+            marks_turn_opener: true,
             last_archive: Arc::default(),
         })
+    }
+
+    /// The manager an agent that set no `context_manager` resolves: emergency truncation alone,
+    /// which fires only on an overflow the model reports, and no archive, so no retrieval tool and
+    /// no model calls of its own.
+    ///
+    /// It marks no turn opener, so an agent that configures nothing sends and stores the messages
+    /// its caller passed; the emergency truncation reads the opener off the unmarked fallback.
+    ///
+    /// # Errors
+    ///
+    /// Never: an empty strategy list resolves no presets.
+    pub(crate) fn fallback() -> Result<Self> {
+        let mut manager = Self::new(ContextManagerConfig {
+            strategies: Some(Vec::new()),
+            archive: Some(Toggle::Off),
+        })?;
+        manager.marks_turn_opener = false;
+        Ok(manager)
     }
 
     /// The `agentic` preset's manager: tool results truncated over 8,000 tokens and
@@ -463,14 +490,16 @@ impl Plugin for ContextManager {
         for strategy in self.strategies.iter() {
             strategy.init(agent, archive.as_ref())?;
         }
-        // Last, so a later hook that rebuilds the prompt does not drop the mark, which lets the
-        // strategies keep the request the turn works on.
-        agent.add_hook_with(
-            |event: &mut BeforeInvocationEvent<'_>| mark_turn_opener(event.messages_mut()),
-            HookCallbackOptions {
-                order: HookOrder::SDK_LAST,
-            },
-        );
+        if self.marks_turn_opener {
+            // Last, so a later hook that rebuilds the prompt does not drop the mark, which lets the
+            // strategies keep the request the turn works on.
+            agent.add_hook_with(
+                |event: &mut BeforeInvocationEvent<'_>| mark_turn_opener(event.messages_mut()),
+                HookCallbackOptions {
+                    order: HookOrder::SDK_LAST,
+                },
+            );
+        }
         let strategies = self.strategies.clone();
         let before_archive = archive.clone();
         agent.add_async_hook::<BeforeModelCallEvent<'_>>(move |event| {

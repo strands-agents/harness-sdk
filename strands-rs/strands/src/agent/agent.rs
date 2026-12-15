@@ -25,9 +25,6 @@ use crate::background_tasks::{BackgroundTasks, BackgroundTasksPlugin};
 use crate::cancel::{CancelHandle, CancelSignal};
 use crate::context_manager::modes::agentic::AgenticContext;
 use crate::context_manager::{ContextManager, ContextManagerStrategy};
-use crate::conversation_manager::{
-    ConversationManager, ConversationManagerPlugin, NullConversationManager, SlidingWindowConversationManager,
-};
 use crate::error::{Error, Result};
 use crate::hooks::{HookCallbackOptions, HookCleanup, HookEvent, IntoAsyncHook, IntoHookImpl, IntoSyncHook};
 use crate::interventions::InterventionRegistry;
@@ -125,32 +122,34 @@ pub struct Agent {
     #[allow(dead_code, reason = "tests swap the sleeper retries wait on")]
     pub(crate) retry_sleeper: SleeperSlot,
     pub(crate) mcp: McpTools,
-    #[allow(dead_code, reason = "tests check which manager the agent resolved")]
-    pub(crate) conversation_manager: Arc<dyn ConversationManager>,
     pub(crate) background_tasks: Option<Arc<BackgroundTasks>>,
     pub(crate) model_router: Option<RouterAttachment>,
     pub(crate) session_manager: Option<SessionManager>,
     pub(crate) memory_manager: Option<MemoryManager>,
 }
 
-const STATEFUL_MANAGER_ERROR: &str = "contextManager cannot be used with a stateful model. The model manages conversation state server-side.";
+const STATEFUL_MANAGER_ERROR: &str =
+    "contextManager cannot be used with a stateful model. The model manages conversation state server-side.";
 
-/// The history fallback the agent uses when no context manager owns reduction: a 40-message
-/// sliding window, or none for a stateful model, a context manager or `Disabled`.
-fn resolve_conversation_manager(
+/// The manager that owns reduction, resolving an unset `context_manager` to
+/// [`ContextManager::fallback`]. A stateful model keeps its history server-side, so it gets none;
+/// resolving after the explicit-setting check keeps `Disabled` and a user's own strategy intact.
+fn resolve_context_manager(
     model: &Arc<dyn Model>,
-    context_manager: Option<&ContextManagerStrategy>,
-) -> Arc<dyn ConversationManager> {
-    if model.stateful() || context_manager.is_some() {
-        return Arc::new(NullConversationManager::new());
+    strategy: Option<ContextManagerStrategy>,
+) -> Result<Option<ContextManager>> {
+    if model.stateful() {
+        return Ok(None);
     }
-    Arc::new(SlidingWindowConversationManager::default())
+    match strategy {
+        None => ContextManager::fallback().map(Some),
+        strategy => ContextManager::from_strategy(strategy),
+    }
 }
 
 /// The plugins the agent registers itself, around the user's.
 struct BuiltInPlugins {
     model_router: bool,
-    conversation_manager: Arc<dyn ConversationManager>,
     retry_strategies: Vec<Arc<dyn Plugin>>,
     user_plugins: Vec<Arc<dyn Plugin>>,
     background_tasks: Option<Arc<BackgroundTasks>>,
@@ -161,16 +160,15 @@ struct BuiltInPlugins {
 }
 
 impl BuiltInPlugins {
-    /// The registration order: model router, conversation manager, retry strategies, user plugins,
-    /// background tasks, delegation, memory manager, context manager, session manager, then the
-    /// model plugin. The model plugin is last so its `AfterInvocationEvent` hook, which runs in
-    /// reverse order, clears a stateful model's messages before a session manager saves them.
+    /// The registration order: model router, retry strategies, user plugins, background tasks,
+    /// delegation, memory manager, context manager, session manager, then the model plugin. The
+    /// model plugin is last so its `AfterInvocationEvent` hook, which runs in reverse order,
+    /// clears a stateful model's messages before a session manager saves them.
     fn in_registration_order(self) -> Vec<Arc<dyn Plugin>> {
         let mut plugins: Vec<Arc<dyn Plugin>> = Vec::new();
         if self.model_router {
             plugins.push(Arc::new(ModelRouterPlugin));
         }
-        plugins.push(Arc::new(ConversationManagerPlugin::new(self.conversation_manager)));
         plugins.extend(self.retry_strategies);
         let has_delegation = self
             .user_plugins
@@ -285,12 +283,12 @@ impl Agent {
         if let Some(source) = config.memory_manager.take() {
             config.memory_manager = Some(MemoryManagerSource::Manager(source.resolve()?));
         }
-        let has_context_manager = !matches!(config.context_manager, None | Some(ContextManagerStrategy::Disabled));
-        if has_context_manager && model.stateful() {
+        let set_context_manager = !matches!(config.context_manager, None | Some(ContextManagerStrategy::Disabled));
+        if set_context_manager && model.stateful() {
             return Err(Error::other(STATEFUL_MANAGER_ERROR));
         }
         let agentic = matches!(config.context_manager, Some(ContextManagerStrategy::Agentic));
-        if let Some(manager) = ContextManager::from_strategy(config.context_manager.clone())? {
+        if let Some(manager) = resolve_context_manager(&model, config.context_manager.clone())? {
             config.context_manager = Some(ContextManagerStrategy::Instance(manager));
         }
         let background_tasks = config
@@ -364,7 +362,6 @@ impl Agent {
             .unwrap_or_else(|| vec![RetryStrategy::model(DefaultModelRetryStrategy::default())]);
         warn_on_duplicate_retry_strategy_types(&strategies);
         let model_router = model_router.map(|router| RouterAttachment::attach(router, &local));
-        let conversation_manager = resolve_conversation_manager(&model, config.context_manager.as_ref());
         let context_manager = ContextManager::from_strategy(config.context_manager).unwrap_or_else(|error| {
             tracing::warn!("error=<{error}> | context manager did not resolve, continuing without it");
             None
@@ -373,7 +370,6 @@ impl Agent {
         let memory_manager = config.memory_manager.and_then(MemoryManagerSource::into_manager);
         let plugins = BuiltInPlugins {
             model_router: model_router.is_some(),
-            conversation_manager: conversation_manager.clone(),
             retry_strategies: strategies
                 .into_iter()
                 .map(|strategy| Arc::new(ModelRetryPlugin::new(strategy, retry_sleeper.clone())) as Arc<dyn Plugin>)
@@ -408,7 +404,6 @@ impl Agent {
             hook_progress: HookProgress::default(),
             deferred_continuations: Vec::new(),
             retry_sleeper,
-            conversation_manager,
             background_tasks,
             memory_manager,
             mcp: McpTools::default(),

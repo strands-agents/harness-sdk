@@ -224,8 +224,8 @@ source_error!(
 
 /// The combined input exceeded the model's context window (`ContextWindowOverflowError`).
 ///
-/// The cause is shared rather than owned so the error stays `Clone`: conversation managers
-/// receive a copy of the error that triggered the reduction.
+/// The cause is shared rather than owned so the error stays `Clone`: the context manager
+/// receives a copy of the error that triggered the reduction.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]

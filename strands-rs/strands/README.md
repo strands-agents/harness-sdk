@@ -579,10 +579,10 @@ spans sessions, the `MemoryManager` plugin extracts memories from the conversati
 
 ### Context management
 
-With nothing configured, the agent keeps the history within the model's context window with a 40-message sliding window
-that truncates large tool results.
+With nothing configured, the agent keeps the full history and truncates it only when the model reports a context
+overflow.
 
-The context manager in `strands::context_manager` takes over reduction when set.
+The context manager in `strands::context_manager` reduces history before that point when set.
 `ContextManagerStrategy::Auto` truncates tool results and summarizes at 85% utilization, `Agentic` lets the model manage
 its context through the `summarize_context`, `truncate_context` and `pin_context` tools, `Disabled` leaves the history
 alone, and a `ContextManagerConfig` sets a custom pipeline and archive.

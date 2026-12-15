@@ -52,8 +52,9 @@ v2.0.0.
 <Tab label="Rust">
 
 The Rust SDK has no conversation managers. `context_manager` is the only
-context-management surface. With it unset, the agent keeps history within the
-context window with a 40-message sliding window, which is not configurable.
+context-management surface. With it unset, the agent keeps the full history and
+truncates only when the model reports a context overflow, so set
+`context_manager` to reduce history before the limit.
 
 </Tab>
 </Tabs>
@@ -213,8 +214,8 @@ Passing a conversation manager to `conversationManager`, or constructing a
 
 The Rust SDK has no conversation managers and no `conversation_manager` parameter,
 so there is nothing to migrate from. Code that named a manager no longer compiles:
-drop the parameter, and set `context_manager` if you want more than the 40-message
-sliding window the agent falls back to.
+drop the parameter, and set `context_manager` if you want history reduced before
+the model reports an overflow.
 
 </Tab>
 </Tabs>

@@ -186,8 +186,9 @@ agent = Agent(conversation_manager=conversation_manager)
 <Tab label="Rust">
 
 The Rust SDK has no `conversation_manager` parameter. With `context_manager`
-unset, the agent falls back to a fixed 40-message sliding window. See
-[Context management](../context-management) to configure reduction.
+unset, the agent keeps the full history and truncates only when the model
+reports a context overflow. See [Context management](../context-management) to
+configure reduction.
 
 </Tab>
 </Tabs>

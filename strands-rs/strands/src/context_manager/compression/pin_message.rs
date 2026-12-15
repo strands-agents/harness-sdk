@@ -76,10 +76,3 @@ pub(crate) fn unpin_message(messages: &mut [Message], index: usize) {
         message.metadata = None;
     }
 }
-
-/// Pins the first `count` messages.
-pub(crate) fn apply_pin_first(messages: &mut [Message], count: usize) {
-    for index in 0..count.min(messages.len()) {
-        pin_message(messages, index);
-    }
-}

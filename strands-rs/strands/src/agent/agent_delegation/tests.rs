@@ -502,11 +502,11 @@ async fn registers_the_built_in_plugins_in_the_ts_order() {
     assert_eq!(
         agent.plugins.names(),
         [
-            "strands:sliding-window-conversation-manager",
             "strands:default-model-retry-strategy",
             "user:first",
             "user:second",
             "strands:agent-delegation",
+            "strands:context-manager",
             "strands:model"
         ]
     );

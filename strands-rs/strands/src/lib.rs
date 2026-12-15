@@ -163,7 +163,6 @@ mod callback;
 pub mod cancel;
 mod clock;
 pub mod context_manager;
-pub(crate) mod conversation_manager;
 pub mod error;
 pub mod hooks;
 pub mod injection;

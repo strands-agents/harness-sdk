@@ -53,7 +53,7 @@ Every in-scope TS `it(...)` has a Rust test with the same intent; [PARITY.md](PA
 ```bash
 cargo test --workspace --all-features              # everything, doctests included
 cargo test --workspace --no-default-features       # without providers
-cargo test -p strands --all-features sliding_window # by name filter
+cargo test -p strands --all-features context_manager # by name filter
 cargo test -p strands --all-features --doc         # doctests only
 python3 strands-rs/docs/parity-sweep.py --write    # check PARITY.md against the TS specs, refresh its totals
 ```
