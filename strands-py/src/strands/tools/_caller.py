@@ -14,7 +14,7 @@ import contextlib
 import json
 import random
 import weakref
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from typing import TYPE_CHECKING, Any, cast
 
 from .._async import run_async
@@ -81,7 +81,8 @@ class _DirectToolCall:
     """One tool on ``agent.tool``, called by the application instead of the model.
 
     Call it to block for the result, await ``invoke_async``, or iterate ``stream_async`` for the tool's events. Each
-    form records the call in the message history unless ``record_direct_tool_call`` is false.
+    form records the call in the message history unless ``record_direct_tool_call`` is false. ``user_message_override``
+    and ``record_direct_tool_call`` are reserved, so a tool input with either name can't be passed.
     """
 
     def __init__(self, caller: "_ToolCaller", name: str) -> None:
@@ -94,18 +95,20 @@ class _DirectToolCall:
         self._caller = caller
         self._name = name
 
+    # Returns Any, not ToolResult, so existing annotations of the result keep type-checking.
     def __call__(
         self,
+        /,
         user_message_override: str | None = None,
         record_direct_tool_call: bool | None = None,
         **kwargs: Any,
-    ) -> ToolResult:
+    ) -> Any:
         """Call the tool and block until it returns.
 
         Args:
             user_message_override: Optional custom message to record instead of default
-            record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
-                attribute if provided.
+            record_direct_tool_call: Whether to record the call in message history. Defaults to the agent's
+                ``record_direct_tool_call``.
             **kwargs: Keyword arguments to pass to the tool.
 
         Returns:
@@ -126,6 +129,7 @@ class _DirectToolCall:
 
     async def invoke_async(
         self,
+        /,
         *,
         user_message_override: str | None = None,
         record_direct_tool_call: bool | None = None,
@@ -135,8 +139,8 @@ class _DirectToolCall:
 
         Args:
             user_message_override: Optional custom message to record instead of default
-            record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
-                attribute if provided.
+            record_direct_tool_call: Whether to record the call in message history. Defaults to the agent's
+                ``record_direct_tool_call``.
             **kwargs: Keyword arguments to pass to the tool.
 
         Returns:
@@ -156,22 +160,25 @@ class _DirectToolCall:
 
     async def stream_async(
         self,
+        /,
         *,
         user_message_override: str | None = None,
         record_direct_tool_call: bool | None = None,
         **kwargs: Any,
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any], None]:
         """Call the tool and yield its events as it runs.
 
-        Tool events have the same shape as in ``Agent.stream_async``. The last event is
-        ``{"type": "tool_result", "tool_result": ToolResult}``, yielded once the call is recorded. A recorded call
-        holds the agent's invocation lock until the stream ends; close a stream you leave early, for example with
-        ``contextlib.aclosing``, so the lock is released right away.
+        Tool events have the same shape as in ``Agent.stream_async``: ``{"type": "tool_stream", "tool_stream_event":
+        ...}`` for each value the tool yields, or ``{"tool_cancel_event": ...}`` if a hook cancels the call. The last
+        event is ``{"type": "tool_result", "tool_result": ToolResult}``, yielded once the call is recorded.
+
+        A recorded call holds the agent's invocation lock until the stream ends. A stream left early records nothing;
+        close it, for example with ``contextlib.aclosing``, so the lock is released right away.
 
         Args:
             user_message_override: Optional custom message to record instead of default
-            record_direct_tool_call: Whether to record direct tool calls in message history. Overrides class
-                attribute if provided.
+            record_direct_tool_call: Whether to record the call in message history. Defaults to the agent's
+                ``record_direct_tool_call``.
             **kwargs: Keyword arguments to pass to the tool.
 
         Yields:

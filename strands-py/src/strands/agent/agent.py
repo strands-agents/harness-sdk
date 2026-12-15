@@ -943,6 +943,9 @@ class Agent(AgentBase, LocalAgent):
             ```
             agent = Agent(tools=[square_root])
             agent.tool.square_root(number=1764)
+            await agent.tool.square_root.invoke_async(number=1764)
+            async for event in agent.tool.square_root.stream_async(number=1764):
+                ...
             ```
         """
         return self.tool_caller

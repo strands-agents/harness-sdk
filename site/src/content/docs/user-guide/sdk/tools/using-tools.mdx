@@ -227,12 +227,16 @@ result = agent.tool.read_all(path="/path/to/file.txt")
 ```
 
 From async code, await `invoke_async` for the result, or iterate `stream_async` to
-consume intermediate events. The last event carries the result:
+consume intermediate events, such as those of an
+[agent used as a tool](../multi-agent/agents-as-tools.md). The last event carries the
+result:
 
 ```python
 result = await agent.tool.notebook.invoke_async(mode="read", name="ideas")
 
-async for event in agent.tool.notebook.stream_async(mode="read", name="ideas"):
+researcher = Agent(name="researcher", description="Finds and summarizes papers")
+agent = Agent(tools=[researcher])
+async for event in agent.tool.researcher.stream_async(input="Summarize recent papers"):
     if tool_stream := event.get("tool_stream_event"):
         print(tool_stream["data"])
     elif "tool_result" in event:
@@ -242,8 +246,9 @@ async for event in agent.tool.notebook.stream_async(mode="read", name="ideas"):
 By default, direct calls are recorded in the agent's message history. Pass
 `record_direct_tool_call=False` to skip recording. This is required when calling tools
 during an active agent invocation (otherwise `ConcurrencyException` is raised). A recorded
-`stream_async` call holds the agent until the stream ends, so close a stream you stop
-reading early, for example with `contextlib.aclosing`.
+`stream_async` call holds the agent until the stream ends. A stream you stop reading early
+records nothing; close it, for example with `contextlib.aclosing`, to release the agent
+right away.
 </Tab>
 <Tab label="TypeScript">
 

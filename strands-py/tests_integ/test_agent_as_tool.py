@@ -47,7 +47,7 @@ async def test_direct_call_streams_agent_tool_events():
 
     events = [event async for event in agent.tool.myAgentTool.stream_async(input="How tall is a tiger?")]
 
-    assert any(event["type"] == "tool_stream" for event in events[:-1])
+    assert any(event.get("type") == "tool_stream" for event in events[:-1])
     assert events[-1]["type"] == "tool_result"
     assert events[-1]["tool_result"]["status"] == "success"
     assert inner_agent.event_loop_metrics.tool_metrics["get_tiger_height"].success_count >= 1
