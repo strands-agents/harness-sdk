@@ -11,6 +11,7 @@ from a2a.utils.errors import ServerError
 
 from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
+from strands.multiagent.a2a._converters import convert_content_blocks_to_parts
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
 from strands.types.content import ContentBlock
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -146,6 +147,20 @@ def test_convert_unsupported_audio_file_part_to_document():
 
     assert "document" in block
     assert "audio" not in block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param({"image": {"format": "png", "source": {"bytes": VALID_PNG_BYTES}}}, id="image"),
+        pytest.param({"video": {"format": "three_gp", "source": {"bytes": b"video"}}}, id="video"),
+        pytest.param({"document": {"format": "pdf", "name": "report", "source": {"bytes": b"%PDF"}}}, id="document"),
+    ],
+)
+def test_convert_a2a_parts_from_client_media_blocks_round_trips(block):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    assert executor._convert_a2a_parts_to_content_blocks(convert_content_blocks_to_parts([block])) == [block]
 
 
 def test_get_file_format_from_mime_type():

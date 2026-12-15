@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import threading
 import time
 from concurrent.futures import Future
@@ -1939,6 +1940,28 @@ def test_call_tool_sync_elicitation_error(mock_transport, mock_session):
         assert "elicit-123" in result["content"][0]["text"]
 
 
+def test_call_tool_sync_elicitation_error_passes_wire_data_through(mock_transport, mock_session):
+    """Elicitation data is serialized exactly as the server sent it on every mcp major."""
+    wire_data = {
+        "elicitations": [
+            {
+                "mode": "url",
+                "message": "Authorize",
+                "elicitationId": "e-1",
+                "url": "https://example.com/auth",
+                "_meta": {"k": "v"},
+                "vendorField": None,
+            }
+        ]
+    }
+    mock_session.call_tool.side_effect = make_mcp_error(code=-32042, data=wire_data)
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="test-123", name="test_tool", arguments={})
+
+    assert result["content"][0]["text"].endswith(f" with data {json.dumps(wire_data['elicitations'])}")
+
+
 def test_call_tool_sync_elicitation_error_multiple_urls(mock_transport, mock_session):
     """Test that call_tool_sync correctly handles elicitation errors with multiple elicitations."""
     from mcp.types import ElicitationRequiredErrorData, ElicitRequestURLParams
@@ -2001,9 +2024,14 @@ def test_call_tool_sync_other_mcp_error_code(mock_transport, mock_session):
         assert "Tool execution failed" in result["content"][0]["text"]
 
 
-def test_call_tool_sync_elicitation_error_malformed_data(mock_transport, mock_session):
-    """Test that -32042 with unparseable data falls through to generic error."""
-    error = make_mcp_error(code=-32042, data={"garbage": True})
+@pytest.mark.parametrize(
+    "data",
+    [{"garbage": True}, None, {"elicitations": "not-a-list"}, {"elicitations": []}, {"elicitations": [object()]}],
+    ids=["malformed", "missing", "non_list", "empty", "not_json_serializable"],
+)
+def test_call_tool_sync_elicitation_error_without_elicitations_falls_through(mock_transport, mock_session, data):
+    """Test that -32042 without a non-empty, serializable elicitations list falls through to generic error."""
+    error = make_mcp_error(code=-32042, data=data)
     mock_session.call_tool.side_effect = error
 
     with MCPClient(mock_transport["transport_callable"]) as client:

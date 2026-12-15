@@ -48,6 +48,7 @@ from ._cache_points import (
     SectionTTLs,
     cache_point,
     check_section_ttls,
+    defaults_tools_point,
     limit_cache_points,
     section_ttls,
     step_back_over_documents,
@@ -425,7 +426,7 @@ def _request_without_cache_points(request: dict[str, Any]) -> dict[str, Any] | N
     return stripped
 
 
-def _limit_cache_points(request: dict[str, Any]) -> None:
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
     """Drop cache point blocks over the request's limit, the earliest first.
 
     Each point is a block of its own, so dropping one removes the block. The lists are replaced, never changed.
@@ -438,6 +439,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         lambda block: "cachePoint" in block,
         lambda block: block["cachePoint"].get("ttl"),
         lambda block: None,
+        default_tools_point=default_tools_point,
     )
     if limited is None:
         return
@@ -868,7 +870,11 @@ class BedrockModel(Model):
             "inferenceConfig": inference_config,
         }
         # Before additional_args, whose objects belong to the caller and are sent as written.
-        _limit_cache_points(request)
+        _limit_cache_points(
+            request,
+            bool(tools_cache_point)
+            and defaults_tools_point(self.config.get("cache_config"), self.config.get("cache_tools")),
+        )
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
         return request
@@ -1056,8 +1062,8 @@ class BedrockModel(Model):
         An explicitly set ``cache_config.tools_ttl`` drives the point, mirroring ``system_prompt_ttl`` - a TTL
         string sets the tools section's own duration, True derives it from ``cache_config.ttl``, and False
         disables it; a section that carries no TTL of its own inherits ``cache_config.ttl``. When ``tools_ttl``
-        is left unset (None), the deprecated model-level ``cache_tools`` drives the point instead so existing
-        configurations keep working unchanged.
+        is left unset (None), the deprecated model-level ``cache_tools`` drives the point if it is set, so existing
+        configurations keep working unchanged; otherwise the tools are cached as with True.
 
         Returns:
             A single-element list containing the cache point block, or an empty list when tool caching is off.
@@ -1077,11 +1083,10 @@ class BedrockModel(Model):
                 )
             return []
 
-        if cache_config is None or cache_config.tools_ttl is None:
+        if cache_config is None or (cache_config.tools_ttl is None and self.config.get("cache_tools")):
             return self._build_deprecated_cache_tools_point(cache_config)
 
-        tools_ttl = cache_config.tools_ttl
-        if tools_ttl is False or self._cache_strategy != "anthropic":
+        if cache_config.tools_ttl is False or self._cache_strategy != "anthropic":
             return []
 
         return [{"cachePoint": cache_point(self._section_ttls().tools)}]
@@ -1089,7 +1094,7 @@ class BedrockModel(Model):
     def _build_deprecated_cache_tools_point(self, cache_config: CacheConfig | None) -> list[dict[str, Any]]:
         """Build the tools cache point from the deprecated model-level ``cache_tools`` option.
 
-        Reached only when ``cache_config.tools_ttl`` is unset; an explicit ``tools_ttl`` supersedes this path.
+        Reached when ``cache_tools`` stands in for an unset ``cache_config.tools_ttl``, or without a ``cache_config``.
 
         Returns:
             A single-element list containing the cache point block, or an empty list when ``cache_tools`` is off.

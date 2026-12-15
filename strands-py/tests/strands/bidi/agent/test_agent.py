@@ -32,6 +32,7 @@ from strands.hooks import (
 )
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.types.content import SystemContentBlock, TextBlock
+from strands.types.exceptions import ConcurrencyException
 from strands.types.media import AudioBlock, ImageBlock
 from tests.fixtures.mock_hook_provider import MockHookProvider
 
@@ -596,6 +597,20 @@ async def test_send_concurrent_text(agent):
     tru_messages = agent.messages
     exp_messages = [{"role": "user", "content": [{"text": text}], "tracking_id": unittest.mock.ANY} for text in texts]
     assert tru_messages == exp_messages
+
+
+@pytest.mark.asyncio
+async def test_send_from_message_added_hook_raises(agent):
+    """A send from a MessageAddedEvent hook raises instead of deadlocking."""
+
+    async def send_note(event: MessageAddedEvent) -> None:
+        await agent.send("note")
+
+    agent.add_hook(send_note, MessageAddedEvent)
+
+    async with agent:
+        with pytest.raises(ConcurrencyException):
+            await agent.send("hi")
 
 
 @pytest.mark.asyncio

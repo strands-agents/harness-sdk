@@ -8,14 +8,16 @@ use crate::context_manager::types::ContextState;
 use crate::error::{Error, Result};
 use crate::models::model_info::default_context_window_limit;
 
-/// One condition value: a whole number, or a `'N%'` share written as a string such as `"70%"`.
+/// One condition value: a whole number, a fraction such as `0.7` where the condition takes one, or
+/// a `'N%'` share written as a string such as `"70%"`.
 ///
 /// Numbers and strings convert into it, so conditions read as in the docs:
 /// `context_utilization: Some("80%".into())`, `block_threshold: Some(1500.into())`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ConditionValue {
-    /// A number: a count when it is a whole number, rejected otherwise.
+    /// A number: a count when it is a whole number, a share when it is a fraction the condition
+    /// accepts, rejected otherwise.
     Number(f64),
     /// A string: a share when it reads `N%`, rejected otherwise.
     Text(String),
@@ -68,9 +70,9 @@ fn js_number(number: f64) -> String {
 
 /// Conditions that decide when and how an offload strategy fires (`OffloadConditions`).
 ///
-/// - `context_utilization` sets when the strategy fires. `"80%"` fires at 80% of the context
-///   window; a whole number of 1,000 or more fires at that many conversation tokens, and is
-///   rejected if it exceeds the model's context window.
+/// - `context_utilization` sets when the strategy fires. `0.8` or `"80%"` fires at 80% of the
+///   context window; a whole number of 1,000 or more fires at that many conversation tokens, and
+///   is rejected if it exceeds the model's context window.
 /// - `block_threshold` sets how large each block, or each message for [`OffloadTarget::All`],
 ///   must be to act on. A whole number selects content larger than that many tokens; `"5%"`
 ///   selects content larger than 5% of the context window.
@@ -87,8 +89,9 @@ fn js_number(number: f64) -> String {
 /// [`OffloadTarget::All`]: super::OffloadTarget::All
 #[derive(Debug, Clone, Default, PartialEq, bon::Builder)]
 pub struct OffloadConditions {
-    /// Context usage at or above which the strategy fires: `"80%"` of the context window, or a
-    /// whole number of 1,000 or more for conversation tokens, at most the model's context window.
+    /// Context usage at or above which the strategy fires: `0.8` or `"80%"` of the context window,
+    /// or a whole number of 1,000 or more for conversation tokens, at most the model's context
+    /// window.
     #[builder(into)]
     pub context_utilization: Option<ConditionValue>,
     /// Size above which a message (target `All`) or block is offloaded: a whole number of tokens
@@ -123,12 +126,17 @@ impl ConditionName {
         }
     }
 
-    fn percent_in_range(self, percent: f64) -> bool {
+    fn share_in_range(self, share: f64) -> bool {
         match self {
-            Self::ContextUtilization => percent > 0.0 && percent <= 100.0,
-            Self::BlockThreshold => percent > 0.0 && percent < 100.0,
-            Self::PreserveRecent => (0.0..100.0).contains(&percent),
+            Self::ContextUtilization => share > 0.0 && share <= 1.0,
+            Self::BlockThreshold => share > 0.0 && share < 1.0,
+            Self::PreserveRecent => (0.0..1.0).contains(&share),
         }
+    }
+
+    /// Whether a number above 0 up to 1 is a share rather than a count.
+    fn number_share(self) -> bool {
+        self == Self::ContextUtilization
     }
 
     fn min_count(self) -> f64 {
@@ -141,7 +149,9 @@ impl ConditionName {
 
     fn expected(self) -> &'static str {
         match self {
-            Self::ContextUtilization => "a \"N%\" string up to \"100%\" or a whole token count of at least 1000",
+            Self::ContextUtilization => {
+                "a number above 0 up to 1, a \"N%\" string up to \"100%\", or a whole token count of at least 1000"
+            }
             Self::BlockThreshold => "a \"N%\" string below \"100%\" or a whole token count above 0",
             Self::PreserveRecent => "a \"N%\" string below \"100%\" or a whole message count",
         }
@@ -152,9 +162,9 @@ impl ConditionName {
 /// (`ParsedCondition`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ParsedCondition {
-    /// The count, or a share's percent as written.
+    /// The count, or a share as a fraction from 0 to 1.
     pub(crate) value: f64,
-    /// Whether `value` is a percent of a whole rather than a count.
+    /// Whether `value` is a fraction of a whole rather than a count.
     pub(crate) is_share: bool,
 }
 
@@ -170,13 +180,9 @@ impl ParsedCondition {
         if !self.is_share {
             return self.value as u64;
         }
-        // Multiplying before dividing keeps "7%" of 100 at 7: `percent / 100` is inexact.
-        ((self.value * whole as f64) / 100.0).ceil() as u64
-    }
-
-    /// A share's fraction of the whole.
-    pub(crate) fn share(self) -> f64 {
-        self.value / 100.0
+        // Rounded first, since a float product like 0.07 * 100 = 7.000000000000001 would otherwise ceil to 8.
+        let product = self.value * whole as f64;
+        format!("{product:.9}").parse::<f64>().unwrap_or(product).ceil() as u64
     }
 }
 
@@ -191,8 +197,8 @@ fn parse_percent(text: &str) -> Option<f64> {
     digits.parse().ok()
 }
 
-/// Parses one condition value: a `'N%'` string is a share, and a whole number is a count
-/// (`parseCondition`).
+/// Parses one condition value: a `'N%'` string or an allowed number is a share, and a whole
+/// number a count (`parseCondition`).
 ///
 /// # Errors
 ///
@@ -215,46 +221,56 @@ pub(crate) fn parse_condition_as(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    match raw {
-        ConditionValue::Text(text) => {
-            if let Some(percent) = parse_percent(text).filter(|percent| name.percent_in_range(*percent)) {
-                return Ok(Some(ParsedCondition {
-                    value: percent,
-                    is_share: true,
-                }));
-            }
-        }
-        ConditionValue::Number(number) => {
-            if number.is_finite() && number.fract() == 0.0 && *number >= name.min_count() {
-                return Ok(Some(ParsedCondition {
-                    value: *number,
-                    is_share: false,
-                }));
-            }
-        }
+    if let Some(share) = to_share(name, raw).filter(|share| name.share_in_range(*share)) {
+        return Ok(Some(ParsedCondition {
+            value: share,
+            is_share: true,
+        }));
+    }
+    if let ConditionValue::Number(number) = raw
+        && number.is_finite()
+        && number.fract() == 0.0
+        && *number >= name.min_count()
+    {
+        return Ok(Some(ParsedCondition {
+            value: *number,
+            is_share: false,
+        }));
     }
     Err(Error::other(format!(
         "{label}={raw} is invalid: expected {}{}",
         name.expected(),
-        percent_hint(raw)
+        share_hint(name, raw)
     )))
 }
 
-/// Suggests the `'N%'` spelling for a rejected number that reads as a share or a percent.
-fn percent_hint(raw: &ConditionValue) -> String {
+/// The share a value written in the condition's share form stands for, or `None` when it is not
+/// in that form.
+fn to_share(name: ConditionName, raw: &ConditionValue) -> Option<f64> {
+    match raw {
+        ConditionValue::Text(text) => parse_percent(text).map(|percent| percent / 100.0),
+        ConditionValue::Number(number) => (name.number_share() && *number > 0.0 && *number <= 1.0).then_some(*number),
+    }
+}
+
+/// Suggests the right spelling for a rejected number that reads as a share or a percent.
+fn share_hint(name: ConditionName, raw: &ConditionValue) -> String {
     let ConditionValue::Number(number) = raw else {
         return String::new();
     };
     if !(*number > 0.0 && *number <= 100.0) {
         return String::new();
     }
-    let percent = if *number <= 1.0 {
-        to_precision_6(number * 100.0)
-    } else {
-        *number
-    };
-    let shown = js_number(percent);
-    format!("; for {shown}%, write \"{shown}%\"")
+    // A fraction above 1, like 1.2, is more likely a mistyped share than a percent.
+    if *number > 1.0 && number.fract() != 0.0 {
+        return String::new();
+    }
+    let share = if *number <= 1.0 { *number } else { number / 100.0 };
+    let percent = js_number(to_precision_6(share * 100.0));
+    if name.number_share() {
+        return format!("; for {percent}%, write {} or \"{percent}%\"", js_number(share));
+    }
+    format!("; for {percent}%, write \"{percent}%\"")
 }
 
 /// `Number(value.toPrecision(6))`: six significant digits, which drops float noise like
@@ -319,7 +335,7 @@ impl ResolvedConditions {
             return true;
         }
         let share = if utilization.is_share {
-            utilization.share()
+            utilization.value
         } else {
             utilization.value / effective_window_limit(context.agent) as f64
         };
@@ -374,7 +390,7 @@ impl ResolvedConditions {
             return Ok(());
         }
         Err(Error::other(format!(
-            "contextUtilization ({tokens}) is larger than the model's context window ({limit} tokens); use a smaller token count or a \"N%\" share"
+            "contextUtilization ({tokens}) is larger than the model's context window ({limit} tokens); use a smaller token count or a share like 0.8 or \"80%\""
         )))
     }
 }
