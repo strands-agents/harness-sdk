@@ -5,7 +5,7 @@ import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
 // --8<-- [start:quick_start]
 // Create MCP client with stdio transport
 const mcpClient = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StdioClientTransport({
       command: 'uvx',
       args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -22,7 +22,7 @@ await agent.invoke('What is AWS Lambda?')
 
 // --8<-- [start:direct_integration]
 const mcpClientDirect = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StdioClientTransport({
       command: 'uvx',
       args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -46,7 +46,7 @@ const agentExplicit = new Agent({ tools })
 // --8<-- [start:transport_factory]
 const managedClient = new McpClient({
   // Called on each connection attempt, so every reconnect gets a fresh transport
-  transportFactory: () =>
+  transport: () =>
     new StdioClientTransport({
       command: 'uvx',
       args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -62,7 +62,7 @@ await managedAgent.shutdown()
 
 // --8<-- [start:multiple_servers]
 const localClient = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StdioClientTransport({
       command: 'uvx',
       args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -83,7 +83,7 @@ const agentMultiple = new Agent({
   // --8<-- [start:tool_filtering]
   // String matching - loads only specified tools
   const filteredClient = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'uvx',
         args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -93,7 +93,7 @@ const agentMultiple = new Agent({
 
   // Regex patterns
   const regexClient = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'uvx',
         args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -103,7 +103,7 @@ const agentMultiple = new Agent({
 
   // Callbacks receive the tool itself
   const callbackClient = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'uvx',
         args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -113,7 +113,7 @@ const agentMultiple = new Agent({
 
   // Combined filters - applies allowed first, then rejected
   const combinedClient = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'uvx',
         args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -133,7 +133,7 @@ const agentMultiple = new Agent({
 {
   // --8<-- [start:tool_prefixing]
   const awsDocsClient = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'uvx',
         args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -142,7 +142,7 @@ const agentMultiple = new Agent({
   })
 
   const otherClient = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'uvx',
         args: ['other-mcp-server@latest'],
@@ -187,7 +187,7 @@ await server.connect(transport)
 async function elicitationExample() {
   // --8<-- [start:elicitation]
   const client = new McpClient({
-    transportFactory: () =>
+    transport: () =>
       new StdioClientTransport({
         command: 'python',
         args: ['/path/to/server.py'],
@@ -211,7 +211,7 @@ void elicitationExample
 // --8<-- [start:tools_overview_example]
 // Create MCP client with stdio transport
 const mcpClientOverview = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StdioClientTransport({
       command: 'uvx',
       args: ['awslabs.aws-documentation-mcp-server@latest'],

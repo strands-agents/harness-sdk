@@ -7,7 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 // --8<-- [start:stdio_transport]
 const stdioClient = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StdioClientTransport({
       command: 'uvx',
       args: ['awslabs.aws-documentation-mcp-server@latest'],
@@ -23,7 +23,7 @@ await agentStdio.invoke('What is AWS Lambda?')
 
 // --8<-- [start:streamable_http]
 const httpClient = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StreamableHTTPClientTransport(new URL('http://localhost:8000/mcp')),
 })
 
@@ -33,7 +33,7 @@ const agentHttp = new Agent({
 
 // With authentication
 const githubMcpClient = new McpClient({
-  transportFactory: () =>
+  transport: () =>
     new StreamableHTTPClientTransport(new URL('https://api.githubcopilot.com/mcp/'), {
       requestInit: {
         headers: {
@@ -46,7 +46,7 @@ const githubMcpClient = new McpClient({
 
 // --8<-- [start:sse_transport]
 const sseClient = new McpClient({
-  transportFactory: () => new SSEClientTransport(new URL('http://localhost:8000/sse')),
+  transport: () => new SSEClientTransport(new URL('http://localhost:8000/sse')),
 })
 
 const agentSse = new Agent({
