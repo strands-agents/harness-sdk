@@ -486,10 +486,10 @@ async fn resume(user_id: &str) -> strands::Result<()> {
 Set `SessionConfig::dir` to choose where state lives (default `./.agent/sessions`); bulky tool results the context
 manager moves out of the conversation are kept in the session's folder too. Ids are sanitized to `[a-z0-9_-]`. The
 on-disk layout matches the TypeScript harness, so either one can resume a session the other wrote. The Python harness
-writes the same snapshot somewhere else — nested under a `session/` directory, with the agent folder named `default`
-rather than `agent` — so neither finds the other's state without moving the files. For multi-host setups, pass your own
-SDK `SessionManager` as `session` and it takes over; pass `storage` with it, or offloaded tool results are embedded in
-its snapshots. Turn persistence off with `.session(false)` for a throwaway run.
+nests the same snapshot under an extra `session/` directory, so neither finds the other's state without moving the
+files; the differently named agent folder inside it is not a barrier, since each SDK reads the other's. For multi-host
+setups, pass your own SDK `SessionManager` as `session` and it takes over; pass `storage` with it, or offloaded tool
+results are embedded in its snapshots. Turn persistence off with `.session(false)` for a throwaway run.
 
 ## Long-term memory
 
