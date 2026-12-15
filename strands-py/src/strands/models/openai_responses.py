@@ -523,19 +523,23 @@ class OpenAIResponsesModel(Model):
                                     )
 
                             elif event.type == "response.output_text.annotation.added":
-                                if hasattr(event, "annotation"):
-                                    if event.annotation.get("type") == "url_citation":
+                                # openai 3 parses the annotation into a model; openai 2 leaves it a dict.
+                                annotation = getattr(event, "annotation", None)
+                                if isinstance(annotation, BaseModel):
+                                    annotation = annotation.model_dump()
+                                if isinstance(annotation, dict):
+                                    if annotation.get("type") == "url_citation":
                                         yield self._format_chunk(
                                             {
                                                 "chunk_type": "content_delta",
                                                 "data_type": "citation",
-                                                "data": event.annotation,
+                                                "data": annotation,
                                             }
                                         )
                                     else:
                                         logger.warning(
                                             "annotation_type=<%s> | unsupported annotation type",
-                                            event.annotation.get("type"),
+                                            annotation.get("type"),
                                         )
 
                             elif event.type == "response.output_item.done":

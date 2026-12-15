@@ -37,7 +37,14 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import SectionTTLs, cache_control, check_section_ttls, limit_cache_points, section_ttls
+from ._cache_points import (
+    SectionTTLs,
+    cache_control,
+    check_section_ttls,
+    defaults_tools_point,
+    limit_cache_points,
+    section_ttls,
+)
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -252,7 +259,7 @@ def _with_native_output(
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
 
 
-def _limit_cache_points(request: dict[str, Any]) -> None:
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
     """Drop ``cache_control`` marks over the request's limit, the earliest first.
 
     A dropped mark leaves a copy of its block, so a block the caller passed in through ``params`` is never changed.
@@ -267,6 +274,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         lambda block: isinstance(block, dict) and block.get("cache_control") is not None,
         lambda block: block["cache_control"].get("ttl"),
         lambda block: {key: value for key, value in block.items() if key != "cache_control"},
+        default_tools_point=default_tools_point,
     )
     if limited is None:
         return
@@ -720,10 +728,11 @@ class AnthropicModel(Model):
         """Return the Anthropic ``cache_control`` payload for tool definitions, if enabled.
 
         An explicitly set ``cache_config.tools_ttl`` takes precedence; when it is left unset (None) the
-        deprecated model-level ``cache_tools`` applies instead so existing configs keep working.
+        deprecated model-level ``cache_tools`` applies if it is set, so existing configs keep working, and the
+        tools are cached otherwise.
         """
         cache_config = self.config.get("cache_config")
-        if cache_config is None or cache_config.tools_ttl is None:
+        if cache_config is None or (cache_config.tools_ttl is None and self.config.get("cache_tools")):
             return None if self._auto_caching_unsupported() else self._resolve_deprecated_cache_tools()
 
         if cache_config.tools_ttl is False or cache_config.strategy not in ("auto", "anthropic"):
@@ -737,7 +746,7 @@ class AnthropicModel(Model):
     def _resolve_deprecated_cache_tools(self) -> dict[str, Any] | None:
         """Resolve tool caching from the deprecated model-level ``cache_tools`` option.
 
-        Reached only when ``cache_config.tools_ttl`` is unset; an explicit ``tools_ttl`` supersedes this path.
+        Reached when ``cache_tools`` stands in for an unset ``cache_config.tools_ttl``, or without a ``cache_config``.
         """
         cache_tools = self.config.get("cache_tools")
         if not cache_tools:
@@ -872,7 +881,8 @@ class AnthropicModel(Model):
             )
 
         # A cache_control on the final tool caches all of them, so one cache point suffices.
-        if tools and (tools_cache_control := self._resolve_tools_cache()):
+        tools_cache_control = self._resolve_tools_cache() if tools else None
+        if tools_cache_control:
             tools[-1]["cache_control"] = tools_cache_control
 
         system = self._format_system_prompt(system_prompt, system_prompt_content)
@@ -887,7 +897,11 @@ class AnthropicModel(Model):
             "tools": tools,
         }
 
-        _limit_cache_points(request)
+        _limit_cache_points(
+            request,
+            bool(tools_cache_control)
+            and defaults_tools_point(self.config.get("cache_config"), self.config.get("cache_tools")),
+        )
 
         if self.model_info.capabilities.server_side_summary is True and any(
             _is_compaction(block) for message in messages for block in message["content"]

@@ -207,8 +207,8 @@ class CacheConfig:
         tools_ttl: Cache the tool definitions, auto-injecting a cache point on the tool block so repeated calls
             with the same tools hit the cache. A TTL string (e.g. "1h") sets this section's own
             duration and is honored as written; True derives the duration from ``ttl``; False disables it.
-            None (the default) leaves it unset, deferring to the deprecated model-level ``cache_tools``;
-            any explicit value — including False — takes precedence over ``cache_tools``.
+            None (the default) caches them, unless the deprecated model-level ``cache_tools`` is set, which then
+            applies; any explicit value — including False — takes precedence over ``cache_tools``.
     """
 
     strategy: Literal["auto", "anthropic"] = "auto"
@@ -404,6 +404,8 @@ class Model(abc.ABC):
 
         Raises:
             ModelThrottledException: When the model service is throttling requests from the client.
+            ModelNetworkException: When the connection to the model service fails before or while the response is
+                received.
         """
         pass
 

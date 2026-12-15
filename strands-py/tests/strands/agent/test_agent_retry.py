@@ -9,7 +9,7 @@ import pytest
 from strands import Agent, ConstantBackoff, ModelRetryStrategy
 from strands.event_loop.event_loop import INITIAL_DELAY, MAX_ATTEMPTS, MAX_DELAY
 from strands.hooks import AfterModelCallEvent, BeforeModelCallEvent
-from strands.types.exceptions import ModelThrottledException
+from strands.types.exceptions import ModelNetworkException, ModelThrottledException
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Agent Retry Strategy Initialization Tests
@@ -123,6 +123,20 @@ async def test_agent_retries_with_default_strategy(mock_sleep):
     assert mock_sleep.sleep_calls[0] == 4
     # Second retry: 8 seconds (exponential backoff)
     assert mock_sleep.sleep_calls[1] == 8
+
+
+@pytest.mark.asyncio
+async def test_agent_retries_network_exception_with_default_strategy(mock_sleep):
+    model = Mock()
+    model.stream.side_effect = [
+        ModelNetworkException("connection dropped"),
+        MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}]).stream([]),
+    ]
+
+    result = await Agent(model=model).invoke_async("hi")
+
+    assert result.message["content"] == [{"text": "ok"}]
+    assert mock_sleep.sleep_calls == [4]
 
 
 @pytest.mark.parametrize("use_external_signal", [False, True])

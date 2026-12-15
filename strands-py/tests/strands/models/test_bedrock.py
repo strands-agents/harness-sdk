@@ -5453,6 +5453,17 @@ def test_nova_warns_that_an_explicit_tools_ttl_has_no_effect(bedrock_client):
     assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
 
 
+def test_nova_places_no_tools_point_without_a_warning_when_tools_ttl_is_unset(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(system_prompt_ttl="1h"))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request([{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=[NOVA_TOOL_SPEC])
+
+    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
+
+
 def test_nova_drops_the_deprecated_cache_tools_point_and_warns(bedrock_client):
     _ = bedrock_client
     with pytest.warns(DeprecationWarning, match="cache_tools is deprecated"):
@@ -7879,6 +7890,52 @@ def test_format_request_messages_ttl_raises_the_deprecated_cache_tools_point(bed
     assert request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
+def test_format_request_raises_an_unset_tools_ttl_to_the_system_prompt_ttl_without_a_warning(
+    bedrock_client, messages, tool_spec
+):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(system_prompt_ttl="1h")
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+
+
+def test_format_request_drops_the_default_tools_point_with_a_debug_log_when_caller_points_fill_the_limit(
+    bedrock_client, messages, tool_spec, caplog
+):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig())
+    point = {"cachePoint": {"type": "default"}}
+    system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with warnings.catch_warnings(), caplog.at_level(logging.DEBUG, logger="strands.models._cache_points"):
+        warnings.simplefilter("error")
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
+
+    assert "dropped the default tools cache point over the limit" in caplog.text
+
+    assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
+    assert request["system"] == system
+    assert request["messages"][-1]["content"][-1] == point
+
+
+def test_format_request_warns_when_dropping_a_tools_point_the_caller_asked_for(bedrock_client, messages, tool_spec):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with pytest.warns(UserWarning, match=re.escape("count=<1>, limit=<4> | dropped the earliest cache points")):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
+
+    assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
+
+
 def test_format_request_tools_ttl_string_lowers_the_system_point(bedrock_client, messages, tool_spec):
     """A shorter tools_ttl lowers the inherited ttl of the auto system cache point to match."""
     _ = bedrock_client
@@ -7919,8 +7976,7 @@ def test_format_request_tools_ttl_false_disables_the_tools_cache_point(bedrock_c
     assert not any("cachePoint" in tool for tool in tru_request["toolConfig"]["tools"])
 
 
-def test_format_request_tools_ttl_defaults_to_off(bedrock_client, messages, tool_spec):
-    """tools_ttl defaults to None (unset), so cache_config alone does not cache the tools yet."""
+def test_format_request_caches_the_tools_when_tools_ttl_is_unset(bedrock_client, messages, tool_spec):
     _ = bedrock_client
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
@@ -7929,7 +7985,7 @@ def test_format_request_tools_ttl_defaults_to_off(bedrock_client, messages, tool
 
     tru_request = model.format_request(messages, tool_specs=[tool_spec])
 
-    assert not any("cachePoint" in tool for tool in tru_request["toolConfig"]["tools"])
+    assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
 def test_format_request_tools_ttl_is_off_for_a_model_without_caching(bedrock_client, messages, tool_spec):
