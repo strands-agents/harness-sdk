@@ -256,6 +256,46 @@ async fn registers_the_instance_as_a_plugin() {
     assert!(manager.archive().is_some());
 }
 
+/// A manager registered through `plugins` registers under the same name as a resolved one, so the
+/// fallback stands down for it — and the manager the getter reports has to be the one whose hooks
+/// registered (<https://github.com/strands-agents/harness-sdk/pull/7174>).
+#[tokio::test]
+async fn a_manager_passed_as_a_plugin_replaces_the_fallback() {
+    let manager = Arc::new(ContextManager::new(ContextManagerConfig::default()).unwrap());
+    let mut agent = Agent::builder()
+        .model(model())
+        .plugins([manager.clone() as Arc<dyn Plugin>])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    agent.invoke("hi").await.unwrap();
+
+    assert!(agent.context_manager().is_none(), "the fallback resolved anyway");
+    assert!(agent.tools().iter().any(|tool| tool.name() == RETRIEVAL_TOOL_NAME));
+    assert!(manager.archive().is_some());
+}
+
+/// Standing the fallback down is for an agent that configured nothing. Setting `context_manager`
+/// and passing a manager as a plugin asks for two, which is still an error.
+#[tokio::test]
+async fn a_configured_manager_and_a_plugin_manager_still_collide() {
+    let mut agent = Agent::builder()
+        .model(model())
+        .context_manager(ContextManagerStrategy::Auto)
+        .plugins([Arc::new(ContextManager::new(ContextManagerConfig::default()).unwrap()) as Arc<dyn Plugin>])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    let error = agent.initialize().await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "plugin_name=<strands:context-manager> | plugin already registered"
+    );
+}
+
 #[tokio::test]
 async fn auto_created_context_manager_uses_agent_storage_when_provided() {
     let storage = Arc::new(InMemoryStorage::new());

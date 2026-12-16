@@ -134,17 +134,30 @@ const STATEFUL_MANAGER_ERROR: &str =
 /// The manager that owns reduction, resolving an unset `context_manager` to
 /// [`ContextManager::fallback`]. A stateful model keeps its history server-side, so it gets none;
 /// resolving after the explicit-setting check keeps `Disabled` and a user's own strategy intact.
+///
+/// A `ContextManager` registered through `plugins` registers under the same name, so the fallback
+/// stands down for it rather than failing the build on a duplicate. Standing down here, not at
+/// plugin assembly, leaves an explicit `context_manager` alongside one still failing, and keeps the
+/// manager this returns the one whose hooks register.
 fn resolve_context_manager(
     model: &Arc<dyn Model>,
     strategy: Option<ContextManagerStrategy>,
+    manager_plugin: bool,
 ) -> Result<Option<ContextManager>> {
     if model.stateful() {
         return Ok(None);
     }
     match strategy {
+        None if manager_plugin => Ok(None),
         None => ContextManager::fallback().map(Some),
         strategy => ContextManager::from_strategy(strategy),
     }
+}
+
+/// Whether `plugins` holds a [`ContextManager`], which registers under the same name as a resolved
+/// one.
+fn has_manager_plugin(plugins: &[Arc<dyn Plugin>]) -> bool {
+    plugins.iter().any(|plugin| plugin.name() == CONTEXT_MANAGER_NAME)
 }
 
 /// The plugins the agent registers itself, around the user's.
@@ -174,12 +187,6 @@ impl BuiltInPlugins {
             .user_plugins
             .iter()
             .any(|plugin| plugin.name() == AGENT_DELEGATION_NAME);
-        // A manager passed as a plugin registers under the same name, so the fallback stands down
-        // rather than failing the build on a duplicate.
-        let has_context_manager = self
-            .user_plugins
-            .iter()
-            .any(|plugin| plugin.name() == CONTEXT_MANAGER_NAME);
         plugins.extend(self.user_plugins);
         if let Some(background_tasks) = self.background_tasks {
             plugins.push(Arc::new(BackgroundTasksPlugin(background_tasks)));
@@ -188,9 +195,7 @@ impl BuiltInPlugins {
             plugins.push(Arc::new(AgentDelegation::new()));
         }
         plugins.extend(self.memory_manager);
-        if !has_context_manager {
-            plugins.extend(self.context_manager);
-        }
+        plugins.extend(self.context_manager);
         plugins.extend(self.session_manager);
         plugins.push(Arc::new(ModelPlugin::new(self.model)));
         plugins
@@ -296,7 +301,8 @@ impl Agent {
             return Err(Error::other(STATEFUL_MANAGER_ERROR));
         }
         let agentic = matches!(config.context_manager, Some(ContextManagerStrategy::Agentic));
-        if let Some(manager) = resolve_context_manager(&model, config.context_manager.clone())? {
+        let manager_plugin = has_manager_plugin(&config.plugins);
+        if let Some(manager) = resolve_context_manager(&model, config.context_manager.clone(), manager_plugin)? {
             config.context_manager = Some(ContextManagerStrategy::Instance(manager));
         }
         let background_tasks = config
@@ -372,10 +378,12 @@ impl Agent {
         let model_router = model_router.map(|router| RouterAttachment::attach(router, &local));
         // Resolved here, not in `new`, so every construction route gets the same default:
         // `assemble` backs `testing::test_agent`, whose overflow behavior has to match production.
-        let context_manager = resolve_context_manager(&model, config.context_manager).unwrap_or_else(|error| {
-            tracing::warn!("error=<{error}> | context manager did not resolve, continuing without it");
-            None
-        });
+        let manager_plugin = has_manager_plugin(&config.plugins);
+        let context_manager =
+            resolve_context_manager(&model, config.context_manager, manager_plugin).unwrap_or_else(|error| {
+                tracing::warn!("error=<{error}> | context manager did not resolve, continuing without it");
+                None
+            });
         local.set_context_manager(context_manager.clone());
         let memory_manager = config.memory_manager.and_then(MemoryManagerSource::into_manager);
         let plugins = BuiltInPlugins {

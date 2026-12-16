@@ -565,10 +565,12 @@ fn check_one_tool_loading_strategy(strategies: &[Arc<dyn ContextStrategy>]) -> R
 }
 
 impl crate::Agent {
-    /// The resolved context manager, when `AgentConfig::context_manager` set a preset, a
-    /// configuration or an instance. Experimental, like the
-    /// [`context_manager`](crate::context_manager) module: it may change in a minor
-    /// release.
+    /// The resolved context manager: the preset, configuration or instance
+    /// `AgentConfig::context_manager` set, or the SDK's own fallback when it set nothing. It
+    /// answers "which manager does the agent own", not "did the caller configure one", so it is
+    /// `Some` for a stateless model unless the manager is `Disabled` or the caller registered its
+    /// own through `plugins`. Experimental, like the
+    /// [`context_manager`](crate::context_manager) module: it may change in a minor release.
     #[must_use]
     pub fn context_manager(&self) -> Option<&ContextManager> {
         self.local.context_manager()
