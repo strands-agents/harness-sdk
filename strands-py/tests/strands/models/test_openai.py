@@ -1859,6 +1859,9 @@ async def test_structured_output_repeated_document(
         '{"name":"John","age":30}\n{"name":"Jane","age":31}',
         '{"name":"John","age":30} trailing',
         '{"name":"John"}',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+        pytest.param('{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000, id="deeply-nested"),
+        pytest.param('{"name":"John","age":30}\n' + "1" * 4301, id="int-too-long"),
     ],
 )
 async def test_structured_output_invalid_content_raises(openai_client, model, messages, test_output_model_cls, content):

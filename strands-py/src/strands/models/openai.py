@@ -117,7 +117,7 @@ def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
     while remaining:
         try:
             document, end = decoder.raw_decode(remaining)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
             raise error from None
         first = first or remaining[:end]
         documents.append(document)
