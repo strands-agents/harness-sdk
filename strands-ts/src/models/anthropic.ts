@@ -472,12 +472,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
     }
 
+    // Warn only on the fixed fallback, not when the model info supplies the limit.
     if (
-      modelConfig.maxTokens === undefined &&
-      paramsMaxTokens(modelConfig) === undefined &&
-      modelConfig.modelInfo?.limits?.maxOutputTokens === undefined
+      paramsMaxTokens(this._config) === undefined &&
+      resolveMaxTokens(this._config, this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId) === undefined
     ) {
-      warnOnce(logger, defaultMaxTokensWarningMessage(this._resolvedMaxTokens()))
+      warnOnce(logger, defaultMaxTokensWarningMessage(MODEL_DEFAULTS.anthropic.maxTokens))
     }
 
     if (client) {

@@ -63,7 +63,7 @@ from ...types.content import (
 from ...types.exceptions import SnapshotException
 from ...types.media import AudioContent, ImageBlock, ImageContent
 from ...types.tools import AgentTool
-from .._async import _TaskGroup, stop_all
+from .._async import _Lock, _TaskGroup, stop_all
 from ..models.model import BidiModel
 from ..types.agent import BidiAgentInput
 from ..types.content import BidiMessage
@@ -188,6 +188,14 @@ class BidiAgent(LocalAgent):
 
         # Initialize hooks registry
         self.hooks = HookRegistry()
+
+        self._session_manager = session_manager
+        if self._session_manager:
+            self._session_id: str = getattr(self._session_manager, "session_id", uuid.uuid4().hex[:8])
+            self.hooks.add_hook(self._session_manager)
+        else:
+            self._session_id = uuid.uuid4().hex[:8]
+
         if hooks:
             for hook in hooks:
                 if isinstance(hook, HookProvider):
@@ -198,13 +206,6 @@ class BidiAgent(LocalAgent):
                     raise ValueError(
                         f"Invalid hook: {hook!r}. Must be a HookProvider instance or a callable hook callback."
                     )
-
-        self._session_manager = session_manager
-        if self._session_manager:
-            self._session_id: str = getattr(self._session_manager, "session_id", uuid.uuid4().hex[:8])
-            self.hooks.add_hook(self._session_manager)
-        else:
-            self._session_id = uuid.uuid4().hex[:8]
 
         self._loop = _AgentLoop(self)
 
@@ -217,7 +218,7 @@ class BidiAgent(LocalAgent):
         self._middleware_registry = MiddlewareRegistry()
 
         # Lock to ensure that paired messages are added to history in sequence without interference
-        self._message_lock = asyncio.Lock()
+        self._message_lock = _Lock()
 
         self._started = False
 
@@ -409,6 +410,8 @@ class BidiAgent(LocalAgent):
                 - list: A non-empty list of strings, text or image blocks, or their dictionary forms
 
         Raises:
+            ConcurrencyException: If content blocks are sent from a MessageAddedEvent or MessageUpdatedEvent hook,
+                or from a task the hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
             ValueError: If the input list is empty or an input dictionary does not contain
@@ -726,4 +729,4 @@ class BidiAgent(LocalAgent):
                     raise RuntimeError(f"tracking_id=<{tracking_id}> | message not found in history")
                 logger.warning("tracking_id=<%s> | message not found in history", tracking_id)
                 return
-        await self.hooks.invoke_callbacks_async(MessageUpdatedEvent[LocalAgent](self, tracking_id, message))
+            await self.hooks.invoke_callbacks_async(MessageUpdatedEvent[LocalAgent](self, tracking_id, message))
