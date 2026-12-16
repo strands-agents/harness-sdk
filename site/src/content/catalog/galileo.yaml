@@ -1,0 +1,8 @@
+name: galileo
+description: Galileo observability for Strands agents in Python via OpenTelemetry trace export.
+integrationType: observability
+languages:
+  python: {}
+github: https://github.com/rungalileo/galileo-python
+docsUrl: https://docs.galileo.ai/sdk-api/third-party-integrations/opentelemetry-and-openinference/strands-agents
+addedDate: 2026-12-16
