@@ -123,7 +123,11 @@ def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
         documents.append(document)
         remaining = remaining[end:].lstrip(_JSON_WHITESPACE)
 
-    if len(documents) < 2 or any(document != documents[0] for document in documents):
+    try:
+        repeated = len(documents) > 1 and all(document == documents[0] for document in documents)
+    except RecursionError:
+        raise error from None
+    if not repeated:
         raise error
     parsed = output_model.model_validate_json(first)
     logger.warning("document_count=<%d> | OpenAI returned the structured output repeated", len(documents))

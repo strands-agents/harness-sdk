@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import unittest.mock
@@ -1870,6 +1871,25 @@ async def test_structured_output_invalid_content_raises(openai_client, model, me
 
     with pytest.raises(pydantic.ValidationError) as raised:
         await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_document_too_deep_to_compare_raises(
+    openai_client, model, messages, test_output_model_cls
+):
+    class TooDeep(dict):
+        def __eq__(self, other):
+            raise RecursionError
+
+    content = '{"name":"John","age":30}\n{"name":"John","age":30}'
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 24)]):
+        with pytest.raises(pydantic.ValidationError) as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
 
     assert raised.value is error
 
