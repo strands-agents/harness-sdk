@@ -497,6 +497,41 @@ def test_direct_tool_call_keeps_the_tool_it_resolved_when_a_refresh_lands_mid_ca
     assert agent.tool_names == []
 
 
+def _fail_the_next_apply(registry):
+    real = registry._apply_provider_refreshes
+    failures = [RuntimeError("apply failed")]
+
+    def apply():
+        if failures:
+            raise failures.pop()
+        real()
+
+    registry._apply_provider_refreshes = apply
+
+
+@pytest.mark.parametrize("call", ["direct", "invoke"])
+def test_a_failed_apply_when_taking_a_hold_leaves_the_agent_usable(call):
+    """Test that a refresh apply raising as a hold is taken still releases the hold and the agent's locks."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a-ran"
+
+    client = _mcp_client_with_tools([mcp_a])
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}] * 2)
+    agent = Agent(model=model, tools=[client], callback_handler=None)
+    run = (lambda: agent.tool.mcp_a()) if call == "direct" else (lambda: agent("go"))
+    agent.tool_registry._pending_provider_tools[id(client)] = [mcp_a]
+    _fail_the_next_apply(agent.tool_registry)
+
+    with pytest.raises(RuntimeError, match="apply failed"):
+        run()
+
+    assert agent.tool_registry._refresh_holds == 0
+    run()
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])

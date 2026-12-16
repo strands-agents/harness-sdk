@@ -1010,3 +1010,20 @@ def test_a_discarded_bidi_agent_does_not_stay_alive_through_a_shared_mcp_client(
 
     assert registry() is None
     assert registry_id not in client._tools_changed_listeners
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_start_releases_the_refresh_hold_when_applying_fails(mock_model):
+    """A failed refresh apply as start() takes its hold doesn't leave refreshes held forever."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry = agent.tool_registry
+    registry._pending_provider_tools[id(client)] = []
+    registry._apply_provider_refreshes = unittest.mock.Mock(side_effect=[RuntimeError("apply failed"), None])
+
+    with pytest.raises(RuntimeError, match="apply failed"):
+        await agent.start()
+
+    assert registry._refresh_holds == 0
+    assert not agent._started

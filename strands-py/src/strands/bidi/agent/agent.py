@@ -389,9 +389,9 @@ class BidiAgent(LocalAgent):
             raise RuntimeError("agent already started | call stop before starting again")
 
         logger.debug("agent starting")
-        # A live session keeps the tools it started with; refreshes apply once it stops.
-        self.tool_registry._hold_provider_refreshes()
         try:
+            # A live session keeps the tools it started with; refreshes apply once it stops.
+            self.tool_registry._hold_provider_refreshes()
             await self._loop.start(invocation_state)
         except BaseException:
             self.tool_registry._release_provider_refreshes()

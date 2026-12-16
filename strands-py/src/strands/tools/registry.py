@@ -334,7 +334,8 @@ class ToolRegistry:
 
     def _register_tool_provider(self, provider: ToolProvider) -> list[str]:
         """Load a provider's tools, recording which it owns and following an MCP client's tool-list changes."""
-        # Imported here so `import strands` stays free of the mcp SDK and httpx (an import-cost test checks this).
+        # Imported here so `import strands` stays free of the mcp SDK and httpx; see
+        # test_importing_strands_does_not_import_httpx in tests/strands/decisions/test_system_one_decision_models.py.
         from .mcp.mcp_client import MCPClient
 
         self._tool_providers.append(provider)
@@ -356,9 +357,9 @@ class ToolRegistry:
         async def get_tools() -> Sequence[AgentTool]:
             return await provider.load_tools()
 
-        # A refresh during the first listing waits until this provider's tools are recorded.
-        self._hold_provider_refreshes()
         try:
+            # A refresh during the first listing waits until this provider's tools are recorded.
+            self._hold_provider_refreshes()
             provider_tools = run_async(get_tools)
             for provider_tool in provider_tools:
                 self.register_tool(provider_tool)
@@ -393,10 +394,11 @@ class ToolRegistry:
     def _hold_provider_refreshes(self) -> None:
         """Hold refreshes while an invocation or direct tool call runs, so it sees one tool list throughout."""
         with self._lock:
-            if self._refresh_holds == 0 and self._pending_provider_tools:
+            # Counted first, so a failed apply below still leaves a hold for the caller's release to undo.
+            self._refresh_holds += 1
+            if self._refresh_holds == 1 and self._pending_provider_tools:
                 # Readers already see what arrived while idle, so the hold starts from that list.
                 self._apply_provider_refreshes()
-            self._refresh_holds += 1
 
     def _release_provider_refreshes(self) -> None:
         """End a hold, applying any held refreshes once nothing holds them."""
