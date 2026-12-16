@@ -212,10 +212,12 @@ Passing a conversation manager to `conversationManager`, or constructing a
 </Tab>
 <Tab label="Rust">
 
-The Rust SDK has no conversation managers and no `conversation_manager` parameter,
-so there is nothing to migrate from. Code that named a manager no longer compiles:
-drop the parameter, and set `context_manager` if you want history reduced before
-the model reports an overflow.
+Conversation managers and the `conversation_manager` parameter are removed, with no
+deprecation period: `strands::ConversationManager` and the null, sliding-window and
+summarizing managers shipped in `rust/v0.1.0` and are gone in the next release. Code
+that names one no longer compiles. Drop the parameter, and set `context_manager` if
+you want history reduced before the model reports an overflow — leaving it unset
+reduces only on an overflow the model reports.
 
 </Tab>
 </Tabs>
