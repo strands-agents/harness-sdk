@@ -379,8 +379,9 @@ impl ToolAgent {
     /// When a before-call hook or intervention raised it, the call is refused with an error
     /// result whose text `refusal` gives, and `AfterToolCallEvent` fires with that result, as
     /// for a call a hook cancels. Responses saved on the agent do not answer such an interrupt;
-    /// a preemptive response ([`InterruptParams::with_response`]) still does. Call ids are
-    /// numbered as for [`call_tool`](Self::call_tool).
+    /// a preemptive response ([`InterruptParams::with_response`]) still does. The call runs
+    /// inline, never as a background task. Call ids are numbered as for
+    /// [`call_tool`](Self::call_tool).
     ///
     /// ```
     /// use serde_json::json;

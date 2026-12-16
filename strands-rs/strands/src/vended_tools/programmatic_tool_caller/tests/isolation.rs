@@ -5,16 +5,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::Tool;
+use crate::tools::FunctionTool;
+use crate::types::ToolResultStatus;
 use serde_json::json;
-use strands::Tool;
-use strands::tools::FunctionTool;
-use strands::types::ToolResultStatus;
 
-use super::super::{Isolation, LIMITS, ProgrammaticToolCaller, ProgrammaticToolCallerConfig, programmatic_tool_caller};
+use super::super::{Isolation, LIMITS, ProgrammaticToolCaller, programmatic_tool_caller};
 use super::{agent_with, run, text};
 
 fn caller(isolation: Isolation) -> ProgrammaticToolCaller {
-    programmatic_tool_caller(ProgrammaticToolCallerConfig::default()).with_limits(LIMITS, isolation, true)
+    programmatic_tool_caller().with_limits(LIMITS, isolation, true)
 }
 
 fn worker() -> Isolation {
@@ -208,7 +208,7 @@ async fn names_the_feature_a_named_worker_needs() {
     let result = run(&mut agent, "print(1)").await;
     assert_eq!(
         text(&result),
-        "Error: Execution error: running the interpreter in the monty worker at /opt/monty needs the strands-harness feature \"monty-pool\"."
+        "Error: Execution error: running the interpreter in the monty worker at /opt/monty needs the strands feature \"monty-pool\"."
     );
 }
 
@@ -225,8 +225,12 @@ fn engine(
     path: Option<&std::ffi::OsStr>,
     exe: Option<&std::path::Path>,
 ) -> super::super::Engine {
-    let env = crate::test_support::env(vars);
-    isolation.engine(&env, &super::super::WorkerSearch { path, exe })
+    let var = |name: &str| {
+        vars.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    };
+    isolation.engine(&var, &super::super::WorkerSearch { path, exe })
 }
 
 fn worker_path(engine: super::super::Engine) -> Option<(PathBuf, bool)> {
