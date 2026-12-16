@@ -253,7 +253,7 @@ async fn fetch_markdown(content_type: Option<&'static str>, body: Vec<u8>) -> St
 #[tokio::test]
 async fn body_returns_a_marker() {
     let pdf = [b"%PDF-1.7\n".as_slice(), &[0, 0xe2, 0xe3]].concat();
-    let cases: [(Option<&'static str>, Vec<u8>, &str); 7] = [
+    let cases: [(Option<&'static str>, Vec<u8>, &str); 9] = [
         (
             Some("image/png"),
             binary_body(),
@@ -285,6 +285,16 @@ async fn body_returns_a_marker() {
             "[undecodable text/plain, 10 bytes; not shown]",
         ),
         (None, vec![0, 1, 0, 2], "[binary content, 4 bytes; not shown]"),
+        (
+            Some("text/plain; charset=utf-16le"),
+            vec![0x61, 0, 0, 0],
+            "[undecodable text/plain, 4 bytes; not shown]",
+        ),
+        (
+            Some("text/plain; charset=utf-16le"),
+            [0x00, 0xD8].repeat(10),
+            "[undecodable text/plain, 20 bytes; not shown]",
+        ),
     ];
     for (content_type, body, expected) in cases {
         assert_eq!(fetch_markdown(content_type, body).await, expected, "{content_type:?}");
@@ -294,7 +304,7 @@ async fn body_returns_a_marker() {
 #[tokio::test]
 async fn text_body_is_returned_as_text() {
     let emoji = "\u{1f600}".repeat(35);
-    let cases: [(&'static str, Vec<u8>, String); 5] = [
+    let cases: [(&'static str, Vec<u8>, String); 6] = [
         (
             "application/octet-stream",
             b"plain notes".to_vec(),
@@ -320,6 +330,11 @@ async fn text_body_is_returned_as_text() {
             [[0xff; 30].as_slice(), emoji.as_bytes()].concat(),
             format!("{}{emoji}", "\u{fffd}".repeat(30)),
         ),
+        (
+            "text/plain; charset=utf-16le",
+            vec![0x68, 0, 0x69, 0, 0],
+            "hi\u{fffd}".to_owned(),
+        ),
     ];
     for (content_type, body, expected) in cases {
         assert_eq!(
@@ -327,6 +342,48 @@ async fn text_body_is_returned_as_text() {
             expected,
             "{content_type}"
         );
+    }
+}
+
+#[tokio::test]
+async fn marker_is_not_truncated() {
+    let server = TestServer::start(|_| Reply::ok("image/png", binary_body())).await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(10).build());
+    let result = ok_text(&tool, json!({"url": server.url}), &agent()).await;
+    assert_eq!(result, "[binary image/png, 48,136 bytes; not shown]");
+}
+
+#[tokio::test]
+async fn marker_counts_decompressed_bytes() {
+    // gzip of 1,000 NUL bytes.
+    let gzipped = vec![
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x63, 0x60, 0x18, 0x05, 0xa3, 0x60, 0x14, 0x0c,
+        0x77, 0x00, 0x00, 0x80, 0x17, 0x0b, 0x06, 0xe8, 0x03, 0x00, 0x00,
+    ];
+    let server = TestServer::start(move |_| Reply::Respond {
+        status: "200 OK",
+        headers: vec![
+            ("content-type", "application/octet-stream".to_owned()),
+            ("content-encoding", "gzip".to_owned()),
+        ],
+        body: gzipped.clone(),
+    })
+    .await;
+    let tool = markdown_tool(MakeWebFetchOptions::default());
+    let result = ok_text(&tool, json!({"url": server.url}), &agent()).await;
+    assert_eq!(result, "[binary application/octet-stream, 1,000 bytes; not shown]");
+}
+
+#[test]
+fn groups_sizes_in_thousands() {
+    for (size, expected) in [
+        (0, "0"),
+        (999, "999"),
+        (1_000, "1,000"),
+        (48_136, "48,136"),
+        (5_242_880, "5,242,880"),
+    ] {
+        assert_eq!(grouped(size), expected);
     }
 }
 

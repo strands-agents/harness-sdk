@@ -450,13 +450,10 @@ fn decode(bytes: &[u8], charset: &str) -> String {
             let big_endian = UTF_16BE_LABELS.contains(&label);
             let units: Vec<u16> = bytes
                 .chunks(2)
-                .map(|pair| {
-                    let pair = [pair[0], pair.get(1).copied().unwrap_or_default()];
-                    if big_endian {
-                        u16::from_be_bytes(pair)
-                    } else {
-                        u16::from_le_bytes(pair)
-                    }
+                .map(|pair| match *pair {
+                    [high, low] if big_endian => u16::from_be_bytes([high, low]),
+                    [low, high] => u16::from_le_bytes([low, high]),
+                    _ => 0xFFFD,
                 })
                 .collect();
             let text = String::from_utf16_lossy(&units);
