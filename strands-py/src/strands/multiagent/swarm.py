@@ -920,13 +920,8 @@ class Swarm(MultiAgentBase):
                         copy.deepcopy(self.shared_context.context),
                     )
 
-                    node_stream = self._stream_with_timeout(
-                        self._execute_node(current_node, self.state.task, invocation_state),
-                        self.node_timeout,
-                        f"Node '{current_node.node_id}' execution timed out after {self.node_timeout}s",
-                    )
                     node_result: NodeResult | None = None
-                    async for event in node_stream:
+                    async for event in self._execute_node(current_node, self.state.task, invocation_state):
                         # A completed turn commits before its terminal event is forwarded: the node's
                         # result, metrics, and shared-context writes are already recorded, so a teardown
                         # arriving at this yield must not roll it back. Only COMPLETED commits here — a
@@ -1049,9 +1044,15 @@ class Swarm(MultiAgentBase):
 
             # Stream agent events with node context and capture final result
             result = None
-            async for event in node.executor.stream_async(
-                node_input, invocation_state=invocation_state, invocation_context=self._current_invocation_context
-            ):
+            # Timed inside this try so a timeout is recorded like any other node failure.
+            agent_stream = self._stream_with_timeout(
+                node.executor.stream_async(
+                    node_input, invocation_state=invocation_state, invocation_context=self._current_invocation_context
+                ),
+                self.node_timeout,
+                f"Node '{node_name}' execution timed out after {self.node_timeout}s",
+            )
+            async for event in agent_stream:
                 # Forward agent events with node context
                 wrapped_event = MultiAgentNodeStreamEvent(node_name, event)
                 yield wrapped_event
