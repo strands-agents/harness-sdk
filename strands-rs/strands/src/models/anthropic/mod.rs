@@ -836,14 +836,14 @@ impl Inner {
             dynamic_trailing_blocks: request.dynamic_trailing_blocks.unwrap_or_default(),
             deferred_tools: Some(&request.deferred_tools),
         };
-        let mut body = formatter.format_request(&request.messages, &options)?;
+        let mut formatted = formatter.format_request(&request.messages, &options)?;
         if let (Some(StructuredOutputMechanism::Native), Some(schema)) =
             (mechanism, request.structured_output_schema.as_ref())
         {
-            with_native_output(&mut body, schema)?;
+            with_native_output(&mut formatted.body, schema)?;
         }
-        let beta = formatter.request_beta(&body, &formatter.compaction_betas(&request.messages));
-        Ok((body, beta))
+        let beta = formatter.request_beta(&formatted, &formatter.compaction_betas(&request.messages));
+        Ok((formatted.body, beta))
     }
 
     /// Streams `request`, retrying once with `drop_block` after a thinking-binding error and with
@@ -1006,7 +1006,7 @@ impl Inner {
             tool_specs: &options.tool_specs,
             ..FormatOptions::default()
         };
-        let request = match formatter.format_request(messages, &format_options) {
+        let formatted = match formatter.format_request(messages, &format_options) {
             Ok(request) => request,
             Err(error) => {
                 tracing::debug!("error=<{error}> | native token counting failed, falling back to estimation");
@@ -1015,11 +1015,11 @@ impl Inner {
         };
         let mut params = JsonObject::new();
         for key in ["model", "messages", "system", "tools", "tool_choice"] {
-            if let Some(value) = request.get(key) {
+            if let Some(value) = formatted.body.get(key) {
                 params.insert(key.to_owned(), value.clone());
             }
         }
-        let beta = formatter.request_beta(&request, &formatter.compaction_betas(messages));
+        let beta = formatter.request_beta(&formatted, &formatter.compaction_betas(messages));
         let client_request = ClientRequest {
             body: JsonValue::Object(params),
             beta,
@@ -1057,8 +1057,9 @@ impl Inner {
             deferred_tools: Some(&options.deferred_tools),
             ..FormatOptions::default()
         };
-        let mut params = formatter.format_request(messages, &format_options)?;
-        let beta = formatter.request_beta(&params, &[COMPACTION_BETA]);
+        let formatted = formatter.format_request(messages, &format_options)?;
+        let beta = formatter.request_beta(&formatted, &[COMPACTION_BETA]);
+        let mut params = formatted.body;
         // The API rejects these on a compaction request.
         params.shift_remove("stop_sequences");
         params.shift_remove("context_management");

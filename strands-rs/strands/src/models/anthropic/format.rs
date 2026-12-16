@@ -55,6 +55,15 @@ pub(super) struct FormatOptions<'a> {
 /// accepts the sampling params the Anthropic API's current version removed.
 const BEDROCK_INVOKE_MODEL_API_VERSION: &str = "bedrock-2023-05-31";
 
+/// A formatted request body.
+pub(super) struct FormattedRequest {
+    pub(super) body: JsonObject,
+    /// Whether the body replays a stale thinking block. It is decided once, as another stream can
+    /// change the stale blocks, so [`Formatter::request_beta`] sends the beta exactly when the body
+    /// was formatted for it.
+    pub(super) drops_stale_thinking: bool,
+}
+
 /// A snapshot of what formatting reads from the model.
 pub(super) struct Formatter<'a> {
     pub(super) config: &'a AnthropicModelConfig,
@@ -202,7 +211,7 @@ impl Formatter<'_> {
     }
 
     /// The request body.
-    pub(super) fn format_request(&self, messages: &[Message], options: &FormatOptions<'_>) -> Result<JsonObject> {
+    pub(super) fn format_request(&self, messages: &[Message], options: &FormatOptions<'_>) -> Result<FormattedRequest> {
         if self.model_id().is_empty() {
             return Err(Error::other("Model ID is required"));
         }
@@ -273,7 +282,8 @@ impl Formatter<'_> {
             request.insert("anthropic_version".to_owned(), BEDROCK_INVOKE_MODEL_API_VERSION.into());
         }
         self.reject_removed_sampling_params(&request)?;
-        if self.drops_stale_thinking(&request)
+        let drops_stale_thinking = self.drops_stale_thinking(&request);
+        if drops_stale_thinking
             && let Some(thinking) = thinking_with_drop_block(request.get("thinking"), is_tool_forced(&request))
         {
             request.insert("thinking".to_owned(), JsonValue::Object(thinking));
@@ -284,7 +294,10 @@ impl Formatter<'_> {
             request.insert("tools".to_owned(), JsonValue::Array(tools));
         }
         limit_request_cache_points(&mut request, default_tools_point);
-        Ok(request)
+        Ok(FormattedRequest {
+            body: request,
+            drops_stale_thinking,
+        })
     }
 
     /// The tools the call defers, when the model defers them natively; none otherwise.
@@ -571,15 +584,16 @@ impl Formatter<'_> {
 
     /// The `anthropic-beta` header for a formatted request: the configured betas (or the client's
     /// when only required betas apply), plus `extra` and the betas the request needs.
-    pub(super) fn request_beta(&self, request: &JsonObject, extra: &[&str]) -> Option<String> {
+    pub(super) fn request_beta(&self, request: &FormattedRequest, extra: &[&str]) -> Option<String> {
         let turn_scoped = request
+            .body
             .get("messages")
             .and_then(JsonValue::as_array)
             .is_some_and(|messages| messages.iter().any(|message| message.get("clear_at").is_some()));
         let required: Vec<&str> = extra
             .iter()
             .copied()
-            .chain(self.drops_stale_thinking(request).then_some(THINKING_BINDING_BETA))
+            .chain(request.drops_stale_thinking.then_some(THINKING_BINDING_BETA))
             .chain(turn_scoped.then_some(TURN_SCOPED_SYSTEM_BETA))
             .collect();
         let configured = self.config.betas.as_deref().unwrap_or_default();
