@@ -615,6 +615,17 @@ async def test_structured_output_invalid_content_raises(litellm_acompletion, mod
             await anext(model.structured_output(test_output_model_cls, messages))
 
 
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(litellm_acompletion, model, test_output_model_cls):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    content = '{"name":"John","age":"thirty"}\n{"name":"John","age":"thirty"}'
+    litellm_acompletion.return_value = _response_schema_response(content)
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model: 1 validation error"):
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+
 def test_config_validation_warns_on_unknown_keys(litellm_acompletion, captured_warnings):
     """Test that unknown config keys emit a warning."""
     LiteLLMModel(client_args={"api_key": "test"}, model_id="test-model", invalid_param="test")
