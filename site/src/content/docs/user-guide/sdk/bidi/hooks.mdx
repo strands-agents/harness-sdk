@@ -21,6 +21,8 @@ Use hooks to run application code when `BidiAgent` updates its conversation hist
 
 Hooks use the same registration system as [Agent hooks](../agents/hooks.mdx). They run as part of the agent's processing, while [stream events](events.mdx) carry output to your application for playback or display.
 
+Callbacks can be sync or async. A sync callback runs on the event loop, so audio, transcripts, and sends wait until it returns. Keep sync callbacks quick, and use an async callback for work that waits, such as a network call or a user's approval. `AgentInitializedEvent` callbacks must be sync.
+
 ## Register hooks
 
 This example passes a logger through `BidiAgent`'s `hooks` argument to log when the agent initializes and stops:
