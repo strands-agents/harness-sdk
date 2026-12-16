@@ -577,37 +577,15 @@ agent.shutdown().await?;
 `InMemoryStorage` keeps sessions in memory, and the `Storage` trait is the seam for other backends. For memory that
 spans sessions, the `MemoryManager` plugin extracts memories from the conversation into a `MemoryStore`.
 
-### Conversation and context management
+### Context management
 
-A conversation manager keeps the history within the model's context window. The default is a
-`SlidingWindowConversationManager` of 40 messages; `SummarizingConversationManager` replaces older messages with a
-summary instead, and `NullConversationManager` leaves the history alone.
+With nothing configured, the agent keeps the full history and truncates it only when the model reports a context
+overflow.
 
-```rust,no_run
-use strands::Agent;
-use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
-use strands::conversation_manager::{SummarizingConversationManager, SummarizingConversationManagerConfig};
-
-# async fn example() -> strands::Result<()> {
-let window = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
-    window_size: Some(20),
-    ..Default::default()
-})?;
-let agent = Agent::builder().conversation_manager(window).build()?;
-
-let summarizing = SummarizingConversationManager::new(SummarizingConversationManagerConfig {
-    preserve_recent_messages: Some(10),
-    ..Default::default()
-})?;
-let agent = Agent::builder().conversation_manager(summarizing).build()?;
-# Ok(())
-# }
-```
-
-The context manager in `strands::context_manager` replaces the conversation manager when set.
+The context manager in `strands::context_manager` reduces history before that point when set.
 `ContextManagerStrategy::Auto` truncates tool results and summarizes at 85% utilization, `Agentic` lets the model manage
-its context through the `summarize_context`, `truncate_context` and `pin_context` tools, and a `ContextManagerConfig`
-sets a custom pipeline and archive.
+its context through the `summarize_context`, `truncate_context` and `pin_context` tools, `Disabled` leaves the history
+alone, and a `ContextManagerConfig` sets a custom pipeline and archive.
 
 ```rust,no_run
 use strands::Agent;

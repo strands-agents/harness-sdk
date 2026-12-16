@@ -344,6 +344,52 @@ async fn continues_when_the_recount_after_a_strategy_fails() {
 }
 
 #[tokio::test]
+async fn runs_on_a_zero_count_when_the_count_fails_and_nothing_is_projected() {
+    let strategy = Scripted::new(false);
+    let utilization = strategy.utilization.clone();
+    let manager = manager_with(strategy);
+    let failing = Arc::new(
+        TestModel::new()
+            .with_utilization(|tokens| if tokens == 0 { 0.0 } else { 0.9 })
+            .with_failing_count(),
+    );
+    let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
+
+    fire_before_model_call_unprojected(&mut agent).await;
+
+    assert_eq!(*utilization.lock().unwrap(), Some(0.0));
+}
+
+#[tokio::test]
+async fn still_reduces_on_overflow_when_the_count_fails() {
+    let manager = manager_with(Scripted::new(true));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 0.0).with_failing_count());
+    let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
+
+    assert!(fire_overflow(&mut agent).await);
+}
+
+/// The marker a removal leaves states the tokens it stands for, so a count the provider cannot
+/// give must not fail the reduction the overflow depends on.
+#[tokio::test]
+async fn emergency_truncate_marks_removed_tokens_when_the_count_fails() {
+    let messages = alternating(&["system", "r1", "m2", "r2", "m3", "r3", "m4", "r4"]);
+    let manager = manager_with(Scripted::new(false));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 1.5).with_failing_count());
+    let mut agent = installed(&manager, failing, messages).await;
+
+    assert!(fire_overflow(&mut agent).await);
+
+    assert!(agent.messages().len() < 8, "nothing was removed");
+    let marked = agent
+        .messages()
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Text(text) if text.offloaded.is_some()));
+    assert!(marked, "the removal left no marker");
+}
+
+#[tokio::test]
 async fn does_not_truncate_on_non_overflow_when_utilization_is_below_1_0() {
     let messages = alternating(&["system", "response 1", "msg 2", "response 2", "msg 3", "response 3"]);
     let manager = manager_with(Scripted::new(false));

@@ -681,7 +681,7 @@ anything the presets don't cover. Inline Cedar policy text isn't detected (it re
 
 The return value is a regular `strands::Agent`, so the full SDK is available to you. `HarnessAgentOptions` also
 carries the SDK `AgentConfig` fields the harness doesn't own (`name`, `description`, `aux_model`, `system_prompt`,
-`messages`, `app_state`, `conversation_manager`, `retry_strategy`, `structured_output_schema`, `sandbox`, `storage`,
+`messages`, `app_state`, `retry_strategy`, `structured_output_schema`, `sandbox`, `storage`,
 `session_manager`, `memory_manager`, trace attributes, and more), forwarded verbatim, and your explicit value always
 wins over the harness default. That's the seam for SDK-native features: pass your own `plugins`, `interventions`, or
 any other field alongside the harness's, and they compose.
