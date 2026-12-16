@@ -1,6 +1,9 @@
+import asyncio
 import json
 import logging
+import os
 import re
+import stat
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -15,7 +18,8 @@ from strands.memory import MemoryManager
 from strands.models import BedrockModel, CacheConfig, Model, ModelRouter
 from strands.sandbox.docker import DockerSandbox
 from strands.session import SnapshotSessionManager
-from strands.storage import InMemoryStorage, LocalFileStorage
+from strands.storage import InMemoryStorage, LocalFileStorage, local_file_storage
+from strands.types.exceptions import StorageError
 from strands.vended_memory_stores.file_memory_store import FileMemoryStore
 from strands.vended_plugins.skills import AgentSkills
 from strands.vended_tools.file_editor import make_file_editor
@@ -783,6 +787,108 @@ def test_session_true_and_empty_config_use_the_default_dir(monkeypatch, tmp_path
         assert isinstance(agent._session_manager, SnapshotSessionManager)
         base_dir = agent._session_manager._storage._storage._base_dir
         assert Path(base_dir).resolve() == (tmp_path / ".agent" / "sessions").resolve()
+
+
+# Regression: https://github.com/strands-agents/harness-sdk/issues/6294
+# TODO(#6294): drop the SDK check once the strands-agents floor includes the private LocalFileStorage;
+# until then CI runs that install the published SDK skip these.
+private_local_storage = pytest.mark.skipif(
+    os.name == "nt" or not hasattr(local_file_storage, "_has_link_below"),
+    reason="needs POSIX modes and an SDK whose LocalFileStorage keeps files private",
+)
+
+
+def _default_dir_harness():
+    return create_harness(model=_ScriptedModel([{"text": "Done."}] * 4), callback_handler=None)
+
+
+@pytest.fixture
+def umask_022():
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@private_local_storage
+def test_default_session_and_memory_dirs_are_private(monkeypatch, tmp_path, umask_022):
+    monkeypatch.chdir(tmp_path)
+    agent = _default_dir_harness()
+    agent("Hello")
+    asyncio.run(agent.memory_manager._stores[0]._storage.write("note.md", b"remember"))
+
+    tree = {"dirs": set(), "files": set()}
+    for root in (".agent/sessions", ".agent/memory"):
+        for dirpath, _, filenames in os.walk(tmp_path / root):
+            tree["dirs"].add(stat.S_IMODE(os.stat(dirpath).st_mode))
+            tree["files"].update(stat.S_IMODE(os.stat(os.path.join(dirpath, f)).st_mode) for f in filenames)
+    assert tree == {"dirs": {0o700}, "files": {0o600}}
+    assert (tmp_path / ".agent/memory/note.md").is_file()
+    assert list((tmp_path / ".agent/sessions/session").iterdir())
+
+
+@private_local_storage
+def test_default_session_and_memory_dirs_warn_when_open(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for root in (".agent/sessions", ".agent/memory"):
+        (tmp_path / root).mkdir(parents=True)
+        (tmp_path / root).chmod(0o755)
+
+    with pytest.warns(UserWarning, match="accessible by group or others") as caught:
+        _default_dir_harness()
+
+    assert {str(w.message).split()[2] for w in caught if "accessible by group" in str(w.message)} == {
+        ".agent/sessions",
+        ".agent/memory",
+    }
+
+
+def _harness_storages(agent):
+    return {
+        "sessions": agent._session_manager._storage._storage,
+        "memory": agent.memory_manager._stores[0]._storage,
+    }
+
+
+@private_local_storage
+@pytest.mark.parametrize("store", ["sessions", "memory"])
+@pytest.mark.parametrize(
+    ("link", "key"),
+    [("ns/key.md", "ns/key.md"), ("ns", "ns/key.md")],
+    ids=["at the file", "at a directory below the root"],
+)
+def test_default_dirs_refuse_links_below_the_root(monkeypatch, tmp_path, store, link, key):
+    monkeypatch.chdir(tmp_path)
+    outside = tmp_path / "outside"
+    (outside / "ns").mkdir(parents=True)
+    (outside / "ns" / "key.md").write_text("outside")
+    root = tmp_path / ".agent" / store
+    root.mkdir(parents=True, mode=0o700)
+    if link != "ns":
+        (root / "ns").mkdir(mode=0o700)
+    os.symlink(outside / link, root / link)
+    storage = _harness_storages(_default_dir_harness())[store]
+
+    with pytest.raises(StorageError, match="symbolic link"):
+        asyncio.run(storage.read(key))
+    with pytest.raises(StorageError, match="symbolic link"):
+        asyncio.run(storage.write(key, b"stored"))
+    assert (outside / "ns" / "key.md").read_text() == "outside"
+
+
+@private_local_storage
+@pytest.mark.parametrize("store", ["sessions", "memory"])
+def test_default_dirs_follow_a_link_at_the_root(monkeypatch, tmp_path, store):
+    monkeypatch.chdir(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / ".agent").mkdir()
+    os.symlink(real, tmp_path / ".agent" / store)
+    storage = _harness_storages(_default_dir_harness())[store]
+
+    asyncio.run(storage.write("ns/key.md", b"stored"))
+
+    assert asyncio.run(storage.read("ns/key.md")) == b"stored"
+    assert (real / "ns" / "key.md").read_bytes() == b"stored"
 
 
 def test_default_agents_mint_distinct_ids(tmp_path):
