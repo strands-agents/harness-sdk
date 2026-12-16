@@ -63,6 +63,7 @@ mod in_process;
 #[cfg(feature = "monty-pool")]
 mod worker;
 
+// The sandbox limits stated here hold across this package's Monty dependency range; re-check them when it moves.
 /// The description shown to the model (`DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION`).
 pub const DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION: &str = concat!(
     "Execute Python code that orchestrates the agent's other tools, each exposed as an async function ",

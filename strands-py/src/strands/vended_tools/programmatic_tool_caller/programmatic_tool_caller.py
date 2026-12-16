@@ -124,6 +124,7 @@ async def _await_bounded(coro: Awaitable[Any], timeout: float | None, cancel_sig
                     await pending
 
 
+# The sandbox limits stated here hold across this package's Monty dependency range; re-check them when it moves.
 DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION = (
     "Execute Python code that orchestrates the agent's other tools, each exposed as an async function "
     'taking keyword arguments -- always `await` them, e.g. `result = await read(path="/etc/hosts")`. '
