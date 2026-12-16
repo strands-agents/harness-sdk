@@ -22,8 +22,8 @@ import type { ContextStrategy } from '../../types.js'
 import type { StrategyPresetName } from '../../presets.js'
 import type { Snapshot } from '../../../types/snapshot.js'
 import { Offload, type DeferTarget } from '../offload/index.js'
-import type { DeferConfig, ToolSearch } from '../deferred-tool-loading.js'
-import type { ToolSearchContext, ToolSearcher } from '../../../tools/search-tools.js'
+import type { DeferConfig, ToolSearchMode } from '../deferred-tool-loading.js'
+import type { ToolSearchContext, ToolSearchStrategy } from '../../../tools/search-tools.js'
 import { ContextOffloader } from '../../../vended-plugins/context-offloader/plugin.js'
 import { ModelRouter } from '../../../models/routing/router.js'
 
@@ -217,7 +217,7 @@ describe('DeferredToolLoadingStrategy', () => {
         callback: () => 'ok',
       })
     )
-    const searching = (search: ToolSearch = 'client'): ContextStrategy => Offload.defer('toolSpecs', { search })
+    const searching = (search: ToolSearchMode = 'client'): ContextStrategy => Offload.defer('toolSpecs', { search })
 
     /** The result of the model's one search_tools call with this input. */
     async function searchResult(input: JSONValue, tools: Tool[] = weatherTools): Promise<ToolResultBlock> {
@@ -260,10 +260,10 @@ describe('DeferredToolLoadingStrategy', () => {
       expect(JSON.stringify(result.content)).toContain('limit')
     })
 
-    describe('searcher', () => {
-      /** The model's one search_tools call with this input, searched by this searcher. */
-      async function searchedBy(searcher: ToolSearcher, input: JSONValue): Promise<ToolResultBlock> {
-        const strategy = Offload.defer('toolSpecs', { search: 'client', searcher }).when({ toolCount: 1 })
+    describe('searchStrategy', () => {
+      /** The model's one search_tools call with this input, searched by this search strategy. */
+      async function searchedBy(searchStrategy: ToolSearchStrategy, input: JSONValue): Promise<ToolResultBlock> {
+        const strategy = Offload.defer('toolSpecs', { search: 'client', searchStrategy }).when({ toolCount: 1 })
         const { agent, model } = makeAgent('native', { tools: weatherTools, strategy })
         model
           .addTurn({ type: 'toolUseBlock', name: 'search_tools', toolUseId: 'search-1', input })
@@ -332,9 +332,18 @@ describe('DeferredToolLoadingStrategy', () => {
       })
 
       it.each([
-        [{ searcher: { search: async () => [] } }, 'searcher never runs with no search, where the model loads by name'],
-        [{ search: 'server', searcher: { search: async () => [] } }, "searcher never runs with search 'server'"],
-        [{ search: 'client', searcher: {} }, 'searcher is invalid: expected an object with a search method'],
+        [
+          { searchStrategy: { search: async () => [] } },
+          'searchStrategy never runs with no search, where the model loads by name',
+        ],
+        [
+          { search: 'server', searchStrategy: { search: async () => [] } },
+          "searchStrategy never runs with search 'server'",
+        ],
+        [
+          { search: 'client', searchStrategy: {} },
+          'searchStrategy is invalid: expected an object with a search method',
+        ],
       ])('rejects %o', (config, message) => {
         expect(() => Offload.defer('toolSpecs', config as DeferConfig)).toThrow(message)
       })
@@ -598,27 +607,37 @@ describe('DeferredToolLoadingStrategy', () => {
 
     it.each([
       [
-        "warns once that the searcher won't run on a model with its own tool search",
+        "warns once that the search strategy won't run on a model with its own tool search",
         'native' as const,
         'auto' as const,
         1,
       ],
-      ['does not warn on a model that takes stubs, where the searcher runs', 'stubs' as const, 'auto' as const, 0],
-      ["does not warn under 'client', where the searcher runs on every model", 'native' as const, 'client' as const, 0],
+      [
+        'does not warn on a model that takes stubs, where the search strategy runs',
+        'stubs' as const,
+        'auto' as const,
+        0,
+      ],
+      [
+        "does not warn under 'client', where the search strategy runs on every model",
+        'native' as const,
+        'client' as const,
+        0,
+      ],
     ])('%s', async (_name, delivery, search, warnings) => {
       using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-      const searcher: ToolSearcher = { search: async () => undefined }
-      const { agent, model } = makeAgent(delivery, { strategy: Offload.defer('toolSpecs', { search, searcher }) })
+      const searchStrategy: ToolSearchStrategy = { search: async () => undefined }
+      const { agent, model } = makeAgent(delivery, { strategy: Offload.defer('toolSpecs', { search, searchStrategy }) })
       // The warning is once per process and model, so each case has a model id no other test uses.
-      model.updateConfig({ modelId: `unused-searcher-${delivery}-${search}` })
+      model.updateConfig({ modelId: `unused-search-strategy-${delivery}-${search}` })
       model.addTurn({ type: 'textBlock', text: 'one' }).addTurn({ type: 'textBlock', text: 'two' })
 
       await agent.invoke('First.')
       await agent.invoke('Second.')
 
-      expect(warnSpy.mock.calls.filter(([message]) => String(message).includes('searcher does not run'))).toEqual(
+      expect(warnSpy.mock.calls.filter(([message]) => String(message).includes('searchStrategy does not run'))).toEqual(
         Array(warnings).fill([
-          `model_id=<unused-searcher-${delivery}-${search}> | searcher does not run under search 'auto' on a model ` +
+          `model_id=<unused-search-strategy-${delivery}-${search}> | searchStrategy does not run under search 'auto' on a model ` +
             "with its own tool search | use search: 'client' to run it on every model",
         ])
       )

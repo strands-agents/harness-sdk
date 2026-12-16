@@ -29,7 +29,7 @@ import {
   SEARCH_TOOLS_TOOL_NAME,
   toolListing,
   withToolListing,
-  type ToolSearcher,
+  type ToolSearchStrategy,
 } from '../../tools/search-tools.js'
 import { STRUCTURED_OUTPUT_TOOL_NAME } from '../../tools/structured-output-tool.js'
 import {
@@ -88,7 +88,7 @@ export type DeferTarget = 'toolSpecs' | string[]
  *
  * @experimental
  */
-export type ToolSearch = (typeof SEARCH_VALUES)[number]
+export type ToolSearchMode = (typeof SEARCH_VALUES)[number]
 
 /**
  * Configuration for the defer strategy: how the model gets the tools it defers back. Unset, it loads them by name with
@@ -97,14 +97,14 @@ export type ToolSearch = (typeof SEARCH_VALUES)[number]
  * @experimental
  */
 export interface DeferConfig {
-  /** Who searches the deferred tools, as {@link ToolSearch} says; unset, the model loads them with `load_tools`. */
-  search?: ToolSearch
+  /** Who searches the deferred tools, as {@link ToolSearchMode} says; unset, the model loads them with `load_tools`. */
+  search?: ToolSearchMode
   /**
-   * Picks what `search_tools` loads; a {@link KeywordToolSearcher} unless set. Under `search` 'auto', it runs only on
+   * Picks what `search_tools` loads; a {@link KeywordToolSearchStrategy} unless set. Under `search` 'auto', it runs only on
    * calls whose model takes stubs, since a native model uses the provider's tool search and any other gets every spec;
    * use 'client' to run it on every model.
    */
-  searcher?: ToolSearcher
+  searchStrategy?: ToolSearchStrategy
 }
 
 /**
@@ -206,8 +206,8 @@ export class DeferredToolLoadingStrategy implements DeferStrategy {
    */
   loader(): Tool {
     const deferredTools = (agent: LocalAgent): string[] => this.deferredTools(agent)
-    const { search, searcher } = this._config
-    return search ? createSearchTools(deferredTools, searcher) : createLoadTools(deferredTools)
+    const { search, searchStrategy } = this._config
+    return search ? createSearchTools(deferredTools, searchStrategy) : createLoadTools(deferredTools)
   }
 
   init(agent: LocalAgent): void {
@@ -310,7 +310,7 @@ export class DeferredToolLoadingStrategy implements DeferStrategy {
         `model_id=<${context.model.modelId}> | model or its config can not defer tool schemas | sending every tool spec`
       )
     }
-    if (tools.deferredTools) warnUnusedSearcher(this._config, context.model)
+    if (tools.deferredTools) warnUnusedSearchStrategy(this._config, context.model)
     if (tools.deferredTools && takesStubsByDefault(context.model)) {
       warnOnce(
         logger,
@@ -446,36 +446,36 @@ function checkConfig(config: DeferConfig): void {
   if (config.search !== undefined && !SEARCH_VALUES.includes(config.search)) {
     throw new Error(`search=${JSON.stringify(config.search)} is invalid: expected 'auto', 'client' or 'server'`)
   }
-  checkSearcher(config)
+  checkSearchStrategy(config)
 }
 
-/** Rejects a searcher that never runs, since only `search_tools` runs one. */
-function checkSearcher({ search, searcher }: DeferConfig): void {
-  if (searcher === undefined) return
-  if (typeof (searcher as Partial<ToolSearcher> | null)?.search !== 'function') {
-    throw new Error('Offload.defer searcher is invalid: expected an object with a search method')
+/** Rejects a search strategy that never runs, since only `search_tools` runs one. */
+function checkSearchStrategy({ search, searchStrategy }: DeferConfig): void {
+  if (searchStrategy === undefined) return
+  if (typeof (searchStrategy as Partial<ToolSearchStrategy> | null)?.search !== 'function') {
+    throw new Error('Offload.defer searchStrategy is invalid: expected an object with a search method')
   }
   if (search === 'auto' || search === 'client') return
   const shown = search === undefined ? 'no search, where the model loads by name' : "search 'server'"
-  throw new Error(`Offload.defer searcher never runs with ${shown}: set search to 'auto' or 'client'`)
+  throw new Error(`Offload.defer searchStrategy never runs with ${shown}: set search to 'auto' or 'client'`)
 }
 
 /**
- * Warns once per model when a call's searcher won't run: under `search: 'auto'` the provider's tool search takes
+ * Warns once per model when a call's search strategy won't run: under `search: 'auto'` the provider's tool search takes
  * `search_tools`' place on a model that has one. It can't be rejected up front, since the same config runs the
- * searcher on a model that takes stubs.
+ * search strategy on a model that takes stubs.
  */
-function warnUnusedSearcher({ search, searcher }: DeferConfig, model: Model): void {
-  if (search !== 'auto' || searcher === undefined || deferredToolLoading(model) !== 'native') return
+function warnUnusedSearchStrategy({ search, searchStrategy }: DeferConfig, model: Model): void {
+  if (search !== 'auto' || searchStrategy === undefined || deferredToolLoading(model) !== 'native') return
   warnOnce(
     logger,
-    `model_id=<${model.modelId}> | searcher does not run under search 'auto' on a model with its own tool search ` +
+    `model_id=<${model.modelId}> | searchStrategy does not run under search 'auto' on a model with its own tool search ` +
       "| use search: 'client' to run it on every model"
   )
 }
 
 /** Rejects a call whose model has no provider tool search, under `search: 'server'`. */
-function checkServerSearch(search: ToolSearch | undefined, model: Model): void {
+function checkServerSearch(search: ToolSearchMode | undefined, model: Model): void {
   if (search !== 'server' || deferredToolLoading(model) === 'native') return
   throw new Error(
     `Offload.defer search 'server' needs the provider's tool search, which model ${model.modelId} doesn't have: ` +

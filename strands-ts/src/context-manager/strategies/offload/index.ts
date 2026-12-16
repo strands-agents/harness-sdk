@@ -30,7 +30,7 @@ export type {
   /** @experimental Deferred tool loading may change in future versions. */
   DeferTarget,
   /** @experimental Deferred tool loading may change in future versions. */
-  ToolSearch,
+  ToolSearchMode,
 } from '../deferred-tool-loading.js'
 
 /**
@@ -100,8 +100,8 @@ interface OffloadNamespace {
  * // Tool specs: the same, and the model searches for them: with the provider's tool search where the model has one
  * // ('server' throws where it doesn't), or with search_tools ('client' on every model)
  * Offload.defer(["!shell"], { search: "auto" }).when({ toolCount: 20, schemaTokens: "5%" })
- * // Tool specs: search_tools on every model, ranking with your own searcher (a ToolSearcher) instead of keywords
- * Offload.defer(["!shell"], { search: "client", searcher }).when({ toolCount: 20 })
+ * // Tool specs: search_tools on every model, ranking with your own search strategy (a ToolSearchStrategy) instead of keywords
+ * Offload.defer(["!shell"], { search: "client", searchStrategy }).when({ toolCount: 20 })
  * ```
  */
 export const Offload: OffloadNamespace = {

@@ -39,7 +39,7 @@ const LISTING_SHARE = 0.01
 const SEARCH_TOOLS = new WeakSet<Tool>()
 
 /**
- * What a {@link ToolSearcher} gets for one search.
+ * What a {@link ToolSearchStrategy} gets for one search.
  *
  * @experimental
  */
@@ -65,19 +65,19 @@ export interface ToolSearchContext {
  *
  * @experimental
  */
-export interface ToolSearcher {
+export interface ToolSearchStrategy {
   /**
    * The tools that match the query, best first, picked from `context.tools`.
    *
    * @param context - The query and the tools to pick from
    * @returns The matching tools, none when no tool matches; or `undefined` to decline, so a
-   *   {@link KeywordToolSearcher} searches instead
+   *   {@link KeywordToolSearchStrategy} searches instead
    */
   search(context: ToolSearchContext): Promise<readonly Tool[] | undefined>
 }
 
 /**
- * The searcher `search_tools` uses unless `Offload.defer` names another, and when that one declines: a keyword search.
+ * The search strategy `search_tools` uses unless `Offload.defer` names another, and when that one declines: a keyword search.
  * A tool named exactly as the query comes first, then the rest by BM25 score over the tool's name, MCP server and
  * description, in tool order on a tie. A word in the name or server counts twice, a word few tools have counts for
  * more, and a long description dilutes each match. Common words such as `the` and `in` don't count. There are no
@@ -85,7 +85,7 @@ export interface ToolSearcher {
  *
  * @experimental
  */
-export class KeywordToolSearcher implements ToolSearcher {
+export class KeywordToolSearchStrategy implements ToolSearchStrategy {
   /**
    * At most `context.limit` tools that match the query.
    *
@@ -115,13 +115,13 @@ export function isSearchTools(tool: Tool | undefined): boolean {
  * with the right names.
  *
  * @param deferredTools - Returns the names of the agent's deferred tools, in tool order
- * @param searcher - Picks the tools that match a query
+ * @param searchStrategy - Picks the tools that match a query
  * @returns The `search_tools` tool
  * @internal
  */
 export function createSearchTools(
   deferredTools: (agent: LocalAgent) => readonly string[],
-  searcher: ToolSearcher = new KeywordToolSearcher()
+  searchStrategy: ToolSearchStrategy = new KeywordToolSearchStrategy()
 ): Tool {
   const searchTools = tool({
     name: SEARCH_TOOLS_TOOL_NAME,
@@ -159,7 +159,7 @@ export function createSearchTools(
         cancelSignal,
         ...(invocationContext && { invocationContext }),
       }
-      const found = query === '' ? [] : await searched(searcher, searchContext)
+      const found = query === '' ? [] : await searched(searchStrategy, searchContext)
       if (names.length === 0 && found.length === 0) {
         throw new Error(`Nothing loaded: no tool matches "${query}". Search with other words, or name the tools.`)
       }
@@ -171,17 +171,17 @@ export function createSearchTools(
 }
 
 /**
- * The names of the tools a searcher picked that the search may return, each once, at most `limit` of them. A searcher
+ * The names of the tools a search strategy picked that the search may return, each once, at most `limit` of them. A search strategy
  * that declines leaves the search to the keywords.
  */
-async function searched(searcher: ToolSearcher, context: ToolSearchContext): Promise<string[]> {
+async function searched(searchStrategy: ToolSearchStrategy, context: ToolSearchContext): Promise<string[]> {
   const offered = new Set(context.tools)
-  const picked = (await searcher.search(context)) ?? keywordSearch(context.query, context.tools, context.limit)
+  const picked = (await searchStrategy.search(context)) ?? keywordSearch(context.query, context.tools, context.limit)
   const found = [...new Set(picked)].filter((candidate) => offered.has(candidate))
   if (found.length < picked.length) {
     warnOnce(
       logger,
-      `searcher=<${searcher.constructor.name}> | searcher returned tools it was not given or repeated a tool | ` +
+      `search_strategy=<${searchStrategy.constructor.name}> | search strategy returned tools it was not given or repeated a tool | ` +
         'loading the others'
     )
   }
@@ -255,7 +255,7 @@ export function withToolListing(description: string, listing: string): string {
   return `${description}\n\nTools you can load:\n${listing}`
 }
 
-/** At most `limit` tools that match a query, best first, as {@link KeywordToolSearcher} describes. */
+/** At most `limit` tools that match a query, best first, as {@link KeywordToolSearchStrategy} describes. */
 function keywordSearch(query: string, tools: readonly Tool[], limit: number): Tool[] {
   const fields = tools.map(searchFields)
   const lengths = fields.map((field) => NAME_WEIGHT * field.names.length + field.description.length)

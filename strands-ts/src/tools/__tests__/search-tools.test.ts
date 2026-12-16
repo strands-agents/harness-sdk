@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { createSearchTools, isSearchTools, KeywordToolSearcher, loaderListing, toolListing } from '../search-tools.js'
+import {
+  createSearchTools,
+  isSearchTools,
+  KeywordToolSearchStrategy,
+  loaderListing,
+  toolListing,
+} from '../search-tools.js'
 import { tool } from '../tool-factory.js'
 import type { ToolSpec } from '../types.js'
 import type { Tool } from '../tool.js'
@@ -64,7 +70,7 @@ describe('loaderListing', () => {
   })
 })
 
-describe('KeywordToolSearcher', () => {
+describe('KeywordToolSearchStrategy', () => {
   it('returns the best keyword matches, an exact name first, at most the limit', async () => {
     const make = (name: string, description: string): Tool =>
       tool({ name, description, inputSchema: z.object({ city: z.string() }), callback: () => 'ok' })
@@ -82,7 +88,7 @@ describe('KeywordToolSearcher', () => {
       cancelSignal: new AbortController().signal,
     }
 
-    expect(await new KeywordToolSearcher().search(context)).toEqual([tools[3], tools[0]])
+    expect(await new KeywordToolSearchStrategy().search(context)).toEqual([tools[3], tools[0]])
   })
 
   it.each([
@@ -98,7 +104,7 @@ describe('KeywordToolSearcher', () => {
     const tools = descriptions.map((description, index) =>
       tool({ name: `tool_${index}`, description, inputSchema: z.object({ id: z.string() }), callback: () => 'ok' })
     )
-    const result = await new KeywordToolSearcher().search({
+    const result = await new KeywordToolSearchStrategy().search({
       query: 'invoice',
       tools,
       limit: 2,
@@ -118,7 +124,7 @@ describe('KeywordToolSearcher', () => {
       make('slack_list_channels', 'List the channels in a workspace.'),
     ]
     const search = (query: string): Promise<readonly Tool[] | undefined> =>
-      new KeywordToolSearcher().search({
+      new KeywordToolSearchStrategy().search({
         query,
         tools,
         limit: 5,

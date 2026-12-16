@@ -35,15 +35,15 @@ export type {
   /** @experimental Deferred tool loading may change in future versions. */
   DeferConfig,
   /** @experimental Deferred tool loading may change in future versions. */
-  ToolSearch,
+  ToolSearchMode,
 } from './strategies/offload/index.js'
 export {
   /** @experimental Deferred tool loading may change in future versions. */
-  KeywordToolSearcher,
+  KeywordToolSearchStrategy,
 } from '../tools/search-tools.js'
 export type {
   /** @experimental Deferred tool loading may change in future versions. */
-  ToolSearcher,
+  ToolSearchStrategy,
   /** @experimental Deferred tool loading may change in future versions. */
   ToolSearchContext,
 } from '../tools/search-tools.js'
