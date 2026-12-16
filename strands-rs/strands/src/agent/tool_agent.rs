@@ -380,7 +380,8 @@ impl ToolAgent {
     /// result whose text `refusal` gives, and `AfterToolCallEvent` fires with that result, as
     /// for a call a hook cancels. Responses saved on the agent do not answer such an interrupt;
     /// a preemptive response ([`InterruptParams::with_response`]) still does. The call runs
-    /// inline, never as a background task. Call ids are numbered as for
+    /// inline, never as a background task, and its stream events do not reach
+    /// `ToolStreamUpdateEvent` hooks. Call ids are numbered as for
     /// [`call_tool`](Self::call_tool).
     ///
     /// ```

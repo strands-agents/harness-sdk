@@ -181,6 +181,8 @@ impl ProgrammaticToolCallerPrintEvent {
 }
 
 /// Options for [`make_programmatic_tool_caller`] (`MakeProgrammaticToolCallerOptions`).
+///
+/// `strands_harness::tools::programmatic_tool_caller::make_programmatic_tool_caller` applies its own defaults.
 #[derive(Debug, Clone, Default, bon::Builder)]
 #[builder(on(String, into))]
 pub struct MakeProgrammaticToolCallerOptions {
@@ -370,7 +372,9 @@ impl Tool for ProgrammaticToolCaller {
                 };
                 let text = output.take();
                 if !text.is_empty() {
-                    yield ToolStreamItem::Event(ToolStreamEvent::new(json!({"type": "print", "text": text})));
+                    yield ToolStreamItem::Event(ToolStreamEvent::new(
+                        serde_json::to_value(ProgrammaticToolCallerPrintEvent::new(text)).unwrap_or_default(),
+                    ));
                 }
                 let Some(outcome) = finished else { continue };
                 let result = match outcome {

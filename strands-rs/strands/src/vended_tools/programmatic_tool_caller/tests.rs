@@ -249,6 +249,7 @@ async fn keeps_the_host_unreachable() {
         ("import subprocess", "ModuleNotFoundError"),
         ("import socket", "ModuleNotFoundError"),
         ("print(().__class__.__bases__)", "AttributeError"),
+        ("print(eval(\"__import__('os')\"))", "NameError"),
         ("exec(\"import os\\nprint(os.listdir('/'))\")", "PermissionError"),
         ("print(__builtins__)", "NameError"),
     ];
@@ -1099,6 +1100,35 @@ fn defaults_to_an_hour_per_run_and_half_an_hour_per_tool_call() {
     let caller = programmatic_tool_caller();
     assert_eq!(caller.inner.timeout, Some(Duration::from_secs(3_600)));
     assert_eq!(caller.inner.tool_timeout, Some(Duration::from_secs(1_800)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepts_zero_and_max_timeouts() {
+    let caller = |timeout, tool_timeout| {
+        inline(make_programmatic_tool_caller(
+            MakeProgrammaticToolCallerOptions::builder()
+                .name("quick")
+                .timeout(Some(timeout))
+                .tool_timeout(Some(tool_timeout))
+                .build(),
+        ))
+    };
+    let slow = || sleeper("slow", Duration::from_secs(1), Arc::default(), Arc::default());
+    let code = "print(await calculator(expression='1 + 1'))\ntry:\n    print(await slow(value=1))\nexcept RuntimeError as e:\n    print('ERR', e)";
+
+    let mut agent = agent_with(caller(Duration::ZERO, Duration::MAX), vec![calculator(), slow()]);
+    let result = run_named(&mut agent, code, "quick").await;
+    assert_eq!(result.status, ToolResultStatus::Error);
+    assert!(text(&result).contains("timed out after 0 seconds"), "{}", text(&result));
+
+    let mut agent = agent_with(caller(Duration::MAX, Duration::ZERO), vec![calculator(), slow()]);
+    assert_eq!(
+        text(&run_named(&mut agent, code, "quick").await),
+        "2\nERR Tool 'slow' timed out after 0 seconds; it may still be running."
+    );
+
+    let mut agent = agent_with(caller(Duration::MAX, Duration::MAX), vec![calculator(), slow()]);
+    assert_eq!(text(&run_named(&mut agent, code, "quick").await), "2\n1");
 }
 
 #[tokio::test(start_paused = true)]
