@@ -187,9 +187,14 @@ def test_convert_audio_file_part_round_trips_with_canonical_mime_type(mime_type,
         FilePart(kind="file", file=FileWithBytes(bytes=base64.b64encode(b"audio").decode(), mime_type=mime_type))
     )
 
-    [file_part] = convert_content_blocks_to_parts(executor._convert_a2a_parts_to_content_blocks([part]))
-
-    assert file_part.root.file.mime_type == canonical_mime_type
+    assert convert_content_blocks_to_parts(executor._convert_a2a_parts_to_content_blocks([part])) == [
+        Part(
+            FilePart(
+                kind="file",
+                file=FileWithBytes(bytes=base64.b64encode(b"audio").decode(), mime_type=canonical_mime_type),
+            )
+        )
+    ]
 
 
 def test_get_file_format_from_mime_type():
