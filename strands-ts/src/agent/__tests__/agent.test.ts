@@ -51,6 +51,7 @@ import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import type { StreamOptions } from '../../index.js'
 import type { ModelStreamEvent } from '../../models/streaming.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
+import { InvokeModelStage } from '../../middleware/stages.js'
 
 describe('Agent', () => {
   describe('stream', () => {
@@ -3672,6 +3673,7 @@ describe('dedupeToolUseIds', () => {
       .addTurn([
         { type: 'toolUseBlock', name: 'toolA', toolUseId: 'dup', input: { a: 1 } },
         { type: 'toolUseBlock', name: 'toolB', toolUseId: 'dup', input: { b: 2 } },
+        { type: 'toolUseBlock', name: 'toolB', toolUseId: 'dup', input: { b: 3 } },
         { type: 'toolUseBlock', name: 'toolA', toolUseId: 'other', input: {} },
       ])
       .addTurn({ type: 'textBlock', text: 'done' })
@@ -3680,9 +3682,13 @@ describe('dedupeToolUseIds', () => {
       tools: [createMockTool('toolA', () => 'A'), createMockTool('toolB', () => 'B')],
       printer: false,
     })
-    const hookMessages: Message[] = []
+    const hookIds: string[][] = []
     agent.addHook(AfterModelCallEvent, (event) => {
-      if (event.stopData) hookMessages.push(event.stopData.message)
+      if (event.stopData) {
+        hookIds.push(
+          event.stopData.message.content.flatMap((block) => (block.type === 'toolUseBlock' ? [block.toolUseId] : []))
+        )
+      }
     })
 
     await agent.invoke('Go')
@@ -3691,20 +3697,47 @@ describe('dedupeToolUseIds', () => {
     expect(toolUses.map(({ name, input }) => ({ name, input }))).toStrictEqual([
       { name: 'toolA', input: { a: 1 } },
       { name: 'toolB', input: { b: 2 } },
+      { name: 'toolB', input: { b: 3 } },
       { name: 'toolA', input: {} },
     ])
-    const [first, second, third] = toolUses.map((block) => block.toolUseId)
-    expect(first).toBe('dup')
-    expect(second).toMatch(/^tooluse_/)
-    expect(third).toBe('other')
-    expect(hookMessages[0]).toBe(agent.messages[1])
-    expect((agent.messages[2]!.content as ToolResultBlock[]).map((block) => block.toolUseId)).toStrictEqual([
-      first,
-      second,
-      third,
-    ])
+    const ids = toolUses.map((block) => block.toolUseId)
+    expect(ids[0]).toBe('dup')
+    expect(ids[1]).toMatch(/^tooluse_/)
+    expect(ids[2]).toMatch(/^tooluse_/)
+    expect(ids[3]).toBe('other')
+    expect(new Set(ids).size).toBe(4)
+    expect(hookIds[0]).toStrictEqual(ids)
+    expect((agent.messages[2]!.content as ToolResultBlock[]).map((block) => block.toolUseId)).toStrictEqual(ids)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('model_id=<test-model>, tool_use_id=<dup>'))
     warn.mockRestore()
+  })
+
+  it('gives fresh ids to a response returned by middleware without calling the model', async () => {
+    const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [createMockTool('toolA', () => 'A')], printer: false })
+    let calls = 0
+    agent.addMiddleware(InvokeModelStage, async function* (context, next) {
+      if (++calls > 1) return yield* next(context)
+      return {
+        result: {
+          message: new Message({
+            role: 'assistant',
+            content: [
+              new ToolUseBlock({ name: 'toolA', toolUseId: 'dup', input: {} }),
+              new ToolUseBlock({ name: 'toolA', toolUseId: 'dup', input: {} }),
+            ],
+          }),
+          stopReason: 'toolUse' as const,
+        },
+      }
+    })
+
+    await agent.invoke('Go')
+
+    const ids = (agent.messages[1]!.content as ToolUseBlock[]).map((block) => block.toolUseId)
+    expect(ids[0]).toBe('dup')
+    expect(ids[1]).toMatch(/^tooluse_/)
+    expect((agent.messages[2]!.content as ToolResultBlock[]).map((block) => block.toolUseId)).toStrictEqual(ids)
   })
 
   it('leaves unique toolUseIds unchanged', async () => {

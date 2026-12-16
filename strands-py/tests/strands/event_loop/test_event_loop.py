@@ -3091,6 +3091,7 @@ def test_make_tool_use_ids_unique_gives_repeated_ids_fresh_ids(caplog):
             {"text": "and"},
             {"toolUse": {"toolUseId": "t1", "name": "second", "input": {"n": 1}}},
             {"toolUse": {"toolUseId": "t2", "name": "third", "input": {"n": 2}}},
+            {"toolUse": {"toolUseId": "t1", "name": "fourth", "input": {"n": 3}}},
         ],
     }
 
@@ -3098,12 +3099,15 @@ def test_make_tool_use_ids_unique_gives_repeated_ids_fresh_ids(caplog):
         strands.event_loop.event_loop._make_tool_use_ids_unique(message, MockedModelProvider([]))
 
     fresh_id = message["content"][2]["toolUse"]["toolUseId"]
+    other_fresh_id = message["content"][4]["toolUse"]["toolUseId"]
     assert re.fullmatch(r"tooluse_[0-9a-f]{24}", fresh_id)
+    assert re.fullmatch(r"tooluse_[0-9a-f]{24}", other_fresh_id) and other_fresh_id != fresh_id
     assert message["content"] == [
         {"toolUse": {"toolUseId": "t1", "name": "first", "input": {"n": 0}}},
         {"text": "and"},
         {"toolUse": {"toolUseId": fresh_id, "name": "second", "input": {"n": 1}}},
         {"toolUse": {"toolUseId": "t2", "name": "third", "input": {"n": 2}}},
+        {"toolUse": {"toolUseId": other_fresh_id, "name": "fourth", "input": {"n": 3}}},
     ]
     assert f"tool_use_id=<t1>, new_tool_use_id=<{fresh_id}>" in caplog.text
 

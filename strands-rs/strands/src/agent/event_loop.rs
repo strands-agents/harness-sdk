@@ -1503,7 +1503,7 @@ fn make_tool_use_ids_unique(message: &mut Message, model_id: Option<&str>) {
             }
         };
         tracing::warn!(
-            "model_id=<{}>, tool_use_id=<{}>, new_tool_use_id=<{fresh}> | model returned a duplicate tool use id, replacing it",
+            "model_id=<{}>, tool_use_id=<{}>, new_tool_use_id=<{fresh}> | model response repeated a tool use id | assigned a fresh id",
             model_id.unwrap_or_default(),
             tool_use.tool_use_id
         );

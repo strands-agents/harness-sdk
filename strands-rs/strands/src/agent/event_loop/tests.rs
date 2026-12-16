@@ -304,6 +304,7 @@ mod unique_tool_use_ids {
                 ContentBlock::text("between"),
                 tool_use("second", "dup", json!({"b": 2})),
                 tool_use("third", "other", json!({})),
+                tool_use("fourth", "dup", json!({})),
             ],
         );
 
@@ -313,14 +314,17 @@ mod unique_tool_use_ids {
         let ids = ids(&message);
         assert_eq!(ids[0], "dup");
         assert_eq!(ids[2], "other");
-        assert!(ids[1].starts_with("tooluse_"), "{ids:?}");
-        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3);
+        assert!(
+            ids[1].starts_with("tooluse_") && ids[3].starts_with("tooluse_"),
+            "{ids:?}"
+        );
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 4);
         let ContentBlock::ToolUse(second) = &message.content[2] else {
             panic!("expected a tool use");
         };
         assert_eq!((second.name.as_str(), &second.input), ("second", &json!({"b": 2})));
         let warned = format!(
-            "WARN model_id=<test-model>, tool_use_id=<dup>, new_tool_use_id=<{}> | model returned a duplicate tool use id, replacing it",
+            "WARN model_id=<test-model>, tool_use_id=<dup>, new_tool_use_id=<{}> | model response repeated a tool use id | assigned a fresh id",
             ids[1]
         );
         assert!(logs.contains(&warned), "{logs}");

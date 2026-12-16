@@ -255,7 +255,7 @@ describe('Agent interrupt system', () => {
       })
       const agent = new Agent({ model, tools: [deleteFile, sendEmail], printer: false })
       agent.addHook(BeforeToolCallEvent, (event) => {
-        if (event.interrupt<string>({ name: `approve_${event.toolUse.name}` }) !== 'approved') {
+        if (event.interrupt<string>({ name: 'approval', reason: event.toolUse.name }) !== 'approved') {
           event.cancel = 'denied'
         }
       })
@@ -264,19 +264,15 @@ describe('Agent interrupt system', () => {
 
       expect(interrupted.stopReason).toBe('interrupt')
       const interrupts = interrupted.interrupts!
-      expect(interrupts.map((interrupt) => interrupt.name).sort()).toStrictEqual([
-        'approve_deleteFile',
-        'approve_sendEmail',
-      ])
       expect(new Set(interrupts.map((interrupt) => interrupt.id)).size).toBe(2)
 
-      const responses = { approve_deleteFile: 'approved', approve_sendEmail: 'rejected' }
+      const responses = { deleteFile: 'approved', sendEmail: 'rejected' }
       const result = await agent.invoke(
         interrupts.map(
           (interrupt) =>
             new InterruptResponseContent({
               interruptId: interrupt.id,
-              response: responses[interrupt.name as keyof typeof responses],
+              response: responses[interrupt.reason as keyof typeof responses],
             })
         )
       )

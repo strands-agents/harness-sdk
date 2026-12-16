@@ -776,7 +776,7 @@ async def _handle_model_execution(
             ):
                 if isinstance(event, ModelStopReason):
                     stop_event = event
-                    _make_tool_use_ids_unique(event["stop"][1], agent.model)
+                    _make_tool_use_ids_unique(event["stop"][1], finished_call.model or agent.model)
                 yield event
 
             if stop_event is None:
@@ -965,6 +965,7 @@ class _FinishedCall:
     """The call the terminal finished in one retry-loop pass, metered by the loop if something above it raises."""
 
     stop_event: ModelStopReason | None = None
+    model: Any = None
 
     def meter(self, agent: "Agent") -> None:
         if self.stop_event is not None:
@@ -1043,6 +1044,7 @@ def _make_invoke_model_terminal(
                     elif isinstance(event, ModelStopReason):
                         streamed_metadata = None
                         finished_call.stop_event = event
+                        finished_call.model = ctx.model
                     yield event
 
                 stop_reason, message, usage, metrics = event["stop"]

@@ -458,10 +458,10 @@ function replaceTruncatedToolUse(block: ContentBlock): ContentBlock {
  * Gives each repeated toolUseId in a model response a fresh id, in place, so every tool call has its own state.
  */
 function dedupeToolUseIds(message: Message, model: Model): void {
-  const ids = new Set(message.content.flatMap((block) => (block instanceof ToolUseBlock ? [block.toolUseId] : [])))
+  const ids = new Set(message.content.flatMap((block) => (block.type === 'toolUseBlock' ? [block.toolUseId] : [])))
   const seen = new Set<string>()
   message.content.forEach((block, index) => {
-    if (!(block instanceof ToolUseBlock)) return
+    if (block.type !== 'toolUseBlock') return
     if (!seen.has(block.toolUseId)) {
       seen.add(block.toolUseId)
       return
@@ -472,7 +472,7 @@ function dedupeToolUseIds(message: Message, model: Model): void {
     } while (ids.has(toolUseId))
     ids.add(toolUseId)
     logger.warn(
-      `provider=<${model.constructor.name}>, model_id=<${model.modelId}>, tool_use_id=<${block.toolUseId}>, new_tool_use_id=<${toolUseId}> | model returned a duplicate tool use id, assigning a new id`
+      `provider=<${model.constructor.name}>, model_id=<${model.modelId}>, tool_use_id=<${block.toolUseId}>, new_tool_use_id=<${toolUseId}> | model response repeated a tool use id | assigned a fresh id`
     )
     message.content[index] = new ToolUseBlock({ ...block, toolUseId })
   })
