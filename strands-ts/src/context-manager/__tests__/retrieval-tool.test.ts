@@ -194,6 +194,24 @@ describe('retrieval tool', () => {
       )
     })
 
+    it('names where the content went when the stored placeholder carries onward references', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      await archive.store(
+        'tool-1',
+        0,
+        encodeJSON({
+          text: '[Dropped] [earlier refs: removed-a] [ref: removed-b]',
+          offloaded: { method: 'drop', ref: 'removed-b', priorRefs: ['removed-a'] },
+        })
+      )
+      const retrievalTool = createRetrievalTool(archive)
+
+      await expect(invoke(retrievalTool, { reference: 'tool-1' })).rejects.toThrow(
+        'content for reference tool-1 was offloaded again. It is reachable under removed-a or removed-b' +
+          ' — retrieve one of those instead.'
+      )
+    })
+
     it('matches the id exactly when ids contain underscores and digits', async () => {
       const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
       await archive.store('call', 0, encodeJSON({ text: 'bare' }))
