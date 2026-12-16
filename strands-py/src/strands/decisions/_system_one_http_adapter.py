@@ -54,8 +54,7 @@ class _SystemOneProviderConfig(_SystemOneRequestConfig):
     """Resolved configuration for an HTTP-backed System One provider."""
 
     endpoint: str
-    # Sent as a bearer token; omitted when None.
-    api_key: str | None = field(default=None, repr=False)
+    api_key: str = field(repr=False)
     http_client: httpx.AsyncClient | None = None
 
 
@@ -173,8 +172,7 @@ def _http_transport(config: _SystemOneProviderConfig) -> _SystemOneTransport:
 
 
 async def _post(config: _SystemOneProviderConfig, body: str) -> httpx.Response:
-    headers = {} if config.api_key is None else {"Authorization": f"Bearer {config.api_key}"}
-    headers["Content-Type"] = "application/json"
+    headers = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
     if config.http_client is not None:
         return await config.http_client.post(config.endpoint, headers=headers, content=body)
     # Created per call: a client held across calls breaks when reused over separate event loops.

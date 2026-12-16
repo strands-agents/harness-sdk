@@ -14,7 +14,6 @@ import pytest
 
 from strands.agent.invocation_context import _create_invocation_context
 from strands.decisions import DecisionModel, DecisionsAPIDecisionModel, TypeSafeDecisionModel, Uncertain
-from strands.decisions._system_one_http_adapter import _post, _SystemOneProviderConfig
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     ModelThrottledException,
@@ -993,22 +992,6 @@ async def test_decisions_api_maps_an_enveloped_http_413_to_context_window_overfl
 
     with pytest.raises(ContextWindowOverflowException, match="HTTP 413: request too large"):
         await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
-
-
-@pytest.mark.asyncio
-async def test_post_omits_the_authorization_header_without_an_api_key():
-    captured: list[httpx.Request] = []
-    config = _SystemOneProviderConfig(
-        provider_name="http",
-        default_min_confidence=0.5,
-        endpoint="http://localhost:8000/v1/systemone",
-        http_client=_fake_client({}, captured=captured),
-    )
-
-    await _post(config, "{}")
-
-    assert "authorization" not in captured[0].headers
-    assert captured[0].headers["content-type"] == "application/json"
 
 
 def test_importing_strands_does_not_import_httpx():

@@ -38,6 +38,10 @@ def __getattr__(name: str) -> Any:
         from .http_decision_model import HttpDecisionModel
 
         return HttpDecisionModel
+    if name == "HttpDecisionModelAuth":
+        from .http_decision_model import HttpDecisionModelAuth
+
+        return HttpDecisionModelAuth
     if name == "sigv4_auth":
         from .http_decision_model import sigv4_auth
 

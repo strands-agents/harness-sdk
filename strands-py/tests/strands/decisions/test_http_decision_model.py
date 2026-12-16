@@ -11,7 +11,7 @@ import threading
 import unittest.mock
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import boto3
 import httpx
@@ -43,7 +43,10 @@ def _fake_client(
             captured.append(request)
         return httpx.Response(status, json=_system_one_body() if payload is None else payload)
 
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    # httpx's default Accept, User-Agent and similar headers would be signed too, unlike the TypeScript SDK's.
+    client.headers.clear()
+    return client
 
 
 def _client(handler: Any, **kwargs: Any) -> httpx.AsyncClient:
@@ -62,9 +65,9 @@ def _session(credentials: Any = _CREDENTIALS, region_name: str | None = None) ->
     return session
 
 
-def _sigv4(service: str = "lambda", region: str | None = "us-east-1", **kwargs: Any) -> HttpDecisionModelAuth:
+def _sigv4(service: str = "lambda", region_name: str | None = "us-east-1", **kwargs: Any) -> HttpDecisionModelAuth:
     kwargs.setdefault("boto_session", _session())
-    return sigv4_auth(service=service, region=region, **kwargs)
+    return sigv4_auth(service=service, region_name=region_name, **kwargs)
 
 
 def _passthrough(request: httpx.Request) -> httpx.Request:
@@ -83,12 +86,17 @@ def _expected_authorization(
     names = sorted(name for name in request.headers.keys() if name not in ("authorization", "content-length"))
     canonical_headers = "".join(f"{name}:{request.headers[name].strip()}\n" for name in names)
     raw_path, _, raw_query = request.url.raw_path.decode().partition("?")
+    # AWS encodes each decoded key and value strictly, whatever encoding the URL used.
+    query = sorted(
+        (quote(unquote(key), safe="-_.~"), quote(unquote(value), safe="-_.~"))
+        for key, _, value in (pair.partition("=") for pair in raw_query.split("&") if pair)
+    )
     canonical_request = "\n".join(
         [
             request.method,
             # Non-S3 services sign the already-encoded path encoded once more.
             quote(raw_path, safe="/~"),
-            "&".join(sorted(raw_query.split("&"))) if raw_query else "",
+            "&".join(f"{key}={value}" for key, value in query),
             canonical_headers,
             ";".join(names),
             hashlib.sha256(request.content).hexdigest(),
@@ -300,10 +308,23 @@ async def test_sends_over_a_per_request_client_when_none_is_given():
 class TestTimeout:
     @pytest.mark.asyncio
     async def test_defaults_to_60_seconds(self):
-        with unittest.mock.patch("asyncio.wait_for", wraps=asyncio.wait_for) as wait_for:
+        with unittest.mock.patch("asyncio.wait", wraps=asyncio.wait) as wait:
             await _create(http_client=_fake_client()).ask("state", _QUESTIONS)
 
-        assert wait_for.call_args.args[1] == 60.0
+        assert wait.call_args.kwargs["timeout"] == 60.0
+
+    @pytest.mark.asyncio
+    async def test_propagates_a_timeout_error_from_auth_unchanged(self):
+        error = TimeoutError("x")
+
+        def auth(request: httpx.Request) -> httpx.Request:
+            raise error
+
+        with pytest.raises(TimeoutError) as caught:
+            await _create(auth=auth, http_client=_fake_client()).ask("state", _QUESTIONS)
+
+        assert caught.value is error
+        assert not isinstance(caught.value, httpx.TimeoutException)
 
     @pytest.mark.asyncio
     async def test_aborts_a_request_that_exceeds_timeout(self):
@@ -629,6 +650,32 @@ class TestSigV4Auth:
         assert captured[0].headers["authorization"] == _expected_authorization(captured[0], "lambda", "us-east-1")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", ["x=a/b&y=c:d", "x=a,b", "x=a%2fb", "x=a%2Fb&x=a/b"])
+    async def test_signs_the_query_string_in_the_strict_canonical_form(self, query: str):
+        captured: list[httpx.Request] = []
+        decision = _create(
+            endpoint=f"{_LAMBDA_ENDPOINT}?{query}", auth=_sigv4(), http_client=_fake_client(captured=captured)
+        )
+
+        await decision.ask("state", _QUESTIONS)
+
+        assert captured[0].url.query.decode() == query
+        assert captured[0].headers["authorization"] == _expected_authorization(captured[0], "lambda", "us-east-1")
+
+    @pytest.mark.asyncio
+    async def test_sends_and_signs_the_http_client_default_headers(self):
+        captured: list[httpx.Request] = []
+        client = _fake_client(captured=captured)
+        client.headers["x-api-key"] = "client-key"
+        decision = _create(endpoint=_LAMBDA_ENDPOINT, auth=_sigv4(), http_client=client)
+
+        await decision.ask("state", _QUESTIONS)
+
+        assert captured[0].headers["x-api-key"] == "client-key"
+        assert ";x-api-key," in captured[0].headers["authorization"]
+        assert captured[0].headers["authorization"] == _expected_authorization(captured[0], "lambda", "us-east-1")
+
+    @pytest.mark.asyncio
     async def test_signs_repeated_query_parameters(self, frozen_signing_time: None):
         # The TypeScript SDK pins this signature, computed with Node crypto independently of Smithy.
         captured: list[httpx.Request] = []
@@ -657,7 +704,7 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint="http://127.0.0.1:8123/prod/v1/system%20one",
-            auth=_sigv4(service="execute-api", region="eu-west-1"),
+            auth=_sigv4(service="execute-api", region_name="eu-west-1"),
             headers={"x-api-key": "key-1"},
             http_client=_fake_client(captured=captured),
         )
@@ -720,6 +767,29 @@ class TestSigV4Auth:
         assert [f"Credential={exp_key}/" in request.headers["authorization"] for request in captured] == [True] * 3
 
     @pytest.mark.asyncio
+    async def test_reuses_credentials_without_an_expiration_across_requests(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDFROMENV")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "env-secret")
+        monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+        monkeypatch.delenv("AWS_SECURITY_TOKEN", raising=False)
+        monkeypatch.delenv("AWS_PROFILE", raising=False)
+        session = boto3.Session()
+        resolver = session._session.get_component("credential_provider")
+        captured: list[httpx.Request] = []
+        decision = _create(
+            endpoint=_LAMBDA_ENDPOINT,
+            auth=sigv4_auth(service="lambda", region_name="us-east-1", boto_session=session),
+            http_client=_fake_client(captured=captured),
+        )
+
+        with unittest.mock.patch.object(resolver, "load_credentials", wraps=resolver.load_credentials) as load:
+            await decision.ask("one", _QUESTIONS)
+            await decision.ask("two", _QUESTIONS)
+
+        assert load.call_count == 1
+        assert ["Credential=AKIDFROMENV/" in request.headers["authorization"] for request in captured] == [True] * 2
+
+    @pytest.mark.asyncio
     async def test_reports_missing_credentials_without_sending_and_recovers_on_the_next_call(self):
         session = _session()
         session.get_credentials.side_effect = [None, _CREDENTIALS]
@@ -749,7 +819,7 @@ class TestSigV4Auth:
         monkeypatch.setenv(variable, region)
         captured: list[httpx.Request] = []
         decision = _create(
-            endpoint=_LAMBDA_ENDPOINT, auth=_sigv4(region=None), http_client=_fake_client(captured=captured)
+            endpoint=_LAMBDA_ENDPOINT, auth=_sigv4(region_name=None), http_client=_fake_client(captured=captured)
         )
 
         await decision.ask("state", _QUESTIONS)
@@ -762,7 +832,7 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint=_LAMBDA_ENDPOINT,
-            auth=_sigv4(region="ap-south-1", boto_session=_session(region_name="eu-west-3")),
+            auth=_sigv4(region_name="ap-south-1", boto_session=_session(region_name="eu-west-3")),
             http_client=_fake_client(captured=captured),
         )
 
@@ -776,13 +846,49 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint=_LAMBDA_ENDPOINT,
-            auth=_sigv4(region=None, boto_session=_session(region_name="eu-west-3")),
+            auth=_sigv4(region_name=None, boto_session=_session(region_name="eu-west-3")),
             http_client=_fake_client(captured=captured),
         )
 
         await decision.ask("state", _QUESTIONS)
 
         assert "/eu-west-3/lambda/aws4_request" in captured[0].headers["authorization"]
+
+    @pytest.mark.asyncio
+    async def test_takes_the_region_from_the_session_profile(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
+        config = tmp_path / "config"
+        config.write_text(
+            "[profile decider]\nregion = eu-north-1\naws_access_key_id = AKIDPROFILE\naws_secret_access_key = s\n"
+        )
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+        monkeypatch.setenv("AWS_REGION", "us-west-2")
+        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+        captured: list[httpx.Request] = []
+        decision = _create(
+            endpoint=_LAMBDA_ENDPOINT,
+            auth=sigv4_auth(service="lambda", boto_session=boto3.Session(profile_name="decider")),
+            http_client=_fake_client(captured=captured),
+        )
+
+        await decision.ask("state", _QUESTIONS)
+
+        assert "Credential=AKIDPROFILE/" in captured[0].headers["authorization"]
+        assert "/eu-north-1/lambda/aws4_request" in captured[0].headers["authorization"]
+
+    @pytest.mark.asyncio
+    async def test_takes_the_region_from_the_default_session_when_no_session_is_given(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("AWS_REGION", "us-west-2")
+        captured: list[httpx.Request] = []
+        with unittest.mock.patch("boto3.Session", return_value=_session(region_name="sa-east-1")):
+            auth = sigv4_auth(service="lambda")
+        decision = _create(endpoint=_LAMBDA_ENDPOINT, auth=auth, http_client=_fake_client(captured=captured))
+
+        await decision.ask("state", _QUESTIONS)
+
+        assert "/sa-east-1/lambda/aws4_request" in captured[0].headers["authorization"]
 
     @pytest.mark.asyncio
     async def test_uses_the_standard_aws_credential_chain_when_no_session_is_given(
@@ -797,7 +903,7 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint=_LAMBDA_ENDPOINT,
-            auth=sigv4_auth(service="lambda", region="us-east-1"),
+            auth=sigv4_auth(service="lambda", region_name="us-east-1"),
             http_client=_fake_client(captured=captured),
         )
 
@@ -884,7 +990,11 @@ class TestConstructorValidation:
                 ValueError,
                 "endpoint must not contain credentials: use auth instead",
             ),
-            ({"auth": {"type": "bearer", "token": "t"}}, TypeError, "auth must be callable"),
+            (
+                {"auth": {"type": "bearer", "token": "t"}},
+                TypeError,
+                "auth must be a callable that takes and returns an httpx.Request",
+            ),
             (
                 {"endpoint": "http://example.com/v1/systemone", "auth": _passthrough},
                 ValueError,
@@ -946,13 +1056,13 @@ class TestSigV4AuthValidation:
     @pytest.mark.parametrize("service", ["", " "])
     def test_requires_a_service(self, service: str):
         with pytest.raises(ValueError, match="^sigv4_auth requires a service$"):
-            sigv4_auth(service=service, region="us-east-1")
+            sigv4_auth(service=service, region_name="us-east-1")
 
     def test_requires_a_region_from_the_option_the_session_or_the_environment(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv("AWS_REGION", raising=False)
         monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
 
         with pytest.raises(
-            ValueError, match="^sigv4_auth requires a region: pass region or set AWS_REGION or AWS_DEFAULT_REGION$"
+            ValueError, match="^sigv4_auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION$"
         ):
             sigv4_auth(service="lambda", boto_session=_session())

@@ -8,6 +8,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from urllib.parse import unquote
 
 import boto3
 import httpx
@@ -66,7 +67,7 @@ class HttpDecisionModel(DecisionModel):
         # A Lambda Function URL with AWS_IAM auth, signed with the standard AWS credential chain.
         lambda_url = HttpDecisionModel(
             endpoint="https://abc123.lambda-url.us-east-1.on.aws/v1/systemone",
-            auth=sigv4_auth(service="lambda", region="us-east-1"),
+            auth=sigv4_auth(service="lambda", region_name="us-east-1"),
         )
 
         # An API Gateway route, with a token fetched per request.
@@ -102,9 +103,10 @@ class HttpDecisionModel(DecisionModel):
                 Defaults to ``False``.
             default_min_confidence: Default minimum confidence in ``[0.0, 1.0]``. Defaults to ``0.5``.
             timeout: Seconds the whole request may take, ``auth`` and the response body included.
-                Defaults to ``60``.
+                Defaults to ``60``. A given ``http_client``'s own timeouts still apply within it.
             http_client: ``httpx.AsyncClient`` used to send the request; the caller owns and closes
-                it. When omitted, a client is created per request.
+                it. Its own headers, params, cookies, and timeouts apply, and ``auth`` sees them.
+                When omitted, a client is created per request.
 
         Raises:
             ValueError: If the endpoint, headers, timeout, or confidence threshold is invalid, or
@@ -116,7 +118,7 @@ class HttpDecisionModel(DecisionModel):
         url = _parse_endpoint(endpoint)
         self._headers = _parse_headers(headers)
         if auth is not None and not callable(auth):
-            raise TypeError(f"{_CLASS_NAME} auth must be callable")
+            raise TypeError(f"{_CLASS_NAME} auth must be a callable that takes and returns an httpx.Request")
         self._auth = auth
         self._sends_credentials = auth is not None or bool(self._headers)
         self._allow_insecure_http = allow_insecure_http is True
@@ -150,13 +152,25 @@ class HttpDecisionModel(DecisionModel):
     async def _transport(self, body: str) -> Any:
         headers = httpx.Headers(self._headers)
         headers["Content-Type"] = "application/json"
-        request = httpx.Request("POST", self._endpoint, headers=headers, content=body)
+        if self._http_client is not None:
+            # Merges the client's headers, params, and cookies before auth signs the request.
+            request = self._http_client.build_request("POST", self._endpoint, headers=headers, content=body)
+        else:
+            request = httpx.Request("POST", self._endpoint, headers=headers, content=body)
+        # Not wait_for: on 3.11+ its TimeoutError would also catch a TimeoutError raised by auth or the transport.
+        task = asyncio.ensure_future(self._send(request))
         try:
-            response = await asyncio.wait_for(self._send(request), self._timeout)
-        except asyncio.TimeoutError:
-            raise httpx.TimeoutException(
-                f"{_PROVIDER_NAME} decision request timed out after {self._timeout} seconds", request=request
-            ) from None
+            done, _ = await asyncio.wait({task}, timeout=self._timeout)
+            if not done:
+                task.cancel()
+                await asyncio.wait({task})
+                raise httpx.TimeoutException(
+                    f"{_PROVIDER_NAME} decision request timed out after {self._timeout} seconds", request=request
+                )
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        response = task.result()
         payload = _read_payload(response)
         if not response.is_success:
             _raise_http_error(_PROVIDER_NAME, response, payload)
@@ -194,14 +208,14 @@ class HttpDecisionModel(DecisionModel):
 
 
 def sigv4_auth(
-    *, service: str, region: str | None = None, boto_session: boto3.Session | None = None
+    *, service: str, region_name: str | None = None, boto_session: boto3.Session | None = None
 ) -> HttpDecisionModelAuth:
     """Return an ``auth`` for ``HttpDecisionModel`` that signs each request with AWS Signature Version 4.
 
     Args:
         service: Service to sign for: ``lambda`` for a Lambda Function URL with ``AWS_IAM`` auth,
             ``execute-api`` for API Gateway with IAM auth.
-        region: AWS region to sign for. Defaults to ``boto_session``'s region, then the
+        region_name: AWS region to sign for. Defaults to the session's region, then the
             ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` environment variable.
         boto_session: Boto session whose credentials sign the request, for example one with a named
             profile. Defaults to a session over the standard AWS credential chain.
@@ -212,15 +226,15 @@ def sigv4_auth(
     signing_service = service.strip() if isinstance(service, str) else ""
     if not signing_service:
         raise ValueError("sigv4_auth requires a service")
+    session = boto_session or boto3.Session()
     signing_region = (
-        (region or "").strip()
-        or (boto_session.region_name if boto_session is not None else None)
+        (region_name or "").strip()
+        or session.region_name
         or os.environ.get("AWS_REGION")
         or os.environ.get("AWS_DEFAULT_REGION")
     )
     if not signing_region:
-        raise ValueError("sigv4_auth requires a region: pass region or set AWS_REGION or AWS_DEFAULT_REGION")
-    session = boto_session or boto3.Session()
+        raise ValueError("sigv4_auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION")
 
     def sign(request: httpx.Request) -> httpx.Request:
         # Resolved per request: botocore caches the credentials and refreshes them before they expire.
@@ -229,7 +243,19 @@ def sigv4_auth(
             raise NoCredentialsError()
         headers = {name: value for name, value in request.headers.items() if name.lower() != "content-length"}
         headers["X-Amz-Content-SHA256"] = hashlib.sha256(request.content).hexdigest()
-        signed = AWSRequest(method=request.method, url=str(request.url), headers=headers, data=request.content)
+        # Decoded pairs let botocore encode the query in the strict canonical form AWS expects;
+        # a list keeps repeated keys, which botocore accepts though its stubs say Mapping.
+        params = [
+            (unquote(key), unquote(value))
+            for key, _, value in (pair.partition("=") for pair in request.url.query.decode().split("&") if pair)
+        ]
+        signed = AWSRequest(
+            method=request.method,
+            url=str(request.url.copy_with(query=None)),
+            headers=headers,
+            data=request.content,
+            params=params,  # type: ignore[arg-type]
+        )
         SigV4Auth(credentials.get_frozen_credentials(), signing_service, signing_region).add_auth(signed)
         for name, value in signed.headers.items():
             request.headers[name] = value
