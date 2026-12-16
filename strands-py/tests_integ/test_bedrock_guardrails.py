@@ -174,7 +174,7 @@ def test_guardrail_input_masking_preserves_content(boto_session, bedrock_masking
 
 @retry_on_flaky(
     "LLM may not reply Hello, leaving the output mask nothing to match",
-    retry_on=["assistant replied:"],
+    retry_on=["model did not say Hello:"],
 )
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("guardrail_trace", ["enabled", "enabled_full"])
@@ -205,7 +205,9 @@ def test_guardrail_output_masking_preserves_content(
     result = agent("Say Hel lo")
 
     assistant_text = "".join(block.get("text", "") for block in agent.messages[1]["content"])
-    assert result.stop_reason == "guardrail_intervened", f"assistant replied: {assistant_text!r}"
+    # Only this assertion is retried: a reply without Hello gives the mask nothing to match.
+    assert "Hello" in assistant_text or "SECRETMARK" in assistant_text, f"model did not say Hello: {assistant_text!r}"
+    assert result.stop_reason == "guardrail_intervened", f"reply was not masked: {assistant_text!r}"
     assert "SHOULD-NOT-APPEAR-INPUT" not in assistant_text
     assert "SHOULD-NOT-APPEAR-OUTPUT" not in assistant_text
     assert "SECRETMARK" in assistant_text
