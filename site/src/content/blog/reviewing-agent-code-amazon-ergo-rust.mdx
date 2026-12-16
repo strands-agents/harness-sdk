@@ -1,0 +1,172 @@
+---
+title: 'Build a Rust PR review agent with Amazon Ergo'
+date: 2026-12-16
+description: 'I built a Rust PR reviewer with Amazon Ergo and the Strands Harness SDK. The sample runs locally and supports Amazon Bedrock and OpenRouter.'
+authors:
+  - tim-moreton
+tags:
+  - Amazon Bedrock
+  - Harness SDK
+  - Rust
+  - Use Cases
+product:
+  - harness
+  - harness-sdk
+draft: true
+---
+
+import { pathWithBase } from '../../util/links'
+
+When I first used Cursor, autocomplete was the big thing. I'd start typing a line and hit Tab if the suggestion looked
+right. Most of the code was still mine.
+
+Then the requests got bigger. Fix this bug. Rewrite this function. I'd read through the model's diff by hand before
+moving on.
+
+An agent can take a ticket and hand back a whole pull request in one shot. The tests can pass before I've read enough of
+the code to explain why it works.
+
+I used to ask other engineers to review my pull requests. Why not have one agent review the code another agent wrote?
+This reviewer starts fresh with the diff and a real test run, then gives you findings you can verify before merging.
+
+So why Rust? It feels like Rust is taking over the world, one application at a time. GitHub moved the Copilot agent
+runtime to Rust. Anthropic did the same with its Messages API, and OpenAI rewrote Habitat's online storage service.
+Here at AWS, where we build Strands, Amazon has used AI to rewrite some Java services in Rust to cut memory and CPU
+use, as Dave Treadwell described at re:Invent 2026.
+
+On a single local review, Rust's faster startup saves a little time. That starts to add up when you deploy the agent to
+a team of engineers who open multiple PRs a day and wait for tests to pass and review comments to come in.
+
+The Strands team ran the same agent on AWS Lambda in Rust and Python. The median cold start was 50 ms in Rust and about
+2.5 seconds in Python. Median peak memory was 48 MB in Rust and 192 MB in Python. That gap in startup time got me
+interested in using Rust more.
+<a href={pathWithBase('/blog/strands-agents-rust-harness-sdk/#why-rust')}>Strands Rust launch benchmark</a>
+
+## 1. Give the reviewer a commit and a check
+
+A useful PR review explains what the change does and what the tests cover. The review agent can inspect the diff, read
+the surrounding code, and see the result of a check run on the proposed commit. For each issue it finds, the prompt
+asks for a file and line and a fix the author can try.
+
+The CLI uses `--provider` to pick an Ergo endpoint. It passes the selected model, tools, and review prompt to
+`create_harness`.
+
+```rust
+--8<-- "../../../examples/ergo-pr-reviewer/src/main.rs:reviewer_wiring"
+```
+
+<details>
+  <summary>Read the complete source</summary>
+
+  <Tabs syncKey="ergo-reviewer-source">
+    <Tab label="main.rs">
+      ```rust title="src/main.rs"
+      --8<-- "../../../examples/ergo-pr-reviewer/src/main.rs"
+      ```
+    </Tab>
+    <Tab label="repository.rs">
+      ```rust title="src/repository.rs"
+      --8<-- "../../../examples/ergo-pr-reviewer/src/repository.rs"
+      ```
+    </Tab>
+    <Tab label="verification.rs">
+      ```rust title="src/verification.rs"
+      --8<-- "../../../examples/ergo-pr-reviewer/src/verification.rs"
+      ```
+    </Tab>
+    <Tab label="review-prompt.md">
+      ```markdown title="review-prompt.md"
+      --8<-- "../../../examples/ergo-pr-reviewer/review-prompt.md"
+      ```
+    </Tab>
+    <Tab label="Cargo.toml">
+      ```toml title="Cargo.toml"
+      --8<-- "../../../examples/ergo-pr-reviewer/Cargo.toml"
+      ```
+    </Tab>
+  </Tabs>
+</details>
+
+## 2. Pick a branch to review
+
+<a href={pathWithBase('/downloads/ergo-pr-reviewer.tar.gz')} download>
+  Download the source archive
+</a>
+
+You'll need Git and Rust 1.96 or later. To install Rust and Cargo on macOS or Linux, run this, then open a new terminal.
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Unpack the archive and point the reviewer at your Git checkout. Set the base to the PR's target branch. `HEAD` reviews
+the checked-out commit. Put your usual test or lint command after the final `--`.
+
+```bash
+tar -xzf ergo-pr-reviewer.tar.gz
+cd ergo-pr-reviewer
+
+REVIEW_REPO=/path/to/your/checkout
+REVIEW_BASE=origin/main
+REVIEW_HEAD=HEAD
+
+cargo run --locked -- --repo "$REVIEW_REPO" --base "$REVIEW_BASE" --head "$REVIEW_HEAD" \
+  --dry-run -- cargo test
+```
+
+The dry run prints the selected commits, changed files, and the result of running your check in a temporary checkout of
+the head commit. It skips the model call.
+
+## 3. Run the review
+
+Keep the same refs and check, then choose where to run Ergo. The check runs locally. The diff, source, and test evidence
+Ergo requests go to the provider you pick.
+
+<Tabs>
+  <Tab label="Amazon Bedrock">
+    Use an AWS profile with `bedrock:InvokeModelWithResponseStream` for `us.amazon.ergo-1.0` and the foundation model in
+    the profile's destination Regions. If you sign in through IAM Identity Center, run `aws sso login --profile PROFILE`
+    and set `AWS_PROFILE` to that profile.
+    [Inference profile permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html)
+
+    ```bash
+    cargo run --locked -- --provider bedrock --region us-east-1 \
+      --repo "$REVIEW_REPO" --base "$REVIEW_BASE" --head "$REVIEW_HEAD" -- cargo test
+    ```
+
+  </Tab>
+  <Tab label="OpenRouter">
+    Set `OPENROUTER_API_KEY` in your environment. The sample calls `amazon/ergo-1.0` through Chat Completions.
+
+    ```bash
+    cargo run --locked -- --provider openrouter \
+      --repo "$REVIEW_REPO" --base "$REVIEW_BASE" --head "$REVIEW_HEAD" -- cargo test
+    ```
+
+  </Tab>
+</Tabs>
+
+The reviewer prints a Markdown report with findings, verification, and a verdict. Use `--instructions` to pass along
+the PR's intent or acceptance criteria. Run checks on branches you trust to execute locally.
+
+## 4. Download and start reviewing
+
+<a href={pathWithBase('/downloads/ergo-pr-reviewer.tar.gz')} download>
+  Download the Rust PR reviewer
+</a>
+
+Try it on your next PR. Give it the base and head refs and the same check you'd run by hand.
+
+I'm excited to see what we build as agents take on more of the coding. The code we ship still has to be easy for the
+next engineer to read, test, and reuse.
+
+## Next steps
+
+To review new PRs automatically, wrap the reviewer in a Rust Lambda handler. Have a GitHub App send `pull_request`
+webhooks to an HTTPS endpoint backed by Lambda. Verify the webhook signature and start a review for the `opened` action.
+Package Git with the function so it can fetch the PR's base and head commits into `/tmp`. Run tests in CI and pass their
+result for the same head SHA to the reviewer.
+
+Store the App's private key and webhook secret in AWS Secrets Manager. The function can mint a short-lived GitHub App
+installation token with read access to repository contents and write access to pull requests. Use it to fetch the code
+and post the review on the PR.

@@ -1,0 +1,22 @@
+[package]
+name = "ergo-pr-reviewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+strands = { version = "=0.1.0", default-features = false, features = ["bedrock", "openai"] }
+strands-harness = { version = "=0.1.0", default-features = false, features = ["bedrock", "openai"] }
+tempfile = "3"
+tokio = { version = "1.50", features = ["macros", "process", "rt-multi-thread", "signal", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

@@ -61,6 +61,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── AGENTS.md
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
+├── examples/                    # Standalone source projects for site downloads
 ├── external-docs.config.json    # Upstream refs plus site-owned routes and navigation
 ├── SITE-ARCHITECTURE.md          # Detailed Astro/Starlight customizations
 ├── .build/
@@ -124,6 +125,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── pages/                    # Astro pages, including generated /examples routes
 │   │   ├── box.astro             # Standalone Box product landing page
 │   │   ├── careers.astro         # Standalone careers page listing the jobs collection
+│   │   ├── downloads/            # Source archives generated for site examples
 │   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint
 │   │   ├── decider.astro         # Standalone Decider product landing page
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
