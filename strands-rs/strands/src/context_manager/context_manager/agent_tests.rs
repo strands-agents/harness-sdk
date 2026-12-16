@@ -10,7 +10,7 @@ use crate::error::ContextWindowOverflowError;
 use crate::models::streaming::Usage;
 use crate::models::{BaseModelConfig, CountTokensOptions, Model, ModelInfo};
 use crate::testing::{MockModel, MockTurn};
-use crate::types::{ContentBlock, Message};
+use crate::types::{ContentBlock, Message, Role, ToolResultContent};
 
 fn model() -> MockModel {
     MockModel::new().with_turn("hi")
@@ -117,21 +117,40 @@ async fn the_fallback_truncates_and_retries_on_an_overflow_the_model_reports() {
 
     agent.invoke("next").await.unwrap();
 
-    let texts = all_texts(agent.messages());
-    assert!(!texts.contains(&"assistant reply number 1, long enough to count".to_owned()));
-    assert_eq!(texts.last().unwrap(), "hi");
-    assert_eq!(agent.messages().len(), 10);
+    assert_eq!(
+        marked_texts(agent.messages()),
+        [
+            "User: user message number 0, long enough to count",
+            "Assistant: assistant reply number 3, long enough to count<elided>",
+            "User: user message number 4, long enough to count",
+            "Assistant: assistant reply number 5, long enough to count",
+            "User: user message number 6, long enough to count",
+            "Assistant: assistant reply number 7, long enough to count",
+            "User: user message number 8, long enough to count",
+            "Assistant: assistant reply number 9, long enough to count",
+            "User: next",
+            "Assistant: hi",
+        ]
+    );
 }
 
 /// A single tool result larger than the window cannot be reduced by removing messages, so the
 /// fallback truncates tool results before it falls back to removing any
-/// (<https://github.com/strands-agents/harness-sdk/pull/7174>).
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). The window has to be one the
+/// truncated result fits in, or removing the whole tool pair recovers the overflow on its own and
+/// the truncation is untested.
 #[tokio::test]
 async fn the_fallback_truncates_an_oversized_tool_result_on_an_overflow() {
-    let model = tight_window(MockModel::from_turns([
+    let model = MockModel::from_turns([
         MockTurn::error(|| ContextWindowOverflowError::new("too long").into()),
         MockTurn::text("hi"),
-    ]));
+    ]);
+    model
+        .update_config(BaseModelConfig {
+            context_window_limit: Some(3_000),
+            ..BaseModelConfig::default()
+        })
+        .unwrap();
     let oversized = "x".repeat(40_000);
     let mut agent = Agent::builder()
         .model(model)
@@ -146,22 +165,54 @@ async fn the_fallback_truncates_an_oversized_tool_result_on_an_overflow() {
 
     agent.invoke("next").await.unwrap();
 
-    let result = all_texts(agent.messages()).concat();
-    assert!(
-        result.len() < oversized.len(),
-        "the tool result was left at its full size"
-    );
+    let result = tool_result_text(agent.messages(), "t1").expect("the tool result was removed, not truncated");
+    assert!(result.starts_with("[Truncated:"), "{result:.80}");
+    assert!(result.len() < oversized.len(), "the tool result kept its full size");
 }
 
-fn shape_of(messages: &[Message]) -> Vec<(crate::types::Role, Vec<ContentBlock>)> {
+/// The text of the tool result for `tool_use_id`, if one is still in `messages`.
+fn tool_result_text(messages: &[Message], tool_use_id: &str) -> Option<String> {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) if result.tool_use_id == tool_use_id => Some(result),
+            _ => None,
+        })
+        .map(|result| {
+            result
+                .content
+                .iter()
+                .filter_map(|content| match content {
+                    ToolResultContent::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .next()
+}
+
+/// Each message as `Role: text`, with an elision marker's token count replaced by `<elided>` so a
+/// comparison pins which messages went without pinning the marker's arithmetic.
+fn marked_texts(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|message| {
+            let text = message.text();
+            let text = match text.find("[... earlier messages elided") {
+                Some(start) => format!("{}<elided>", &text[..start]),
+                None => text,
+            };
+            format!("{:?}: {text}", message.role)
+        })
+        .collect()
+}
+
+fn shape_of(messages: &[Message]) -> Vec<(Role, Vec<ContentBlock>)> {
     messages
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect()
-}
-
-fn all_texts(messages: &[Message]) -> Vec<String> {
-    messages.iter().map(Message::text).collect()
 }
 
 #[test]
