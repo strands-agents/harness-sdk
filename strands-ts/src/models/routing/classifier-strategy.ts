@@ -3,7 +3,7 @@
  */
 import { MAX_TIMER_DELAY_MS } from '../../background-tasks/timer.js'
 import { DecisionModel } from '../../decisions/decision-model.js'
-import { LLMDecisionModel } from '../../decisions/llm-decision-model.js'
+import { DecisionAnswerRejectionError, LLMDecisionModel } from '../../decisions/llm-decision-model.js'
 import { Uncertain } from '../../decisions/types.js'
 import { normalizeError } from '../../errors.js'
 import { logger } from '../../logging/logger.js'
@@ -148,7 +148,7 @@ export class ClassifierStrategy implements RoutingStrategy {
   /**
    * Create a classifier strategy.
    *
-   * @param model - Model or DecisionModel used for classification; a Model must honor forced tool selection (`toolChoice`), since a provider that ignores it fails classification and every selection falls back to candidate zero
+   * @param model - Model or DecisionModel used for classification; a Model must honor forced tool selection (`toolChoice`) and should enable strict tool use (e.g. `strictTools: true` on BedrockModel) when supported, since a provider that ignores it fails classification and every selection falls back to candidate zero
    * @param options - Routing policy, timeout, and character budgets
    * @throws TypeError if `model` is not a Model or DecisionModel
    * @throws Error if both `routingPolicy` and `systemPrompt` are set, `timeoutMs` is not finite, greater than zero, and at most 2147483647, or a character limit is not a positive integer
@@ -187,6 +187,10 @@ export class ClassifierStrategy implements RoutingStrategy {
     try {
       answer = await this._decideWithTimeout(context, profiles)
     } catch (error) {
+      if (error instanceof DecisionAnswerRejectionError) {
+        this._warnDeclined(error.reason)
+        return undefined
+      }
       const reason = error instanceof ClassificationTimeoutError ? 'classifier_timeout' : 'classifier_error'
       // Logs only the error name: decision failures may carry request or candidate evidence.
       this._warnDeclined(reason, normalizeError(error).name)
