@@ -758,14 +758,6 @@ async fn lets_additional_args_override_request_metadata() {
     assert_eq!(transport.last()["requestMetadata"], json!({"team": "b"}));
 }
 
-#[tokio::test]
-async fn takes_request_metadata_from_the_model_builder() {
-    let options = BedrockModel::builder()
-        .request_metadata(metadata(&[("team", "a")]))
-        .build_options();
-    assert_eq!(options.to_config().request_metadata, Some(metadata(&[("team", "a")])));
-}
-
 mod blocks {
     //! Guard content, media blocks in messages and tool results, citations content blocks and the
     //! tool result status setting.

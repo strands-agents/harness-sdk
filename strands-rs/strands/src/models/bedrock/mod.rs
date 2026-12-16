@@ -227,7 +227,8 @@ pub struct BedrockModelConfig {
     pub additional_response_field_paths: Option<Vec<String>>,
     /// Key-value metadata attached to the request (`requestMetadata`) for cost tracking and
     /// attribution. It appears in model invocation logs when invocation logging is on. Not sent
-    /// when empty.
+    /// when empty. A `requestMetadata` key in [`additional_args`](Self::additional_args) replaces
+    /// this value.
     pub request_metadata: Option<BTreeMap<String, String>>,
     /// Extra top-level Converse request fields, merged over the formatted request (for example
     /// `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
