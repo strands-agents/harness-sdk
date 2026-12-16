@@ -327,7 +327,8 @@ If you don't pass a session ID, `SnapshotSessionManager` (Python) and `SessionMa
 
 Without storage on the session manager or the agent, `SnapshotSessionManager` uses `LocalFileStorage("./.strands/")`.
 The path is relative to the process working directory, so the session is stored under
-`./.strands/session/default-session/` wherever the agent starts.
+`./.strands/session/default-session/` wherever the agent starts. A Graph or Swarm has no storage fallback, so pass
+storage to the session manager.
 
 </Tab>
 <Tab label="TypeScript">
@@ -339,7 +340,7 @@ The path is relative to the process working directory, so the session is stored 
 <Tab label="Rust">
 
 `SessionManager` has no default storage. Set storage on the session manager or the agent, or initialization fails.
-`LocalFileStorage` with no argument stores under `./.strands/`, relative to the process working directory.
+`LocalFileStorage::default()` stores under `./.strands/`, relative to the process working directory.
 
 </Tab>
 </Tabs>
@@ -350,12 +351,12 @@ brings back:
 - The system prompt saved with the session, which replaces the one passed to the agent constructor
 - The conversation history
 - Agent state, including tools a user chose to trust when
-  [approving a tool call](./approve-before-acting.md#ask-before-risky-tool-calls)
+  [approving a tool call](./interventions/human-in-the-loop.md#trust-mode)
 
 When the agent runs in a directory it doesn't own, such as a cloned repository or a shared working directory, set
 both values yourself: storage in a location only your application writes to, and a session ID unique to the user or
-conversation. [Storage backends](#storage-backends) shows how to pass both. Otherwise, a `.strands/` directory that
-someone else created there is loaded as this agent's session. See
+conversation. Otherwise, a `.strands/` directory that someone else created there is loaded as this agent's session.
+[Single agent sessions](#single-agent-sessions) shows how to pass both. See
 [Trusted Message History](../safety-security/trusted-message-history.md).
 
 ## How session management works
