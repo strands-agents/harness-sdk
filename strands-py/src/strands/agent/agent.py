@@ -114,6 +114,7 @@ from ..types.content import (
     Messages,
     SystemContentBlock,
     _ensure_tracking_id,
+    _warn_unknown_blocks,
     split_system_prompt,
 )
 from ..types.exceptions import ConcurrencyException, ContextWindowOverflowException, SnapshotException
@@ -2373,6 +2374,7 @@ class Agent(AgentBase, LocalAgent):
 
         if "messages" in data:
             self.messages = copy.deepcopy(data["messages"])
+            _warn_unknown_blocks(self.messages)
         if "state" in data:
             self.state = AgentState(data["state"])
         if "conversation_manager_state" in data:
