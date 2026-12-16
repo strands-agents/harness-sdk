@@ -105,9 +105,9 @@ def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
 
     Raises the original error for anything else.
     """
-    details = error.errors()[0]
-    content = details.get("input")
-    if error.error_count() != 1 or details["type"] != "json_invalid" or not isinstance(content, str):
+    errors = error.errors()
+    content = errors[0].get("input") if len(errors) == 1 else None
+    if not isinstance(content, str) or errors[0]["type"] != "json_invalid" or errors[0]["loc"] != ():
         raise error
 
     decoder = json.JSONDecoder()

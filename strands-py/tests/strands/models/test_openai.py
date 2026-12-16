@@ -2,6 +2,7 @@ import logging
 import os
 import unittest.mock
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import openai
@@ -1866,6 +1867,21 @@ async def test_structured_output_invalid_content_raises(openai_client, model, me
 
     with pytest.raises(pydantic.ValidationError) as raised:
         await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_json_field_raises(openai_client, model, messages):
+    class Report(pydantic.BaseModel):
+        name: str = "default"
+        payload: pydantic.Json[Any] = None
+
+    error = _validation_error(Report, '{"name":"real","payload":"{\\"name\\":\\"x\\"}{\\"name\\":\\"x\\"}"}')
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(Report, messages))
 
     assert raised.value is error
 
