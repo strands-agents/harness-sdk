@@ -88,7 +88,9 @@ export async function renderEntryToMarkdown(
   const urlPath = basePath ?? `/${entry.id}/`
   const pageUrl = new URL(pathWithBase(urlPath), 'https://localhost')
   const sample =
-    entry.collection === 'blog' && entry.data.sample ? await resolveBlogSample(entry.data.sample) : undefined
+    entry.collection === 'blog' && entry.data.sample
+      ? await resolveBlogSample(entry.data.sample, { draft: entry.data.draft })
+      : undefined
   const html = await container.renderToString(Content, {
     request: new Request(pageUrl),
     props: { sample },

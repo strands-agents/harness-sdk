@@ -209,6 +209,9 @@ In MDX, pass `props.sample` to `BlogSampleSource` with the file tabs or named se
 `props.sample.githubUrl` for the repository link. Set `SAMPLES_SOURCE_DIR` to a checkout containing the sample to preview
 the source locally.
 
+To include a draft article at its direct URL in a PR preview, set `preview: true` alongside `draft: true`. Published
+builds and feeds still exclude the draft.
+
 ### 2. Making Changes
 
 1. **Create feature branch**: `git checkout -b agent-tasks/{ISSUE_NUMBER}`

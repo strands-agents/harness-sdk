@@ -13,6 +13,7 @@ product:
   - harness
   - harness-sdk
 draft: true
+preview: true
 sample: rust/05-technical-use-cases/ergo-pr-reviewer
 ---
 
@@ -31,10 +32,12 @@ the code to explain why it works.
 I used to ask other engineers to review my pull requests. Why not have one agent review the code another agent wrote?
 This reviewer starts fresh with the diff and a real test run, then gives you findings you can verify before merging.
 
-So why Rust? It feels like Rust is taking over the world, one application at a time. GitHub moved the Copilot agent
-runtime to Rust. Anthropic did the same with its Messages API, and OpenAI rewrote Habitat's online storage service.
-Here at AWS, where we build Strands, Amazon has used AI to rewrite some Java services in Rust to cut memory and CPU
-use, as Dave Treadwell described at re:Invent 2026.
+So why Rust? It feels like Rust is taking over the world, one application at a time. GitHub moved the Copilot CLI
+runtime to Rust. Anthropic migrated its Messages API, and OpenAI rewrote the service behind its Habitat storage platform.
+[GitHub's runtime migration](https://blog.github.com/ai-and-ml/generative-ai/migrating-the-github-copilot-runtime-to-rust-using-copilot/) · [Anthropic's API migration](https://www.anthropic.com/research/migrating-api-to-rust) · [OpenAI's Habitat rewrite](https://openai.com/index/scaling-storage-one-billion-users-part-one/#migrate-from-python-to-rust)
+
+Here at AWS, Dave Treadwell told The Information that Amazon engineers were rewriting some Java software in Rust to cut
+memory use. [The Information interview](https://www.theinformation.com/newsletters/applied-ai/aws-dave-treadwell-memory-cpu-crunch)
 
 On a single local review, Rust's faster startup saves a little time. That starts to add up when you deploy the agent to
 a team of engineers who open multiple PRs a day and wait for tests to pass and review comments to come in.

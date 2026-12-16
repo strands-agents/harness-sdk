@@ -304,6 +304,7 @@ export const blogSchema = z.object({
     .min(1)
     .refine((keys) => new Set(keys).size === keys.length, 'product keys must be unique'),
   draft: z.boolean().default(false),
+  preview: z.boolean().optional(),
   sample: sampleRelativePath.optional(),
   coverImage: z.string().optional(),
   // For syndicated posts: set to the original URL so search engines credit the source
