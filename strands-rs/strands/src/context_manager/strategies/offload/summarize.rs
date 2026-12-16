@@ -246,7 +246,7 @@ impl PlaceholderText for RunSummary<'_> {
             .filter(|message| Some(message.tracking_id()) != self.keep.as_deref())
             .cloned()
             .collect();
-        let tokens = removed_tokens(&removed, self.model.as_ref()).await?;
+        let tokens = removed_tokens(&removed, self.model.as_ref()).await;
         tracing::debug!("summarized=<{}>, tokens=<{tokens}> | summarized message run", run.len());
         Ok(Some(Placeholder {
             text: format_summarized(REMOVED_MESSAGES, tokens, Some(&summary)),
@@ -432,7 +432,7 @@ impl SummarizeBehavior {
         let Some(archive_ref) = archive_removed(archive, removed, core.method).await else {
             return Ok(None);
         };
-        let tokens = removed_tokens(removed, model.as_ref()).await?;
+        let tokens = removed_tokens(removed, model.as_ref()).await;
         Ok(Some(core.placeholder(
             &format_summarized(REMOVED_MESSAGES, tokens, None),
             Some(&archive_ref),

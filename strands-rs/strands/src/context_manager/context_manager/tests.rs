@@ -369,6 +369,26 @@ async fn still_reduces_on_overflow_when_the_count_fails() {
     assert!(fire_overflow(&mut agent).await);
 }
 
+/// The marker a removal leaves states the tokens it stands for, so a count the provider cannot
+/// give must not fail the reduction the overflow depends on.
+#[tokio::test]
+async fn emergency_truncate_marks_removed_tokens_when_the_count_fails() {
+    let messages = alternating(&["system", "r1", "m2", "r2", "m3", "r3", "m4", "r4"]);
+    let manager = manager_with(Scripted::new(false));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 1.5).with_failing_count());
+    let mut agent = installed(&manager, failing, messages).await;
+
+    assert!(fire_overflow(&mut agent).await);
+
+    assert!(agent.messages().len() < 8, "nothing was removed");
+    let marked = agent
+        .messages()
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Text(text) if text.offloaded.is_some()));
+    assert!(marked, "the removal left no marker");
+}
+
 #[tokio::test]
 async fn does_not_truncate_on_non_overflow_when_utilization_is_below_1_0() {
     let messages = alternating(&["system", "response 1", "msg 2", "response 2", "msg 3", "response 3"]);
