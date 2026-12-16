@@ -1,4 +1,5 @@
 import asyncio
+import shutil
 import time
 import warnings
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
@@ -4463,8 +4464,10 @@ async def _stream_events_and_before_calls(graph):
     return await asyncio.wait_for(collect(), timeout=5), before_calls
 
 
-def _build_capped_fan_out(agents):
+def _build_capped_fan_out(agents, session_manager=None):
     builder = GraphBuilder()
+    if session_manager is not None:
+        builder.set_session_manager(session_manager)
     for node_id, agent in agents.items():
         builder.add_node(agent, node_id)
     builder.add_edge("a", "b")
@@ -4497,7 +4500,7 @@ def _create_slow_interrupting_agent(name):
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.asyncio
 async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
-    mock_strands_tracer, mock_use_span, restored
+    mock_strands_tracer, mock_use_span, tmp_path, restored
 ):
     """A sibling still waiting for a slot does not start once the batch is interrupted (TS parity)."""
     agents = {
@@ -4505,19 +4508,26 @@ async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
         "b": _create_slow_interrupting_agent("b"),
         "c": create_slow_mock_agent("c"),
     }
-    graph = _build_capped_fan_out(agents)
     if restored:
-        source = _build_capped_fan_out({node_id: create_slow_mock_agent(node_id) for node_id in ("a", "b", "c")})
-        captured: dict = {}
+        live_dir, restored_dir = tmp_path / "live", tmp_path / "restored"
+        source = _build_capped_fan_out(
+            {node_id: create_slow_mock_agent(node_id) for node_id in ("a", "b", "c")},
+            FileSessionManager(session_id="capped-interrupt", storage_dir=str(live_dir)),
+        )
 
-        def capture_after_a(event):
-            if event.node_id == "a":
-                captured["payload"] = event.source.serialize_state()
+        def snapshot_after_a(event):
+            # By b's BeforeNodeCallEvent the session manager has persisted the graph as it was after a.
+            if event.node_id == "b":
+                shutil.copytree(live_dir, restored_dir)
 
-        source.add_hook(capture_after_a, AfterNodeCallEvent)
+        source.add_hook(snapshot_after_a, BeforeNodeCallEvent)
         await source.invoke_async("go")
-        assert captured["payload"]["next_nodes_to_execute"] == ["b", "c"]
-        graph.deserialize_state(captured["payload"])
+        graph = _build_capped_fan_out(
+            agents, FileSessionManager(session_id="capped-interrupt", storage_dir=str(restored_dir))
+        )
+        assert graph._resume_next_nodes == [graph.nodes["b"], graph.nodes["c"]]
+    else:
+        graph = _build_capped_fan_out(agents)
 
     events, before_calls = await _stream_events_and_before_calls(graph)
 
