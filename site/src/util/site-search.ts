@@ -50,19 +50,20 @@ export function filterLabels(filters: PagefindFilters): string[] {
 }
 
 /**
- * The products selected after clicking one: only that product, or with `additive` (Shift-click) the
- * selection with that product added or removed, in filter order.
+ * The status line for a finished search. With no results, it names the language filter when one is
+ * applied, since the dialog picks it from the header toggle rather than the reader picking it here.
  */
-export function clickProduct(
-  selected: readonly string[],
-  product: string,
-  order: readonly string[],
-  additive: boolean
-): string[] {
-  if (!additive) return [product]
-  const next = new Set(selected)
-  if (!next.delete(product)) next.add(product)
-  return order.filter((candidate) => next.has(candidate))
+export function searchSummary(summary: {
+  term: string
+  count: number
+  unfilteredCount: number
+  language?: string | undefined
+}): string {
+  const { term, count, unfilteredCount, language } = summary
+  if (count > 0) return `${count} ${count === 1 ? 'result' : 'results'} for ${term}`
+  if (language) return `No ${language} results for ${term}. Choose All languages to search every language.`
+  if (unfilteredCount > 0) return `No results in the selected filters. Choose All to see ${unfilteredCount}.`
+  return `No results for ${term}`
 }
 
 /**

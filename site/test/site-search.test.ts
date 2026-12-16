@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
-import { appendExcerpt, clickProduct, filterLabels, resultSections, searchFilters } from '../src/util/site-search'
+import { appendExcerpt, filterLabels, resultSections, searchFilters, searchSummary } from '../src/util/site-search'
 
 const languageProducts = new Set(['Harness', 'Harness SDK'])
 
@@ -37,17 +37,25 @@ describe('filterLabels', () => {
   })
 })
 
-describe('clickProduct', () => {
-  const order = ['Harness', 'Harness SDK', 'Box']
-
-  it('selects only the clicked product', () => {
-    expect(clickProduct(['Harness', 'Harness SDK'], 'Box', order, false)).toEqual(['Box'])
-    expect(clickProduct(['Harness', 'Harness SDK'], 'Harness', order, false)).toEqual(['Harness'])
+describe('searchSummary', () => {
+  it('counts results', () => {
+    expect(searchSummary({ term: 'agent', count: 1, unfilteredCount: 9 })).toBe('1 result for agent')
+    expect(searchSummary({ term: 'agent', count: 12, unfilteredCount: 90, language: 'Rust' })).toBe(
+      '12 results for agent'
+    )
   })
 
-  it('adds or removes the product with Shift, keeping filter order', () => {
-    expect(clickProduct(['Box'], 'Harness', order, true)).toEqual(['Harness', 'Box'])
-    expect(clickProduct(['Harness', 'Box'], 'Box', order, true)).toEqual(['Harness'])
+  it('names the language filter when it leaves nothing', () => {
+    expect(searchSummary({ term: 'bedrock', count: 0, unfilteredCount: 12, language: 'TypeScript' })).toBe(
+      'No TypeScript results for bedrock. Choose All languages to search every language.'
+    )
+  })
+
+  it('points to All when only the product filter leaves nothing', () => {
+    expect(searchSummary({ term: 'bedrock', count: 0, unfilteredCount: 12 })).toBe(
+      'No results in the selected filters. Choose All to see 12.'
+    )
+    expect(searchSummary({ term: 'zzz', count: 0, unfilteredCount: 0 })).toBe('No results for zzz')
   })
 })
 

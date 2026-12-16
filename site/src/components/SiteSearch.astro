@@ -8,12 +8,12 @@ import pythonIcon from '../assets/lang/python.svg?raw'
 import rustIcon from '../assets/lang/rust.svg?raw'
 import typescriptIcon from '../assets/lang/typescript.svg?raw'
 import { SDK_LANGUAGES, sdkLanguageLabel, type SdkLanguage } from '../config/languages'
-import { defaultSearchProducts, pageSearchProducts, searchProductOptions } from '../util/search-facets'
+import { defaultSearchOption, pageSearchProducts, searchProductOptions } from '../util/search-facets'
 
 const LANGUAGE_ICONS: Record<SdkLanguage, string> = { python: pythonIcon, typescript: typescriptIcon, rust: rustIcon }
 const options = searchProductOptions()
-const selected = new Set(defaultSearchProducts(pageSearchProducts(Astro.url.pathname, Astro.locals.blogPostProducts)))
-const languagesShown = options.some((option) => option.hasLanguages && selected.has(option.label))
+const selected = defaultSearchOption(pageSearchProducts(Astro.url.pathname, Astro.locals.blogPostProducts))
+const languagesShown = options.some((option) => option.hasLanguages && option.label === selected)
 ---
 
 <strands-search>
@@ -49,17 +49,14 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
         <div class="search-filters">
           <div class="search-filter-group" role="group" aria-labelledby="search-products-label">
             <p class="search-filter-label" id="search-products-label">Products</p>
-            <button type="button" class="search-filter" aria-pressed={String(selected.size === 0)} data-search-all>
-              All <span class="search-count" data-search-count></span>
-            </button>
             {
               options.map((option) => (
                 <button
                   type="button"
                   class="search-filter"
-                  aria-pressed={String(selected.has(option.label))}
-                  data-search-product={option.label}
-                  title="Shift-click to select more than one"
+                  aria-pressed={String(option.label === selected)}
+                  data-search-option={option.label}
+                  data-search-products={JSON.stringify(option.products)}
                   data-has-languages={option.hasLanguages ? '' : undefined}
                 >
                   {option.label} <span class="search-count" data-search-count />
@@ -97,10 +94,10 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
   import { normalizeSdkLanguage, sdkLanguageLabel } from '../config/languages'
   import {
     appendExcerpt,
-    clickProduct,
     filterLabels,
     resultSections,
     searchFilters,
+    searchSummary,
     type PagefindFilters,
     type StrandsSearchElement,
   } from '../util/site-search'
@@ -121,6 +118,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 
   interface Pagefind {
     options(options: { baseUrl: string }): Promise<void>
+    search(term: string, options: { filters: PagefindFilters }): Promise<PagefindSearch>
     /** Resolves to null when a later call supersedes this one. */
     debouncedSearch(term: string, options: { filters: PagefindFilters }, timeoutMs: number): Promise<PagefindSearch | null>
   }
@@ -139,6 +137,29 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 
   function loadPage(search: PagefindSearch, start: number) {
     return Promise.all(search.results.slice(start, start + PAGE_SIZE).map((result) => result.data()))
+  }
+
+  interface ProductOption {
+    button: HTMLButtonElement
+    label: string
+    products: string[]
+    hasLanguages: boolean
+  }
+
+  function readOption(button: HTMLButtonElement): ProductOption {
+    return {
+      button,
+      label: button.dataset.searchOption!,
+      products: JSON.parse(button.dataset.searchProducts!) as string[],
+      hasLanguages: button.hasAttribute('data-has-languages'),
+    }
+  }
+
+  /** An entry's count from Pagefind's facet counts, which ignore every filter; undefined for several products. */
+  function facetCount(option: ProductOption, search: PagefindSearch): number | undefined {
+    if (option.products.length === 0) return search.unfilteredResultCount
+    if (option.products.length === 1) return search.totalFilters.product?.[option.products[0]!] ?? 0
+    return undefined
   }
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
@@ -182,15 +203,15 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
     readonly #results = this.querySelector<HTMLElement>('[data-search-results]')!
     readonly #main = this.querySelector<HTMLElement>('[data-search-main]')!
     readonly #more = this.querySelector<HTMLButtonElement>('[data-search-more]')!
-    readonly #all = this.querySelector<HTMLButtonElement>('[data-search-all]')!
-    readonly #productFilters = [...this.querySelectorAll<HTMLButtonElement>('[data-search-product]')]
+    readonly #options = [...this.querySelectorAll<HTMLButtonElement>('[data-search-option]')].map(readOption)
     readonly #languageGroup = this.querySelector<HTMLElement>('[data-search-languages]')!
     readonly #languageFilters = [...this.querySelectorAll<HTMLButtonElement>('[data-search-language]')]
-    readonly #order = this.#productFilters.map((filter) => filter.dataset.searchProduct!)
+    /** Product values in sidebar order, for each result's product line. */
+    readonly #order = this.#options.flatMap((option) => (option.products.length === 1 ? option.products : []))
     readonly #languageProducts = new Set(
-      this.#productFilters.filter((filter) => filter.hasAttribute('data-has-languages')).map((filter) => filter.dataset.searchProduct!)
+      this.#options.flatMap((option) => (option.hasLanguages ? option.products : []))
     )
-    #products = this.#productFilters.filter((filter) => filter.getAttribute('aria-pressed') === 'true').map((filter) => filter.dataset.searchProduct!)
+    #selected = this.#options.find((option) => option.button.getAttribute('aria-pressed') === 'true') ?? this.#options[0]!
     #language: string | undefined
     /** Set once the reader picks a language here; until then the dialog follows the site's language. */
     #languageChosen = false
@@ -203,13 +224,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
 
     connectedCallback() {
       this.#input.addEventListener('input', () => this.#run())
-      this.#all.addEventListener('click', () => this.#selectProducts([]))
-      for (const filter of this.#productFilters) {
-        const product = filter.dataset.searchProduct!
-        filter.addEventListener('click', (event) =>
-          this.#selectProducts(clickProduct(this.#products, product, this.#order, event.shiftKey))
-        )
-      }
+      for (const option of this.#options) option.button.addEventListener('click', () => this.#selectOption(option))
       for (const filter of this.#languageFilters) {
         filter.addEventListener('click', () => {
           this.#languageChosen = true
@@ -260,11 +275,10 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       this.#dialog.close()
     }
 
-    #selectProducts(products: string[]) {
-      this.#products = products
-      this.#all.setAttribute('aria-pressed', String(products.length === 0))
-      for (const filter of this.#productFilters) filter.setAttribute('aria-pressed', String(products.includes(filter.dataset.searchProduct!)))
-      this.#languageGroup.hidden = !products.some((product) => this.#languageProducts.has(product))
+    #selectOption(selected: ProductOption) {
+      this.#selected = selected
+      for (const option of this.#options) option.button.setAttribute('aria-pressed', String(option === selected))
+      this.#languageGroup.hidden = !selected.hasLanguages
       this.#run()
     }
 
@@ -296,17 +310,22 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
         const pagefind = await this.#loadedPagefind()
         if (!pagefind || !isCurrent()) return
         if (!this.#search) this.#status.textContent = 'Searching…'
-        const filters = searchFilters({ products: this.#products, language: this.#language }, this.#languageProducts)
+        const filters = searchFilters({ products: this.#selected.products, language: this.#language }, this.#languageProducts)
         const search = await pagefind.debouncedSearch(term, { filters }, DEBOUNCE_MS)
         if (!search || !isCurrent()) return
-        const page = await loadPage(search, 0)
+        const [page, counts] = await Promise.all([loadPage(search, 0), this.#counts(pagefind, term, search, this.#language)])
         if (!isCurrent()) return
 
         this.#search = search
         this.#shown = 0
         this.#render(page)
-        this.#showCounts(search)
-        this.#status.textContent = this.#summary(term, search)
+        this.#options.forEach((option, index) => this.#setCount(option.button, counts[index]))
+        this.#status.textContent = searchSummary({
+          term,
+          count: search.results.length,
+          unfilteredCount: search.unfilteredResultCount,
+          language: typeof filters.language === 'string' ? filters.language : undefined,
+        })
         const detail = { term, resultCount: search.results.length, filters: filterLabels(filters) }
         document.dispatchEvent(new CustomEvent('strands:search', { detail }))
       } catch {
@@ -372,22 +391,26 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       return this.#order.filter((product) => tagged.includes(product)).join(' · ')
     }
 
-    #showCounts(search: PagefindSearch) {
-      const counts = search.totalFilters.product ?? {}
-      this.#setCount(this.#all, search.unfilteredResultCount)
-      for (const filter of this.#productFilters) this.#setCount(filter, counts[filter.dataset.searchProduct!] ?? 0)
+    /**
+     * Each entry's hit count: what selecting it would show. Pagefind's facet counts cover single
+     * products without the language filter; entries that apply the language, and Harness + SDK, get a
+     * search of their own.
+     */
+    #counts(pagefind: Pagefind, term: string, search: PagefindSearch, language: string | undefined) {
+      return Promise.all(
+        this.#options.map(async (option) => {
+          if (option === this.#selected) return search.results.length
+          const count = language && option.hasLanguages ? undefined : facetCount(option, search)
+          if (count !== undefined) return count
+          const filters = searchFilters({ products: option.products, language }, this.#languageProducts)
+          return (await pagefind.search(term, { filters })).results.length
+        })
+      )
     }
 
     #setCount(filter: HTMLElement, count: number | undefined) {
       filter.querySelector('[data-search-count]')!.textContent = count === undefined ? '' : String(count)
       filter.toggleAttribute('data-empty', count === 0)
-    }
-
-    #summary(term: string, search: PagefindSearch) {
-      const count = search.results.length
-      if (count > 0) return `${count} ${count === 1 ? 'result' : 'results'} for ${term}`
-      if (search.unfilteredResultCount > 0) return `No results in the selected filters. Choose All to see ${search.unfilteredResultCount}.`
-      return `No results for ${term}`
     }
 
     #clear() {
@@ -397,8 +420,7 @@ const languagesShown = options.some((option) => option.hasLanguages && selected.
       this.#results.replaceChildren()
       this.#more.hidden = true
       this.#status.textContent = ''
-      this.#setCount(this.#all, undefined)
-      for (const filter of this.#productFilters) this.#setCount(filter, undefined)
+      for (const option of this.#options) this.#setCount(option.button, undefined)
     }
   }
 

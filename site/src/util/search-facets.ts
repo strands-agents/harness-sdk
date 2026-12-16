@@ -18,20 +18,32 @@ import { getBase } from './links'
 /** Search-only product for blog posts and the blog index. */
 export const BLOG_SEARCH_PRODUCT = 'Blog'
 
-/** Products whose pages differ by SDK language. Searching either selects both by default. */
+/** Products whose pages differ by SDK language. They're one stack, so the dialog also offers them together. */
 const LANGUAGE_PRODUCTS = ['Harness', 'Harness SDK']
 
+export const ALL_SEARCH_OPTION = 'All'
+export const HARNESS_SEARCH_OPTION = 'Harness + SDK'
+
+/** One entry in the dialog's product list. Entries are single-select. */
 export interface SearchProductOption {
   label: string
-  /** Whether the dialog offers a language filter while this product is selected. */
+  /** Pagefind product values the entry searches; empty means every product. */
+  products: string[]
+  /** Whether the dialog offers a language filter while this entry is selected. */
   hasLanguages: boolean
 }
 
+function option(label: string, searched: string[]): SearchProductOption {
+  return { label, products: searched, hasLanguages: searched.some((product) => LANGUAGE_PRODUCTS.includes(product)) }
+}
+
+/** All, Harness + SDK, each navbar product, then Blog. */
 export function searchProductOptions(): SearchProductOption[] {
-  return [...products.map((product) => product.label), BLOG_SEARCH_PRODUCT].map((label) => ({
-    label,
-    hasLanguages: LANGUAGE_PRODUCTS.includes(label),
-  }))
+  return [
+    option(ALL_SEARCH_OPTION, []),
+    option(HARNESS_SEARCH_OPTION, LANGUAGE_PRODUCTS),
+    ...[...products.map((product) => product.label), BLOG_SEARCH_PRODUCT].map((label) => option(label, [label])),
+  ]
 }
 
 /** `pathname` without the site base, split into segments. */
@@ -77,9 +89,9 @@ export function pageSearchLanguages(
   return (pathLanguage ? [pathLanguage] : documented).map(sdkLanguageLabel)
 }
 
-/** Products the dialog starts with selected on a page tagged with `pageProducts`. */
-export function defaultSearchProducts(pageProducts: readonly string[]): string[] {
+/** The entry the dialog starts on for a page tagged with `pageProducts`. */
+export function defaultSearchOption(pageProducts: readonly string[]): string {
   const [primary] = pageProducts
-  if (!primary) return []
-  return LANGUAGE_PRODUCTS.includes(primary) ? [...LANGUAGE_PRODUCTS] : [primary]
+  if (!primary) return ALL_SEARCH_OPTION
+  return LANGUAGE_PRODUCTS.includes(primary) ? HARNESS_SEARCH_OPTION : primary
 }

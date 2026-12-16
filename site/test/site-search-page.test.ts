@@ -13,10 +13,10 @@ function facets(path: string) {
   return { product: of('product'), language: of('language') }
 }
 
-const selectedProducts = (path: string) =>
+const selectedOptions = (path: string) =>
   page(path)
-    .querySelectorAll('strands-search [data-search-product][aria-pressed="true"]')
-    .map((chip) => chip.getAttribute('data-search-product'))
+    .querySelectorAll('strands-search [data-search-option][aria-pressed="true"]')
+    .map((option) => option.getAttribute('data-search-option'))
 
 describe('site search on built pages', () => {
   it('tags docs, landing, changelog and blog pages for the search filters', () => {
@@ -33,11 +33,11 @@ describe('site search on built pages', () => {
     expect(facets('/blog/strands-box-cli/').product).toEqual(['Blog', 'Box'])
   })
 
-  it('starts the dialog with the page product selected', () => {
-    expect(selectedProducts('/docs/user-guide/sdk/tools/')).toEqual(['Harness', 'Harness SDK'])
-    expect(selectedProducts('/docs/user-guide/box/how-box-works/')).toEqual(['Box'])
-    expect(selectedProducts('/blog/strands-box-cli/')).toEqual(['Blog'])
-    expect(selectedProducts('/')).toEqual([])
+  it('starts the dialog on one entry for the page', () => {
+    expect(selectedOptions('/docs/user-guide/sdk/tools/')).toEqual(['Harness + SDK'])
+    expect(selectedOptions('/docs/user-guide/box/how-box-works/')).toEqual(['Box'])
+    expect(selectedOptions('/blog/strands-box-cli/')).toEqual(['Blog'])
+    expect(selectedOptions('/')).toEqual(['All'])
   })
 
   it('ships no Pagefind UI stylesheet, whose global rules restyle the pages around it', () => {

@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { SDK_LANGUAGES } from '../src/config/languages'
 import {
+  ALL_SEARCH_OPTION,
   BLOG_SEARCH_PRODUCT,
-  defaultSearchProducts,
+  HARNESS_SEARCH_OPTION,
+  defaultSearchOption,
   pageSearchLanguages,
   pageSearchProducts,
   searchProductOptions,
 } from '../src/util/search-facets'
 
 describe('searchProductOptions', () => {
-  it('lists the navbar products in order, then Blog', () => {
+  it('lists All, Harness + SDK, the navbar products in order, then Blog', () => {
     expect(searchProductOptions().map((option) => option.label)).toEqual([
+      ALL_SEARCH_OPTION,
+      HARNESS_SEARCH_OPTION,
       'Harness',
       'Harness SDK',
       'Box',
@@ -22,9 +26,16 @@ describe('searchProductOptions', () => {
     ])
   })
 
-  it('offers a language filter for Harness and Harness SDK only', () => {
+  it('searches every product for All and both Harness products for Harness + SDK', () => {
+    const products = (label: string) => searchProductOptions().find((option) => option.label === label)?.products
+    expect(products(ALL_SEARCH_OPTION)).toEqual([])
+    expect(products(HARNESS_SEARCH_OPTION)).toEqual(['Harness', 'Harness SDK'])
+    expect(products('Box')).toEqual(['Box'])
+  })
+
+  it('offers a language filter only for entries that search Harness or Harness SDK', () => {
     const withLanguages = searchProductOptions().filter((option) => option.hasLanguages)
-    expect(withLanguages.map((option) => option.label)).toEqual(['Harness', 'Harness SDK'])
+    expect(withLanguages.map((option) => option.label)).toEqual([HARNESS_SEARCH_OPTION, 'Harness', 'Harness SDK'])
   })
 })
 
@@ -75,21 +86,21 @@ describe('pageSearchLanguages', () => {
   })
 })
 
-describe('defaultSearchProducts', () => {
-  it('selects the page product', () => {
-    expect(defaultSearchProducts(['Box'])).toEqual(['Box'])
+describe('defaultSearchOption', () => {
+  it('starts on the page product', () => {
+    expect(defaultSearchOption(['Box'])).toBe('Box')
   })
 
-  it('selects Harness and Harness SDK together from either', () => {
-    expect(defaultSearchProducts(['Harness'])).toEqual(['Harness', 'Harness SDK'])
-    expect(defaultSearchProducts(['Harness SDK'])).toEqual(['Harness', 'Harness SDK'])
+  it('starts on Harness + SDK from either Harness product', () => {
+    expect(defaultSearchOption(['Harness'])).toBe(HARNESS_SEARCH_OPTION)
+    expect(defaultSearchOption(['Harness SDK'])).toBe(HARNESS_SEARCH_OPTION)
   })
 
-  it('selects Blog on a blog post, whatever the post is about', () => {
-    expect(defaultSearchProducts([BLOG_SEARCH_PRODUCT, 'Harness SDK'])).toEqual([BLOG_SEARCH_PRODUCT])
+  it('starts on Blog on a blog post, whatever the post is about', () => {
+    expect(defaultSearchOption([BLOG_SEARCH_PRODUCT, 'Harness SDK'])).toBe(BLOG_SEARCH_PRODUCT)
   })
 
-  it('selects nothing (every product) on a page without a product', () => {
-    expect(defaultSearchProducts([])).toEqual([])
+  it('starts on All on a page without a product', () => {
+    expect(defaultSearchOption([])).toBe(ALL_SEARCH_OPTION)
   })
 })
