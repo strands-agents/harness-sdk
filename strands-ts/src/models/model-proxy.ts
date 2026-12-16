@@ -46,8 +46,8 @@ import { logger } from '../logging/logger.js'
  * some reject an empty tool result. Lone UTF-16 surrogates in the messages, system prompt, and tool specs are sent as
  * U+FFFD, since some providers reject a whole request over one.
  *
- * A proxy for an agent's own model calls records the tools each call sends, which a summary replays to share the
- * call's prompt cache.
+ * A proxy for an agent's own model calls records the model and tools each call sends, which a summary replays to share
+ * the call's prompt cache.
  *
  * @internal
  */
@@ -57,8 +57,8 @@ export class ModelProxy {
 
   /**
    * @param model - The model to call
-   * @param agent - The agent whose own model calls these are, which records the tools each call sends; unset for
-   *   auxiliary calls
+   * @param agent - The agent whose own model calls these are, which records the model and tools each call sends; unset
+   *   for auxiliary calls
    */
   constructor(model: Model, agent?: LocalAgent) {
     this._model = model
@@ -80,7 +80,7 @@ export class ModelProxy {
     options?: StreamOptions,
     invocationContext?: InvocationContext
   ): AsyncGenerator<ModelStreamEvent | ContentBlock, StreamAggregatedResult, undefined> {
-    this._recordTools(options)
+    this._recordCall(options)
     const { messages: prepared, dynamicTrailingBlocks } = this._prepare(messages, options?.toolSpecs)
     // The cache point stays ahead of injected text, which the next call no longer sends.
     const keepsCachePoint = dynamicTrailingBlocks > (options?.dynamicTrailingBlocks ?? 0)
@@ -127,9 +127,10 @@ export class ModelProxy {
     return { ...options, toolSpecs: options.toolSpecs.map((spec) => (deferred.has(spec.name) ? stub(spec) : spec)) }
   }
 
-  /** Records the tools an agent's own call sends, before any stubs. */
-  private _recordTools(options: StreamOptions | undefined): void {
+  /** Records the model and tools an agent's own call sends, before any stubs. */
+  private _recordCall(options: StreamOptions | undefined): void {
     if (!this._agent) return
+    latestModels.set(this._agent, { model: this._model, agentModel: this._agent.model })
     latestTools.set(this._agent, {
       toolSpecs: [...(options?.toolSpecs ?? [])],
       ...(options?.deferredTools && { deferredTools: options.deferredTools }),
@@ -250,6 +251,9 @@ export async function countRequestTokens(agent: LocalAgent, messages: Message[])
 /** Each agent's latest model call tools, as the call passed them, before any stubs. */
 const latestTools = new WeakMap<LocalAgent, Pick<StreamOptions, 'toolSpecs' | 'deferredTools'>>()
 
+/** Each agent's latest model call paired with `agent.model` at that call. */
+const latestModels = new WeakMap<LocalAgent, { model: Model; agentModel: Model }>()
+
 /**
  * The tools the agent's latest model call sent.
  *
@@ -259,6 +263,19 @@ const latestTools = new WeakMap<LocalAgent, Pick<StreamOptions, 'toolSpecs' | 'd
  */
 export function latestCallTools(agent: LocalAgent): Pick<StreamOptions, 'toolSpecs' | 'deferredTools'> | undefined {
   return latestTools.get(agent)
+}
+
+/**
+ * The model the agent's latest model call ran on.
+ *
+ * @param agent - The agent
+ * @returns The model, or undefined before the first call or after `agent.model` was reassigned
+ * @internal
+ */
+export function latestCallModel(agent: LocalAgent): Model | undefined {
+  const recorded = latestModels.get(agent)
+  if (!recorded) return undefined
+  return recorded.agentModel === agent.model ? recorded.model : undefined
 }
 
 const STUB_HINT = `Call ${LOAD_TOOLS_TOOL_NAME} with this name for its parameters first.`

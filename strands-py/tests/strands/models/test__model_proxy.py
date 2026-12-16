@@ -8,7 +8,7 @@ import pytest
 
 from strands.agent.invocation_context import ModelUsage, _create_invocation_context
 from strands.models._model_info import ModelCapabilities, ModelInfo
-from strands.models._model_proxy import ModelProxy
+from strands.models._model_proxy import ModelProxy, _latest_call_model
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
@@ -391,3 +391,30 @@ def test_prepare_keeps_a_block_whose_format_has_no_mime_type():
     sent, _ = ModelProxy(_accepting())._prepare([message])
 
     assert sent[0] is message
+
+
+@pytest.mark.asyncio
+async def test_latest_call_model_tracks_routed_model_and_clears_on_reassignment(alist):
+    default_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "default"}]}])
+    routed_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "routed"}]}])
+    aux_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "aux"}]}])
+    replacement_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "replacement"}]}])
+
+    class _StubAgent:
+        def __init__(self, model):
+            self.model = model
+
+    agent = _StubAgent(default_model)
+    assert _latest_call_model(agent) is None  # type: ignore[arg-type]
+
+    # A routed call records the concrete model that ran.
+    await alist(ModelProxy(routed_model, agent).stream([user({"text": "go"})], None, None))  # type: ignore[arg-type]
+    assert _latest_call_model(agent) is routed_model  # type: ignore[arg-type]
+
+    # Auxiliary calls (agent=None) do not overwrite the agent's latest call model.
+    await alist(ModelProxy(aux_model).stream([user({"text": "side"})], None, None))
+    assert _latest_call_model(agent) is routed_model  # type: ignore[arg-type]
+
+    # Direct reassignment of agent.model invalidates the previously recorded call model.
+    agent.model = replacement_model
+    assert _latest_call_model(agent) is None  # type: ignore[arg-type]
