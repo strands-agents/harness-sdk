@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import {
+  Client,
   InMemoryTransport,
   SdkError,
   SdkErrorCode,
   SdkHttpError,
+  SSEClientTransport,
   StreamableHTTPClientTransport,
   isJSONRPCRequest,
 } from '@modelcontextprotocol/client'
 import { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { McpClient, type McpClientConfig } from '../client.js'
+import { McpClient, McpStartupTimeoutError, type McpClientConfig } from '../client.js'
 import type { McpTool } from '../../tools/mcp-tool.js'
 import { logger } from '../../logging/index.js'
 
@@ -78,6 +80,10 @@ class FakeServer {
 
 function ok(text = 'ok'): ToolResult {
   return { content: [{ type: 'text', text }] }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -327,6 +333,48 @@ describe('McpClient autoReconnect', () => {
     expect(server.toolCalls).toBe(0)
   })
 
+  it('does not retry after an attempt that waited out the startup timeout', async () => {
+    vi.useFakeTimers()
+    const { client, tool } = await connectClient({ startupTimeout: 100 })
+    await server.drop()
+    server.beforeStart.mockImplementation(() => delay(500))
+    server.refuse.mockReturnValue(new Error('too late'))
+
+    const failed = await settle(call(client, tool))
+
+    expect(failed).toEqual({ status: 'rejected', reason: new McpStartupTimeoutError('strands-agents-ts-sdk', 100) })
+    expect(backoffDelays()).toEqual([])
+    expect(server.transports).toHaveLength(2)
+  })
+
+  it('stops retrying once the next backoff delay would overrun the startup timeout', async () => {
+    vi.useFakeTimers()
+    const { client, tool } = await connectClient({ startupTimeout: 400 })
+    await server.drop()
+    server.beforeStart.mockImplementation(() => delay(200))
+    server.refuse.mockReturnValue(new Error('slow refusal'))
+
+    const failed = await settle(call(client, tool))
+
+    expect(failed).toEqual({ status: 'rejected', reason: new Error('slow refusal') })
+    expect(backoffDelays()).toEqual([])
+    expect(server.transports).toHaveLength(2)
+  })
+
+  it('gives a later attempt only what is left of the startup timeout', async () => {
+    vi.useFakeTimers()
+    const { client, tool } = await connectClient({ startupTimeout: 2000 })
+    await server.drop()
+    server.beforeStart.mockImplementationOnce(() => delay(300))
+    server.refuse.mockReturnValueOnce(connectionRefused())
+    const connect = vi.spyOn(Client.prototype, 'connect')
+
+    await expect(settle(call(client, tool))).resolves.toMatchObject({ status: 'fulfilled', value: ok() })
+
+    expect(backoffDelays()).toEqual([500])
+    expect(connect.mock.calls.map(([, options]) => options?.timeout)).toEqual([2000, 2000 - 300 - 500])
+  })
+
   it('fails callers queued behind a failed reconnect fast', async () => {
     vi.useFakeTimers()
     const { client, tool } = await connectClient()
@@ -512,6 +560,40 @@ describe('McpClient autoReconnect', () => {
 
     expect(StreamableHTTPClientTransport).not.toHaveBeenCalled()
     expect(restart).toHaveBeenCalled()
+    expect(server.transports).toEqual([transport])
+  })
+
+  it('does not rebuild a legacy SSE client', async () => {
+    const { tool } = await connectClient()
+    const refuse = (): Promise<never> => Promise.reject(connectionRefused())
+    const transport = new SSEClientTransport(new URL('https://example.com/sse'), { fetch: refuse })
+    const client = new McpClient({ transport, autoReconnect: true, continueOnError: true })
+    await client.connect()
+    warn.mockClear()
+
+    await expect(call(client, tool)).rejects.toThrow('MCP server failed to connect. Call connect(true) to retry.')
+
+    expect(warn).not.toHaveBeenCalled()
+    await client.disconnect()
+  })
+
+  it('says how to reconnect when a caller-supplied transport cannot start again', async () => {
+    vi.useFakeTimers()
+    const transport = server.createTransport()
+    const client = new McpClient({ transport, autoReconnect: true })
+    const [tool] = await client.listTools()
+    await server.drop()
+    server.refuse.mockReturnValue(new Error('StreamableHTTPClientTransport already started!'))
+
+    const failed = await settle(call(client, tool!))
+
+    expect(failed).toEqual({
+      status: 'rejected',
+      reason: new Error(
+        'MCP transport could not be reconnected; pass "url" instead of "transport" to reconnect on a new transport: StreamableHTTPClientTransport already started!'
+      ),
+    })
+    expect(backoffDelays()).toEqual([500, 1000, 2000])
     expect(server.transports).toEqual([transport])
   })
 

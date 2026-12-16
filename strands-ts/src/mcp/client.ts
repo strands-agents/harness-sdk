@@ -7,6 +7,7 @@ import {
   SdkError,
   SdkErrorCode,
   SdkHttpError,
+  SSEClientTransport,
   StreamableHTTPClientTransport,
   specTypeSchemas,
 } from '@modelcontextprotocol/client'
@@ -328,14 +329,16 @@ export interface McpClientOptions extends RuntimeConfig {
 
   /**
    * When true, a tool call that finds the session dropped (the connection closed, or the server no
-   * longer knows the session) reconnects and re-sends the call once before failing. A url-configured
-   * client reconnects on a fresh transport. A caller-supplied `transport` is restarted in place: a
-   * `StdioClientTransport` respawns its server process, while SSE and `StreamableHTTPClientTransport`
-   * instances cannot start again, so their reconnects fail. A refused connection
-   * is attempted up to four times with backoff (0.5s, 1s, 2s). Concurrent calls share one reconnect.
-   * A call that already reached the server may run twice, so leave this off for servers whose tools
-   * are not safe to repeat or that keep per-session state. A call's `timeoutMs` does not bound the
-   * reconnect on the direct (non-tasks) path. Defaults to false.
+   * longer knows the session) reconnects and re-sends the call once before failing. This covers
+   * streamable HTTP; a stdio server process that exits is not restarted, and a dropped SSE connection
+   * is not reconnected. A refused connection is attempted up to four times with backoff (0.5s, 1s,
+   * 2s), within one `startupTimeout` budget for the whole reconnect. Concurrent calls share one
+   * reconnect. A client configured with `url` reconnects on a new transport; a `transport` instance
+   * is restarted in place, which fails when it cannot start again (a `StreamableHTTPClientTransport`
+   * cannot). A call that already reached the server may run twice, and with `tasksConfig` a call
+   * re-sent while its task was running starts a second task, so leave this off for servers whose
+   * tools are not safe to repeat or that keep per-session state. A call's `timeoutMs` does not bound
+   * the reconnect on the direct (non-tasks) path. Defaults to false.
    */
   autoReconnect?: boolean
 
@@ -491,7 +494,6 @@ export class McpClient {
     this._continueOnError = args.continueOnError ?? false
     if (args.startupTimeout !== undefined) assertPositiveDuration(args.startupTimeout, 'MCP startup timeout')
     this._startupTimeoutMs = args.startupTimeout ?? McpClient.DEFAULT_STARTUP_TIMEOUT
-    this._autoReconnect = args.autoReconnect ?? false
     this._logHandler = args.logHandler ?? defaultLogHandler
     this._tasksConfig = resolveTasksConfig(args.tasksConfig)
     this._progressCallback = args.progressCallback
@@ -500,7 +502,12 @@ export class McpClient {
     this._listMaxPages = args.listMaxPages
     this._toolFilters = args.toolFilters
     this._taskRoutingUnavailable = args.transport instanceof StreamableHTTPClientTransport
-    this._installTransport(McpClient._resolveTransport(args))
+    const transport = McpClient._resolveTransport(args)
+    this._installTransport(transport)
+    // Not reconnected: a stdio server that exits would restart without its state, and an SSE
+    // transport cannot start again.
+    const reconnectable = !isStdioShapedTransport(transport) && !(transport instanceof SSEClientTransport)
+    this._autoReconnect = (args.autoReconnect ?? false) && reconnectable
     this._client = this._createClient()
 
     this._disableMcpInstrumentation = args.disableMcpInstrumentation ?? false
@@ -678,7 +685,15 @@ export class McpClient {
    *                                `continueOnError` is false.
    */
   public async connect(reconnect: boolean = false, options?: { signal?: AbortSignal }): Promise<void> {
-    const signal = options?.signal
+    await this._connectShared(reconnect, options?.signal, this._startupTimeoutMs)
+  }
+
+  /** `connect` with the startup budget of this attempt, which a reconnect shrinks to what its rebuild has left. */
+  private async _connectShared(
+    reconnect: boolean,
+    signal: AbortSignal | undefined,
+    startupTimeoutMs: number
+  ): Promise<void> {
     if (signal?.aborted) throw abortReason(signal)
     const generation = this._connectionGeneration
     if (this._connectionPromise) {
@@ -693,7 +708,7 @@ export class McpClient {
 
     if (this._state !== 'disconnected' && !reconnect) return
 
-    const connectionPromise = this._connect(reconnect).finally(() => {
+    const connectionPromise = this._connect(reconnect, startupTimeoutMs).finally(() => {
       if (this._connectionPromise === connectionPromise) {
         this._connectionPromise = undefined
       }
@@ -703,7 +718,7 @@ export class McpClient {
     this._assertConnectionCurrent(generation)
   }
 
-  private async _connect(reconnect: boolean): Promise<void> {
+  private async _connect(reconnect: boolean, startupTimeoutMs: number): Promise<void> {
     const generation = this._connectionGeneration
     if (this._state === 'connected' && reconnect) {
       await this._closeTaskSession()
@@ -725,7 +740,7 @@ export class McpClient {
 
     this._connectAttempted = true
     try {
-      await this._connectWithinStartupBudget()
+      await this._connectWithinStartupBudget(startupTimeoutMs)
       this._assertConnectionCurrent(generation)
       this._state = 'connected'
       this._sessionEpoch++
@@ -750,15 +765,12 @@ export class McpClient {
    * `transport.start()`, which the request timeout cannot see. Expiry closes the client and
    * transport so a hung server does not keep a half-open connection or child process.
    */
-  private async _connectWithinStartupBudget(): Promise<void> {
+  private async _connectWithinStartupBudget(budgetMs: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const expiry = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new McpStartupTimeoutError(this._clientName, this._startupTimeoutMs)),
-        this._startupTimeoutMs
-      )
+      timer = setTimeout(() => reject(new McpStartupTimeoutError(this._clientName, this._startupTimeoutMs)), budgetMs)
     })
-    const connecting = this._client.connect(this._transport as Transport, { timeout: this._startupTimeoutMs })
+    const connecting = this._client.connect(this._transport as Transport, { timeout: budgetMs })
     try {
       await Promise.race([connecting, expiry])
     } catch (error) {
@@ -1342,24 +1354,29 @@ export class McpClient {
     }
   }
 
-  /** Reconnects with up to `RECONNECT_MAX_ATTEMPTS` attempts, or one while a recent failure is fresh. */
+  /**
+   * Reconnects with up to `RECONNECT_MAX_ATTEMPTS` attempts, or one while a recent failure is fresh.
+   * The attempts share one `startupTimeout` budget, so one that waited the server out is the last.
+   */
   private async _rebuildWithBackoff(signal: AbortSignal): Promise<void> {
     const generation = this._connectionGeneration
     const recentlyFailed =
       this._reconnectFailedAt !== undefined &&
       globalThis.performance.now() - this._reconnectFailedAt < RECONNECT_FAILURE_COOLDOWN_MS
     const maxAttempts = recentlyFailed ? 1 : RECONNECT_MAX_ATTEMPTS
+    const deadline = globalThis.performance.now() + this._startupTimeoutMs
     try {
       for (let attempt = 1; ; attempt++) {
         this._assertConnectionCurrent(generation)
         try {
           if (signal.aborted) throw abortReason(signal)
-          await this.connect(true)
+          await this._connectShared(true, undefined, Math.max(1, Math.ceil(deadline - globalThis.performance.now())))
           if (this._state === 'failed') throw new Error('MCP server failed to connect. Call connect(true) to retry.')
           break
         } catch (error) {
-          if (signal.aborted || generation !== this._connectionGeneration || attempt === maxAttempts) throw error
           const delayMs = RECONNECT_INITIAL_DELAY_MS * 2 ** (attempt - 1)
+          const isLast = attempt === maxAttempts || globalThis.performance.now() + delayMs >= deadline
+          if (signal.aborted || generation !== this._connectionGeneration || isLast) throw error
           logger.warn(
             `client=<${this._clientName}>, attempt=<${attempt}/${maxAttempts}>, delay=<${delayMs}ms>, error=<${error}> | mcp reconnect failed, retrying`
           )
@@ -1374,7 +1391,7 @@ export class McpClient {
       }
       this._sessionLost = true
       this._reconnectFailedAt = globalThis.performance.now()
-      throw error
+      throw this._urlConfig ? error : transportNotReconnectedError(error)
     }
   }
 
@@ -1810,6 +1827,15 @@ function isSessionTerminatedError(error: unknown): boolean {
   if (!isSessionError) return false
   const message = (error as Error).message.toLowerCase()
   return SESSION_LOST_ERROR_PATTERNS.some((pattern) => message.includes(pattern))
+}
+
+/** The failed rebuild of a caller-supplied transport, which can only be restarted in place. */
+function transportNotReconnectedError(cause: unknown): Error {
+  const reason = cause instanceof Error ? cause.message : String(cause)
+  return new Error(
+    `MCP transport could not be reconnected; pass "url" instead of "transport" to reconnect on a new transport: ${reason}`,
+    { cause }
+  )
 }
 
 function abortReason(signal: AbortSignal | undefined): Error {
