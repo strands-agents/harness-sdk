@@ -259,6 +259,30 @@ async function readOrSkip(storage: Storage, key: string): Promise<Uint8Array | n
 }
 
 /**
+ * Searches `storage` with its own `search`, falling back to a keyword scan.
+ *
+ * `Storage.search` is optional, and a backend that has one still throws when its configured strategy
+ * fails, so a consumer that must return something ranked cannot rely on either. The scan needs only
+ * `list()` and `read()`, so it works on any backend.
+ *
+ * @param storage - The storage to search over
+ * @param query - Natural-language search query
+ * @returns Matched keys with relevance scores, ranked best-first
+ *
+ * @internal
+ */
+export async function searchOrScan(storage: Storage, query: string): Promise<StorageSearchResult[]> {
+  if (storage.search) {
+    try {
+      return await storage.search(query)
+    } catch (error) {
+      logger.warn(`error=<${error}> | storage search failed, falling back to a keyword scan`)
+    }
+  }
+  return KeywordSearchStrategy.search(storage, query)
+}
+
+/**
  * A matching section of an entry's text: 0-indexed inclusive line bounds and its relevance score.
  *
  * @internal

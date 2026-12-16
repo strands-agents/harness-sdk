@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
-import { KeywordSearchStrategy, matchingSections, stem, tokenize, tokenOverlapScore } from '../keyword.js'
+import { KeywordSearchStrategy, matchingSections, searchOrScan, stem, tokenize, tokenOverlapScore } from '../keyword.js'
 import { InMemoryStorage } from '../../in-memory-storage.js'
+import { logger } from '../../../logging/logger.js'
+import type { Storage } from '../../storage.js'
+import type { SearchStrategy } from '../types.js'
 
 describe('KeywordSearchStrategy', () => {
   it('returns matching entries scored by token overlap', async () => {
@@ -154,6 +157,51 @@ describe('KeywordSearchStrategy', () => {
     for (const query of ['model family prefer', 'preferred models', 'preferring model']) {
       expect((await KeywordSearchStrategy.search(storage, query)).map(({ key }) => key)).toStrictEqual(['prefs.md'])
     }
+  })
+})
+
+describe('searchOrScan', () => {
+  const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
+
+  /** A custom backend implementing only the required members, so it has no `search` of its own. */
+  const withoutSearch = (inner: InMemoryStorage): Storage => ({
+    write: (key, data) => inner.write(key, data),
+    read: (key) => inner.read(key),
+    delete: (key) => inner.delete(key),
+    list: (query) => inner.list(query),
+  })
+
+  it('uses the storage own search when it has one', async () => {
+    const strategy: SearchStrategy<InMemoryStorage> = { search: async () => [{ key: 'ranked.md', score: 1 }] }
+    const storage = new InMemoryStorage({ searchStrategy: strategy })
+    await storage.write('scanned.md', bytes('enable dark mode in settings'))
+
+    expect(await searchOrScan(storage, 'dark mode')).toStrictEqual([{ key: 'ranked.md', score: 1 }])
+  })
+
+  it('scans by keyword when the storage has no search', async () => {
+    const inner = new InMemoryStorage()
+    await inner.write('notes.md', bytes('enable dark mode in settings'))
+
+    const results = await searchOrScan(withoutSearch(inner), 'dark mode')
+
+    expect(results.map(({ key }) => key)).toStrictEqual(['notes.md'])
+  })
+
+  it('scans by keyword when the storage search throws', async () => {
+    using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const failing: SearchStrategy<InMemoryStorage> = {
+      search: async () => {
+        throw new Error('index unavailable')
+      },
+    }
+    const storage = new InMemoryStorage({ searchStrategy: failing })
+    await storage.write('notes.md', bytes('enable dark mode in settings'))
+
+    const results = await searchOrScan(storage, 'dark mode')
+
+    expect(results.map(({ key }) => key)).toStrictEqual(['notes.md'])
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('falling back to a keyword scan'))
   })
 })
 

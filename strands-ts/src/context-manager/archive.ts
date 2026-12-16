@@ -10,7 +10,7 @@
 
 import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
 import type { StorageSearchResult } from '../storage/storage.js'
-import { KeywordSearchStrategy } from '../storage/search/keyword.js'
+import { searchOrScan } from '../storage/search/keyword.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
@@ -287,14 +287,7 @@ export class Archive {
    * scanned by keyword instead.
    */
   async search(query: string): Promise<StorageSearchResult[]> {
-    if (this._searchStorage.search) {
-      try {
-        return await this._searchStorage.search(query)
-      } catch (error) {
-        logger.warn(`error=<${error}> | archive search failed, falling back to a keyword scan`)
-      }
-    }
-    return KeywordSearchStrategy.search(this._searchStorage, query)
+    return searchOrScan(this._searchStorage, query)
   }
 
   /**
