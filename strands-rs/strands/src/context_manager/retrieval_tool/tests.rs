@@ -91,10 +91,14 @@ async fn adds_the_window_note_when_a_tool_result_ends_with_a_window_notice() {
     let notice = "[Showing lines 1-20 of 4001. Use offset/limit to read more.]";
     let lines = (1..=20).map(|index| format!("line {index}")).collect::<Vec<_>>();
     let (archive, reference) = archive_with_text(&format!("{}\n{notice}", lines.join("\n"))).await;
-    let result = invoke(&archive, json!({ "reference": reference, "pattern": "needle" })).await;
-    let result = result.as_str().unwrap();
-    assert!(result.starts_with("No matches found for pattern 'needle' (searched 21 lines).\n\n"));
-    assert!(result.contains("only a window of the original output"));
+    assert_eq!(
+        invoke(&archive, json!({ "reference": reference, "pattern": "needle" })).await,
+        json!(concat!(
+            "No matches found for pattern 'needle' (searched 21 lines).\n\n",
+            "[This reference holds only a window of the original output (\"Showing lines 1-20 of 4001. Use offset/limit ",
+            "to read more.\"). The rest is not stored here; call the original tool again with an offset to get it.]"
+        ))
+    );
 }
 
 #[tokio::test]

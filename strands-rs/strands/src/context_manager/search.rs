@@ -408,6 +408,16 @@ mod tests {
     }
 
     #[test]
+    fn measures_the_window_notice_cap_in_utf16_units() {
+        // 200 chars but 201 UTF-16 units: the emoji takes two.
+        let over_cap = format!("{:x<199}]", "[Showing lines 1-20 of 4001. \u{1f600}");
+        assert_eq!(
+            search(&format!("a\n{over_cap}"), "nonexistent", 5, 10_000),
+            "No matches found for pattern 'nonexistent' (searched 2 lines)."
+        );
+    }
+
+    #[test]
     fn adds_no_window_note_when_detection_is_turned_off() {
         let input = SearchInput {
             pattern: Some("nonexistent".to_owned()),
