@@ -317,7 +317,10 @@ impl ContextManager {
     /// tokens before a call nor reduces a history the heuristic estimate puts over the limit — an
     /// agent that configures nothing keeps every message it has until the model refuses one. It
     /// marks no turn opener either, so such an agent sends and stores the messages its caller
-    /// passed; the emergency truncation reads the opener off the unmarked fallback.
+    /// passed; the emergency truncation reads the opener off the unmarked fallback. A session
+    /// saved under a manager that did mark therefore resumes with a mark this one will not
+    /// refresh, which costs the truncation one protected message and never the current request,
+    /// since it removes from the oldest end.
     ///
     /// # Errors
     ///

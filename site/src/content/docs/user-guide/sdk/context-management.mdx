@@ -215,9 +215,22 @@ Passing a conversation manager to `conversationManager`, or constructing a
 Conversation managers and the `conversation_manager` parameter are removed, with no
 deprecation period: `strands::ConversationManager` and the null, sliding-window and
 summarizing managers shipped in `rust/v0.1.0` and are gone in the next release. Code
-that names one no longer compiles. Drop the parameter, and set `context_manager` if
-you want history reduced before the model reports an overflow — leaving it unset
-reduces only on an overflow the model reports.
+that names one no longer compiles.
+
+What to do depends on what you had:
+
+- **You passed a manager.** Drop the parameter and set `context_manager` to the
+  equivalent below.
+- **You passed nothing** and relied on the default 40-message sliding window. Leave
+  `context_manager` unset and your history is kept until the model rejects it, then
+  reduced. To keep trimming before the limit, set `context_manager` — the recipe
+  below is the closest equivalent.
+- **You wrote your own `impl ConversationManager`.** Write an `impl ContextStrategy`
+  and pass it in `strategies`. `reduce` becomes `apply`, taking a `ContextState`
+  rather than `ConversationManagerReduceOptions`, and still returns whether it
+  changed anything. There is no `compression_threshold`: a strategy declares when it
+  runs through `when(...)` conditions, and `ContextState::overflow` tells it whether
+  the model has already rejected the request.
 
 </Tab>
 </Tabs>
@@ -249,12 +262,23 @@ Use the matching migration path as a starting point:
 </Tab>
 <Tab label="Rust">
 
-| Before                             | After                                                            |
-| ---------------------------------- | ---------------------------------------------------------------- |
-| `SummarizingConversationManager`   | `Offload::summarize(OffloadTarget::All, ...)`                    |
-| `SlidingWindowConversationManager` | No exact equivalent. Use `Offload::drop` or `Offload::truncate`. |
-| `NullConversationManager`          | `ContextManagerStrategy::Disabled`                               |
-| `ContextManagerStrategy::Auto`     | Unchanged                                                        |
+| Before                             | After                                             |
+| ---------------------------------- | ------------------------------------------------- |
+| `SummarizingConversationManager`   | `Offload::summarize(OffloadTarget::All, ...)`     |
+| `SlidingWindowConversationManager` | No exact equivalent. `Offload::drop` — see below. |
+| `NullConversationManager`          | `ContextManagerStrategy::Disabled`                |
+| `ContextManagerStrategy::Auto`     | Unchanged                                         |
+
+A 40-message window, which is what an unset `conversation_manager` used to give you:
+
+```rust
+--8<-- "user-guide/sdk/context-management.rs:sliding_window"
+```
+
+This keeps the newest 40 messages, like the window it replaces. It differs in three
+ways: it runs before each model call rather than after each invocation, it never
+removes the first message, and it leaves a one-line marker in place of what it
+removed instead of removing it silently.
 
 </Tab>
 </Tabs>
