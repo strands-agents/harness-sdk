@@ -77,7 +77,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── components/               # Custom Astro components
 │   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
 │   │   ├── CourseNotice.astro    # Course recording and example update notices
-│   │   ├── ErgoReviewerSource.astro # Blog code excerpts from the samples checkout
+│   │   ├── BlogSampleSource.astro # Blog code excerpts and file tabs from the samples checkout
 │   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
 │   │   ├── HarnessLandingPage.astro  # Shared landing page design for Harness and Harness SDK
 │   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
@@ -125,7 +125,6 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── pages/                    # Astro pages, including generated /examples routes
 │   │   ├── box.astro             # Standalone Box product landing page
 │   │   ├── careers.astro         # Standalone careers page listing the jobs collection
-│   │   ├── downloads/            # Source archives generated for site examples
 │   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint
 │   │   ├── decider.astro         # Standalone Decider product landing page
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
@@ -205,8 +204,10 @@ Run a local development server at http://localhost:4321/:
 npm run dev
 ```
 
-To preview the Ergo reviewer article with its code and download, set `SAMPLES_SOURCE_DIR` to a checkout of
-`strands-agents/samples` that contains `rust/05-technical-use-cases/ergo-pr-reviewer`.
+To embed a Strands sample in a blog post, set `sample` in frontmatter to its directory in `strands-agents/samples`.
+In MDX, pass `props.sample` to `BlogSampleSource` with the file tabs or named section to display. Use
+`props.sample.githubUrl` for the repository link. Set `SAMPLES_SOURCE_DIR` to a checkout containing the sample to preview
+the source locally.
 
 ### 2. Making Changes
 

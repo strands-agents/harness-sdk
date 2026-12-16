@@ -284,6 +284,15 @@ export const catalogEntrySchema = z
   })
 export type CatalogEntryData = z.infer<typeof catalogEntrySchema>
 
+const sampleRelativePath = z
+  .string()
+  .refine(
+    (value) =>
+      !/[\\:\x00-\x1f\x7f]/.test(value) &&
+      value.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..'),
+    'Use a relative path with forward slashes'
+  )
+
 export const blogSchema = z.object({
   title: z.string(),
   date: z.coerce.date(),
@@ -295,6 +304,7 @@ export const blogSchema = z.object({
     .min(1)
     .refine((keys) => new Set(keys).size === keys.length, 'product keys must be unique'),
   draft: z.boolean().default(false),
+  sample: sampleRelativePath.optional(),
   coverImage: z.string().optional(),
   // For syndicated posts: set to the original URL so search engines credit the source
   canonicalUrl: z.string().url().optional(),

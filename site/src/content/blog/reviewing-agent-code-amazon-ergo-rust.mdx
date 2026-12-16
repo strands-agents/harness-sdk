@@ -1,7 +1,7 @@
 ---
 title: 'Build a Rust PR review agent with Amazon Ergo'
 date: 2026-12-16
-description: 'I built a Rust PR reviewer with Amazon Ergo and the Strands Harness SDK. The sample runs locally and supports Amazon Bedrock and OpenRouter.'
+description: 'Build a Rust agent that reviews AI-written PRs and runs your tests locally. Use the Strands Harness SDK with Amazon Ergo on Amazon Bedrock or OpenRouter.'
 authors:
   - tim-moreton
 tags:
@@ -13,14 +13,11 @@ product:
   - harness
   - harness-sdk
 draft: true
+sample: rust/05-technical-use-cases/ergo-pr-reviewer
 ---
 
 import { pathWithBase } from '../../util/links'
-import { ergoReviewerGitHubUrl, getErgoReviewerSample } from '../../util/ergo-reviewer-sample'
-import ErgoReviewerSource from '../../components/ErgoReviewerSource.astro'
-import { Code } from '@astrojs/starlight/components'
-
-export const reviewerSample = getErgoReviewerSample()
+import BlogSampleSource from '../../components/BlogSampleSource.astro'
 
 When I first used Cursor, autocomplete was the big thing. I'd start typing a line and hit Tab if the suggestion looked
 right. Most of the code was still mine.
@@ -56,11 +53,17 @@ asks for a file and line and a fix the author can try.
 The CLI uses `--provider` to pick an Ergo endpoint. It passes the selected model, tools, and review prompt to
 `create_harness`.
 
-{reviewerSample ? (
-  <ErgoReviewerSource directory={reviewerSample.projectDirectory} />
-) : (
-  <p><a href={ergoReviewerGitHubUrl}>Read the reviewer source on GitHub</a></p>
-)}
+<BlogSampleSource
+  sample={props.sample}
+  excerpt={{ path: 'src/main.rs', lang: 'rust', section: 'reviewer_wiring' }}
+  files={[
+    { path: 'src/main.rs', label: 'main.rs', lang: 'rust' },
+    { path: 'src/repository.rs', label: 'repository.rs', lang: 'rust' },
+    { path: 'src/verification.rs', label: 'verification.rs', lang: 'rust' },
+    { path: 'review-prompt.md', lang: 'markdown' },
+    { path: 'Cargo.toml', lang: 'toml' },
+  ]}
+/>
 
 ## 2. Pick a branch to review
 
@@ -70,17 +73,12 @@ You'll need Git and Rust 1.96 or later. To install Rust and Cargo on macOS or Li
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-{reviewerSample ? (
-  <>
-    <p><a href={pathWithBase('/downloads/ergo-pr-reviewer.tar.gz')} download>Download the source archive</a> and unpack it.</p>
-    <Code lang="bash" code={'tar -xzf ergo-pr-reviewer.tar.gz\ncd ergo-pr-reviewer'} />
-  </>
-) : (
-  <>
-    <p>Clone the Strands samples repository and open the reviewer directory.</p>
-    <Code lang="bash" code={'git clone https://github.com/strands-agents/samples.git\ncd samples/rust/05-technical-use-cases/ergo-pr-reviewer'} />
-  </>
-)}
+<p>Get the <a href={props.sample.githubUrl}>reviewer source from Strands Samples</a> and open the project directory.</p>
+
+```bash
+git clone https://github.com/strands-agents/samples.git
+cd samples/rust/05-technical-use-cases/ergo-pr-reviewer
+```
 
 Point the reviewer at your Git checkout. Set the base to the PR's target branch. `HEAD` reviews the checked-out commit.
 Put your usual test or lint command after the final `--`.
@@ -129,12 +127,9 @@ Ergo requests go to the provider you pick.
 The reviewer prints a Markdown report with findings, verification, and a verdict. Use `--instructions` to pass along
 the PR's intent or acceptance criteria. Run checks on branches you trust to execute locally.
 
-## 4. Download and start reviewing
+## 4. Start reviewing
 
-<a href={ergoReviewerGitHubUrl}>View the Rust PR reviewer on GitHub</a>
-{reviewerSample && (
-  <p><a href={pathWithBase('/downloads/ergo-pr-reviewer.tar.gz')} download>Download the Rust PR reviewer</a></p>
-)}
+<a href={props.sample.githubUrl}>View the Rust PR reviewer on GitHub</a>
 
 Try it on your next PR. Give it the base and head refs and the same check you'd run by hand.
 
