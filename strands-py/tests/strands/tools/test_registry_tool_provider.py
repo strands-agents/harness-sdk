@@ -1,5 +1,6 @@
 """Unit tests for ToolRegistry ToolProvider functionality."""
 
+import threading
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -414,6 +415,30 @@ def test_mcp_refresh_during_the_first_listing_applies_once_the_tools_are_recorde
 
     client._tools_changed_listeners[registry._registry_id](["a", "b"], [])
     assert list(registry.registry) == []
+
+
+def test_mcp_refresh_from_the_client_thread_is_applied_on_the_reader_thread():
+    """Test that an idle refresh never writes the registry from the MCP thread, so a direct registry write sticks."""
+    client = _mcp_client_with_tools([MockAgentTool("mcp_a")])
+    registry = ToolRegistry()
+    registry.process_tools([client, MockAgentTool("sandbox_bash")])
+    applied_on = []
+    apply = registry._apply_provider_refreshes
+
+    def recording_apply():
+        applied_on.append(threading.current_thread())
+        apply()
+
+    registry._apply_provider_refreshes = recording_apply
+    listener = client._tools_changed_listeners[registry._registry_id]
+    worker = threading.Thread(target=listener, args=(["mcp_a"], [MockAgentTool("mcp_b")]))
+    worker.start()
+    worker.join()
+
+    registry.registry.pop("sandbox_bash", None)
+
+    assert list(registry.registry) == ["mcp_b"]
+    assert applied_on == [threading.current_thread()]
 
 
 def test_mcp_refresh_listener_removed_on_cleanup():
