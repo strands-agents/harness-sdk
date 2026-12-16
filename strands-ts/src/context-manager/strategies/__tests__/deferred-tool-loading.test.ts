@@ -549,6 +549,7 @@ describe('DeferredToolLoadingStrategy', () => {
     ['warns once when it sends stubs to a model the shared model info does not list', undefined, 'unlisted-a', 1],
     ['does not warn when the model config chose stubs', 'stubs' as const, 'unlisted-b', 0],
     ['does not warn when the shared model info lists the model', undefined, 'gpt-5.4', 0],
+    ['warns when only a family in the shared model info matches the model', undefined, 'gpt-6.9-unlisted', 1],
   ])('%s', async (_name, deferredToolLoading, modelId, warnings) => {
     using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const { agent, model } = makeAgent(deferredToolLoading)

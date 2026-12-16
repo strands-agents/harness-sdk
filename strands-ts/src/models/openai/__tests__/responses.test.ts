@@ -281,7 +281,8 @@ describe("OpenAIModel (api: 'responses')", () => {
     it.each([
       ['gpt-6.2-sol', { cacheConfig: {} }, true],
       ['openai.gpt-6.2-astra', {}, true],
-      ['gpt-6.1-sol', { cacheConfig: {} }, false],
+      ['gpt-6.1-sol', { cacheConfig: {} }, true],
+      ['gpt-5.6', { cacheConfig: {} }, false],
       ['gpt-6.2-sol', { stateful: true }, false],
     ])(
       // Guards against GPT-6.2 never caching instructions (#6367).

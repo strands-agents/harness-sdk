@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 const MODEL_INFO_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/model-info.json"));
@@ -31,22 +32,18 @@ pub(crate) struct ModelEntry {
     pub(crate) capabilities: ModelCapabilities,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ModelInfoData {
+    families: IndexMap<String, ModelEntry>,
     models: HashMap<String, ModelEntry>,
 }
 
-static MODELS: LazyLock<HashMap<String, ModelEntry>> = LazyLock::new(|| {
-    serde_json::from_str::<ModelInfoData>(MODEL_INFO_JSON).map_or_else(
-        |error| {
-            tracing::error!("error=<{error}> | embedded model info data is invalid | using no model info");
-            HashMap::new()
-        },
-        |data| data.models,
-    )
+static DATA: LazyLock<ModelInfoData> = LazyLock::new(|| {
+    serde_json::from_str(MODEL_INFO_JSON).unwrap_or_else(|error| {
+        tracing::error!("error=<{error}> | embedded model info data is invalid | using no model info");
+        ModelInfoData::default()
+    })
 });
-
-static EMPTY: LazyLock<ModelEntry> = LazyLock::new(ModelEntry::default);
 
 fn all_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
@@ -79,21 +76,72 @@ fn strip_date_suffix(model_id: &str) -> &str {
     if dated { &model_id[..start] } else { model_id }
 }
 
-/// The model's entry, matched by the SDK's rule (version suffix, date, leading segments); empty
-/// when unknown.
-pub(crate) fn lookup_model(model_id: &str) -> &'static ModelEntry {
+/// Whether `text` matches `pattern` in full, where `*` matches any run of characters.
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = text.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = parts.collect();
+    let Some(last) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(index) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[index + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// The family patterns that match any of the candidate ids, fewest literal characters first.
+fn matching_families<'a>(patterns: impl Iterator<Item = &'a str>, candidates: &[&str]) -> Vec<&'a str> {
+    let mut matching: Vec<&str> = patterns
+        .filter(|pattern| candidates.iter().any(|id| glob_matches(pattern, id)))
+        .collect();
+    matching.sort_by_key(|pattern| pattern.chars().filter(|&c| c != '*').count());
+    matching
+}
+
+/// The model's entry by the SDK's rule (version suffix, date, leading segments, families); empty
+/// when unknown. Every matching family and entry is merged, the more specific winning, as the SDK
+/// does.
+pub(crate) fn lookup_model(model_id: &str) -> ModelEntry {
+    let mut candidates = Vec::new();
     let mut candidate = model_id;
     loop {
         let unversioned = strip_version_suffix(candidate);
-        let keys = [candidate, unversioned, strip_date_suffix(unversioned)];
-        if let Some(entry) = keys.iter().find_map(|key| MODELS.get(*key)) {
-            return entry;
-        }
+        candidates.extend([candidate, unversioned, strip_date_suffix(unversioned)]);
         let Some((_, rest)) = candidate.split_once('.') else {
-            return &EMPTY;
+            break;
         };
         candidate = rest;
     }
+    let families = matching_families(DATA.families.keys().map(String::as_str), &candidates);
+    let mut exact: Vec<&str> = Vec::new();
+    for id in candidates.iter().rev() {
+        if DATA.models.contains_key(*id) && !exact.contains(id) {
+            exact.push(id);
+        }
+    }
+    let entries = families
+        .iter()
+        .filter_map(|key| DATA.families.get(*key))
+        .chain(exact.iter().filter_map(|key| DATA.models.get(*key)));
+    let mut merged = ModelEntry::default();
+    for entry in entries {
+        if entry.limits.max_output_tokens.is_some() {
+            merged.limits.max_output_tokens = entry.limits.max_output_tokens;
+        }
+        if entry.capabilities.default_effort.is_some() {
+            merged
+                .capabilities
+                .default_effort
+                .clone_from(&entry.capabilities.default_effort);
+        }
+    }
+    merged
 }
 
 #[cfg(test)]

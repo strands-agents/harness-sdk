@@ -15,7 +15,7 @@ import {
 } from '../../middleware/stages.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from '../../models/defaults.js'
 import { heuristicJson, type Model, type StreamOptions } from '../../models/model.js'
-import { lookupModel } from '../../models/model-info.js'
+import { isListedModel } from '../../models/model-info.js'
 import { LOAD_TOOLS_TOOL_NAME } from '../../tools/load-tools.js'
 import { STRUCTURED_OUTPUT_TOOL_NAME } from '../../tools/structured-output-tool.js'
 import { TextBlock, ToolReferenceBlock, ToolResultBlock, type Message } from '../../types/messages.js'
@@ -346,7 +346,7 @@ function takesStubsByDefault(model: Model): boolean {
   return (
     model.modelInfo.capabilities?.deferredToolLoading === 'stubs' &&
     model.getConfig().modelInfo?.capabilities?.deferredToolLoading === undefined &&
-    lookupModel(model.modelId ?? '') === undefined
+    !isListedModel(model.modelId ?? '')
   )
 }
 

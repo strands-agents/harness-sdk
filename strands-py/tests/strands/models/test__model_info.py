@@ -4,14 +4,18 @@ import json
 import pathlib
 import re
 import unittest.mock
+from dataclasses import fields
 from typing import get_args
 
 import pytest
 
 from strands.models._model_info import (
     _CAPABILITY_FIELDS,
+    _CHAT_COMPLETIONS_TOOLS,
     _LIMIT_FIELDS,
+    _MODELS,
     _PROMPT_CACHING_VALUES,
+    _SYSTEM_PROMPT_PLACEMENT,
     DEFAULT_CONTEXT_WINDOW_LIMIT,
     ModelCapabilities,
     ModelInfo,
@@ -63,6 +67,7 @@ _SHARED_DATA = pathlib.Path(__file__).parents[3] / ".." / "shared" / "model-info
 _PACKAGE_COPY = pathlib.Path(__file__).parents[3] / "src" / "strands" / "models" / "model_info.json"
 
 _MODEL_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.:@-]*$")
+_FAMILY_PATTERN = re.compile(r"^[a-z0-9*][a-z0-9.:@*-]*$")
 _MIME_TYPE_PATTERN = re.compile(r"^(image|video|audio|application|text)/([a-z0-9.+-]+|\*)$")
 _LIMIT_KEYS = ("contextWindow", "maxOutputTokens")
 # The TypeScript SDK reads this key; the Python loader skips it until the port.
@@ -132,26 +137,26 @@ def test_lookup_model_resolves_every_spelling_of_a_model_to_its_one_entry():
     exp_entry = lookup_model("claude-opus-5-5")
 
     assert exp_entry.limits.context_window == 1_000_000
-    assert lookup_model("anthropic.claude-opus-5-5") is exp_entry
-    assert lookup_model("us.anthropic.claude-opus-5-5") is exp_entry
-    assert lookup_model("arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5") is exp_entry
+    assert lookup_model("anthropic.claude-opus-5-5") == exp_entry
+    assert lookup_model("us.anthropic.claude-opus-5-5") == exp_entry
+    assert lookup_model("arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5") == exp_entry
 
 
 def test_lookup_model_resolves_a_dated_snapshot_to_the_undated_model():
-    assert lookup_model("anthropic.claude-opus-5-5-20260401-v1:0") is lookup_model("claude-opus-5-5")
-    assert lookup_model("claude-haiku-4-5@20251001") is lookup_model("claude-haiku-4-5")
+    assert lookup_model("anthropic.claude-opus-5-5-20260401-v1:0") == lookup_model("claude-opus-5-5")
+    assert lookup_model("claude-haiku-4-5@20251001") == lookup_model("claude-haiku-4-5")
     assert lookup_model("claude-3-5-haiku-20241022").limits.context_window == 200_000
-    assert lookup_model("gpt-5.4-2026-03-05") is lookup_model("gpt-5.4")
-    assert lookup_model("gpt-4o-mini-2024-07-18") is lookup_model("gpt-4o-mini")
+    assert lookup_model("gpt-5.4-2026-03-05") == lookup_model("gpt-5.4")
+    assert lookup_model("gpt-4o-mini-2024-07-18") == lookup_model("gpt-4o-mini")
 
 
 def test_lookup_model_drops_a_leading_provider_segment():
     """Regression test for https://github.com/strands-agents/harness-sdk/issues/6347."""
-    assert lookup_model("openai/gpt-5.6") is lookup_model("gpt-5.6")
-    assert lookup_model("openai/gpt-5.6-2026-04-23") is lookup_model("gpt-5.6")
-    assert lookup_model("anthropic/claude-3-7-sonnet-20250219") is lookup_model("claude-3-7-sonnet-20250219")
-    assert lookup_model("openrouter/openai/gpt-4o") is lookup_model("gpt-4o")
-    assert lookup_model("bedrock/openai.gpt-6.1-sol") is lookup_model("openai.gpt-6.1-sol")
+    assert lookup_model("openai/gpt-5.6") == lookup_model("gpt-5.6")
+    assert lookup_model("openai/gpt-5.6-2026-04-23") == lookup_model("gpt-5.6")
+    assert lookup_model("anthropic/claude-3-7-sonnet-20250219") == lookup_model("claude-3-7-sonnet-20250219")
+    assert lookup_model("openrouter/openai/gpt-4o") == lookup_model("gpt-4o")
+    assert lookup_model("bedrock/openai.gpt-6.1-sol") == lookup_model("openai.gpt-6.1-sol")
 
 
 def test_lookup_model_does_not_read_inherited_object_keys():
@@ -160,7 +165,7 @@ def test_lookup_model_does_not_read_inherited_object_keys():
 
 
 def test_lookup_model_ignores_a_trailing_bedrock_version_suffix():
-    assert lookup_model("anthropic.claude-3-5-haiku-20241022-v1:0") is lookup_model("claude-3-5-haiku-20241022")
+    assert lookup_model("anthropic.claude-3-5-haiku-20241022-v1:0") == lookup_model("claude-3-5-haiku-20241022")
     assert lookup_model("us.anthropic.claude-3-5-sonnet-20241022-v2:0").limits.context_window == 200_000
 
 
@@ -306,7 +311,8 @@ def test_lookup_chat_completions_tools_reads_the_fact_from_the_entry_the_id_reso
     [
         ("gpt-6.2-sol", "message"),
         ("openai.gpt-6.2-astra", "message"),
-        ("gpt-6.1-sol", None),
+        ("gpt-6.1-sol", "message"),
+        ("gpt-5.4", None),
         ("unknown-model", None),
     ],
 )
@@ -355,11 +361,12 @@ _DEFAULT_EFFORT_VALUES = {"minimal", "low", "medium", "high", "xhigh", "max"}
 def test_shared_data_has_only_known_fields_with_the_right_types_in_every_entry():
     data = json.loads(_SHARED_DATA.read_text(encoding="utf-8"))
 
-    assert sorted(data.keys()) == ["$comment", "defaults", "models"]
+    assert sorted(data.keys()) == ["$comment", "defaults", "families", "models"]
     assert data["defaults"] == {"limits": {"contextWindow": DEFAULT_CONTEXT_WINDOW_LIMIT}}
+    assert all("*" in pattern and _FAMILY_PATTERN.match(pattern) for pattern in data["families"])
 
-    for model_id, entry in data["models"].items():
-        assert _MODEL_ID_PATTERN.match(model_id), model_id
+    for model_id, entry in {**data["families"], **data["models"]}.items():
+        assert model_id in data["families"] or _MODEL_ID_PATTERN.match(model_id), model_id
         assert set(entry) <= {"limits", "capabilities"}, model_id
         for key, value in entry.get("limits", {}).items():
             assert key in _LIMIT_KEYS, f"{model_id}.limits.{key}"
@@ -407,3 +414,81 @@ def test_lookup_model_info_gives_gemini_4_carbon_the_same_mime_types_as_argon():
     carbon = lookup_model_info("gemini-4-carbon").capabilities.accepted_mime_types
     assert carbon is not None
     assert carbon == lookup_model_info("gemini-4-argon").capabilities.accepted_mime_types
+
+
+_GPT_6_FAMILY = ModelInfo(
+    capabilities=ModelCapabilities(prompt_caching="cache_points"), limits=ModelLimits(context_window=1_050_000)
+)
+
+
+@pytest.mark.parametrize("model_id", ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0", "openai/gpt-6.4-luna-2027-01-01"])
+def test_lookup_gives_an_unlisted_model_its_family_facts(model_id):
+    assert lookup_model(model_id) == _GPT_6_FAMILY
+    assert lookup_system_prompt_placement(model_id) == "message"
+    assert lookup_chat_completions_tools(model_id) is None
+
+
+def test_lookup_lets_entries_override_the_family_and_the_shorter_id():
+    sol = lookup_model_info("openai.gpt-6.1-sol")
+    assert sol.limits.context_window == 1_000_000
+    assert sol.capabilities.accepted_mime_types == ("image/*", "application/*", "text/*")
+    assert lookup_model_info("gpt-6-cyber").capabilities.prompt_caching == "unsupported"
+    assert lookup_chat_completions_tools("gpt-6-luna") == "reasoningOff"
+
+
+@pytest.mark.parametrize("model_id", ["gpt-5.9", "my-gpt-6.4", "unknown-model"])
+def test_lookup_leaves_ids_no_family_fully_matches_unknown(model_id):
+    assert lookup_model(model_id) is None
+
+
+def test_lookup_lets_a_pattern_with_more_literal_characters_win():
+    narrow = ModelInfo(limits=ModelLimits(context_window=1))
+    broad = ModelInfo(limits=ModelLimits(context_window=2, max_output_tokens=3))
+    families = [("gpt-7.1*", re.compile(r"gpt\-7\.1.*")), ("gpt-*", re.compile(r"gpt\-.*"))]
+    with (
+        unittest.mock.patch.dict(_MODELS, {"gpt-7.1*": narrow, "gpt-*": broad}),
+        unittest.mock.patch("strands.models._model_info._FAMILIES", families),
+    ):
+        assert lookup_model("gpt-7.1-x") == ModelInfo(limits=ModelLimits(context_window=1, max_output_tokens=3))
+        assert lookup_model("gpt-7.2-x") == broad
+
+
+# What each listed model inherits from a family or a shorter id's entry; any other change fails the test below.
+_INHERITED_FACTS = {
+    **{
+        (model_id, "systemPromptPlacement"): "message"
+        for model_id in (
+            "gpt-6-astra",
+            "gpt-6.1-sol",
+            "openai.gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "openai.gpt-6.1-terra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-6-cyber",
+        )
+    },
+    ("openai.gpt-6.1-terra", "prompt_caching"): "cache_points",
+}
+
+
+def _facts(info, chat_completions_tools, system_prompt_placement):
+    return {
+        **{field.name: getattr(info.capabilities, field.name) for field in fields(ModelCapabilities)},
+        **{field.name: getattr(info.limits, field.name) for field in fields(ModelLimits)},
+        "chatCompletionsTools": chat_completions_tools,
+        "systemPromptPlacement": system_prompt_placement,
+    }
+
+
+def test_lookup_changes_no_listed_model_beyond_what_it_is_known_to_inherit():
+    changed = {}
+    for model_id in json.loads(_SHARED_DATA.read_text(encoding="utf-8"))["models"]:
+        own = _facts(_MODELS[model_id], _CHAT_COMPLETIONS_TOOLS.get(model_id), _SYSTEM_PROMPT_PLACEMENT.get(model_id))
+        resolved = _facts(
+            lookup_model_info(model_id),
+            lookup_chat_completions_tools(model_id),
+            lookup_system_prompt_placement(model_id),
+        )
+        changed.update({(model_id, name): value for name, value in resolved.items() if value != own[name]})
+    assert changed == _INHERITED_FACTS

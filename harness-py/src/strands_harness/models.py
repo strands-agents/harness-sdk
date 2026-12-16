@@ -42,23 +42,38 @@ _ANTHROPIC_WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "a
 _VERSION_SUFFIX = re.compile(r"-(?:v\d+(?::\d+)?|\d+:\d+)$")
 _DATE_SUFFIX = re.compile(r"[-@](?:\d{8}|\d{4}-\d{2}-\d{2})$")
 # The shared model info (``shared/model-info.json``); hatch_build.py copies it into the package.
-_MODELS: dict[str, dict[str, Any]] = json.loads(
+_DATA: dict[str, Any] = json.loads(
     resources.files("strands_harness").joinpath("model_info.json").read_text(encoding="utf-8")
-)["models"]
+)
+_MODELS: dict[str, dict[str, Any]] = _DATA["models"]
+# Family patterns (``gpt-6*``), where ``*`` matches any run of characters.
+_FAMILIES = [
+    (re.compile(".*".join(map(re.escape, key.split("*")))), key, entry) for key, entry in _DATA["families"].items()
+]
 
 
 def _lookup_model(model_id: str) -> dict[str, Any]:
-    """The model's entry, matched by the SDK's rule (version suffix, date, leading segments); empty when unknown."""
+    """The model's entry by the SDK's rule (version suffix, date, leading segments, families); empty when unknown.
+
+    Every matching family and entry is merged per section, the more specific winning, as the SDK does.
+    """
+    candidates = []
     candidate = model_id
     while True:
         unversioned = _VERSION_SUFFIX.sub("", candidate)
-        for key in (candidate, unversioned, _DATE_SUFFIX.sub("", unversioned)):
-            if key in _MODELS:
-                return _MODELS[key]
+        candidates += [candidate, unversioned, _DATE_SUFFIX.sub("", unversioned)]
         dot_index = candidate.find(".")
         if dot_index == -1:
-            return {}
+            break
         candidate = candidate[dot_index + 1 :]
+    families = [(key, entry) for pattern, key, entry in _FAMILIES if any(pattern.fullmatch(c) for c in candidates)]
+    families.sort(key=lambda family: len(family[0].replace("*", "")))
+    exact = [_MODELS[key] for key in dict.fromkeys(reversed(candidates)) if key in _MODELS]
+    merged: dict[str, Any] = {}
+    for entry in [entry for _, entry in families] + exact:
+        for section, fields in entry.items():
+            merged[section] = {**merged.get(section, {}), **fields}
+    return merged
 
 
 def _claude_max_tokens(model_id: str) -> int:
