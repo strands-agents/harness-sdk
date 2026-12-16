@@ -198,7 +198,8 @@ asyncio.run(main())
 
 With no `fetch` configured, the decision model sends the request with the global `fetch`
 and gives up after 30 seconds. The timeout covers the whole request, including reading the
-response. Pass a `cancelSignal` to `ask` to give up sooner:
+response; see [Errors](#errors) for what a timeout raises. Pass a `cancelSignal` to `ask`
+to give up sooner:
 
 ```typescript
 --8<-- "user-guide/sdk/decision-models/models/decisions-api_imports.ts:timeout_imports"

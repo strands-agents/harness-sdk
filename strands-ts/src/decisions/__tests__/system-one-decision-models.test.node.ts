@@ -405,22 +405,29 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
     })
 
     it('combines the default timeout with the cancel signal', async () => {
-      const timeoutSignal = new AbortController().signal
-      vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutSignal)
+      const timeoutControllers: AbortController[] = []
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+        const controller = new AbortController()
+        timeoutControllers.push(controller)
+        return controller.signal
+      })
       const fetch = fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }))
       vi.stubGlobal('fetch', fetch)
       const decision = create({ apiKey: 'test-key' })
-      const controller = new AbortController()
+      const cancelled = new AbortController()
+      const timedOut = new AbortController()
 
-      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } }, { cancelSignal: controller.signal })
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } }, { cancelSignal: cancelled.signal })
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } }, { cancelSignal: timedOut.signal })
       await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
 
-      const [combined, timeoutOnly] = vi.mocked(fetch).mock.calls.map(([, init]) => init?.signal)
-      expect(timeoutOnly).toBe(timeoutSignal)
-      expect(combined?.aborted).toBe(false)
-      controller.abort(new Error('cancelled'))
-      expect(combined?.aborted).toBe(true)
-      expect(combined?.reason).toEqual(new Error('cancelled'))
+      const [byCancel, byTimeout, timeoutOnly] = vi.mocked(fetch).mock.calls.map(([, init]) => init?.signal)
+      expect(timeoutOnly).toBe(timeoutControllers[2]!.signal)
+      cancelled.abort(new Error('cancelled'))
+      expect(byCancel?.reason).toEqual(new Error('cancelled'))
+      expect(byTimeout?.aborted).toBe(false)
+      timeoutControllers[1]!.abort(new Error('timed out'))
+      expect(byTimeout?.reason).toEqual(new Error('timed out'))
     })
 
     it('leaves the timeout of a caller-supplied fetch to the caller', async () => {
