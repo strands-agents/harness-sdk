@@ -16,6 +16,7 @@ import { InterruptResponseContent } from '../../../types/interrupt.js'
 import type { JSONValue } from '../../../types/json.js'
 import { serializeStateSerializable } from '../../../types/serializable.js'
 import { limitStopMessage, TextBlock, ToolResultBlock } from '../../../types/messages.js'
+import { ensureStrictJsonSchema, findUnsupportedStrictKeywords } from '../../../models/strict-schema.js'
 
 /** Model whose turns hand off (or finish) through the swarm's structured output tool. */
 function handoffModel(...handoffs: { agentId?: string; message: string }[]): MockMessageModel {
@@ -451,5 +452,17 @@ describe('swarm tool', () => {
       ])
       expect(storedTurns(parent)).toEqual({ t1: turn })
     })
+  })
+})
+
+describe('swarm strict schema', () => {
+  it('moves the agent count bound into the description and keeps minItems: 1', () => {
+    const strict = ensureStrictJsonSchema(swarm.toolSpec.inputSchema!)
+    const { agents } = (strict as { properties: Record<string, Record<string, unknown>> }).properties
+
+    expect(agents).toHaveProperty('minItems', 1)
+    expect(agents).not.toHaveProperty('maxItems')
+    expect(agents!['description']).toBe(`Agent specifications.\n\n{maxItems: ${DEFAULT_SWARM_MAX_AGENTS}}`)
+    expect(findUnsupportedStrictKeywords(strict)).toEqual([])
   })
 })

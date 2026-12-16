@@ -311,7 +311,7 @@ Common configuration parameters include:
 - `cache_prompt` - Cache point type for the system prompt (deprecated, use `cache_config`)
 - `cache_config` - Configuration for prompt caching (e.g., `CacheConfig(strategy="auto")`)
 - `cache_tools` - Enable tool caching (deprecated, use `cache_config` with `CacheConfig(tools_ttl=...)`)
-- `strict_tools` - Enforce structured output on tool definitions. Bedrock's strict mode restricts which JSON Schema features tool input schemas may use (for example, `oneOf` is unsupported), so a schema that uses an unsupported feature fails at request time. See the [Bedrock structured output documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)
+- `strict_tools` - Enforce structured output on tool definitions. Bedrock's strict mode rejects numeric and array size bounds (such as `minimum` and `maxItems`) and doesn't enforce string length bounds (`minLength`, `maxLength`), so the SDK moves all of them into each field's description. A `@tool` function still enforces the bounds declared with `Field(...)`, on a parameter or inside a Pydantic model it takes, when it validates its input. For bounds that only a JSON schema carries, such as an explicit `inputSchema` or an MCP tool's schema, the description is only a hint to the model. Strict mode also restricts which other JSON Schema features tool input schemas may use (for example, `oneOf` and tuples are unsupported), so a schema that uses an unsupported feature fails at request time. See the [Bedrock structured output documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)
 - `boto_session` - Custom boto3 session for AWS credentials
 - `api_key` - Amazon Bedrock API key for bearer token authentication; requests use the key instead of SigV4 signing
 - `additional_request_fields` - Additional model-specific parameters
@@ -518,6 +518,10 @@ response = agent(
 )
 ```
 
+To attach a JSON or XML file, set `format` to `"json"` or `"xml"` and pass
+UTF-8 bytes or an S3 location. `BedrockModel` sends these documents as `txt` in
+messages and tool results. Choose a model that accepts `txt` documents.
+
 For the full list of input types, see the
 [API reference](@api/python/strands.types.content).
 
@@ -527,6 +531,11 @@ For the full list of input types, see the
 ```typescript
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock.ts:multimodal_full"
 ```
+
+To attach a JSON or XML file, use a `DocumentBlock` with `format: 'json'` or
+`format: 'xml'` and pass the file contents as text or UTF-8 bytes. `BedrockModel`
+sends these documents as `txt` in messages and tool results. Choose a model that
+accepts `txt` documents.
 
 For the full list of input types, see the
 [`ContentBlock` API reference](@api/typescript/ContentBlock).
@@ -784,6 +793,7 @@ family names these fields differently:
 |--------------|------------------|-----------|
 | Anthropic Claude | `thinking: {"type": "adaptive"}`, with depth set by `output_config.effort`. Claude Opus 4.5, Claude Sonnet 4.5, Claude Haiku 4.5, and older models take `thinking: {"type": "enabled", "budget_tokens": N}` instead | [Adaptive thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html), [extended thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html) |
 | OpenAI GPT | OpenAI Chat Completions fields, such as `reasoning_effort: "high"` (or `"low"` or `"medium"`) on gpt-oss models | [OpenAI models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html) |
+| Amazon Ergo | `reasoning: {"effort": "medium"}`, with `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. The model always reasons, so `"none"` fails | [Amazon Ergo-1.0](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html) |
 
 GPT models served only through the OpenAI-compatible endpoint, such as GPT-5.6, use the
 [OpenAI Responses provider](./openai-responses) instead of `BedrockModel`. Set OpenAI's
@@ -1336,13 +1346,13 @@ This typically indicates that the model requires Cross-Region Inference, as docu
 Instead of: 
 
 ```
-anthropic.claude-sonnet-5-5
+anthropic.claude-sonnet-5
 ```
 
 Use: 
 
 ```
-us.anthropic.claude-sonnet-5-5
+us.anthropic.claude-sonnet-5
 ```
 
 
@@ -1351,20 +1361,20 @@ If you encounter the error:
 
 > ValidationException: An error occurred (ValidationException) when calling the ConverseStream operation: The provided model identifier is invalid
 
-This is very likely due to calling Bedrock with an inference model id, such as: `us.anthropic.claude-sonnet-5-5` from a region that does not [support inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html). If so, pass in a valid model id, as follows:
+This is very likely due to calling Bedrock with an inference model id, such as: `us.anthropic.claude-sonnet-5` from a region that does not [support inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html). If so, pass in a valid model id, as follows:
 
 <Tabs>
 <Tab label="Python">
 
 ```python
-agent = Agent(model="anthropic.claude-3-5-sonnet-20241022-v2:0")
+agent = Agent(model="anthropic.claude-sonnet-5")
 ```
 </Tab>
 <Tab label="TypeScript">
 
 ```typescript
 const agent = new Agent({ 
-  model: 'anthropic.claude-3-5-sonnet-20241022-v2:0' 
+  model: 'anthropic.claude-sonnet-5' 
 })
 ```
 </Tab>

@@ -70,7 +70,8 @@ export function resolveSystemOneProviderConfig(
     )
   }
 
-  const modelId = options.modelId?.trim() || defaults.modelId
+  const modelId = (options.modelId ?? defaults.modelId).trim()
+  if (!modelId) throw new Error(`${defaults.className} modelId must be a non-empty string`)
   const defaultMinConfidence = resolveDefaultMinConfidence(
     options.defaultMinConfidence ?? defaults.defaultMinConfidence,
     defaults.className

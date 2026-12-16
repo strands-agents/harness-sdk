@@ -16,6 +16,9 @@ const SYNCHRONIZED_OUTPUT_END = '\u001b[?2026l'
 const SAVE_CURSOR = '\u001b7'
 const RESTORE_CURSOR = '\u001b8'
 const CURSOR_HOME = '\u001b[H'
+const HIDE_CURSOR = '\u001b[?25l'
+const SHOW_CURSOR = '\u001b[?25h'
+const ERASE_SCREEN = '\u001b[2J'
 
 export interface TerminalOutput {
   isTTY?: boolean
@@ -54,9 +57,18 @@ export function hyperlinkEscapes(url: string): { open: string; close: string } |
   return { open: `\u001b]8;;${url}\u0007`, close: '\u001b]8;;\u0007' }
 }
 
+/**
+ * Apple's Terminal ignores SGR mouse encoding (`?1006`) and sends legacy X10 reports (`ESC [ M` and three raw bytes).
+ * Ink ends the escape sequence at `M` and hands the three bytes on as typed text, so each move or click would type
+ * characters into the composer. Mouse reporting stays off there.
+ */
+export function supportsSgrMouse(): boolean {
+  return process.env.TERM_PROGRAM !== 'Apple_Terminal'
+}
+
 export function enterAlternateScreen(output: TerminalOutput = process.stdout): () => void {
   let active = true
-  output.write(`${RESET_KITTY_KEYBOARD}${ENTER_ALTERNATE_SCREEN}${ENABLE_MOUSE}`)
+  output.write(`${RESET_KITTY_KEYBOARD}${ENTER_ALTERNATE_SCREEN}${supportsSgrMouse() ? ENABLE_MOUSE : ''}`)
 
   return (): void => {
     if (!active) {
@@ -80,10 +92,12 @@ export function restoreTerminalModes(output: TerminalOutput = process.stdout): v
 }
 
 export function setTerminalMouseMotion(enabled: boolean, output: TerminalOutput = process.stdout): void {
+  if (!supportsSgrMouse()) return
   output.write(enabled ? ENABLE_MOUSE_MOTION : ENABLE_MOUSE_CLICKS)
 }
 
 export const pauseMouseReporting = (output: TerminalOutput = process.stdout): (() => void) => {
+  if (!supportsSgrMouse()) return (): void => {}
   output.write(PAUSE_MOUSE_REPORTING)
   return (): void => {
     output.write(ENABLE_MOUSE_CLICKS)
@@ -111,6 +125,18 @@ export async function copyTerminalText(text: string, output: TerminalOutput = pr
   }
 }
 
+interface CursorPosition {
+  x: number
+  y: number
+}
+
+const inputCursors = new WeakMap<NodeJS.WriteStream, (position: CursorPosition | undefined) => void>()
+
+/** Rests the cursor where text is edited, because terminals draw unfinished input method text at the cursor. */
+export function setInputCursor(position: CursorPosition | undefined, output: NodeJS.WriteStream): void {
+  inputCursors.get(output)?.(position)
+}
+
 export function createInkOutputs(
   output: NodeJS.WriteStream,
   errorOutput: NodeJS.WriteStream,
@@ -122,21 +148,29 @@ export function createInkOutputs(
   if (!parkCursor && !stripSynchronization) return { stdout: output, stderr: errorOutput }
 
   let cursorSaved = false
+  let restingPosition = CURSOR_HOME
+  let drawing = false
   const wrap = (stream: NodeJS.WriteStream): NodeJS.WriteStream =>
     new Proxy(stream, {
       get(target, property): unknown {
         if (property === 'write') {
           return (chunk: unknown, ...args: unknown[]): unknown => {
             if (typeof chunk === 'string') {
+              let text = chunk
               if (stripSynchronization) {
-                chunk = chunk.replaceAll(SYNCHRONIZED_OUTPUT_START, '').replaceAll(SYNCHRONIZED_OUTPUT_END, '')
+                text = text.replaceAll(SYNCHRONIZED_OUTPUT_START, '').replaceAll(SYNCHRONIZED_OUTPUT_END, '')
               }
-              if (parkCursor && chunk && chunk !== SYNCHRONIZED_OUTPUT_START && chunk !== SYNCHRONIZED_OUTPUT_END) {
-                // A bottom-row cursor makes the terminal scroll before delivering a height resize.
+              if (parkCursor && text && text !== SYNCHRONIZED_OUTPUT_START && text !== SYNCHRONIZED_OUTPUT_END) {
+                // Ink hides the cursor to draw, or on Windows clears the screen for each full frame,
+                // and shows the cursor before another program such as an editor takes over.
+                drawing = text === HIDE_CURSOR || text.startsWith(ERASE_SCREEN) || (drawing && text !== SHOW_CURSOR)
+                // The cursor rests on the prompt caret, where terminals draw unfinished input method text.
+                // Near the bottom row, a height shrink can briefly scroll the screen before the next repaint.
                 // Both streams must resume from the last write to their shared terminal.
-                chunk = `${cursorSaved ? RESTORE_CURSOR : ''}${chunk}${SAVE_CURSOR}${CURSOR_HOME}`
+                text = `${cursorSaved ? RESTORE_CURSOR : ''}${text}${SAVE_CURSOR}${restingPosition}`
                 cursorSaved = true
               }
+              chunk = text
             }
             return Reflect.apply(target.write, target, [chunk, ...args])
           }
@@ -146,6 +180,13 @@ export function createInkOutputs(
       },
     })
   const stdout = wrap(output)
+  inputCursors.set(stdout, (position) => {
+    const next = position ? `\u001b[${position.y + 1};${position.x + 1}H` : CURSOR_HOME
+    // Every proxied write already ends at the resting position, so an unchanged one needs no write.
+    if (next === restingPosition) return
+    restingPosition = next
+    if (drawing) output.write(restingPosition)
+  })
   const stderr =
     parkCursor && shareTerminal(output, errorOutput)
       ? errorOutput === output

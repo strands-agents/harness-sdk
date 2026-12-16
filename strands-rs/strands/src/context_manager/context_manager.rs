@@ -15,12 +15,14 @@ use super::presets::resolve_strategies;
 use super::retrieval_tool::{RETRIEVAL_TOOL_NAME, create_retrieval_tool};
 use super::strategies::deferred_tool_loading::DeferStrategy;
 use super::strategies::offload::{
-    EmergencyTruncateStrategy, Offload, OffloadConditions, OffloadTarget, SummarizeConfig,
+    EmergencyTruncateStrategy, Offload, OffloadConditions, OffloadTarget, SummarizeConfig, mark_turn_opener,
 };
 use super::types::{ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy};
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::error::{Error, Result};
-use crate::hooks::{AfterModelCallEvent, BeforeModelCallEvent, MessageAddedEvent};
+use crate::hooks::{
+    AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, HookCallbackOptions, HookOrder, MessageAddedEvent,
+};
 use crate::models::Model;
 use crate::models::model_proxy::{CallTools, count_request_tokens};
 use crate::plugins::Plugin;
@@ -122,15 +124,7 @@ pub struct ContextManager {
     strategies: Arc<[Arc<dyn ContextStrategy>]>,
     archive_storage: ArchiveStorage,
     enable_retrieval_tool: bool,
-    last_archive: Arc<Mutex<Option<AgentArchive>>>,
-}
-
-/// The archive a context manager made for one agent, kept on that agent so its hooks, strategies,
-/// retrieval tool and session manager use it even when the manager serves several agents.
-#[derive(Clone, Debug)]
-pub(crate) struct AgentArchive {
-    pub(crate) archive: Archive,
-    pub(crate) durable: bool,
+    last_archive: Arc<Mutex<Option<Archive>>>,
 }
 
 impl PartialEq for ContextManager {
@@ -340,9 +334,9 @@ impl ContextManager {
 
     /// A manager whose archive is `archive`, for session tests that stand in for an attached one.
     #[cfg(test)]
-    pub(crate) fn with_test_archive(archive: Archive, durable: bool) -> Result<Self> {
+    pub(crate) fn with_test_archive(archive: Archive) -> Result<Self> {
         let manager = Self::new(ContextManagerConfig::default())?;
-        *manager.lock_last_archive() = Some(AgentArchive { archive, durable });
+        *manager.lock_last_archive() = Some(archive);
         Ok(manager)
     }
 
@@ -352,25 +346,21 @@ impl ContextManager {
     /// made for the agent attached last.
     #[must_use]
     pub fn archive(&self) -> Option<Archive> {
-        self.lock_last_archive()
-            .as_ref()
-            .map(|agent_archive| agent_archive.archive.clone())
+        self.lock_last_archive().clone()
     }
 
     /// Whether the archive is on storage that outlives the process, so session snapshots need not
     /// embed its data. For a shared manager, of the agent attached last.
     #[must_use]
     pub fn archive_is_durable(&self) -> bool {
-        self.lock_last_archive()
-            .as_ref()
-            .is_some_and(|agent_archive| agent_archive.durable)
+        self.lock_last_archive().as_ref().is_some_and(Archive::is_durable)
     }
 
-    fn lock_last_archive(&self) -> MutexGuard<'_, Option<AgentArchive>> {
+    fn lock_last_archive(&self) -> MutexGuard<'_, Option<Archive>> {
         self.last_archive.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn resolve_archive(&self, agent: &LocalAgent) -> Result<Option<AgentArchive>> {
+    fn resolve_archive(&self, agent: &LocalAgent) -> Result<Option<Archive>> {
         let (storage, custom_namespace): (Arc<dyn Storage>, bool) = match &self.archive_storage {
             ArchiveStorage::Disabled => return Ok(None),
             ArchiveStorage::Explicit(storage) => (storage.clone(), true),
@@ -382,9 +372,8 @@ impl ContextManager {
                 false,
             ),
         };
-        let durable = !storage.is_ephemeral();
         let archive = Archive::with_namespace(storage, agent.session_id(), agent.id(), custom_namespace)?;
-        Ok(Some(AgentArchive { archive, durable }))
+        Ok(Some(archive))
     }
 }
 
@@ -447,10 +436,9 @@ impl Plugin for ContextManager {
                 "contextManager adds a tool named '{LOAD_TOOLS_TOOL_NAME}' for Offload.defer and the 'deferredToolLoading' preset, and the agent already has one; rename the agent's tool"
             )));
         }
-        let agent_archive = self.resolve_archive(agent)?;
-        agent.set_context_archive(agent_archive.clone());
-        *self.lock_last_archive() = agent_archive.clone();
-        let archive = agent_archive.map(|agent_archive| agent_archive.archive);
+        let archive = self.resolve_archive(agent)?;
+        agent.set_context_archive(archive.clone());
+        *self.lock_last_archive() = archive.clone();
         if let Some(archive) = archive.clone() {
             let stored_keys: HashSet<String> = archive.list("").await?.into_iter().collect();
             let messages = agent.messages().to_vec();
@@ -475,6 +463,14 @@ impl Plugin for ContextManager {
         for strategy in self.strategies.iter() {
             strategy.init(agent, archive.as_ref())?;
         }
+        // Last, so a later hook that rebuilds the prompt does not drop the mark, which lets the
+        // strategies keep the request the turn works on.
+        agent.add_hook_with(
+            |event: &mut BeforeInvocationEvent<'_>| mark_turn_opener(event.messages_mut()),
+            HookCallbackOptions {
+                order: HookOrder::SDK_LAST,
+            },
+        );
         let strategies = self.strategies.clone();
         let before_archive = archive.clone();
         agent.add_async_hook::<BeforeModelCallEvent<'_>>(move |event| {

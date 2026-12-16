@@ -5,7 +5,7 @@ description: >-
   call, and read the validated object. Covers validation retries and errors.
 tags: [structured-output, error-handling]
 sourceLinks:
-  - path: strands-py/src/strands/tools/structured_output/structured_output_tool.py
+  - path: strands-py/src/strands/tools/structured_output/_structured_output_tool.py
   - path: strands-py/src/strands/event_loop/event_loop.py
   - path: strands-ts/src/tools/structured-output-tool.ts
   - path: strands-ts/src/agent/agent.ts
@@ -59,6 +59,12 @@ tool is named after the class, so a `TicketTriage` schema produces a `TicketTria
 tool. The class docstring becomes the tool description, and each
 `Field(description=...)` describes that field to the model.
 
+To return a list or a single value instead of an object, subclass
+[`RootModel`](https://docs.pydantic.dev/latest/concepts/models/#rootmodel-and-custom-root-types),
+as in `class Links(RootModel[list[Link]])`. The model fills a required `root` property,
+and the value is on `result.structured_output.root`. Name the subclass, because
+`RootModel[list[Link]]` itself is not a valid tool name.
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -86,6 +92,9 @@ JSON Schema.
 
 Strands adds an instruction to the tool description telling the model to call the tool
 last, after any other tools it needs.
+
+If the agent already has a tool with that name, the call fails with an error before the
+model runs.
 
 ## Agent and call schemas
 

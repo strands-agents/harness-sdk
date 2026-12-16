@@ -11,12 +11,17 @@ from tests_integ.models import providers
 # these tests only run if we have the mistral api key
 pytestmark = providers.mistral.mark
 
+# The Mistral client waits 300 s for a response by default, so a stuck call outlives the 90 s test timeout.
+# Fail it after 30 s instead, so the rerun starts sooner.
+TIMEOUT_MS = 30_000
+
 
 @pytest.fixture()
 def streaming_model():
     return MistralModel(
         model_id="mistral-medium-latest",
         api_key=os.getenv("MISTRAL_API_KEY"),
+        client_args={"timeout_ms": TIMEOUT_MS},
         stream=True,
         temperature=0.7,
         max_tokens=1000,
@@ -29,6 +34,7 @@ def non_streaming_model():
     return MistralModel(
         model_id="mistral-medium-latest",
         api_key=os.getenv("MISTRAL_API_KEY"),
+        client_args={"timeout_ms": TIMEOUT_MS},
         stream=False,
         temperature=0.7,
         max_tokens=1000,
@@ -75,6 +81,12 @@ def weather():
     return Weather(time="12:00", weather="sunny")
 
 
+# The Mistral API sometimes leaves a request open with no response. Rerun only on a timeout. A timeout in the
+# model call after the tool round reaches the test wrapped in an EventLoopException.
+RERUN_ON_TIMEOUT = ["ReadTimeout", "EventLoopException: .*timed out", "from pytest-timeout"]
+
+
+@pytest.mark.flaky(reruns=2, reruns_delay=5, only_rerun=RERUN_ON_TIMEOUT)
 def test_agent_invoke(agent):
     result = agent("What is the time and weather in New York?")
     text = result.message["content"][0]["text"].lower()

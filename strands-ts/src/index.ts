@@ -135,6 +135,7 @@ export type {
   AudioSourceData,
   AudioBlockData,
   ImageFormat,
+  ImageDetail,
   ImageSource,
   ImageSourceData,
   ImageBlockData,
@@ -373,6 +374,7 @@ export {
   type McpServerConfig,
   type SerializableMcpToolFilters,
   McpClient,
+  McpStartupTimeoutError,
   McpTaskCancelledError,
   McpTaskFailedError,
 } from './mcp/index.js'

@@ -203,8 +203,9 @@ const MODELS: Readonly<Record<string, ModelInfo>> = Object.fromEntries(
 
 /**
  * Finds the entry for a model id. Tries the id as given, then without a trailing Bedrock version
- * suffix, then without a trailing date, then with each leading dot-separated segment removed in
- * turn (`us.anthropic.claude-x` → `anthropic.claude-x` → `claude-x`), the same rule the Python SDK
+ * suffix, then without a trailing date, then with each leading `provider/` segment removed in turn
+ * (`openai/gpt-5.6` → `gpt-5.6`), then with each leading dot-separated segment removed in turn
+ * (`us.anthropic.claude-x` → `anthropic.claude-x` → `claude-x`), the same rule the Python SDK
  * applies. One entry therefore serves a model across providers and snapshots: `claude-opus-5-5`
  * answers for `anthropic.claude-opus-5-5-20260401-v1:0` too.
  *
@@ -225,9 +226,11 @@ function lookupKey(modelId: string): string | undefined {
     for (const key of [candidate, unversioned, unversioned.replace(DATE_SUFFIX, '')]) {
       if (Object.hasOwn(MODELS, key)) return key
     }
-    const dotIndex = candidate.indexOf('.')
-    if (dotIndex === -1) return undefined
-    candidate = candidate.substring(dotIndex + 1)
+    // A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
+    const slashIndex = candidate.indexOf('/')
+    const cut = slashIndex === -1 ? candidate.indexOf('.') : slashIndex
+    if (cut === -1) return undefined
+    candidate = candidate.substring(cut + 1)
   }
 }
 

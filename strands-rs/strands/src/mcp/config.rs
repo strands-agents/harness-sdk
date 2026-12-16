@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use indexmap::IndexMap;
 use regex::Regex;
@@ -82,6 +83,18 @@ pub struct McpServerConfig {
     pub disabled: bool,
     /// Skips config and connection failures and overlong prefixed names with warnings.
     pub continue_on_error: Option<bool>,
+    /// Timeout for the whole connect: transport start plus the MCP `initialize` handshake.
+    /// Serialized as milliseconds (`"startupTimeout": 30000`). Defaults to 30 seconds.
+    #[serde(default, deserialize_with = "deserialize_ms")]
+    pub startup_timeout: Option<Duration>,
+}
+
+/// Milliseconds on the wire, `Duration` in the type, per the timeout-units decision.
+fn deserialize_ms<'de, D>(deserializer: D) -> std::result::Result<Option<Duration>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<u64>::deserialize(deserializer)?.map(Duration::from_millis))
 }
 
 /// How [`McpClient::load_servers`] turns entries into clients (`McpLoadServersOptions`).
@@ -400,6 +413,10 @@ fn base_options(
     }
     if let Some(continue_on_error) = server.continue_on_error {
         resolved.continue_on_error = continue_on_error;
+    }
+    if let Some(startup_timeout) = server.startup_timeout {
+        super::client::validate_timeout(Some(startup_timeout), &format!("server '{name}' \"startupTimeout\""))?;
+        resolved.startup_timeout = Some(startup_timeout);
     }
     if let Some(prefix) = &server.prefix {
         resolved.prefix = Some(interpolate(prefix, env)?);

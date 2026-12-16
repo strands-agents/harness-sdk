@@ -53,9 +53,22 @@ const BEDROCK_GPT_PREFIXES: [&str; 4] = [
     "openai.gpt-6-",
     "openai.gpt-6.",
 ];
+const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
 
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPENAI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "none"];
+// OpenAI families that reject `reasoning.effort`, matched as the id or the id plus `-...`.
+// Keep in sync with the copies in harness-py and harness-ts (#6525).
+const OPENAI_NON_REASONING_PREFIXES: [&str; 8] = [
+    "gpt-4o",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-4",
+    "gpt-3.5",
+    "chatgpt",
+    "o1-mini",
+    "o1-preview",
+];
 const BEDROCK_GPT_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 // Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol.
 const BEDROCK_GPT_NO_MAX_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
@@ -63,6 +76,7 @@ const BEDROCK_GPT_NO_NONE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", 
 const BEDROCK_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_QWEN_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BEDROCK_XAI_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
+const BEDROCK_ERGO_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 // Gemma 4 on Mantle only reasons at `high`.
 const MANTLE_MODEL_LEVELS: [(&str, &[&str]); 1] = [("google.gemma-4-", &["none", "high"])];
 const NO_THINKING_LEVELS: &[&str] = &[];
@@ -334,6 +348,17 @@ fn is_bedrock_gpt(family: &str) -> bool {
     BEDROCK_GPT_PREFIXES.iter().any(|prefix| family.starts_with(prefix))
 }
 
+/// Whether an OpenAI model takes no reasoning level, so the harness sends no `reasoning` field.
+fn is_openai_non_reasoning(model_id: &str) -> bool {
+    model_id == "chat-latest"
+        || model_id.contains("-chat-latest")
+        || OPENAI_NON_REASONING_PREFIXES.iter().any(|prefix| {
+            model_id
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+}
+
 fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
     let family = bedrock_family(model_id);
     if family.starts_with("anthropic.") {
@@ -361,6 +386,9 @@ fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
     if family.starts_with("xai.") {
         return BEDROCK_XAI_LEVELS;
     }
+    if family.starts_with("amazon.ergo-") {
+        return BEDROCK_ERGO_LEVELS;
+    }
     NO_THINKING_LEVELS
 }
 
@@ -370,7 +398,7 @@ fn bedrock_thinking(model_id: &str, effort: Option<&str>) -> Option<Value> {
     if family.starts_with("anthropic.") {
         return Some(claude_thinking_block(family, effort, claude_output_tokens(model_id)));
     }
-    if is_bedrock_gpt(family) {
+    if is_bedrock_gpt(family) || family.starts_with("amazon.ergo-") {
         return Some(json!({ "reasoning": { "effort": effort } }));
     }
     let reasoning_effort = ["openai.gpt-oss-", "qwen.", "xai."]
@@ -472,6 +500,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
     }
     let (levels, recommended) = match provider {
         Provider::Anthropic if claude_thinking_mode(name).is_none() => (NO_THINKING_LEVELS, None),
+        Provider::OpenAI if is_openai_non_reasoning(name) => (NO_THINKING_LEVELS, None),
         Provider::BedrockMantle => (
             MANTLE_MODEL_LEVELS
                 .iter()
@@ -850,14 +879,19 @@ pub(crate) fn supports_media(model: Option<&ModelSource>) -> bool {
 }
 
 fn instance_supports_media(model: &dyn Model) -> bool {
-    model
-        .model_id()
-        .is_none_or(|model_id| !bedrock_family(&model_id).starts_with("openai."))
+    model.model_id().is_none_or(|model_id| !is_bedrock_text_only(&model_id))
 }
 
 fn spec_supports_media(spec: &str) -> bool {
     let (provider_name, name) = split_provider(spec);
-    provider_name != "bedrock" || !bedrock_family(name).starts_with("openai.")
+    provider_name != "bedrock" || !is_bedrock_text_only(name)
+}
+
+fn is_bedrock_text_only(model_id: &str) -> bool {
+    let family = bedrock_family(model_id);
+    BEDROCK_TEXT_ONLY_FAMILIES
+        .iter()
+        .any(|prefix| family.starts_with(prefix))
 }
 
 /// Whether reasoning can be configured for `model`: `true` for a model
@@ -882,6 +916,7 @@ pub fn supports_thinking(model: Option<&ModelSource>) -> bool {
     match Provider::parse(provider_name) {
         Some(Provider::Bedrock) => !bedrock_levels(name).is_empty(),
         Some(Provider::Anthropic) => claude_thinking_mode(name).is_some(),
+        Some(Provider::OpenAI) => !is_openai_non_reasoning(name),
         Some(provider) => !provider.levels().is_empty(),
         None => UNSUPPORTED_PROVIDERS
             .iter()

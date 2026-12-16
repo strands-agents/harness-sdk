@@ -229,17 +229,23 @@ class BaseOffloadStrategy(ABC):
     async def _removable_messages(self, context: ContextState) -> list[Message]:
         """Messages outside ``preserve_recent`` and larger than ``block_threshold``.
 
-        Message 0, pinned messages, and messages whose tool partner is protected are left out, since removing a
-        message removes its partner too.
+        Message 0, the user message that opened the current turn, pinned messages, and messages whose tool partner is
+        protected are left out, since removing a message removes its partner too. Removing the current turn's opener
+        would leave the request the agent is working on only in an assistant-voiced summary, and the agent can then
+        answer an earlier request instead.
         """
         messages = context.messages
         unprotected = {id(message) for message in self._unprotected_matches(messages, build_tool_name_map(messages))}
+        opener = current_turn_opener(messages)
         removable = [
             message
             for index, message in enumerate(messages)
             if index > 0
+            # The last message is never removed, so it is left to the existing checks as before.
+            and (index != opener or index == len(messages) - 1)
             and id(message) in unprotected
             and all(id(partner) in unprotected for partner in collect_removable_with_pair(messages, index))
+            and not _pairs_with_opener(messages, index, opener)
         ]
         threshold = self._conditions.threshold_tokens(context.agent)
         if threshold is None:
@@ -359,7 +365,8 @@ class EmergencyTruncateStrategy:
 
     It recomputes utilization once every user-configured strategy has run, and is appended internally by the
     ContextManager rather than being part of the public API. Pins are ignored so an all-pinned overflow is still
-    recoverable.
+    recoverable, but the user message that opened the current turn is kept, so the agent does not go on to answer an
+    earlier request.
     """
 
     name = "offload:emergency-truncate"
@@ -385,8 +392,31 @@ class EmergencyTruncateStrategy:
             if context.agent.model.estimate_utilization(tokens) < 1.0:
                 return False
 
-        removable = messages[1:]
-        remove_count = max(1, int(len(removable) * _EMERGENCY_REMOVAL_RATIO))
+        opener = current_turn_opener(messages)
+        if await self._truncate(context, opener):
+            return True
+        if context.overflow and opener is not None:
+            logger.warning(
+                "opener_index=<%s> | cannot reduce context without removing the current request, keeping it",
+                opener,
+            )
+        return False
+
+    async def _truncate(self, context: ContextState, opener: int | None) -> bool:
+        """Elide the oldest fifth of the messages, keeping message 0, the ``opener`` and the last message."""
+        messages = context.messages
+        remove_count = max(1, int(len(messages[1:]) * _EMERGENCY_REMOVAL_RATIO))
+        # With an opener kept, a message of only placeholders would come back as a fresh marker, so it is skipped.
+        removable = [
+            message
+            for index, message in enumerate(messages)
+            if index > 0
+            and index != opener
+            and not _pairs_with_opener(messages, index, opener)
+            and (opener is None or not all(is_offloaded(block) for block in message["content"]))
+        ]
+        if len(removable) <= remove_count:
+            return False
         # Cut just before an assistant message, which holds no tool result to orphan and never merges into message 0.
         if removable[remove_count]["role"] != "assistant":
             remove_count += 1
@@ -402,3 +432,60 @@ class EmergencyTruncateStrategy:
 def _pinned_ids(messages: Messages) -> set[int]:
     """The identities of the pinned messages, since equal messages are not the same message."""
     return {id(message) for index, message in enumerate(messages) if is_pinned(messages, index)}
+
+
+def _pairs_with_opener(messages: Messages, index: int, opener: int | None) -> bool:
+    """Whether the message at ``index`` is the opener's tool partner.
+
+    A prompt that follows a tool result is merged into it, so the opener can hold a tool result whose tool use
+    precedes it, and removing that tool use would orphan the result.
+    """
+    return opener is not None and any(
+        partner is messages[opener] for partner in collect_removable_with_pair(messages, index)
+    )
+
+
+# The ``metadata.custom`` key set on the user message a caller's prompt became.
+TURN_OPENER_KEY = "turn_opener"
+
+
+def _is_request(message: Message) -> bool:
+    """Whether ``message`` is a user message holding no tool result, which is what a caller's prompt becomes."""
+    return message["role"] == "user" and not any("toolResult" in block for block in message["content"])
+
+
+def is_turn_opener(message: Message) -> bool:
+    """Whether ``message`` is marked as the opener of a turn."""
+    metadata = message.get("metadata") or {}
+    return (metadata.get("custom") or {}).get(TURN_OPENER_KEY) is True
+
+
+def mark_turn_opener(messages: Messages) -> Messages:
+    """``messages`` with the last user message that holds no tool result marked as the turn's opener.
+
+    The marked message is a copy, so a message the caller passed in is left unchanged. Messages the SDK adds later
+    in the turn, such as a structured output prompt, are not marked, and per-call injected text never enters the
+    history. A prompt an ``AfterInvocationEvent.resume`` adds goes through ``BeforeInvocationEvent`` again,
+    so it takes the mark.
+    """
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if _is_request(message):
+            metadata = message.get("metadata") or {}
+            marked = Message(**message)
+            marked["metadata"] = {**metadata, "custom": {**(metadata.get("custom") or {}), TURN_OPENER_KEY: True}}
+            return [*messages[:index], marked, *messages[index + 1 :]]
+    return messages
+
+
+def current_turn_opener(messages: Messages) -> int | None:
+    """The index of the user message that opened the current turn.
+
+    That is the last message the agent marked as a turn's opener. A history holding no mark, such as one restored
+    from a session saved before marks existed, falls back to the last user message holding no tool result. Returns
+    None when the opener is message 0, which is protected already, or when there is none.
+    """
+    for index in range(len(messages) - 1, -1, -1):
+        if is_turn_opener(messages[index]):
+            return index or None
+    return next((index for index in range(len(messages) - 1, 0, -1) if _is_request(messages[index])), None)

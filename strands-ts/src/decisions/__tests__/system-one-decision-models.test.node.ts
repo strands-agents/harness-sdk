@@ -598,6 +598,27 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
   })
 })
 
+describe.each(PROVIDERS)('$name explicit model id', ({ create, name }) => {
+  it.each(['', '   '])('rejects an explicit model id that is empty after trimming %j', (modelId) => {
+    expect(() => create({ apiKey: 'test-key', modelId })).toThrow(
+      new Error(`${name} modelId must be a non-empty string`)
+    )
+  })
+
+  it('trims whitespace around an explicit model id', async () => {
+    const captured: CapturedRequest[] = []
+    const decision = create({
+      apiKey: 'test-key',
+      modelId: '  pinned-model  ',
+      fetch: fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }), { captured }),
+    })
+
+    await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+
+    expect(captured[0]?.body['model']).toBe('pinned-model')
+  })
+})
+
 describe('TypeSafeDecisionModel construction', () => {
   it('reads TYPESAFE_API_KEY', async () => {
     vi.stubEnv('TYPESAFE_API_KEY', 'typesafe-env-key')

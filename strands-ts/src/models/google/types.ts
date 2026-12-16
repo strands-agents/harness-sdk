@@ -11,7 +11,7 @@ import type { BaseModelConfig } from '../model.js'
  * @example
  * ```typescript
  * const config: GoogleModelConfig = {
- *   modelId: 'gemini-2.5-flash',
+ *   modelId: 'gemini-3.8-flash',
  *   params: { temperature: 0.7, maxOutputTokens: 1024 }
  * }
  * ```
@@ -20,9 +20,9 @@ import type { BaseModelConfig } from '../model.js'
  */
 export interface GoogleModelConfig extends BaseModelConfig {
   /**
-   * Gemini model identifier (e.g., gemini-2.5-flash, gemini-2.5-pro).
+   * Gemini model identifier (e.g., gemini-3.8-flash, gemini-4-argon).
    *
-   * @defaultValue 'gemini-2.5-flash'
+   * @defaultValue 'gemini-3.8-flash'
    * @see https://ai.google.dev/gemini-api/docs/models
    */
   modelId?: string
@@ -85,6 +85,8 @@ export interface GoogleStreamState {
   messageStarted: boolean
   textContentBlockStarted: boolean
   reasoningContentBlockStarted: boolean
+  /** Thought signatures that arrived inside a text block, emitted as their own reasoning blocks at message end. */
+  deferredSignatures: string[]
   hasToolCalls: boolean
   inputTokens: number
   outputTokens: number

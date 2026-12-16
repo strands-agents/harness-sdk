@@ -7,6 +7,7 @@ from strands.types.exceptions import (
     EventLoopException,
     MaxTokensReachedException,
     MCPClientInitializationError,
+    ModelNetworkException,
     ModelThrottledException,
     SessionException,
     StructuredOutputException,
@@ -160,6 +161,18 @@ class TestMCPClientInitializationError:
         exception = MCPClientInitializationError(message)
 
         assert str(exception) == message
+
+
+class TestModelNetworkException:
+    """Tests for ModelNetworkException class."""
+
+    def test_initialization_with_message(self):
+        message = "Language model stream error: connection reset"
+        exception = ModelNetworkException(message)
+
+        assert exception.message == message
+        assert str(exception) == message
+        assert isinstance(exception, Exception)
 
 
 class TestModelThrottledException:

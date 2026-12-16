@@ -15,6 +15,9 @@ _AFTER_RECEIVING = "removed from context after it was received"
 REMOVED_MESSAGES = "earlier messages"
 """What a message-level marker stands for."""
 
+SUMMARY_FOLLOWS_NEXT_USER_MESSAGE = "[Summarized: earlier messages, the summary follows the next user message]"
+"""Marker standing before a kept request for the summary that follows it."""
+
 
 def offload_placeholder(method: OffloadMethod, preview: str, archive_ref: str | None, tokens: int = 0) -> ContentBlock:
     """The block that stands in for offloaded content.

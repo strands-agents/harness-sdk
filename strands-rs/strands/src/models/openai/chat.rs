@@ -251,10 +251,11 @@ fn text_part(text: &str) -> JsonValue {
 
 fn image_part(image: &ImageBlock) -> Option<JsonValue> {
     let url = image_data_url(image)?;
-    Some(object([
-        ("type", "image_url".into()),
-        ("image_url", json!({"url": url})),
-    ]))
+    let mut image_url = json!({"url": url});
+    if let Some(detail) = image.detail {
+        image_url["detail"] = json!(detail);
+    }
+    Some(object([("type", "image_url".into()), ("image_url", image_url)]))
 }
 
 fn format_user_block(block: &ContentBlock) -> Vec<JsonValue> {
@@ -385,13 +386,23 @@ fn format_assistant_message(content: &[ContentBlock]) -> Result<Option<JsonValue
     Ok(Some(JsonValue::Object(message)))
 }
 
-/// Stream state of the Chat Completions adapter (`ChatStreamState` and the active tool calls).
+/// Stream state of the Chat Completions adapter (`ChatStreamState`).
 #[derive(Debug, Default)]
 pub(super) struct ChatStreamState {
     message_started: bool,
     text_content_block_started: bool,
-    /// Indexes of tool calls whose block is open, in the order they started.
-    active_tool_calls: Vec<u64>,
+    /// Tool calls buffered until the finish reason, in the order they started. Indexes can repeat.
+    tool_calls: Vec<ChatToolCall>,
+}
+
+/// A tool call buffered across `tool_calls` deltas (`ChatToolCall`). Aggregation builds one block
+/// at a time, so each call is emitted as its own start, deltas and stop once the stream finishes.
+#[derive(Debug)]
+struct ChatToolCall {
+    index: u64,
+    name: String,
+    tool_use_id: String,
+    input_deltas: Vec<String>,
 }
 
 /// Maps one streamed chunk to SDK events.
@@ -446,41 +457,45 @@ fn map_delta(delta: &JsonValue, state: &mut ChatStreamState, events: &mut Vec<Mo
     }
     let tool_calls = delta.get("tool_calls").and_then(JsonValue::as_array);
     for tool_call in tool_calls.into_iter().flatten() {
-        let Some(index) = tool_call.get("index").and_then(JsonValue::as_u64) else {
-            tracing::warn!("tool_call=<{tool_call}> | received tool call with invalid index");
-            continue;
-        };
-        let function = tool_call.get("function");
-        let id = tool_call
-            .get("id")
-            .and_then(JsonValue::as_str)
-            .filter(|id| !id.is_empty());
-        let name = function
-            .and_then(|function| function.get("name"))
-            .and_then(JsonValue::as_str)
-            .filter(|name| !name.is_empty());
-        if let (Some(id), Some(name)) = (id, name) {
-            // An open text block would swallow the tool call in aggregation, so it closes first.
-            if state.text_content_block_started {
-                state.text_content_block_started = false;
-                events.push(ModelContentBlockStopEvent::new().into());
-            }
-            events.push(
-                ModelContentBlockStartEvent::new()
-                    .with_start(ToolUseStart::new(name, id))
-                    .into(),
-            );
-            if !state.active_tool_calls.contains(&index) {
-                state.active_tool_calls.push(index);
-            }
-        }
-        let arguments = function
-            .and_then(|function| function.get("arguments"))
-            .and_then(JsonValue::as_str)
-            .filter(|arguments| !arguments.is_empty());
-        if let Some(arguments) = arguments {
-            events.push(ModelContentBlockDeltaEvent::new(ToolUseInputDelta::new(arguments)).into());
-        }
+        buffer_tool_call(tool_call, state);
+    }
+}
+
+fn buffer_tool_call(tool_call: &JsonValue, state: &mut ChatStreamState) {
+    let Some(index) = tool_call.get("index").and_then(JsonValue::as_u64) else {
+        tracing::warn!("tool_call=<{tool_call}> | received tool call with invalid index");
+        return;
+    };
+    let function = tool_call.get("function");
+    let id = tool_call
+        .get("id")
+        .and_then(JsonValue::as_str)
+        .filter(|id| !id.is_empty());
+    let name = function
+        .and_then(|function| function.get("name"))
+        .and_then(JsonValue::as_str)
+        .filter(|name| !name.is_empty());
+    // Some servers repeat the id and name on every delta of a call, and some reuse one index for
+    // every call, so only a new id at an index starts a new call.
+    let latest = state.tool_calls.iter().rposition(|call| call.index == index);
+    if let (Some(id), Some(name)) = (id, name)
+        && latest.is_none_or(|position| state.tool_calls[position].tool_use_id != id)
+    {
+        state.tool_calls.push(ChatToolCall {
+            index,
+            name: name.to_owned(),
+            tool_use_id: id.to_owned(),
+            input_deltas: Vec::new(),
+        });
+    }
+    let arguments = function
+        .and_then(|function| function.get("arguments"))
+        .and_then(JsonValue::as_str)
+        .filter(|arguments| !arguments.is_empty());
+    if let Some(arguments) = arguments
+        && let Some(call) = state.tool_calls.iter_mut().rev().find(|call| call.index == index)
+    {
+        call.input_deltas.push(arguments.to_owned());
     }
 }
 
@@ -489,7 +504,15 @@ fn finish(finish_reason: &JsonValue, state: &mut ChatStreamState, events: &mut V
         events.push(ModelContentBlockStopEvent::new().into());
         state.text_content_block_started = false;
     }
-    for _ in state.active_tool_calls.drain(..) {
+    for call in state.tool_calls.drain(..) {
+        events.push(
+            ModelContentBlockStartEvent::new()
+                .with_start(ToolUseStart::new(call.name, call.tool_use_id))
+                .into(),
+        );
+        for input in call.input_deltas {
+            events.push(ModelContentBlockDeltaEvent::new(ToolUseInputDelta::new(input)).into());
+        }
         events.push(ModelContentBlockStopEvent::new().into());
     }
     let finish_reason = finish_reason

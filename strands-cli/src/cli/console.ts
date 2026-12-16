@@ -207,6 +207,8 @@ function summarizeToolResult(content: readonly ToolResultContent[]): string {
           return `[video: ${block.format}]`
         case 'documentBlock':
           return `[document: ${block.name}.${block.format}]`
+        case 'toolReferenceBlock':
+          return `[tool: ${block.name}]`
         case 'unknownBlock':
           return '[unsupported content]'
       }

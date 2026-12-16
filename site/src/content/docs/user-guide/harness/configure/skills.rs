@@ -33,6 +33,7 @@ fn sdk_off() -> strands::Result<()> {
     // --8<-- [start:sdk_off]
     use strands::Agent;
 
+    // Raw Strands Harness SDK loads no skills unless you add AgentSkills; omit it.
     let _agent = Agent::builder().build()?;
     // --8<-- [end:sdk_off]
     Ok(())

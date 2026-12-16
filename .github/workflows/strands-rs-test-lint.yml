@@ -11,16 +11,24 @@ on:
         required: false
         default: true
         type: boolean
+      rust-checks:
+        description: Run the Rust build, test, MSRV and dependency jobs. PR CI turns this off when only TS sources changed, so only the TS fixture check runs.
+        required: false
+        default: true
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
   # Incremental artifacts don't fit on the Windows runner's disk.
   CARGO_INCREMENTAL: 0
-  RUSTFLAGS: -D warnings
+  # No debug info: full debug info filled the Windows disk and hit the PDB size limit (LNK1140).
+  # Panic messages and test names still identify a failure.
+  RUSTFLAGS: -D warnings -C debuginfo=0
 
 jobs:
   test-lint:
     name: ${{ matrix.os == 'strands-agents_windows-latest_4-core' && 'Test and Lint (Windows)' || 'Test and Lint' }}
+    if: inputs.rust-checks
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -42,6 +50,12 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install  # from rust-toolchain.toml
+
+      - name: Cache cargo
+        # Only a push to main writes the cache, so a pull request can't change what main reads.
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Format
         run: cargo fmt --all --check
@@ -81,6 +95,7 @@ jobs:
 
   msrv:
     name: MSRV
+    if: inputs.rust-checks
     runs-on: strands-agents_ubuntu-latest_4-core
     timeout-minutes: 30
     permissions:
@@ -100,6 +115,7 @@ jobs:
 
   deny:
     name: Dependency policy
+    if: inputs.rust-checks
     runs-on: strands-agents_ubuntu-latest_4-core
     timeout-minutes: 20
     permissions:
@@ -117,6 +133,7 @@ jobs:
       - name: Check licenses, bans and sources
         run: cargo deny check licenses bans sources
 
+  # Runs even with rust-checks off: the fixtures are written by strands-ts and harness-ts source.
   conformance:
     name: Conformance fixtures
     runs-on: strands-agents_ubuntu-latest_4-core

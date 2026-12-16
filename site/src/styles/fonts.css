@@ -31,11 +31,11 @@
   --nav-toggle-bg: var(--strands-grey-200);
   --nav-toggle-fg: var(--strands-black);
   --terminal-bg: #f4f4f4;
+  --terminal-color-scheme: light;
   --terminal-header-bg: #e5e5e5;
   --terminal-fg: #28292a;
   --terminal-lineno: #666363; /* 5.41:1 on the light terminal bg */
-  --code-string: #007a3d; /* darker green for a11y contrast on light bg */
-  --code-keyword: #b3009e; /* darker pink for a11y contrast on light bg */
+  --terminal-success: #007a3d; /* darker green for a11y contrast on light bg */
   --divider: rgba(0, 0, 0, 0.15);
 
   /* --__sl-font is the internal var Starlight derives from --sl-font; pin both
@@ -126,11 +126,11 @@
   --nav-toggle-bg: #ffffff;
   --nav-toggle-fg: #000000;
   --terminal-bg: #28292a;
+  --terminal-color-scheme: dark;
   --terminal-header-bg: #3d3c3c;
   --terminal-fg: #d9d9d9;
   --terminal-lineno: var(--strands-grey-600); /* 4.97:1 on dark terminal bg */
-  --code-string: #00cc60;
-  --code-keyword: #ff70eb;
+  --terminal-success: #00cc60;
   --divider: rgba(255, 255, 255, 0.2);
 
   /* Starlight color tokens (dark). hairline-shade matches --sl-color-hairline

@@ -59,4 +59,21 @@ async fn harness_effort() -> strands::Result<()> {
     Ok(())
 }
 
+fn sdk_effort() -> strands::Result<()> {
+    // --8<-- [start:sdk_effort]
+    use serde_json::json;
+    use strands::{Agent, models::bedrock::BedrockModel};
+
+    let _agent = Agent::builder()
+        .model(
+            BedrockModel::builder()
+                .model_id("global.anthropic.claude-sonnet-5")
+                .additional_request_fields(json!({ "output_config": { "effort": "high" } }))
+                .build(),
+        )
+        .build()?;
+    // --8<-- [end:sdk_effort]
+    Ok(())
+}
+
 fn main() {}

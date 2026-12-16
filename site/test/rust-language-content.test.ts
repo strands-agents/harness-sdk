@@ -126,7 +126,10 @@ describe('Rust documentation language coverage', () => {
       '[data-language-support-for="rust"] aside[aria-label="Rust availability"]'
     )
     expect(unsupportedRustAside?.textContent).toContain('This integration is not available for Rust.')
-    expect(unsupportedRustAside?.textContent).toContain('Choose Python in the language selector')
+    const switchButtons = unsupportedRustAside?.querySelectorAll<HTMLButtonElement>('button[data-set-language]') ?? []
+    expect(
+      switchButtons.map((button) => [button.getAttribute('data-set-language'), button.textContent.trim()])
+    ).toEqual([['Python', 'Switch to Python']])
 
     const undocumentedSupportAsides = undocumented.querySelectorAll('[data-language-support-for] aside')
     expect(undocumentedSupportAsides).toHaveLength(2)
@@ -239,7 +242,7 @@ describe('Rust documentation language coverage', () => {
   })
 
   it('preserves the stored language on a language-specific route without a counterpart', () => {
-    const pathname = '/docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/python/'
+    const pathname = '/docs/user-guide/sdk/deploy/deploy_to_docker/python/'
     const html = readFileSync(new URL(`../dist${pathname}index.html`, import.meta.url), 'utf8')
     const dom = new JSDOM(html, {
       runScripts: 'outside-only',

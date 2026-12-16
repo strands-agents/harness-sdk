@@ -14,7 +14,7 @@ def mock_sleep(monkeypatch):
         sleep_calls.append(delay)
 
     mock = AsyncMock(side_effect=_mock_sleep)
-    monkeypatch.setattr("strands.event_loop._retry._wait_for_retry_delay", mock)
+    monkeypatch.setattr("strands.retry.model_retry_strategy._wait_for_retry_delay", mock)
 
     # Return both the mock and the sleep_calls list for verification
     mock.sleep_calls = sleep_calls

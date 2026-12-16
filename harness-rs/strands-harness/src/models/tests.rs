@@ -353,6 +353,34 @@ mod resolve_model {
     }
 
     #[test]
+    fn sends_each_ergo_level_as_reasoning_effort_on_bedrock() {
+        for level in [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max] {
+            assert_eq!(
+                plan("bedrock/us.amazon.ergo-1.0", level).additional_request_fields,
+                Some(json!({ "reasoning": { "effort": level.as_str() } }))
+            );
+        }
+    }
+
+    #[test]
+    fn runs_ergo_at_medium_by_default_and_sends_no_reasoning_field_when_off() {
+        for model_id in ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"] {
+            let spec = format!("bedrock/{model_id}");
+            assert!(supports_thinking(Some(&spec.as_str().into())), "{spec}");
+            assert_eq!(
+                plan(&spec, Effort::Auto).additional_request_fields,
+                Some(json!({ "reasoning": { "effort": "medium" } })),
+                "{spec}"
+            );
+            assert_eq!(plan(&spec, Effort::Off).additional_request_fields, None, "{spec}");
+            assert!(
+                error(&spec, Effort::Minimal).contains(&format!("not supported by Bedrock model {model_id}")),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn does_not_attach_claude_thinking_fields_to_an_unknown_bedrock_family() {
         assert_eq!(
             plan("bedrock/amazon.nova-pro-v1:0", Effort::Auto).additional_request_fields,
@@ -412,6 +440,60 @@ mod resolve_model {
             Some(json!({ "reasoning": { "effort": "none" } }))
         );
         assert!(error(spec, Effort::Low).contains("not supported by model google.gemma-4-31b. Supported levels: high"));
+    }
+
+    #[test]
+    fn sends_no_reasoning_field_to_non_reasoning_openai_models() {
+        for name in [
+            "gpt-4.1-mini",
+            "gpt-4.1-2025-04-14",
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4o-2024-08-06",
+            "gpt-4",
+            "gpt-4-turbo",
+            "gpt-4.5-preview",
+            "gpt-3.5-turbo",
+            "chatgpt-4o-latest",
+            "gpt-5-chat-latest",
+            "chat-latest",
+            "o1-mini",
+            "o1-mini-2024-09-12",
+            "o1-preview",
+            "o1-preview-2024-09-12",
+        ] {
+            let spec = format!("openai/{name}");
+            assert_eq!(plan(&spec, Effort::Auto).params, None, "{spec}");
+            assert_eq!(plan(&spec, Effort::Off).params, None, "{spec}");
+            assert!(
+                error(&spec, Effort::High).contains(&format!(
+                    "not supported by model {name}. It supports no reasoning levels"
+                )),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn sends_only_the_web_search_tool_to_non_reasoning_openai_models() {
+        for effort in [Effort::Auto, Effort::Off] {
+            assert_eq!(
+                plan_with("openai/gpt-4o", effort, true, false, false).unwrap().params,
+                Some(json!({ "tools": [{ "type": "web_search" }] }))
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_reasoning_for_openai_models_that_share_a_non_reasoning_prefix() {
+        for name in ["o1", "gpt-5-mini"] {
+            let spec = format!("openai/{name}");
+            assert_eq!(
+                plan(&spec, Effort::High).params,
+                Some(json!({ "reasoning": { "effort": "high" } })),
+                "{spec}"
+            );
+        }
     }
 
     #[test]
@@ -936,6 +1018,7 @@ mod default_effort {
             ("bedrock/openai.gpt-oss-120b-1:0", "/reasoning_effort", "medium"),
             ("bedrock/qwen.qwen3-32b-v1:0", "/reasoning_effort", "high"),
             ("bedrock/us.xai.grok-4", "/reasoning_effort", "high"),
+            ("bedrock/us.amazon.ergo-1.0", "/reasoning/effort", "medium"),
             ("anthropic/claude-opus-5", "/output_config/effort", "high"),
             ("anthropic/claude-opus-5-5", "/output_config/effort", "medium"),
             ("anthropic/claude-haiku-5-5-20260601", "/output_config/effort", "medium"),
@@ -1015,6 +1098,15 @@ mod supports_thinking {
         assert!(!thinks("anthropic/claude-3-haiku-20240307"));
         assert!(!thinks("ollama/llama3"));
         assert!(supports_thinking(None));
+    }
+
+    #[test]
+    fn is_false_for_non_reasoning_openai_models() {
+        assert!(!thinks("openai/gpt-4.1-mini"));
+        assert!(!thinks("openai/gpt-4o"));
+        assert!(!thinks("openai/chatgpt-4o-latest"));
+        assert!(thinks("openai/gpt-5-mini"));
+        assert!(thinks("openai/o3"));
     }
 
     #[test]
@@ -1288,6 +1380,14 @@ mod supports_media {
     fn is_false_for_openai_family_models_on_bedrock_converse() {
         assert!(!media("bedrock/us.openai.gpt-6-astra"));
         assert!(!media("bedrock/openai.gpt-5.6-sol"));
+    }
+
+    #[test]
+    fn is_false_for_ergo_on_bedrock_converse() {
+        assert!(!media("bedrock/amazon.ergo-1.0"));
+        assert!(!media("bedrock/us.amazon.ergo-1.0"));
+        assert!(!media("global.amazon.ergo-1.0"));
+        assert!(!supports_media(Some(&mock("us.amazon.ergo-1.0").into())));
     }
 
     #[test]

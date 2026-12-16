@@ -71,7 +71,7 @@
     },
     {
       "name": "content_block_delta_reasoning_redacted_content",
-      "json": "{\"type\":\"modelContentBlockDeltaEvent\",\"delta\":{\"type\":\"reasoningContentDelta\",\"redactedContent\":{\"0\":1,\"1\":2,\"2\":3}}}"
+      "json": "{\"type\":\"modelContentBlockDeltaEvent\",\"delta\":{\"type\":\"reasoningContentDelta\",\"redactedContent\":\"AQID\"}}"
     },
     {
       "name": "content_block_delta_reasoning_provider_data",

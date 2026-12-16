@@ -3,6 +3,7 @@
 - Docs: https://ai.google.dev/api
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -14,13 +15,19 @@ from collections.abc import AsyncGenerator, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
+import httpx
 import pydantic
 from google import genai
 from typing_extensions import Required, Unpack, override
 
 from ..types.content import ContentBlock, ContentBlockStartToolUse, Messages, SystemContentBlock
 from ..types.event_loop import Usage
-from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException, ProviderTokenCountError
+from ..types.exceptions import (
+    ContextWindowOverflowException,
+    ModelNetworkException,
+    ModelThrottledException,
+    ProviderTokenCountError,
+)
 from ..types.media import DocumentContent, ImageContent
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
@@ -71,9 +78,29 @@ def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | Document
     raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")
 
 
+# Connection failures of the transports google-genai can use (httpx, httpx2, aiohttp). google-genai does not retry
+# them unless the caller sets HttpRetryOptions. Connect timeouts count; read timeouts do not.
+_NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ConnectTimeout)
+_CONNECT_TIMEOUTS: tuple[type[Exception], ...] = ()
+try:
+    import httpx2
+
+    _NETWORK_ERRORS += (httpx2.NetworkError, httpx2.RemoteProtocolError, httpx2.ConnectTimeout)
+except ImportError:
+    pass
+try:
+    import aiohttp
+
+    _NETWORK_ERRORS += (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+    # ConnectionTimeoutError is new in aiohttp 3.10; earlier versions raise ServerTimeoutError for connect timeouts.
+    _CONNECT_TIMEOUTS = tuple(t for t in (getattr(aiohttp, "ConnectionTimeoutError", None),) if t is not None)
+except ImportError:
+    pass
+
+
 @contextmanager
 def _map_client_errors() -> Iterator[None]:
-    """Translate Gemini client and server errors into the Strands exceptions the agent loop handles."""
+    """Translate Gemini client, server and connection errors into the Strands exceptions the agent loop handles."""
     try:
         yield
     except (genai.errors.ClientError, genai.errors.ServerError) as error:
@@ -84,6 +111,24 @@ def _map_client_errors() -> Iterator[None]:
         if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
             raise ContextWindowOverflowException(error.message) from error
         raise
+    except _NETWORK_ERRORS as error:
+        # aiohttp's read timeouts subclass ClientConnectionError.
+        if isinstance(error, asyncio.TimeoutError) and not isinstance(error, _CONNECT_TIMEOUTS):
+            raise
+        raise ModelNetworkException(str(error) or type(error).__name__) from error
+
+
+def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
+    """One content for ``parts``, or two when a user turn holds function responses alongside other parts.
+
+    Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+    turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+    """
+    responses = [part for part in parts if part.function_response is not None]
+    others = [part for part in parts if part.function_response is None]
+    if role != "user" or not responses or not others:
+        return [genai.types.Content(parts=parts, role=role)]
+    return [genai.types.Content(parts=responses, role=role), genai.types.Content(parts=others, role=role)]
 
 
 class GeminiModel(Model):
@@ -358,12 +403,7 @@ class GeminiModel(Model):
                     continue
                 parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.append(
-                genai.types.Content(
-                    parts=parts,
-                    role="user" if message["role"] == "user" else "model",
-                )
-            )
+            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
         _log_skipped_blocks(logger, skipped)
         return contents
@@ -381,18 +421,22 @@ class GeminiModel(Model):
         """
         if not tool_specs and not self.config.get("gemini_tools"):
             return None
-        tools = [
-            genai.types.Tool(
-                function_declarations=[
-                    genai.types.FunctionDeclaration(
-                        description=tool_spec["description"],
-                        name=tool_spec["name"],
-                        parameters_json_schema=tool_spec["inputSchema"]["json"],
-                    )
-                    for tool_spec in tool_specs or []
-                ],
-            ),
-        ]
+        tools: list[genai.types.Tool | Any] = []
+        # Only send the function declaration Tool when there are tool specs: Vertex AI rejects a Tool with no
+        # field set, which is what an empty function_declarations list serializes to.
+        if tool_specs:
+            tools.append(
+                genai.types.Tool(
+                    function_declarations=[
+                        genai.types.FunctionDeclaration(
+                            description=tool_spec["description"],
+                            name=tool_spec["name"],
+                            parameters_json_schema=tool_spec["inputSchema"]["json"],
+                        )
+                        for tool_spec in tool_specs
+                    ],
+                )
+            )
         if self.config.get("gemini_tools"):
             tools.extend(self.config["gemini_tools"])
         return tools
@@ -646,6 +690,24 @@ class GeminiModel(Model):
             case _:  # pragma: no cover
                 raise RuntimeError(f"chunk_type=<{event['chunk_type']} | unknown type")
 
+    def _format_message_stop(self, finish_reason: Any, tool_used: bool) -> StreamEvent:
+        """Format the message stop event for a finished stream.
+
+        A function call only turns a normal stop into tool_use. A truncated or blocked turn keeps its reason, so
+        the event loop does not run tools from an incomplete response.
+
+        Args:
+            finish_reason: The finish reason of the last candidate.
+            tool_used: Whether the stream emitted a function call.
+
+        Returns:
+            The formatted message stop event.
+        """
+        stop_event = self._format_chunk({"chunk_type": "message_stop", "data": finish_reason})
+        if tool_used and stop_event["messageStop"]["stopReason"] == "end_turn":
+            return self._format_chunk({"chunk_type": "message_stop", "data": "TOOL_USE"})
+        return stop_event
+
     @override
     async def count_tokens(
         self,
@@ -733,6 +795,7 @@ class GeminiModel(Model):
 
         Raises:
             ModelThrottledException: If Gemini throttles the request or returns a transient error.
+            ModelNetworkException: If the connection to Gemini fails before or while the response is received.
         """
         request = self._format_request(
             messages, tool_specs, system_prompt, self.config.get("params"), tool_choice=tool_choice
@@ -815,12 +878,7 @@ class GeminiModel(Model):
                     },
                 )
                 yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
-            yield self._format_chunk(
-                {
-                    "chunk_type": "message_stop",
-                    "data": "TOOL_USE" if tool_used else (candidate.finish_reason if candidate else "STOP"),
-                }
-            )
+            yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
             if event and event.usage_metadata is not None:
                 yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
 
@@ -844,6 +902,7 @@ class GeminiModel(Model):
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
             ModelThrottledException: If Gemini throttles the request or returns a transient error.
+            ModelNetworkException: If the connection to Gemini fails before or while the response is received.
         """
         params = {
             **(self.config.get("params") or {}),

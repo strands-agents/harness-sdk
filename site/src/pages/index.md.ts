@@ -1,6 +1,8 @@
 import type { APIRoute } from 'astro'
 import { BOX_LANDING_DESCRIPTION } from '../config/box-landing'
 import { DECIDER_LANDING_DESCRIPTION } from '../config/decider-landing'
+import { HARNESS_LANDINGS } from '../config/harness-landing'
+import { PRODUCT_LANDINGS } from '../config/product-landing'
 import { siteLink } from '@util/links'
 
 export const GET: APIRoute = () => {
@@ -13,9 +15,12 @@ export const GET: APIRoute = () => {
     '',
     `- [Documentation](${siteLink('/docs/user-guide/sdk/quickstart/overview/index.md')}): Choose a model provider and build your first agent.`,
     `- [Harness quickstart](${siteLink('/docs/user-guide/harness/quickstart/index.md')}): Start with a fully assembled agent.`,
+    ...Object.entries(HARNESS_LANDINGS).map(
+      ([slug, page]) => `- [${page.name}](${siteLink(`/${slug}/index.md`)}): ${page.description}`
+    ),
+    ...PRODUCT_LANDINGS.map((page) => `- [${page.name}](${siteLink(`/${page.slug}/index.md`)}): ${page.description}`),
     `- [Strands Box](${siteLink('/box/index.md')}): ${BOX_LANDING_DESCRIPTION}`,
     `- [Strands Decider](${siteLink('/decider/index.md')}): ${DECIDER_LANDING_DESCRIPTION}`,
-    `- [Strands Stash](${siteLink('/docs/user-guide/stash/overview/index.md')}): Mount memory, knowledge bases, and tools as files that agents can browse when they need context.`,
     `- [Build with AI coding agents](${siteLink('/docs/user-guide/build-with-ai/index.md')}): Install the Strands plugin for Claude Code, Codex, or Cursor.`,
     `- [Examples](${siteLink('/examples/')}): Explore complete agent examples.`,
     `- [Frequently asked questions](${siteLink('/faq/index.md')}): Get practical answers about choosing, building, evaluating, and deploying with Strands.`,

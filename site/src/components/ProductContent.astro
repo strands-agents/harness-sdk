@@ -16,6 +16,7 @@ interface Props {
 const { project, limit } = Astro.props
 const projectConfig = PRODUCT_CONTENT_PROJECTS[project]
 const items = await getProductContent(project, limit)
+const sectionLabel = items.some(({ kind }) => kind === 'video') ? 'Watch and read' : 'Read more'
 ---
 
 {
@@ -24,13 +25,14 @@ const items = await getProductContent(project, limit)
       class="product-content"
       data-product-content={project}
       data-accent={projectConfig.accent}
+      style={`--product-content-accent: var(--card-accent-${projectConfig.accent})`}
       aria-labelledby={`product-content-${project}-title`}
     >
       <div class="product-content__inner">
         <h2 id={`product-content-${project}-title`} class="product-content__visually-hidden">
           {projectConfig.label} content
         </h2>
-        <p class="product-content__label" data-product-content-label>Watch and read</p>
+        <p class="product-content__label" data-product-content-label>{sectionLabel}</p>
         <ul class="product-content__grid">
           {items.map((item) => {
             const href = item.external ? item.href : pathWithBase(item.href)
@@ -89,16 +91,11 @@ const items = await getProductContent(project, limit)
 
 <style>
   .product-content {
-    --product-content-accent: var(--card-accent-purple);
     --product-content-text-accent: var(--product-content-accent);
 
     padding: 48px 48px 72px;
     background: var(--bg);
     color: var(--fg);
-  }
-
-  .product-content[data-accent='red'] {
-    --product-content-accent: var(--card-accent-red);
   }
 
   :global([data-theme='dark']) .product-content[data-accent='red'] {
@@ -129,6 +126,12 @@ const items = await getProductContent(project, limit)
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .product-content__grid > li:only-child:has(> [data-content-kind='article']) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: min(100%, 400px);
   }
 
   .product-content__grid > li,

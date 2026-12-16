@@ -1,0 +1,178 @@
+---
+import BlogCard from './BlogCard.astro'
+import BlogProductSlugs from './BlogProductSlugs.astro'
+import type { BlogPost, Author } from '../../util/blog'
+import { formatDate, postProducts } from '../../util/blog'
+import { summarizeNames } from '../../util/blog-index'
+import { pathWithBase } from '../../util/links'
+
+interface Props {
+  featured: BlogPost
+  featuredAuthors: Author[]
+  alsoNew: { post: BlogPost; authors: Author[] }[]
+}
+
+const { featured, featuredAuthors, alsoNew } = Astro.props
+const { title, description, date, coverImage } = featured.data
+const products = postProducts(featured)
+const lead = products[0]
+// A generated cover names only the lead product, so it stands in for the slug row just for single-product posts.
+const showSlugs = Boolean(coverImage) || products.length > 1
+const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
+---
+
+<div class="blog-featured-panel" data-blog-featured>
+  <a href={postHref(featured)} class="blog-featured" data-accent={lead?.accent}>
+    {coverImage ? (
+      <img src={coverImage} alt="" class="blog-featured-cover" />
+    ) : (
+      <div
+        class="blog-featured-cover blog-featured-cover--generated blog-dots"
+        aria-hidden={showSlugs ? 'true' : undefined}
+      >
+        <span>{lead?.slug}</span>
+      </div>
+    )}
+    <div class="blog-featured-body">
+      {showSlugs && <BlogProductSlugs products={products} />}
+      <h2 class="blog-featured-title">{title}</h2>
+      <p class="blog-featured-description">{description}</p>
+      <p class="blog-featured-meta">
+        <time datetime={date.toISOString()}>{formatDate(date)}</time> · {summarizeNames(featuredAuthors.map((author) => author.data.name))}
+      </p>
+    </div>
+  </a>
+
+  {alsoNew.length > 0 && (
+    <section class="blog-also-new" aria-labelledby="blog-also-new-title">
+      <h2 id="blog-also-new-title" class="blog-section-heading">Also new</h2>
+      <div class="blog-also-new-grid">
+        {alsoNew.map(({ post, authors }) => (
+          <BlogCard post={post} authors={authors} />
+        ))}
+      </div>
+    </section>
+  )}
+</div>
+
+<style>
+  .blog-featured-panel {
+    margin-bottom: 3rem;
+  }
+
+  .blog-featured {
+    display: grid;
+    grid-template-columns: 5fr 7fr;
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    overflow: hidden;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .blog-featured-cover {
+    width: 100%;
+    height: 100%;
+    min-height: 250px;
+    object-fit: cover;
+  }
+
+  .blog-featured-cover--generated {
+    display: flex;
+    align-items: flex-end;
+    padding: 1.5rem 1.75rem;
+  }
+
+  .blog-featured-cover--generated span {
+    position: relative;
+    font-family: 'Pixelify Sans', var(--sl-font-mono);
+    font-size: clamp(2rem, 4vw, 3rem);
+    font-weight: 700;
+    line-height: 1;
+    color: var(--post-accent, var(--accent-green));
+  }
+
+  .blog-featured-body {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.7rem;
+    padding: 2.25rem;
+  }
+
+  .blog-featured-title {
+    font-family: var(--sl-font-mono);
+    font-size: clamp(1.4rem, 2.6vw, 1.85rem);
+    font-weight: 700;
+    line-height: 1.2;
+    margin: 0;
+    color: var(--sl-color-white);
+  }
+
+  .blog-featured:hover .blog-featured-title {
+    text-decoration: underline;
+    text-decoration-color: var(--post-accent, var(--accent-green));
+    text-underline-offset: 4px;
+  }
+
+  .blog-featured-description {
+    font-family: var(--sl-font);
+    font-size: 1.05rem;
+    line-height: 1.55;
+    color: var(--sl-color-gray-2);
+    margin: 0;
+  }
+
+  .blog-featured-meta {
+    font-family: var(--sl-font);
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-3);
+    margin: 0;
+  }
+
+  .blog-also-new h2 {
+    margin: 2.5rem 0 1.25rem;
+  }
+
+  .blog-also-new-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem;
+  }
+
+  @media (max-width: 49.9375rem) {
+    .blog-featured-panel {
+      margin-bottom: 2rem;
+    }
+
+    .blog-featured {
+      grid-template-columns: 1fr;
+    }
+
+    .blog-featured-cover {
+      min-height: 120px;
+    }
+
+    .blog-featured-cover--generated {
+      padding: 1rem 1.1rem;
+    }
+
+    .blog-featured-body {
+      gap: 0.5rem;
+      padding: 1.1rem 1.1rem 1.3rem;
+    }
+
+    .blog-featured-description {
+      font-size: 0.95rem;
+    }
+
+    .blog-also-new h2 {
+      margin: 2rem 0 1rem;
+    }
+
+    .blog-also-new-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.4rem;
+    }
+  }
+</style>

@@ -13,7 +13,7 @@
 //! # async fn run() -> strands::Result<()> {
 //! let mut agent = create_harness(
 //!     HarnessAgentOptions::builder()
-//!         .model("anthropic/claude-opus-5")
+//!         .model("anthropic/claude-opus-5-5")
 //!         .effort(Effort::High)
 //!         .interventions("ask")
 //!         .mcp_servers("./mcp.json")
@@ -35,7 +35,7 @@
 //!
 //! `model` takes a model or router, or a string: `bedrock/<id>`, `bedrock-mantle/<id>`,
 //! `anthropic/<id>`, `openai/<id>`, or a bare Bedrock model id. The default is
-//! `bedrock/global.anthropic.claude-opus-5`. [`Effort`] maps to each provider's reasoning fields,
+//! `bedrock/global.anthropic.claude-opus-5-5`. [`Effort`] maps to each provider's reasoning fields,
 //! and prompt caching is on by default.
 //!
 //! # Features
