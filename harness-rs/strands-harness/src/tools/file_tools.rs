@@ -350,13 +350,9 @@ async fn write(input: &JsonValue, context: &ToolContext) -> Result<JsonValue, To
     Ok(format!("Wrote {line_count} lines to {path}.").into())
 }
 
-/// How many times `old` occurs in `content`; an empty `old` counts the gaps between UTF-16 code
-/// units (one less than their number).
+/// How many non-overlapping times `old` occurs in `content`.
 #[allow(clippy::cast_possible_wrap, reason = "file sizes are far below i64::MAX")]
 fn occurrences(content: &str, old: &str) -> i64 {
-    if old.is_empty() {
-        return content.encode_utf16().count() as i64 - 1;
-    }
     content.matches(old).count() as i64
 }
 
@@ -365,6 +361,9 @@ async fn edit(input: &JsonValue, context: &ToolContext) -> Result<JsonValue, Too
     let old = string_field(input, "old_str")?;
     let new = string_field(input, "new_str")?;
     validate_path(path)?;
+    if old.is_empty() {
+        return Err(ToolError::msg("old_str must not be empty."));
+    }
     let sandbox = context.agent().sandbox();
     let content = sandbox.read_text(path).await?;
     let count = occurrences(&content, old);

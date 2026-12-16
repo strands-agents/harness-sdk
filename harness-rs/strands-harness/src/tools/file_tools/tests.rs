@@ -164,19 +164,81 @@ async fn rejects_an_edit_whose_old_str_is_not_unique() {
     assert!(error.contains("appears 2 times"), "{error}");
 }
 
-#[tokio::test]
-async fn edit_inserts_the_replacement_literally() {
+async fn edit_file(content: &str, edits: &[(&str, &str)]) -> String {
     let dir = TempDir::new().unwrap();
     let mut agent = agent();
-    let file = path(&dir, "run.sh");
-    ok_text(&mut agent, "write", json!({"path": file, "content": "echo PID\n"})).await;
-    ok_text(
-        &mut agent,
-        "edit",
-        json!({"path": file, "old_str": "PID", "new_str": "$$ $& $'"}),
-    )
-    .await;
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo $$ $& $'\n");
+    let file = path(&dir, "f.txt");
+    ok_text(&mut agent, "write", json!({"path": file, "content": content})).await;
+    for (old, new) in edits {
+        ok_text(
+            &mut agent,
+            "edit",
+            json!({"path": file, "old_str": old, "new_str": new}),
+        )
+        .await;
+    }
+    std::fs::read_to_string(&file).unwrap()
+}
+
+#[tokio::test]
+async fn edit_inserts_the_replacement_literally() {
+    for replacement in ["$$", "$&", "$`", "$'", "$1", "$$ $& $` $' $1"] {
+        assert_eq!(
+            edit_file("echo PID\n", &[("PID", replacement)]).await,
+            format!("echo {replacement}\n")
+        );
+    }
+}
+
+#[tokio::test]
+async fn edit_handles_regex_metacharacters_multiline_backslashes_and_unicode_literally() {
+    assert_eq!(
+        edit_file(
+            "line1 [a-z]+ (foo)\nline2 café 🚀\n",
+            &[("[a-z]+ (foo)\nline2 café", "$$1 .* \\n\nline2 日本語")]
+        )
+        .await,
+        "line1 $$1 .* \\n\nline2 日本語 🚀\n"
+    );
+}
+
+#[tokio::test]
+async fn rejects_an_empty_old_str_and_leaves_the_file_untouched() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    ok_text(&mut agent, "write", json!({"path": file, "content": "hello\n"})).await;
+    let error = err_text(&mut agent, "edit", json!({"path": file, "old_str": "", "new_str": "x"})).await;
+    assert!(error.contains("old_str must not be empty"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
+}
+
+#[tokio::test]
+async fn edit_deletes_the_match_when_new_str_is_empty() {
+    assert_eq!(
+        edit_file("keep\nremove-me\nkeep\n", &[("remove-me\n", "")]).await,
+        "keep\nkeep\n"
+    );
+}
+
+#[tokio::test]
+async fn edit_replaces_content_at_the_beginning_and_end_of_a_file() {
+    assert_eq!(
+        edit_file("START middle END", &[("START", "$$HEAD")]).await,
+        "$$HEAD middle END"
+    );
+    assert_eq!(
+        edit_file("START middle END", &[("START", "$$HEAD"), ("END", "$&TAIL$'")]).await,
+        "$$HEAD middle $&TAIL$'"
+    );
+}
+
+#[tokio::test]
+async fn edit_preserves_crlf_line_endings() {
+    assert_eq!(
+        edit_file("first\r\ntarget\r\nlast\r\n", &[("target", "$$\\r\\n$&")]).await,
+        "first\r\n$$\\r\\n$&\r\nlast\r\n"
+    );
 }
 
 #[tokio::test]
