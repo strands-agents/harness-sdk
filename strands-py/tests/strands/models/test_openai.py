@@ -1897,7 +1897,8 @@ async def test_structured_output_repeated_invalid_document_raises(
     with pytest.raises(pydantic.ValidationError) as raised:
         await anext(model.structured_output(test_output_model_cls, messages))
 
-    assert raised.value.errors()[0]["type"] == "int_parsing"
+    expected = _validation_error(test_output_model_cls, '{"name":"John","age":"thirty"}')
+    assert raised.value.errors() == expected.errors()
 
 
 def test_config_validation_warns_on_unknown_keys(openai_client, captured_warnings):
