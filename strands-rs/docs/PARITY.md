@@ -258,7 +258,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     [#4936](https://github.com/strands-agents/harness-sdk/pull/4936) are ported in `bedrock/tests/format.rs`
     (`tool_json`) and not counted until the pin moves; each `it.each` table loops in one test, the "without mutating it"
     checks are dropped (the formatter borrows the messages), and Rust adds non-object json sent as text for Nova instead
-    of wrapped
+    of wrapped.
+  - The three `requestMetadata` cases of [#2338](https://github.com/strands-agents/harness-sdk/pull/2338) are ported in
+    `bedrock/tests/format.rs` and not counted until the pin moves; the unset and empty cases are one test, and Rust adds
+    `additional_args` overriding `request_metadata` and the option set through the model builder
+    (`bedrock/tests/config.rs`)
 
 ### `src/models/__tests__/bedrock-cache.test.ts`
 
