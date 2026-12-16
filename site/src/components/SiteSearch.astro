@@ -207,7 +207,7 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
     readonly #languageGroup = this.querySelector<HTMLElement>('[data-search-languages]')!
     readonly #languageFilters = [...this.querySelectorAll<HTMLButtonElement>('[data-search-language]')]
     /** Product values in sidebar order, for each result's product line. */
-    readonly #order = this.#options.flatMap((option) => (option.products.length === 1 ? option.products : []))
+    readonly #order = [...new Set(this.#options.flatMap((option) => option.products))]
     readonly #languageProducts = new Set(
       this.#options.flatMap((option) => (option.hasLanguages ? option.products : []))
     )
@@ -673,10 +673,12 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
     opacity: 0.5;
   }
 
+  /* The 1px of padding keeps the scroll area from clipping a hovered result's outline. */
   .search-main {
     flex: 1;
     min-width: 0;
     min-height: 0;
+    padding: 0 1px 1px;
     overflow-y: auto;
   }
 

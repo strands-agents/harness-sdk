@@ -18,7 +18,7 @@ import { getBase } from './links'
 /** Search-only product for blog posts and the blog index. */
 export const BLOG_SEARCH_PRODUCT = 'Blog'
 
-/** Products whose pages differ by SDK language. They're one stack, so the dialog also offers them together. */
+/** Products whose pages differ by SDK language. They're one stack, so the dialog offers them as one entry. */
 const LANGUAGE_PRODUCTS = ['Harness', 'Harness SDK']
 
 export const ALL_SEARCH_OPTION = 'All'
@@ -37,12 +37,14 @@ function option(label: string, searched: string[]): SearchProductOption {
   return { label, products: searched, hasLanguages: searched.some((product) => LANGUAGE_PRODUCTS.includes(product)) }
 }
 
-/** All, Harness + SDK, each navbar product, then Blog. */
+/** All, Harness + SDK, the other navbar products, then Blog. */
 export function searchProductOptions(): SearchProductOption[] {
   return [
     option(ALL_SEARCH_OPTION, []),
     option(HARNESS_SEARCH_OPTION, LANGUAGE_PRODUCTS),
-    ...[...products.map((product) => product.label), BLOG_SEARCH_PRODUCT].map((label) => option(label, [label])),
+    ...[...products.map((product) => product.label), BLOG_SEARCH_PRODUCT]
+      .filter((label) => !LANGUAGE_PRODUCTS.includes(label))
+      .map((label) => option(label, [label])),
   ]
 }
 

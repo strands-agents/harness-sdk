@@ -11,12 +11,10 @@ import {
 } from '../src/util/search-facets'
 
 describe('searchProductOptions', () => {
-  it('lists All, Harness + SDK, the navbar products in order, then Blog', () => {
+  it('lists All, Harness + SDK, the other navbar products in order, then Blog', () => {
     expect(searchProductOptions().map((option) => option.label)).toEqual([
       ALL_SEARCH_OPTION,
       HARNESS_SEARCH_OPTION,
-      'Harness',
-      'Harness SDK',
       'Box',
       'Shell',
       'Evals',
@@ -33,9 +31,9 @@ describe('searchProductOptions', () => {
     expect(products('Box')).toEqual(['Box'])
   })
 
-  it('offers a language filter only for entries that search Harness or Harness SDK', () => {
+  it('offers a language filter only for Harness + SDK', () => {
     const withLanguages = searchProductOptions().filter((option) => option.hasLanguages)
-    expect(withLanguages.map((option) => option.label)).toEqual([HARNESS_SEARCH_OPTION, 'Harness', 'Harness SDK'])
+    expect(withLanguages.map((option) => option.label)).toEqual([HARNESS_SEARCH_OPTION])
   })
 })
 
