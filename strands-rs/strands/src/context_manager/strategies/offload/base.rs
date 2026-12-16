@@ -379,9 +379,9 @@ impl OffloadCore {
                 continue;
             }
             let measured = count_block_tokens(agent, message.role, block).await?;
-            // The token heuristic counts media as 0, so unmeasured media is never treated as within
-            // the threshold.
-            if threshold.is_some_and(|threshold| measured <= threshold) && !(measured == 0 && holds_media(block)) {
+            // Only deferred strategies exempt unmeasured media from the size threshold.
+            let exempt_from_threshold = measured == 0 && !self.runs_eagerly && holds_media(block);
+            if threshold.is_some_and(|threshold| measured <= threshold) && !exempt_from_threshold {
                 continue;
             }
             let archive_ref = match archive {
