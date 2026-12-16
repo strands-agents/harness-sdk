@@ -776,7 +776,7 @@ async def _handle_model_execution(
             ):
                 if isinstance(event, ModelStopReason):
                     stop_event = event
-                    _make_tool_use_ids_unique(event["stop"][1], finished_call.model or agent.model)
+                    _make_tool_use_ids_unique(event["stop"][1], finished_call.model or middleware_context.model)
                 yield event
 
             if stop_event is None:
