@@ -583,13 +583,20 @@ class TestFileStorageWithSandbox:
             await storage.retrieve(f"{tmp_path / 'artifacts'}/../secret.txt")
 
     @pytest.mark.asyncio
-    async def test_retrieve_rejects_path_traversal_from_sidecar_key(self, tmp_path):
-        (tmp_path / "secret.txt").write_text("secret")
-        (tmp_path / "artifacts").mkdir()
-        (tmp_path / "artifacts" / ".metadata.json").write_text(json.dumps({"../secret.txt": "text/plain"}))
-        storage = FileStorage(artifact_dir=str(tmp_path / "artifacts"), sandbox=TestSandbox(str(tmp_path)))
+    @pytest.mark.parametrize(
+        ("key", "reference"),
+        [("../secret.txt", "secret"), ("sub/secret.txt", "secret"), ("sub\\secret.txt", "sub\\secret.txt")],
+    )
+    async def test_retrieve_rejects_path_traversal_from_sidecar_key(self, tmp_path, key, reference):
+        artifact_dir = tmp_path / "artifacts"
+        artifact_dir.mkdir()
+        target = artifact_dir / key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("secret")
+        (artifact_dir / ".metadata.json").write_text(json.dumps({key: "text/plain"}))
+        storage = FileStorage(artifact_dir=str(artifact_dir), sandbox=TestSandbox(str(tmp_path)))
         with pytest.raises(KeyError, match="Reference not found"):
-            await storage.retrieve("secret")
+            await storage.retrieve(reference)
 
     @pytest.mark.asyncio
     async def test_retrieve_missing_reference(self, storage, tmp_path):
