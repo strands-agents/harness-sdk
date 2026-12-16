@@ -281,6 +281,10 @@ describe('McpClient autoReconnect', () => {
     { error: fetchFailed('ENOTFOUND'), lost: true },
     // Like Python: a request cut off on the network is resent even though it may have reached the server.
     { error: fetchFailed('UND_ERR_SOCKET'), lost: true },
+    { error: fetchFailed('EAI_AGAIN'), lost: true },
+    // The server got the request and is still working on it.
+    { error: fetchFailed('UND_ERR_HEADERS_TIMEOUT'), lost: false },
+    { error: fetchFailed('EACCES'), lost: false },
     { error: new TypeError('not a network failure'), lost: false },
     { error: new Error('tool raised'), lost: false },
   ])('decides a lost session by the error: $error.message is lost=$lost', async ({ error, lost }) => {

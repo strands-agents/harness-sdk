@@ -144,9 +144,20 @@ const RECONNECT_FAILURE_COOLDOWN_MS = 5000
 // error carrying one of these codes. -32001 also means request timeout, which matches no pattern.
 const SESSION_LOST_ERROR_CODES = new Set([-32600, 32600, -32001])
 const SESSION_LOST_ERROR_PATTERNS = ['session terminated', 'session not found']
-// Node socket and undici errors under a `fetch failed`. Like Python, these are resent even when the
-// request may have reached the server.
-const NETWORK_FAILURE_CODE = /^(E[A-Z]+|UND_ERR_[A-Z_]+)$/
+// Network errors under a `fetch failed`: before the request was sent, or a connection cut mid-request (resent like
+// Python). Timeouts after the request was sent are left out.
+const NETWORK_FAILURE_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+])
 
 interface Rebuild {
   promise: Promise<void>
@@ -1829,7 +1840,7 @@ function isNetworkFailure(error: unknown): boolean {
   if (!(error instanceof TypeError)) return false
   for (let cause: unknown = error.cause, depth = 0; cause && depth < 3; depth++) {
     const code = (cause as { code?: unknown }).code
-    if (typeof code === 'string' && NETWORK_FAILURE_CODE.test(code)) return true
+    if (typeof code === 'string' && NETWORK_FAILURE_CODES.has(code)) return true
     cause = (cause as { cause?: unknown }).cause
   }
   return false
