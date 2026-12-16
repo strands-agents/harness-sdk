@@ -120,7 +120,7 @@ latest semantic conventions, `gen_ai.provider.name` replaces `gen_ai.system`.
 | Connection | `gen_ai.operation.name` | `bidi_connect` |
 | Connection | `gen_ai.request.model` | Model ID, when the provider exposes one |
 | Response | `gen_ai.operation.name` | `bidi_response` |
-| Response | `gen_ai.response.id` | Provider-assigned response identifier |
+| Response | `gen_ai.response.id` | Response identifier, assigned by the provider when it has one |
 | Response | `gen_ai.server.time_to_first_audio` | Milliseconds from response start to first audio chunk |
 | Restart | `gen_ai.operation.name` | `bidi_connection_restart` |
 | Restart | `gen_ai.bidi.restart_reason` | `timeout` on the reactive path, `scheduled` on the proactive path |
@@ -266,15 +266,11 @@ for other OpenTelemetry-compatible backends.
 Register a hook provider to accumulate session health counters:
 
 ```python
-import logging
-
 from strands.bidi.hooks import (
     BidiAfterConnectionRestartEvent,
     BidiBargeInEvent,
 )
 from strands.hooks import HookProvider, HookRegistry
-
-logger = logging.getLogger(__name__)
 
 
 class SessionStats(HookProvider):
@@ -290,7 +286,6 @@ class SessionStats(HookProvider):
 
     def on_barge_in(self, event: BidiBargeInEvent) -> None:
         self.barge_ins += 1
-        logger.info("reason=<%s> | user barged in", event.reason)
 
     def on_restart(self, event: BidiAfterConnectionRestartEvent) -> None:
         if event.exception is None:
@@ -405,8 +400,9 @@ Each provider emits one span per response. Usage details vary by provider:
 
 | Provider | Response spans | Notes |
 |----------|-----------------|-------|
-| Bedrock Nova Sonic | One per response | Includes the user transcript within the response span. No cache tokens or modality breakdown reported. |
+| Bedrock Nova Sonic | One per response | Includes the user transcript within the response span. Reports a speech and text breakdown, no cache tokens. |
 | OpenAI Realtime | One per response | Reports cache read tokens and a modality breakdown when available. |
+| OpenAI Live | One per response | Reports cache read and reasoning tokens. |
 | Google Gemini Live | One per response | Reports cache read tokens and a modality breakdown when available. |
 
 ## Best practices
@@ -430,9 +426,8 @@ Each provider emits one span per response. Usage details vary by provider:
 | Issue | Solution |
 |-------|----------|
 | No spans at all | Install the `otel` extra and configure an exporter before agent start |
-| No `bidi_response` spans | Expected on Google Gemini Live, which emits no response lifecycle |
 | Session span has no token attributes | The session is still open, or usage was never reported |
-| More response spans than spoken turns | Expected on Bedrock Nova Sonic, one response per content block |
+| More response spans than spoken turns | Expected on OpenAI Realtime and Google Gemini Live, which end a response at a tool call and start a new one for the answer |
 | `gen_ai.system_instructions` reads `[REDACTED]` | Add it to the unredacted allowlist |
 | Restart span has an error message but status `OK` | The restart succeeded; the message is the timeout that triggered it |
 
