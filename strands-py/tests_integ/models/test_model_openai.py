@@ -366,6 +366,7 @@ def test_responses_builtin_tool_web_search():
         return host == "strandsagents.com" or host.endswith(".strandsagents.com")
 
     urls = [c["location"]["web"]["url"] for c in citations]
+    assert urls and all(urlparse(url).scheme in ("http", "https") for url in urls), f"malformed citation URLs: {urls}"
     assert any(_is_strands_host(url) for url in urls), f"web_search cited no strandsagents.com URL: {urls}"
 
 
