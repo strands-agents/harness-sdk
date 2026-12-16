@@ -495,6 +495,10 @@ impl Agent {
         self.mcp.initialize(self.local.tool_registry_mut()).await?;
         self.register_sandbox_tools()?;
         self.plugins.initialize(&mut self.local).await?;
+        let interventions: Vec<_> = self.local.interventions().to_vec();
+        for intervention in interventions {
+            intervention.init_agent(&mut self.local).await?;
+        }
         let hooks = self.local.hooks().clone();
         let progress = self.hook_progress.initialized.clone();
         let mut event = crate::hooks::InitializedEvent::new(&mut self.local);

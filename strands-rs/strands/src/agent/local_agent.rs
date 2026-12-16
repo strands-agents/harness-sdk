@@ -125,7 +125,6 @@ impl LocalAgent {
         self.interventions = interventions;
     }
 
-    #[cfg(test)]
     pub(crate) fn interventions(&self) -> &[Arc<dyn InterventionHandler>] {
         &self.interventions
     }

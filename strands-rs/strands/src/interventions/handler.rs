@@ -5,7 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::actions::InterventionAction;
-use crate::error::BoxError;
+use crate::agent::LocalAgent;
+use crate::error::{BoxError, Result};
 use crate::hooks::{
     AfterModelCallEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent,
 };
@@ -80,6 +81,17 @@ pub trait InterventionHandler: Send + Sync + 'static {
         OnError::Throw
     }
 
+    /// Sets up handler state against the owning agent (`init_agent`); runs once during the agent's
+    /// first `initialize`, after plugins are initialized and before the `InitializedEvent` fires.
+    /// The default is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// A setup failure fails `initialize`.
+    async fn init_agent(&self, _agent: &mut LocalAgent) -> Result<()> {
+        Ok(())
+    }
+
     /// Evaluates the invocation before it starts.
     ///
     /// # Errors
@@ -145,6 +157,10 @@ impl<H: InterventionHandler + ?Sized> InterventionHandler for Arc<H> {
 
     fn on_error(&self) -> OnError {
         (**self).on_error()
+    }
+
+    async fn init_agent(&self, agent: &mut LocalAgent) -> Result<()> {
+        (**self).init_agent(agent).await
     }
 
     async fn before_invocation<'a>(
