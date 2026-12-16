@@ -44,7 +44,7 @@ The [`GraphBuilder`](@api/python/strands.multiagent.graph#GraphBuilder) construc
 - **add_edge()**: Create a dependency between nodes
 - **set_entry_point()**: Define starting nodes for execution
 - **set_max_node_executions()**: Limit total node executions (useful for cyclic graphs)
-- **set_max_concurrency()**: Limit how many nodes in a batch execute at the same time, e.g. `builder.set_max_concurrency(2)` (no limit by default; must be an integer of at least 1). Time a node waits for a slot does not count toward `set_node_timeout()`, but it does count toward `set_execution_timeout()`, which is checked between batches, so a lower cap can make a run hit that timeout. The cap applies to this graph only, not to nested graphs.
+- **set_max_concurrency()**: Limit how many nodes in a batch execute at the same time, e.g. `builder.set_max_concurrency(2)` (no limit by default; must be at least 1). Time a node waits for a slot does not count toward `set_node_timeout()`, but it does count toward `set_execution_timeout()`, which is also checked when a waiting node gets its slot, so a lower cap can make a run hit that timeout. Once a node is interrupted, nodes still waiting for a slot are not started, and resuming the interrupt does not run them yet ([#7234](https://github.com/strands-agents/harness-sdk/issues/7234)). The cap applies to this graph only, not to nested graphs.
 - **set_execution_timeout()**: Set maximum execution time
 - **set_node_timeout()**: Set timeout for individual nodes
 - **reset_on_revisit()**: Control whether nodes reset state when revisited

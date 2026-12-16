@@ -321,11 +321,6 @@ def _validate_node_executor(
             raise ValueError("Session persistence is not supported for Graph agents yet.")
 
 
-def _validate_max_concurrency(value: int | None) -> None:
-    if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
-        raise ValueError(f"max_concurrency=<{value!r}> | must be at least 1")
-
-
 class GraphBuilder:
     """Builder pattern for constructing graphs."""
 
@@ -422,18 +417,14 @@ class GraphBuilder:
         self._max_node_executions = max_executions
         return self
 
-    def set_max_concurrency(self, max_concurrency: int | None) -> "GraphBuilder":
+    def set_max_concurrency(self, max_concurrency: int) -> "GraphBuilder":
         """Set maximum number of nodes executing concurrently within a batch.
 
         Time spent waiting for a slot is not charged to the node timeout. The cap does not apply to nested graphs.
 
         Args:
-            max_concurrency: Maximum concurrent node executions, an integer of at least 1 (None for no limit)
-
-        Raises:
-            ValueError: If max_concurrency is not an integer of at least 1.
+            max_concurrency: Maximum concurrent node executions
         """
-        _validate_max_concurrency(max_concurrency)
         self._max_concurrency = max_concurrency
         return self
 
@@ -576,11 +567,12 @@ class Graph(MultiAgentBase):
             max_concurrency: Maximum nodes executing concurrently within a batch (default: None - no limit)
 
         Raises:
-            ValueError: If max_concurrency is not an integer of at least 1.
+            ValueError: If max_concurrency is less than 1.
         """
         super().__init__()
 
-        _validate_max_concurrency(max_concurrency)
+        if max_concurrency is not None and max_concurrency < 1:
+            raise ValueError(f"max_concurrency=<{max_concurrency}> | must be at least 1")
 
         # Validate nodes for duplicate instances
         self._validate_graph(nodes)
@@ -930,6 +922,9 @@ class Graph(MultiAgentBase):
                 ]
                 return
 
+            if self.state.status == Status.FAILED:
+                return
+
             self._interrupt_state.deactivate()
 
             # Find newly ready nodes after batch execution
@@ -967,15 +962,23 @@ class Graph(MultiAgentBase):
         for node in nodes:
             node.execution_status = Status.DISPATCHED
 
-        _validate_max_concurrency(self.max_concurrency)
         slots: contextlib.AbstractAsyncContextManager[Any] = (
             asyncio.Semaphore(self.max_concurrency) if self.max_concurrency is not None else contextlib.nullcontext()
         )
 
         # Start all node streams as independent tasks
+        # Tasks acquire slots in creation order, so nodes past the cap are the ones that wait for a slot.
         tasks = [
-            asyncio.create_task(self._stream_node_to_queue(node, event_queue, invocation_state, slots))
-            for node in nodes
+            asyncio.create_task(
+                self._stream_node_to_queue(
+                    node,
+                    event_queue,
+                    invocation_state,
+                    slots,
+                    queued=self.max_concurrency is not None and index >= self.max_concurrency,
+                )
+            )
+            for index, node in enumerate(nodes)
         ]
 
         try:
@@ -1028,11 +1031,24 @@ class Graph(MultiAgentBase):
         event_queue: asyncio.Queue[Any | None | BaseException],
         invocation_state: dict[str, Any],
         slots: contextlib.AbstractAsyncContextManager[Any],
+        queued: bool = False,
     ) -> None:
         """Stream events from a node to the shared queue with optional timeout."""
         try:
             # Acquired outside node_timeout so time spent waiting for a slot is not charged to the node
             async with slots:
+                # Like TS, a node that waited for a slot is not admitted once the run is interrupted or timed out.
+                if queued and self.state.status == Status.EXECUTING:
+                    should_continue, reason = self.state.should_continue(
+                        max_node_executions=None, execution_timeout=self.execution_timeout
+                    )
+                    if not should_continue:
+                        self.state.status = Status.FAILED
+                        logger.debug("reason=<%s> | stopping execution", reason)
+                if queued and self.state.status != Status.EXECUTING:
+                    node.execution_status = Status.PENDING
+                    return
+
                 # Apply timeout to the entire streaming process if configured
                 if self.node_timeout is not None:
 

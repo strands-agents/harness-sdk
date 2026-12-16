@@ -1,5 +1,4 @@
 import asyncio
-import re
 import time
 import warnings
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
@@ -4034,11 +4033,11 @@ class TestResumeDispatchedSibling:
         # Capture the real implementation before patching so the wrapper can delegate to it.
         real_stream_node_to_queue = graph._stream_node_to_queue
 
-        async def blocking_right_dispatch(node, event_queue, invocation_state, slots):
+        async def blocking_right_dispatch(node, event_queue, invocation_state, slots, queued=False):
             # Hold right in the DISPATCHED window until left's AfterNodeCallEvent has captured the state.
             if node.node_id == "right":
                 await release_right.wait()
-            await real_stream_node_to_queue(node, event_queue, invocation_state, slots)
+            await real_stream_node_to_queue(node, event_queue, invocation_state, slots, queued)
 
         graph._stream_node_to_queue = blocking_right_dispatch  # type: ignore[method-assign]
 
@@ -4283,28 +4282,13 @@ def create_slow_mock_agent(name, response_text="Default response"):
     return agent
 
 
-@pytest.mark.parametrize("max_concurrency", [0, -1, 1.5, float("inf"), True, "2"])
+@pytest.mark.parametrize("max_concurrency", [0, -1])
 def test_graph_max_concurrency_must_be_at_least_1(max_concurrency):
     builder = GraphBuilder()
     builder.add_node(create_mock_agent("a"), "a")
-    exp_message = rf"max_concurrency=<{re.escape(repr(max_concurrency))}> \| must be at least 1"
 
-    with pytest.raises(ValueError, match=exp_message):
-        builder.set_max_concurrency(max_concurrency)
-
-    with pytest.raises(ValueError, match=exp_message):
-        Graph(nodes=builder.nodes, edges=set(), entry_points=builder.entry_points, max_concurrency=max_concurrency)
-
-
-@pytest.mark.asyncio
-async def test_graph_max_concurrency_revalidated_after_assignment(mock_strands_tracer, mock_use_span):
-    builder = GraphBuilder()
-    builder.add_node(create_mock_agent("a"), "a")
-    graph = builder.build()
-    graph.max_concurrency = 0
-
-    with pytest.raises(ValueError, match=r"max_concurrency=<0> \| must be at least 1"):
-        await graph.invoke_async("go")
+    with pytest.raises(ValueError, match=rf"max_concurrency=<{max_concurrency}> \| must be at least 1"):
+        builder.set_max_concurrency(max_concurrency).build()
 
 
 def test_graph_max_concurrency_defaults_to_none():
@@ -4313,7 +4297,6 @@ def test_graph_max_concurrency_defaults_to_none():
 
     assert builder.build().max_concurrency is None
     assert builder.set_max_concurrency(2).build().max_concurrency == 2
-    assert builder.set_max_concurrency(None).build().max_concurrency is None
 
 
 @pytest.mark.parametrize(("max_concurrency", "exp_peak"), [(1, 1), (2, 2), (None, 3)])
@@ -4467,3 +4450,113 @@ async def test_graph_max_concurrency_resumes_queued_branch(mock_strands_tracer, 
     assert agents2["a"].stream_async.call_count == 0
     assert agents2["b"].stream_async.call_count == 0
     assert agents2["c"].stream_async.call_count == 1
+
+
+async def _stream_events_and_before_calls(graph):
+    """Stream graph with a timeout so a hang fails the test; return (events, node ids seen by BeforeNodeCallEvent)."""
+    before_calls = []
+    graph.add_hook(lambda event: before_calls.append(event.node_id), BeforeNodeCallEvent)
+
+    async def collect():
+        return [event async for event in graph.stream_async("go")]
+
+    return await asyncio.wait_for(collect(), timeout=5), before_calls
+
+
+def _build_capped_fan_out(agents):
+    builder = GraphBuilder()
+    for node_id, agent in agents.items():
+        builder.add_node(agent, node_id)
+    builder.add_edge("a", "b")
+    builder.add_edge("a", "c")
+    builder.set_entry_point("a")
+    return builder.set_max_concurrency(1).build()
+
+
+def _create_slow_interrupting_agent(name):
+    agent = create_mock_agent(name)
+
+    async def interrupt_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        await asyncio.sleep(0.01)
+        agent._interrupt_state.activate()
+        yield {
+            "result": AgentResult(
+                message={},
+                stop_reason="interrupt",
+                state={},
+                metrics=None,
+                interrupts=[Interrupt(id="test_id", name="test_name", reason="test_reason")],
+            )
+        }
+
+    agent.stream_async = Mock(side_effect=interrupt_stream)
+    return agent
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.asyncio
+async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
+    mock_strands_tracer, mock_use_span, restored
+):
+    """A sibling still waiting for a slot does not start once the batch is interrupted (TS parity)."""
+    agents = {
+        "a": create_slow_mock_agent("a"),
+        "b": _create_slow_interrupting_agent("b"),
+        "c": create_slow_mock_agent("c"),
+    }
+    graph = _build_capped_fan_out(agents)
+    if restored:
+        source = _build_capped_fan_out({node_id: create_slow_mock_agent(node_id) for node_id in ("a", "b", "c")})
+        captured: dict = {}
+
+        def capture_after_a(event):
+            if event.node_id == "a":
+                captured["payload"] = event.source.serialize_state()
+
+        source.add_hook(capture_after_a, AfterNodeCallEvent)
+        await source.invoke_async("go")
+        assert captured["payload"]["next_nodes_to_execute"] == ["b", "c"]
+        graph.deserialize_state(captured["payload"])
+
+    events, before_calls = await _stream_events_and_before_calls(graph)
+
+    assert events[-1]["result"].status == Status.INTERRUPTED
+    assert graph.nodes["b"].execution_status == Status.INTERRUPTED
+    assert graph.nodes["c"].execution_status == Status.PENDING
+    assert "c" not in before_calls
+    assert "c" not in [e["node_id"] for e in events if e.get("type") == "multiagent_node_start"]
+    assert agents["c"].stream_async.call_count == 0
+    assert agents["a"].stream_async.call_count == (0 if restored else 1)
+
+
+@pytest.mark.asyncio
+async def test_graph_max_concurrency_execution_timeout_checked_on_slot_admission(mock_strands_tracer, mock_use_span):
+    """execution_timeout stops a capped batch when a waiting node would get its slot."""
+    slow_agent = create_mock_agent("slow")
+
+    async def slow_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        await asyncio.sleep(0.2)
+        yield {"result": slow_agent.return_value}
+
+    slow_agent.stream_async = Mock(side_effect=slow_stream)
+    queued_agent = create_mock_agent("queued")
+    builder = GraphBuilder()
+    builder.add_node(slow_agent, "slow")
+    builder.add_node(queued_agent, "queued")
+    builder.add_node(create_mock_agent("down"), "down")
+    builder.add_edge("queued", "down")
+    builder.set_entry_point("slow")
+    builder.set_entry_point("queued")
+    graph = builder.set_max_concurrency(1).set_execution_timeout(0.05).build()
+
+    events, before_calls = await _stream_events_and_before_calls(graph)
+
+    result = events[-1]["result"]
+    assert result.status == Status.FAILED
+    assert [node.node_id for node in result.execution_order] == ["slow"]
+    assert before_calls == ["slow"]
+    assert graph.nodes["queued"].execution_status == Status.PENDING
+    assert queued_agent.stream_async.call_count == 0
+    assert not [e for e in events if e.get("type") == "multiagent_handoff"]
