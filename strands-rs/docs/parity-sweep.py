@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Check that every strands-ts spec file at the pin has a row in PARITY.md.
+"""Check that every strands-ts spec file at the pin has a section in PARITY.md.
 
 Usage:
     python3 strands-rs/docs/parity-sweep.py [--ts-root DIR] [--write]
 
 `--ts-root` is a strands-ts checkout at the pinned baseline (default `/tmp/ts-spec/strands-ts`,
 or `$STRANDS_TS_ROOT`). The script reads files only. It prints the summary and every problem,
-and exits 1 when a spec has no row, a spec has more than one row, a row names a path that is
-not a spec, or an out-of-scope row gives no reason. `--write` replaces the block
+and exits 1 when a spec has no section, a spec has more than one section, a section names a path
+that is not a spec, or an out-of-scope section gives no reason. `--write` replaces the block
 between the `parity-sweep` markers at the top of PARITY.md with the summary.
 
-Row conventions:
-- The first cell lists spec paths in backticks. `{a,b}` expands; a bare file name is relative to
-  the directory of the previous path in the same cell; `dir/**` covers every spec under `dir/`.
-- `P / T` in the third cell counts ported and total TS cases for the specs in the row.
-- `out of scope` in the third cell marks specs outside v0.1; the gaps cell gives the reason, either
+Section conventions: a `### ` heading, then `- Rust tests:`, `- Ported / total:` and `- Gaps:`
+bullets; a long `Gaps` value is nested bullets, one per sentence.
+- The heading lists spec paths in backticks. `{a,b}` expands; a bare file name is relative to
+  the directory of the previous path in the same heading; `dir/**` covers every spec under `dir/`.
+- `P / T` in `Ported / total` counts ported and total TS cases for the specs in the section.
+- `out of scope` in `Ported / total` marks specs outside v0.1; `Gaps` gives the reason, either
   a link to the RFC decision (`0022-rust-sdk.md#decision-v01-scope`) or a plain reason such as
   `browser-only`.
-- Rows naming no spec file (fixtures, conformance files, Rust-only suites) are skipped.
+- Sections naming no spec file (fixtures, conformance files, Rust-only suites) are skipped.
 """
 
 import argparse
@@ -31,6 +32,8 @@ END = "<!-- parity-sweep:end -->"
 SPEC_RE = re.compile(r"\.(test|test\.node|test\.browser|test-d)\.ts$")
 CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(\([^)]*\))?)*\s*[(`]")
 COUNT_RE = re.compile(r"^(\d+) / (\d+)")
+ITEM_RE = re.compile(r"^( *)- (.*)$")
+FIELDS = ("Rust tests", "Ported / total", "Gaps")
 TOKEN_RE = re.compile(r"`([^`]+)`")
 
 
@@ -76,19 +79,31 @@ def cell_paths(cell):
     return paths
 
 
-def table_rows(parity_text):
-    rows = []
+def spec_sections(parity_text):
+    """(heading line number, [heading, Rust tests, Ported / total, Gaps]) for each `### ` section."""
+    sections = []
     for number, line in enumerate(parity_text.splitlines(), start=1):
-        if line.startswith("## "):
-            if rows:
-                break
+        if line.startswith("#"):
+            sections.append((number, line.partition(" ")[2], []) if line.startswith("### ") else None)
             continue
-        if not line.startswith("|") or line.startswith("|---"):
+        if not sections or sections[-1] is None:
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) < 4 or cells[0] == "TS spec":
-            continue
-        rows.append((number, cells))
+        item = ITEM_RE.match(line)
+        if item:
+            sections[-1][2].append([len(item.group(1)), item.group(2)])
+        elif line.strip() and sections[-1][2]:
+            sections[-1][2][-1][1] += " " + line.strip()
+    rows = []
+    for number, heading, items in filter(None, sections):
+        fields, name = {}, None
+        for indent, text in items:
+            if indent == 0:
+                name, _, value = text.partition(":")
+                fields[name] = value.strip()
+            elif name:
+                fields[name] = f"{fields[name]} {text}".strip()
+        if "Ported / total" in fields:
+            rows.append((number, [heading] + [fields.get(field, "") for field in FIELDS]))
     return rows
 
 
@@ -121,7 +136,7 @@ def sweep(ts_root, parity_text):
     out_of_scope_specs = set()
     declared = {"unit": [0, 0], "integ": [0, 0]}
     source_total = 0
-    for number, cells in table_rows(parity_text):
+    for number, cells in spec_sections(parity_text):
         paths = cell_paths(cells[0])
         if not paths:
             continue
@@ -141,16 +156,16 @@ def sweep(ts_root, parity_text):
             continue
         if status.startswith("out of scope"):
             if not out_of_scope_reason(cells[3]):
-                problems.append(f"line {number}: out-of-scope row gives no reason")
+                problems.append(f"line {number}: out-of-scope section gives no reason")
             out_of_scope_specs.update(resolved)
             continue
-        problems.append(f"line {number}: third cell is neither `P / T` nor `out of scope`: {status}")
+        problems.append(f"line {number}: `Ported / total` is neither `P / T` nor `out of scope`: {status}")
     for spec in specs:
         lines = owners.get(spec)
         if not lines:
-            problems.append(f"`{spec}` has no row")
+            problems.append(f"`{spec}` has no section")
         elif len(lines) > 1:
-            problems.append(f"`{spec}` has {len(lines)} rows (lines {', '.join(map(str, lines))})")
+            problems.append(f"`{spec}` has {len(lines)} sections (lines {', '.join(map(str, lines))})")
     unit = [spec for spec in specs if spec.startswith("src/")]
     integ = [spec for spec in specs if spec.startswith("test/")]
     summary = [

@@ -60,9 +60,11 @@ python3 strands-rs/docs/parity-sweep.py --write    # check PARITY.md against the
 
 ## Parity map
 
-[PARITY.md](PARITY.md) has one row per strands-ts spec file at the pin, unit (`src/**/__tests__/`) and integration
-(`test/integ/`). A row names its specs in backticks and either counts `ported / total` TS cases (an `it.each` table
-counts once unless the row says otherwise) with the reasons for each case not ported, or says `out of scope` with the
-reason, linking the RFC decision (`team/designs/0022-rust-sdk.md`) where there is one. `parity-sweep.py` (Python 3, no
-network, reads a strands-ts tree at the pin, default `/tmp/ts-spec/strands-ts` or `$STRANDS_TS_ROOT`) fails when a spec
-has no row or two rows, and `--write` refreshes the totals at the top of the file.
+[PARITY.md](PARITY.md) has one section per strands-ts spec file at the pin, unit (`src/**/__tests__/`) and
+integration (`test/integ/`). A section's heading names its specs in backticks, and its `Ported / total` bullet either
+counts `ported / total` TS cases (an `it.each` table counts once unless the section says otherwise), with the reasons
+for each case not ported under `Gaps`, or says `out of scope` with the reason, linking the RFC decision
+(`team/designs/0022-rust-sdk.md`) where there is one. Write a long `Gaps` value as nested bullets, one per sentence.
+`parity-sweep.py` (Python 3, no network, reads a strands-ts tree at the pin, default `/tmp/ts-spec/strands-ts` or
+`$STRANDS_TS_ROOT`) fails when a spec has no section or two sections, and `--write` refreshes the totals at the top of
+the file.
