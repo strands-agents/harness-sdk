@@ -8,13 +8,17 @@ use std::time::Duration;
 
 use aws_config::{BehaviorVersion, SdkConfig};
 use aws_credential_types::Credentials;
-use aws_credential_types::provider::SharedCredentialsProvider;
+use aws_credential_types::provider::error::CredentialsError;
+use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
 use aws_sdk_bedrockruntime::config::Region;
-use aws_smithy_types::retry::RetryConfig;
+use aws_sdk_bedrockruntime::operation::converse::ConverseError;
+use aws_smithy_runtime_api::client::orchestrator::HttpResponse;
+use aws_smithy_runtime_api::client::result::{ConnectorError, SdkError};
+use aws_smithy_types::retry::{ErrorKind, RetryConfig};
 use serde_json::json;
 
 use super::*;
-use crate::models::bedrock::transport::{ClientOptions, SdkTransport, build_client};
+use crate::models::bedrock::transport::{BedrockError, BedrockErrorKind, ClientOptions, SdkTransport, build_client};
 
 fn options(sdk_config: Option<SdkConfig>) -> ClientOptions {
     ClientOptions {
@@ -261,6 +265,67 @@ async fn maps_a_connection_failure_to_a_network_error() {
     };
     assert_eq!(error.kind, crate::models::bedrock::transport::BedrockErrorKind::Network);
     assert_eq!(crate::Error::from(error).name(), "ModelNetworkError");
+}
+
+#[derive(Debug)]
+struct FailingCredentials;
+
+impl ProvideCredentials for FailingCredentials {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        future::ProvideCredentials::ready(Err(CredentialsError::not_loaded("profile does-not-exist not found")))
+    }
+}
+
+#[tokio::test]
+async fn maps_a_credentials_failure_to_a_non_retryable_model_error() {
+    let transport = SdkTransport::new(ClientOptions {
+        endpoint_url: Some("http://127.0.0.1:1".to_owned()),
+        credentials_provider: Some(SharedCredentialsProvider::new(FailingCredentials)),
+        ..options(Some(shared_config(Some("us-west-2"))))
+    });
+    let Err(error) = transport.converse(formatted_request()).await else {
+        panic!("expected an error");
+    };
+    assert_eq!(error.kind, BedrockErrorKind::Other);
+    assert!(
+        error.message.contains("profile does-not-exist not found"),
+        "{}",
+        error.message
+    );
+    let error = crate::Error::from(error);
+    assert_eq!(error.name(), "ModelError");
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        if cause.is::<CredentialsError>() {
+            return;
+        }
+        source = cause.source();
+    }
+    panic!("the CredentialsError is not in the source chain");
+}
+
+#[test]
+fn keeps_io_timeout_and_classified_dispatch_failures_as_network_errors() {
+    let kind = |failure: ConnectorError| {
+        BedrockError::from_sdk(SdkError::<ConverseError, HttpResponse>::dispatch_failure(failure)).kind
+    };
+    assert_eq!(kind(ConnectorError::io("reset".into())), BedrockErrorKind::Network);
+    assert_eq!(kind(ConnectorError::timeout("slow".into())), BedrockErrorKind::Network);
+    assert_eq!(
+        kind(ConnectorError::other("closed".into(), Some(ErrorKind::TransientError))),
+        BedrockErrorKind::Network
+    );
+    assert_eq!(
+        kind(ConnectorError::other("credentials".into(), None)),
+        BedrockErrorKind::Other
+    );
+    assert_eq!(
+        kind(ConnectorError::user("bad request".into())),
+        BedrockErrorKind::Other
+    );
 }
 
 fn crc32(data: &[u8]) -> u32 {
