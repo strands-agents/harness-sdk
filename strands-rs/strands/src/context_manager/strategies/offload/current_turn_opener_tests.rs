@@ -642,6 +642,12 @@ fn the_guard_opens_with_stop_and_bans_tool_calls() {
 }
 
 #[test]
+fn the_guard_asks_to_keep_tool_results() {
+    // Without it, gpt-4o sometimes reported the last tool call as rejected and dropped its result.
+    assert!(SUMMARIZE_GUARD.contains("including the results of any tool calls"));
+}
+
+#[test]
 fn the_guard_asks_to_be_left_out_of_the_summary() {
     assert!(
         SUMMARIZE_GUARD

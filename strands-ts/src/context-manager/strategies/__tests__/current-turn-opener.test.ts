@@ -492,6 +492,11 @@ describe('summarize instructions', () => {
     expect(SUMMARIZE_GUARD).toContain('do not call any tools - tool calls will be rejected')
   })
 
+  it('the guard asks to keep tool results', () => {
+    // Without it, gpt-4o sometimes reported the last tool call as rejected and dropped its result.
+    expect(SUMMARIZE_GUARD).toContain('including the results of any tool calls')
+  })
+
   it('the guard asks to be left out of the summary', () => {
     expect(
       SUMMARIZE_GUARD.endsWith('This summarize request is not part of the conversation: leave it out of the summary.')

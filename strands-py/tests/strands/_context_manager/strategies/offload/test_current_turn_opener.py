@@ -438,6 +438,10 @@ class TestSummarizeInstructions:
         assert _SUMMARIZE_GUARD.startswith("STOP.")
         assert "do not call any tools - tool calls will be rejected" in _SUMMARIZE_GUARD
 
+    def test_the_guard_asks_to_keep_tool_results(self):
+        # Without it, gpt-4o sometimes reported the last tool call as rejected and dropped its result.
+        assert "including the results of any tool calls" in _SUMMARIZE_GUARD
+
     def test_the_guard_asks_to_be_left_out_of_the_summary(self):
         assert _SUMMARIZE_GUARD.endswith(
             "This summarize request is not part of the conversation: leave it out of the summary."
