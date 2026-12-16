@@ -35,6 +35,7 @@ import {
   PeriodicExportingMetricReader,
   ConsoleMetricExporter,
   type MetricReader,
+  type ViewOptions,
 } from '@opentelemetry/sdk-metrics'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
@@ -259,6 +260,12 @@ export interface MeterConfig {
      */
     console?: boolean
   }
+
+  /**
+   * View configurations for the provider the SDK builds, e.g. to rename, re-aggregate, or drop
+   * instruments. Ignored when `provider` is passed; configure views on that provider yourself.
+   */
+  views?: ViewOptions[]
 }
 
 let _meterProvider: MeterProvider | null = null
@@ -289,7 +296,11 @@ export function setupMeter(config: MeterConfig = {}): MeterProvider {
     if (config.exporters?.otlp) readers.push(new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }))
     if (config.exporters?.console)
       readers.push(new PeriodicExportingMetricReader({ exporter: new ConsoleMetricExporter() }))
-    _meterProvider = new MeterProvider({ resource: getOtelResource(), readers })
+    _meterProvider = new MeterProvider({
+      resource: getOtelResource(),
+      readers,
+      ...(config.views && { views: config.views }),
+    })
   }
 
   otelMetrics.setGlobalMeterProvider(_meterProvider)

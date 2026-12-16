@@ -217,6 +217,51 @@ describe('setupMeter (node-specific)', () => {
     })
   })
 
+  describe('provider views', () => {
+    it('forwards views to the MeterProvider it builds', async () => {
+      const actual = await vi.importActual<typeof import('@opentelemetry/sdk-metrics')>('@opentelemetry/sdk-metrics')
+      const constructorOptions: unknown[] = []
+      vi.doMock('@opentelemetry/sdk-metrics', () => ({
+        ...actual,
+        MeterProvider: class extends actual.MeterProvider {
+          constructor(options?: ConstructorParameters<typeof actual.MeterProvider>[0]) {
+            super(options)
+            constructorOptions.push(options)
+          }
+        },
+      }))
+      const telemetry = await import('../index.js')
+
+      const views = [{ instrumentName: 'request_latency', name: 'latency' }]
+      telemetry.setupMeter({ views })
+
+      expect(constructorOptions).toHaveLength(1)
+      expect(constructorOptions[0]).toMatchObject({ views })
+      expect((constructorOptions[0] as { resource?: unknown }).resource).toBeDefined()
+      vi.doUnmock('@opentelemetry/sdk-metrics')
+    })
+
+    it('ignores views when a custom provider is passed', async () => {
+      const { MeterProvider, InMemoryMetricExporter, PeriodicExportingMetricReader, AggregationTemporality } =
+        await import('@opentelemetry/sdk-metrics')
+      const telemetry = await import('../index.js')
+
+      const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
+      const reader = new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 100 })
+      const customProvider = new MeterProvider({ readers: [reader] })
+
+      const provider = telemetry.setupMeter({
+        provider: customProvider,
+        views: [{ instrumentName: 'probe', name: 'renamed_probe' }],
+      })
+      provider.getMeter('test').createCounter('probe').add(1)
+      await provider.forceFlush()
+
+      expect(findMetricValue(exporter.getMetrics(), 'probe')).toBe(1)
+      await provider.shutdown()
+    })
+  })
+
   describe('custom provider', () => {
     it('accepts a custom MeterProvider', async () => {
       const { MeterProvider } = await import('@opentelemetry/sdk-metrics')
