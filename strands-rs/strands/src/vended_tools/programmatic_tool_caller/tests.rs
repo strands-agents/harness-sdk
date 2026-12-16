@@ -946,7 +946,7 @@ async fn ignores_and_logs_allowed_tools_names_that_are_not_registered() {
     assert_eq!(text(&result), "4");
     assert!(
         logs.text()
-            .contains("dropped=<not_registered> | allowedTools entries are not registered and were ignored"),
+            .contains("dropped=<not_registered> | allowed_tools entries are not registered and were ignored"),
         "{}",
         logs.text()
     );
@@ -1763,5 +1763,19 @@ mod mcp {
         let result = run(&mut agent, "x = await ptc_echo(text=\"secret\")\nprint(\"done\")").await;
         assert_eq!(text(&result), "done");
         client.disconnect().await.unwrap();
+    }
+}
+
+#[test]
+fn print_event_round_trips_and_rejects_another_type() {
+    let event = ProgrammaticToolCallerPrintEvent::new("a\n");
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value, json!({"type": "print", "text": "a\n"}));
+    assert_eq!(
+        serde_json::from_value::<ProgrammaticToolCallerPrintEvent>(value).unwrap(),
+        event
+    );
+    for other in [json!({"type": "progress", "text": "a"}), json!({"text": "a"})] {
+        assert!(serde_json::from_value::<ProgrammaticToolCallerPrintEvent>(other).is_err());
     }
 }

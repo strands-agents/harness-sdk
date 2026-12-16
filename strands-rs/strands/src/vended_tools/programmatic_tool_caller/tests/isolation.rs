@@ -208,7 +208,7 @@ async fn names_the_feature_a_named_worker_needs() {
     let result = run(&mut agent, "print(1)").await;
     assert_eq!(
         text(&result),
-        "Error: Execution error: running the interpreter in the monty worker at /opt/monty needs the strands feature \"monty-pool\"."
+        "Error: Execution error: running the interpreter in the monty worker at /opt/monty needs the cargo feature `monty-pool`."
     );
 }
 

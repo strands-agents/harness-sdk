@@ -255,7 +255,8 @@ TypeScript (defaults `3_600_000` and `1_800_000`). Pass
 <Syntax py="None" ts="Infinity" rs="None" /> to disable one. In Python and TypeScript any other
 value must be a positive, finite number, and in TypeScript a whole number of at most
 2,147,483,647 ms (about 24.8 days), or the tool cannot be created. In Rust each timeout is a
-`Duration`, set with `.timeout(Some(duration))` and `.tool_timeout(Some(duration))`.
+`Duration`, set with `.timeout(Some(duration))` and `.tool_timeout(Some(duration))`. Skip the call to keep
+the default.
 
 The defaults are long on purpose, so the code can drive slow tools such as subagents.
 Lower them when you want tighter bounds.

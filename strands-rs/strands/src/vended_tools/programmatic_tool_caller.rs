@@ -166,11 +166,25 @@ pub enum Isolation {
 /// Data of the tool stream events the tool emits while the code runs: output as the code prints
 /// it (`ProgrammaticToolCallerPrintEvent`). Serializes as `{"type":"print","text":...}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename = "print")]
+#[serde(tag = "type", rename = "print", from = "TaggedPrintEvent")]
 #[non_exhaustive]
 pub struct ProgrammaticToolCallerPrintEvent {
     /// The printed text, newlines included.
     pub text: String,
+}
+
+/// Deserializes [`ProgrammaticToolCallerPrintEvent`]; a tagged struct does not check its tag.
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum TaggedPrintEvent {
+    #[serde(rename = "print")]
+    Print { text: String },
+}
+
+impl From<TaggedPrintEvent> for ProgrammaticToolCallerPrintEvent {
+    fn from(TaggedPrintEvent::Print { text }: TaggedPrintEvent) -> Self {
+        Self { text }
+    }
 }
 
 impl ProgrammaticToolCallerPrintEvent {
@@ -181,8 +195,6 @@ impl ProgrammaticToolCallerPrintEvent {
 }
 
 /// Options for [`make_programmatic_tool_caller`] (`MakeProgrammaticToolCallerOptions`).
-///
-/// `strands_harness::tools::programmatic_tool_caller::make_programmatic_tool_caller` applies its own defaults.
 #[derive(Debug, Clone, Default, bon::Builder)]
 #[builder(on(String, into))]
 pub struct MakeProgrammaticToolCallerOptions {
@@ -191,14 +203,16 @@ pub struct MakeProgrammaticToolCallerOptions {
     pub allowed_tools: Option<Vec<String>>,
     /// The tool name; `programmatic_tool_caller` when absent.
     pub name: Option<String>,
-    /// The description shown to the model; [`DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION`]
-    /// when absent.
+    /// The description shown to the model; the factory's default
+    /// ([`DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION`]) when absent.
     pub description: Option<String>,
-    /// Wall-clock ceiling for a run, tool calls included: `None` for
-    /// [`DEFAULT_PROGRAMMATIC_TOOL_CALLER_TIMEOUT`], `Some(None)` for no bound.
+    /// Wall-clock ceiling for a run, tool calls included. Field: `None` for the factory's default
+    /// ([`DEFAULT_PROGRAMMATIC_TOOL_CALLER_TIMEOUT`]), `Some(None)` for no bound. Builder:
+    /// `.timeout(None)` for no bound; omit the call for the default.
     pub timeout: Option<Option<Duration>>,
-    /// Wall-clock ceiling for one tool call made by the code: `None` for
-    /// [`DEFAULT_PROGRAMMATIC_TOOL_CALLER_TOOL_TIMEOUT`], `Some(None)` for no bound. A call that
+    /// Wall-clock ceiling for one tool call made by the code. Field: `None` for the factory's
+    /// default ([`DEFAULT_PROGRAMMATIC_TOOL_CALLER_TOOL_TIMEOUT`]), `Some(None)` for no bound.
+    /// Builder: `.tool_timeout(None)` for no bound; omit the call for the default. A call that
     /// exceeds it raises a `RuntimeError` the code can catch, and is dropped.
     pub tool_timeout: Option<Option<Duration>>,
     /// Where the interpreter runs (Rust-only); [`Isolation::Auto`] by default.
@@ -407,8 +421,13 @@ static WARNED_IN_PROCESS: AtomicBool = AtomicBool::new(false);
 
 fn warn_in_process(reason: &str) {
     if !WARNED_IN_PROCESS.swap(true, Ordering::Relaxed) {
+        let fix = if cfg!(feature = "monty-pool") {
+            ""
+        } else {
+            "enable the cargo feature `monty-pool` and "
+        };
         tracing::warn!(
-            "reason=<{reason}> | programmatic_tool_caller runs the interpreter in-process with no crash isolation and no cap on its total memory, install the worker with cargo install monty-runtime --version {MONTY_WORKER_VERSION} --locked or set {MONTY_WORKER_ENV}"
+            "reason=<{reason}> | programmatic_tool_caller runs the interpreter in-process with no crash isolation and no cap on its total memory, {fix}install the worker with cargo install monty-runtime --version {MONTY_WORKER_VERSION} --locked or set {MONTY_WORKER_ENV}"
         );
     }
 }
@@ -578,11 +597,11 @@ impl Inner {
     async fn drive_worker(&self, host: &Host, code: String, path: &Path, explicit: bool) -> Result<(), Stop> {
         if explicit {
             return Err(Stop::Failed(format!(
-                "Execution error: running the interpreter in the monty worker at {} needs the strands feature \"monty-pool\".",
+                "Execution error: running the interpreter in the monty worker at {} needs the cargo feature `monty-pool`.",
                 path.display()
             )));
         }
-        warn_in_process("the strands feature \"monty-pool\" is off");
+        warn_in_process("the cargo feature `monty-pool` is off");
         in_process::drive(host, code, self.threaded).await
     }
 
@@ -602,7 +621,7 @@ impl Inner {
             if !dropped.is_empty() {
                 dropped.sort_unstable();
                 tracing::debug!(
-                    "dropped=<{}> | allowedTools entries are not registered and were ignored",
+                    "dropped=<{}> | allowed_tools entries are not registered and were ignored",
                     dropped.join(", ")
                 );
             }

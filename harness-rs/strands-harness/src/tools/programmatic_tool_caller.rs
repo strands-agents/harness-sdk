@@ -6,9 +6,20 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use strands::vended_tools::programmatic_tool_caller as sdk;
+/// The harness [`make_programmatic_tool_caller`] fills an absent field with its own default: a
+/// 900 s run timeout, no per-call timeout and [`DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION`].
+///
+/// ```
+/// use strands_harness::tools::programmatic_tool_caller::{
+///     MakeProgrammaticToolCallerOptions, MakeProgrammaticToolCallerOptionsBuilder,
+/// };
+///
+/// let _builder: MakeProgrammaticToolCallerOptionsBuilder = MakeProgrammaticToolCallerOptions::builder();
+/// ```
+pub use strands::vended_tools::programmatic_tool_caller::MakeProgrammaticToolCallerOptions;
 pub use strands::vended_tools::programmatic_tool_caller::{
-    Isolation, MONTY_WORKER_ENV, MONTY_WORKER_VERSION, MakeProgrammaticToolCallerOptions, ProgrammaticToolCaller,
-    ProgrammaticToolCallerPrintEvent,
+    Isolation, MONTY_WORKER_ENV, MONTY_WORKER_VERSION, MakeProgrammaticToolCallerOptionsBuilder,
+    ProgrammaticToolCaller, ProgrammaticToolCallerPrintEvent,
 };
 
 /// The description shown to the model (`DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION`).

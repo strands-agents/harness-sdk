@@ -352,7 +352,9 @@ impl ToolAgent {
     ///
     /// Inside a tool, the call's id is `<toolUseId>:call:<n>`, numbered in call order from 0;
     /// elsewhere it is a fresh `tooluse_<uuid>`. Failures, an unknown tool name included, are
-    /// error results.
+    /// error results. Unlike [`call_tool_without_interrupts`](Self::call_tool_without_interrupts),
+    /// the call may run as a background task and its stream events reach `ToolStreamUpdateEvent`
+    /// hooks.
     ///
     /// # Errors
     ///

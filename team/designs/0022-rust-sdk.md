@@ -58,7 +58,7 @@ harness-rs/                  # harness, mirrors harness-ts/
 Cargo.toml                   # root virtual workspace, one Cargo.lock
 ```
 
-Providers, MCP, OpenTelemetry and Cedar are cargo features of `strands` rather than separate crates: `bedrock` (the default), `anthropic`, `openai`, `mantle`, `mcp`, `otel`, `cedar` and `dogwood`. A disabled feature skips its dependencies entirely, so an Anthropic-only build compiles no AWS crates. `mantle` enables `openai` plus the small AWS signing and credential crates, and Mantle is built with `OpenAIModel::bedrock_mantle(options, BedrockMantleConfig)`. That differs from TS, which puts `bedrockMantleConfig` in the OpenAI options: cargo features must be additive, and a feature-gated field on an exhaustive options struct breaks that ([decision](#decision-mantle-feature)). `strands-harness` turns on every provider, `mantle`, `mcp` and `cedar` by default. The crate names `strands`, `strands-macros` and `strands-harness` are reserved on crates.io. There is no Rust CLI; `strands-cli` stays TypeScript.
+Providers, MCP, OpenTelemetry, Cedar and the programmatic tool caller are cargo features of `strands` rather than separate crates: `bedrock` (the default), `anthropic`, `openai`, `mantle`, `mcp`, `otel`, `cedar`, `dogwood`, `programmatic-tool-caller` and `monty-pool` (its worker subprocesses). A disabled feature skips its dependencies entirely, so an Anthropic-only build compiles no AWS crates. `mantle` enables `openai` plus the small AWS signing and credential crates, and Mantle is built with `OpenAIModel::bedrock_mantle(options, BedrockMantleConfig)`. That differs from TS, which puts `bedrockMantleConfig` in the OpenAI options: cargo features must be additive, and a feature-gated field on an exhaustive options struct breaks that ([decision](#decision-mantle-feature)). `strands-harness` turns on every provider, `mantle`, `mcp`, `cedar` and `monty-pool` by default. The crate names `strands`, `strands-macros` and `strands-harness` are reserved on crates.io. There is no Rust CLI; `strands-cli` stays TypeScript.
 
 **Scope**
 
@@ -523,11 +523,11 @@ The decisions that shape the public API, each with its reason and the main alter
 
 #### Decision: dependency features
 
-**Decision.** Dependencies are popular, well-maintained crates. `reqwest` and `htmd` are non-optional dependencies of `strands`, because the vended `http_request` and `web_fetch` tools are always present, as in TS. Cedar (`cedar-policy`, `cedar-policy-mcp-schema-generator`, `mcp-tools-sdk`) is behind the non-default `cedar` feature, mirroring TS's optional Cedar peer dependencies, and `strands-harness` enables it for its Cedar intervention grammar. `monty` is a dependency of `strands-harness` only. The workspace uses cargo's MSRV-aware resolver.
+**Decision.** Dependencies are popular, well-maintained crates. `reqwest` and `htmd` are non-optional dependencies of `strands`, because the vended `http_request` and `web_fetch` tools are always present, as in TS. Cedar (`cedar-policy`, `cedar-policy-mcp-schema-generator`, `mcp-tools-sdk`) is behind the non-default `cedar` feature, mirroring TS's optional Cedar peer dependencies, and `strands-harness` enables it for its Cedar intervention grammar. The vended `programmatic_tool_caller` and its `monty` dependencies are behind the non-default `programmatic-tool-caller` feature, and `monty-pool` adds the worker transport; `strands-harness` enables both (tracking issue #7115). The workspace uses cargo's MSRV-aware resolver.
 
-**Reason.** Features follow TS: optional where TS has optional peer dependencies, always on where TS always ships the code.
+**Reason.** Features follow TS: optional where TS has optional peer dependencies or a separately installed package (`@pydantic/monty` for the programmatic tool caller), always on where TS always ships the code.
 
-**Alternative considered.** A feature per vended tool, which multiplies the feature combinations to test for a small dependency saving.
+**Alternative considered.** A feature for every vended tool, which multiplies the feature combinations to test for a small dependency saving.
 
 #### Decision: public dependencies
 
@@ -687,7 +687,7 @@ The decisions that shape the public API, each with its reason and the main alter
 
 #### Decision: call tool without interrupts
 
-**Decision.** `ToolAgent::call_tool_without_interrupts(name, input, refusal)` runs the per-tool pipeline on a detached interrupt state, so any interrupt comes back in a `RefusedCall` error without being recorded on the calling tool or registered with the agent. Saved responses don't answer it, and a preemptive `InterruptParams::with_response` still does. When a before-call hook or intervention asks for approval, the call ends with an error result carrying the caller's `refusal` text, and `AfterToolCallEvent` fires with it, as TS `gateInnerCall` does; the `RefusedCall` carries the result the after hooks left. The harness `programmatic_tool_caller` uses it and passes the TS refusal text.
+**Decision.** `ToolAgent::call_tool_without_interrupts(name, input, refusal)` runs the per-tool pipeline on a detached interrupt state, so any interrupt comes back in a `RefusedCall` error without being recorded on the calling tool or registered with the agent. Saved responses don't answer it, and a preemptive `InterruptParams::with_response` still does. When a before-call hook or intervention asks for approval, the call ends with an error result carrying the caller's `refusal` text, and `AfterToolCallEvent` fires with it, as TS `gateInnerCall` does; the `RefusedCall` carries the result the after hooks left. The call runs inline, never as a background task, and its stream events don't reach `ToolStreamUpdateEvent` hooks, where `call_tool` may route to a background task and fires those hooks. The vended `programmatic_tool_caller` (in `strands`) uses it and passes the TS refusal text.
 
 **Reason.** The programmatic tool caller runs model-written code with side effects, and rerunning it on resume would repeat them, so it refuses inner approvals as TS does.
 
@@ -757,6 +757,14 @@ The decisions that shape the public API, each with its reason and the main alter
 
 **Alternative considered.** Turning the printer off by default for Rust, which would give Rust a different first-run experience from Python and TS.
 
+#### Decision: programmatic tool caller isolation
+
+**Decision.** `programmatic_tool_caller` runs Python on Monty. It runs code in an external `monty` worker process when it finds one, using the same lookup order as `@pydantic/monty`: an explicit `Isolation::Subprocess` path (TS `binaryPath`), then `MONTY_BIN`, then `PATH`, then a `target/debug` or `target/release` build in the running executable's cargo workspace. The worker installs with `cargo install monty-runtime --version 1.5.0 --locked`. Without a worker it runs in-process and logs a warning; each interpreter step runs on a large-stack thread, value conversion stops at 128 levels of nesting, and the memory limit bounds single allocations rather than the process total.
+
+**Reason.** A worker process gives crash and memory isolation, as TS's native addon does. The in-process fallback matches TS's WebAssembly fallback, so the tool works without extra setup. TS gets the worker automatically through npm platform packages and falls back only when the native addon fails to load, while Rust users install the worker once and need the `monty-pool` feature.
+
+**Alternative considered.** Requiring the worker with no fallback; a worker binary built from the library crate, which would pull Monty's type checker into the library's dependency graph; or re-executing the host binary, which a library cannot do.
+
 ### Wire data and telemetry
 
 #### Decision: wire compatibility
@@ -816,11 +824,3 @@ The decisions that shape the public API, each with its reason and the main alter
 **Reason.** The same config file works in both harnesses. Loading TS or Python modules has no Rust equivalent yet.
 
 **Alternative considered.** Leaving portable config out of v0.1.0.
-
-#### Decision: programmatic tool caller isolation
-
-**Decision.** `programmatic_tool_caller` runs Python on Monty. It runs code in an external `monty` worker process when it finds one, using the same lookup order as `@pydantic/monty`: an explicit `Isolation::Subprocess` path (TS `binaryPath`), then `MONTY_BIN`, then `PATH`, then a `target/debug` or `target/release` build in the running executable's cargo workspace. The worker installs with `cargo install monty-runtime --version 1.5.0 --locked`. Without a worker it runs in-process and logs a warning; each interpreter step runs on a large-stack thread, value conversion stops at 128 levels of nesting, and the memory limit bounds single allocations rather than the process total.
-
-**Reason.** A worker process gives crash and memory isolation, as TS's native addon does. The in-process fallback matches TS's WebAssembly fallback, so the tool works without extra setup. TS gets the worker automatically through npm platform packages and falls back only when the native addon fails to load, while Rust users install the worker once.
-
-**Alternative considered.** Requiring the worker with no fallback; a worker binary built from `strands-harness`, which would pull Monty's type checker into the library's dependency graph; or re-executing the host binary, which a library cannot do.
