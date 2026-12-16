@@ -1,6 +1,7 @@
 import os
 import tempfile
 import uuid
+import warnings
 from urllib.parse import urlparse
 
 import openai as openai_sdk
@@ -95,16 +96,17 @@ def openai_vector_store():
         f.flush()
         file_obj = client.files.create(file=open(f.name, "rb"), purpose="assistants")
 
-    vector_store = client.vector_stores.create(name="test-builtin-tools")
+    vector_store_id = None
     try:
-        # A just-created store can briefly 404, and indexing can take well over 30s.
+        vector_store_id = client.vector_stores.create(name="test-builtin-tools").id
+        # A just-created store can briefly 404 when a file is attached to it.
         retry_not_found = Retrying(
             retry=retry_if_exception_type(openai_sdk.NotFoundError),
             stop=stop_after_delay(30),
             wait=wait_fixed(1),
             reraise=True,
         )
-        retry_not_found(client.vector_stores.files.create, vector_store_id=vector_store.id, file_id=file_obj.id)
+        retry_not_found(client.vector_stores.files.create, vector_store_id=vector_store_id, file_id=file_obj.id)
 
         wait_until_indexed = Retrying(
             retry=retry_if_exception_type(openai_sdk.NotFoundError)
@@ -113,13 +115,22 @@ def openai_vector_store():
             wait=wait_fixed(1),
             retry_error_callback=lambda state: state.outcome.result(),
         )
-        vs_file = wait_until_indexed(client.vector_stores.files.retrieve, file_obj.id, vector_store_id=vector_store.id)
-        assert vs_file.status == "completed", f"vector store file indexing ended as {vs_file.status!r}"
+        vs_file = wait_until_indexed(client.vector_stores.files.retrieve, file_obj.id, vector_store_id=vector_store_id)
+        assert vs_file.status != "in_progress", "vector store file indexing timed out after 120s"
+        assert vs_file.status == "completed", (
+            f"vector store file indexing ended as {vs_file.status!r}, last_error={vs_file.last_error!r}"
+        )
 
-        yield vector_store.id
+        yield vector_store_id
     finally:
-        client.vector_stores.delete(vector_store.id)
-        client.files.delete(file_obj.id)
+        # Delete each resource on its own so one failure can't leak the other or mask a setup error.
+        for delete, resource_id in [(client.vector_stores.delete, vector_store_id), (client.files.delete, file_obj.id)]:
+            if resource_id is None:
+                continue
+            try:
+                delete(resource_id)
+            except openai_sdk.OpenAIError as e:
+                warnings.warn(f"failed to delete OpenAI test resource {resource_id}: {e!r}", stacklevel=1)
 
 
 @pytest.fixture(scope="module")
@@ -380,10 +391,6 @@ def test_responses_builtin_tool_web_search():
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
 @pytest.mark.timeout(300)
-@retry_on_flaky(
-    "file_search can miss a file for a short while after the vector store reports it indexed.",
-    retry_on=["file_search answer missing ALPHA-7742"],
-)
 def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
     model = OpenAIResponsesModel(
