@@ -3664,3 +3664,66 @@ describe('normalizeToolUseNames', () => {
     })
   })
 })
+
+describe('dedupeToolUseIds', () => {
+  it('gives each later duplicate a fresh id before hooks and history see the message', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const model = new MockMessageModel()
+      .addTurn([
+        { type: 'toolUseBlock', name: 'toolA', toolUseId: 'dup', input: { a: 1 } },
+        { type: 'toolUseBlock', name: 'toolB', toolUseId: 'dup', input: { b: 2 } },
+        { type: 'toolUseBlock', name: 'toolA', toolUseId: 'other', input: {} },
+      ])
+      .addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({
+      model,
+      tools: [createMockTool('toolA', () => 'A'), createMockTool('toolB', () => 'B')],
+      printer: false,
+    })
+    const hookMessages: Message[] = []
+    agent.addHook(AfterModelCallEvent, (event) => {
+      if (event.stopData) hookMessages.push(event.stopData.message)
+    })
+
+    await agent.invoke('Go')
+
+    const toolUses = agent.messages[1]!.content as ToolUseBlock[]
+    expect(toolUses.map(({ name, input }) => ({ name, input }))).toStrictEqual([
+      { name: 'toolA', input: { a: 1 } },
+      { name: 'toolB', input: { b: 2 } },
+      { name: 'toolA', input: {} },
+    ])
+    const [first, second, third] = toolUses.map((block) => block.toolUseId)
+    expect(first).toBe('dup')
+    expect(second).toMatch(/^tooluse_/)
+    expect(third).toBe('other')
+    expect(hookMessages[0]).toBe(agent.messages[1])
+    expect((agent.messages[2]!.content as ToolResultBlock[]).map((block) => block.toolUseId)).toStrictEqual([
+      first,
+      second,
+      third,
+    ])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('model_id=<test-model>, tool_use_id=<dup>'))
+    warn.mockRestore()
+  })
+
+  it('leaves unique toolUseIds unchanged', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const model = new MockMessageModel()
+      .addTurn([
+        { type: 'toolUseBlock', name: 'toolA', toolUseId: 'id-1', input: {} },
+        { type: 'toolUseBlock', name: 'toolA', toolUseId: 'id-2', input: {} },
+      ])
+      .addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [createMockTool('toolA', () => 'A')], printer: false })
+
+    await agent.invoke('Go')
+
+    expect((agent.messages[1]!.content as ToolUseBlock[]).map((block) => block.toolUseId)).toStrictEqual([
+      'id-1',
+      'id-2',
+    ])
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})
