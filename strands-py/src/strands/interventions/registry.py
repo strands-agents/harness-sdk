@@ -218,7 +218,7 @@ class InterventionRegistry:
                 # Always propagate regardless of on_error.
                 raise
             except Exception as error:
-                action = self._handle_error(handler, method, error)
+                action = _resolve_handler_error(handler.name, handler.on_error, method, error)
                 if action is None:
                     continue
 
@@ -237,7 +237,7 @@ class InterventionRegistry:
                 except InterruptException:
                     raise
                 except Exception as error:
-                    error_action = self._handle_error(handler, method, error)
+                    error_action = _resolve_handler_error(handler.name, handler.on_error, method, error)
                     if error_action is not None:
                         if apply(event, error_action, handler.name):
                             return
@@ -246,9 +246,6 @@ class InterventionRegistry:
             logger.debug("event=<%s> | applying accumulated guide from %d handler(s)", method, len(guides))
             feedback = "\n".join(f"[{name}] {g.feedback}" for name, g in guides)
             apply(event, Guide(feedback=feedback), "")
-
-    def _handle_error(self, handler: InterventionHandler, method: str, error: Exception) -> InterventionAction | None:
-        return _resolve_handler_error(handler.name, handler.on_error, method, error)
 
 
 def _resolve_handler_error(handler_name: str, on_error: OnError, method: str, error: Exception) -> Deny | None:
