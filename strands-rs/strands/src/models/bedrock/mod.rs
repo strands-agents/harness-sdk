@@ -30,6 +30,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -224,8 +225,13 @@ pub struct BedrockModelConfig {
     pub additional_request_fields: Option<JsonValue>,
     /// Paths of extra response fields to return (`additionalModelResponseFieldPaths`).
     pub additional_response_field_paths: Option<Vec<String>>,
+    /// Key-value metadata attached to the request (`requestMetadata`) for cost tracking and
+    /// attribution. It appears in model invocation logs when invocation logging is on. Not sent
+    /// when empty. A `requestMetadata` key in [`additional_args`](Self::additional_args) replaces
+    /// this value.
+    pub request_metadata: Option<BTreeMap<String, String>>,
     /// Extra top-level Converse request fields, merged over the formatted request (for example
-    /// `requestMetadata`, `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
+    /// `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
     /// Converse API does not define are ignored with a warning.
     pub additional_args: Option<JsonValue>,
     /// Use ConverseStream (`true`, the default) or Converse (`false`).
@@ -267,6 +273,7 @@ impl BedrockModelConfig {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -287,6 +294,7 @@ impl BedrockModelConfig {
             &mut self.additional_response_field_paths,
             additional_response_field_paths,
         );
+        replace(&mut self.request_metadata, request_metadata);
         replace(&mut self.additional_args, additional_args);
         replace(&mut self.stream, stream);
         replace(&mut self.include_tool_result_status, include_tool_result_status);
@@ -395,6 +403,8 @@ pub struct BedrockModelOptions {
     pub additional_request_fields: Option<JsonValue>,
     /// [`BedrockModelConfig::additional_response_field_paths`].
     pub additional_response_field_paths: Option<Vec<String>>,
+    /// [`BedrockModelConfig::request_metadata`].
+    pub request_metadata: Option<BTreeMap<String, String>>,
     /// [`BedrockModelConfig::additional_args`].
     pub additional_args: Option<JsonValue>,
     /// [`BedrockModelConfig::stream`].
@@ -453,6 +463,7 @@ impl BedrockModelOptions {
             cache_config: self.cache_config.clone(),
             additional_request_fields: self.additional_request_fields.clone(),
             additional_response_field_paths: self.additional_response_field_paths.clone(),
+            request_metadata: self.request_metadata.clone(),
             additional_args: self.additional_args.clone(),
             stream: self.stream,
             include_tool_result_status: self.include_tool_result_status,
@@ -476,6 +487,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -494,6 +506,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
