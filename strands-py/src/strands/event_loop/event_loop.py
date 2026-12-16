@@ -32,6 +32,7 @@ from ..hooks import AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, 
 from ..interrupt import InterruptException, PendingToolExecution
 from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._model_proxy import ModelProxy, _count_request_tokens
+from ..models._provider_name import _model_key
 from ..telemetry.metrics import Trace, _total_prompt_tokens
 from ..telemetry.tracer import Tracer, get_tracer
 from ..tools._tool_helpers import generate_missing_tool_result_content
@@ -775,6 +776,7 @@ async def _handle_model_execution(
             ):
                 if isinstance(event, ModelStopReason):
                     stop_event = event
+                    _make_tool_use_ids_unique(event["stop"][1], agent.model)
                 yield event
 
             if stop_event is None:
@@ -918,6 +920,32 @@ async def _handle_model_execution(
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+def _make_tool_use_ids_unique(message: Message, model: Any) -> None:
+    """Give each toolUse that repeats an earlier toolUse's id in the message a fresh id, in place."""
+    tool_uses = [block["toolUse"] for block in message["content"] if "toolUse" in block]
+    ids = {tool_use["toolUseId"] for tool_use in tool_uses}
+    if len(ids) == len(tool_uses):
+        return
+
+    seen: set[str] = set()
+    for tool_use in tool_uses:
+        tool_use_id = tool_use["toolUseId"]
+        if tool_use_id not in seen:
+            seen.add(tool_use_id)
+            continue
+        while (new_id := f"tooluse_{uuid.uuid4().hex[:24]}") in ids:
+            pass
+        ids.add(new_id)
+        tool_use["toolUseId"] = new_id
+        logger.warning(
+            "provider=<%s>, model_id=<%s>, tool_use_id=<%s>, new_tool_use_id=<%s> | "
+            "model response repeated a tool use id | assigned a fresh id",
+            *_model_key(model),
+            tool_use_id,
+            new_id,
+        )
 
 
 def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
