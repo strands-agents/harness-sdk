@@ -11,6 +11,7 @@ from strands.hooks.events import AfterModelCallEvent, BeforeToolCallEvent
 from strands.hooks.registry import HookRegistry
 from strands.interrupt import InterruptException
 from strands.plugins import Plugin
+from strands.types.exceptions import EventLoopException
 from strands.vended_plugins.steering.core.action import Guide, Interrupt, Proceed
 from strands.vended_plugins.steering.core.context import (
     SteeringContext,
@@ -571,7 +572,12 @@ async def test_steering_interrupt_exception_propagates_regardless_of_on_error(on
         await handler.provide_model_steering_guidance(_model_event())
 
 
-def test_tool_steering_error_fails_agent_invocation_by_default():
+def _agent_with_guarded_tool(on_error):
+    class ToolRaisingHandler(SteeringHandler):
+        async def steer_before_tool(self, *, agent, tool_use, **kwargs):
+            raise RuntimeError("Test exception")
+
+    ToolRaisingHandler.on_error = on_error
     calls = []
 
     @tool
@@ -586,11 +592,26 @@ def test_tool_steering_error_fails_agent_invocation_by_default():
             {"role": "assistant", "content": [{"text": "done"}]},
         ]
     )
-    agent = Agent(model=model, tools=[guarded], plugins=[_raising_handler("throw")], callback_handler=None)
+    return Agent(model=model, tools=[guarded], plugins=[ToolRaisingHandler()], callback_handler=None), calls
 
-    with pytest.raises(Exception, match="Test exception"):
+
+def test_tool_steering_error_fails_agent_invocation_by_default():
+    agent, calls = _agent_with_guarded_tool("throw")
+
+    with pytest.raises(EventLoopException, match="Test exception"):
         agent("go")
     assert calls == []
+
+
+def test_tool_steering_error_deny_returns_denial_to_model():
+    agent, calls = _agent_with_guarded_tool("deny")
+
+    agent("go")
+
+    tool_result = agent.messages[2]["content"][0]["toolResult"]
+    assert calls == []
+    assert tool_result["status"] == "error"
+    assert tool_result["content"] == [{"text": "DENIED: Handler threw: Test exception"}]
 
 
 # Default implementation tests

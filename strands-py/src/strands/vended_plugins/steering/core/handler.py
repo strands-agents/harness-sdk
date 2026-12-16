@@ -118,6 +118,7 @@ class SteeringHandler(Plugin):
                 event.cancel_tool = f"DENIED: {deny.reason}"
             return
 
+        # on_error covers the steering decision only; errors applying it (e.g. persisting a Guide) propagate.
         self._handle_tool_steering_action(action, event, tool_name)
 
     def _handle_tool_steering_action(
@@ -168,6 +169,7 @@ class SteeringHandler(Plugin):
                 logger.warning("handler=<%s>, event=<steer_after_model> | deny has no effect, proceeding", self.name)
             return
 
+        # on_error covers the steering decision only; errors applying it (e.g. persisting a Guide) propagate.
         await self._handle_model_steering_action(action, event)
 
     async def _handle_model_steering_action(self, action: ModelSteeringAction, event: AfterModelCallEvent) -> None:
