@@ -85,6 +85,9 @@ pub(crate) struct HookProgress {
     pub(crate) after_invocation: Arc<AtomicUsize>,
     /// Callbacks that already ran for `InitializedEvent`.
     pub(crate) initialized: Arc<AtomicUsize>,
+    /// Intervention handlers whose `init_agent` has already succeeded, so a retry after a later
+    /// `initialize` step fails does not run them again.
+    pub(crate) interventions_initialized: usize,
 }
 
 /// An agent: a model, tools and a conversation, run by the agent loop (`Agent`).
@@ -495,6 +498,12 @@ impl Agent {
         self.mcp.initialize(self.local.tool_registry_mut()).await?;
         self.register_sandbox_tools()?;
         self.plugins.initialize(&mut self.local).await?;
+        let interventions: Vec<_> = self.local.interventions().to_vec();
+        while self.hook_progress.interventions_initialized < interventions.len() {
+            let intervention = &interventions[self.hook_progress.interventions_initialized];
+            intervention.init_agent(&mut self.local).await?;
+            self.hook_progress.interventions_initialized += 1;
+        }
         let hooks = self.local.hooks().clone();
         let progress = self.hook_progress.initialized.clone();
         let mut event = crate::hooks::InitializedEvent::new(&mut self.local);
