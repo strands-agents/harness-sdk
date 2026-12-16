@@ -102,9 +102,9 @@ enum ArchiveStorage {
 /// the estimate alone puts at the limit. Offloaded content is archived, and the `retrieve_context`
 /// tool lets the model read it back.
 ///
-/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one that runs the
-/// emergency truncation alone and only on an overflow. Cheap to clone: clones are handles to the
-/// same manager and compare equal; separately built managers never do.
+/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one that
+/// truncates tool results and then removes messages, only on an overflow. Cheap to clone: clones
+/// are handles to the same manager and compare equal; separately built managers never do.
 ///
 /// ```
 /// use strands::Agent;
@@ -293,9 +293,13 @@ impl ContextManager {
         })
     }
 
-    /// The manager an agent that set no `context_manager` resolves: emergency truncation alone, run
-    /// only on an overflow the model reports, and no archive, so no retrieval tool and no model
-    /// calls of its own.
+    /// The manager an agent that set no `context_manager` resolves: a tool-result truncation ahead
+    /// of the emergency truncation, both run only on an overflow the model reports, and no archive,
+    /// so no retrieval tool and no model calls of its own.
+    ///
+    /// Truncation comes first because removing messages cannot shrink a single tool result larger
+    /// than the window, which one tool call reading a big file produces. It carries no conditions:
+    /// the fallback reaches its strategies only on overflow, which is the condition.
     ///
     /// Unlike a manager the agent was given, it registers no pre-model pass, so it neither counts
     /// tokens before a call nor reduces a history the heuristic estimate puts over the limit — an
@@ -305,10 +309,18 @@ impl ContextManager {
     ///
     /// # Errors
     ///
-    /// Never: an empty strategy list resolves no presets.
+    /// The truncation's configuration, which is fixed here, so in practice never.
     pub(crate) fn fallback() -> Result<Self> {
+        let truncate = Offload::truncate(
+            OffloadTarget::ToolResults,
+            TruncateConfig {
+                preview_tokens: Some(TRUNCATE_PREVIEW_TOKENS),
+                ..TruncateConfig::default()
+            },
+        )?
+        .when(OffloadConditions::default())?;
         let mut manager = Self::new(ContextManagerConfig {
-            strategies: Some(Vec::new()),
+            strategies: Some(vec![truncate.into()]),
             archive: Some(Toggle::Off),
         })?;
         manager.is_fallback = true;
