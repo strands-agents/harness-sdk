@@ -8,7 +8,7 @@ use super::{AnthropicModelConfig, COMPACTION_BETA, TURN_SCOPED_SYSTEM_BETA};
 use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::models::model_info::{DeferredToolLoading, ModelInfo, PromptCaching};
-use crate::models::thinking_binding::{THINKING_BINDING_BETA, thinking_with_drop_block};
+use crate::models::thinking_binding::{StaleThinking, THINKING_BINDING_BETA, thinking_with_drop_block};
 use crate::models::tool_references::{has_tool_references, with_tool_reference_text};
 use crate::models::{CacheSection, CacheStrategy, ResolvedCacheSection, limit_cache_points, resolve_cache_section_of};
 use crate::tools::LOAD_TOOLS_TOOL_NAME;
@@ -62,7 +62,8 @@ pub(super) struct Formatter<'a> {
     pub(super) api_version: Option<&'a ApiVersion>,
     /// Whether requests go to Bedrock's InvokeModel API.
     pub(super) bedrock_runtime: bool,
-    pub(super) drops_stale_thinking: bool,
+    /// The replayed thinking blocks a binding error showed to be stale.
+    pub(super) stale_thinking: &'a StaleThinking,
     pub(super) client_betas: &'a [String],
     pub(super) max_tokens: u64,
 }
@@ -130,6 +131,13 @@ pub(super) fn validate_anthropic_tools(tools: &[JsonValue]) -> Result<()> {
 impl Formatter<'_> {
     pub(super) fn model_id(&self) -> &str {
         self.config.model_id.as_deref().unwrap_or_default()
+    }
+
+    /// Whether `request` replays a thinking block a binding error showed to be stale for the
+    /// configured model.
+    fn drops_stale_thinking(&self, request: &JsonObject) -> bool {
+        self.stale_thinking
+            .replayed_by(self.model_id(), request.get("messages"))
     }
 
     pub(super) fn server_side_summary(&self) -> bool {
@@ -265,7 +273,7 @@ impl Formatter<'_> {
             request.insert("anthropic_version".to_owned(), BEDROCK_INVOKE_MODEL_API_VERSION.into());
         }
         self.reject_removed_sampling_params(&request)?;
-        if self.drops_stale_thinking
+        if self.drops_stale_thinking(&request)
             && let Some(thinking) = thinking_with_drop_block(request.get("thinking"), is_tool_forced(&request))
         {
             request.insert("thinking".to_owned(), JsonValue::Object(thinking));
@@ -571,7 +579,7 @@ impl Formatter<'_> {
         let required: Vec<&str> = extra
             .iter()
             .copied()
-            .chain(self.drops_stale_thinking.then_some(THINKING_BINDING_BETA))
+            .chain(self.drops_stale_thinking(request).then_some(THINKING_BINDING_BETA))
             .chain(turn_scoped.then_some(TURN_SCOPED_SYSTEM_BETA))
             .collect();
         let configured = self.config.betas.as_deref().unwrap_or_default();

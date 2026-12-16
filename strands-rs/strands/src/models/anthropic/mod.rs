@@ -50,7 +50,7 @@ mod format;
 mod stream;
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -73,7 +73,9 @@ use super::streaming::{
     ANTHROPIC_REASONING_PROVIDER, ModelMessageStopEvent, ModelMetadataEvent, ModelStreamEvent, Usage,
     tag_signed_reasoning,
 };
-use super::thinking_binding::{is_thinking_binding_error, thinking_with_drop_block};
+use super::thinking_binding::{
+    StaleThinking, is_thinking_binding_error, replayed_thinking_keys, thinking_with_drop_block,
+};
 use super::{
     BaseModelConfig, BoxStream, CacheConfig, CountTokensOptions, Model, ModelCapabilities, ModelInfo, ModelRequest,
     SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_cache_sections,
@@ -388,8 +390,8 @@ struct Inner {
     api_version: Option<ApiVersion>,
     /// Whether requests go to Bedrock's InvokeModel API, which takes its API version in the body.
     bedrock_runtime: bool,
-    /// The model a thinking-binding error turned `drop_block` on for.
-    drop_stale_thinking_model_id: Mutex<Option<String>>,
+    /// The replayed thinking blocks a thinking-binding error showed to be stale.
+    stale_thinking: StaleThinking,
 }
 
 impl AnthropicModel {
@@ -463,7 +465,7 @@ impl AnthropicModel {
                 client_betas,
                 api_version,
                 bedrock_runtime,
-                drop_stale_thinking_model_id: Mutex::new(None),
+                stale_thinking: StaleThinking::default(),
             }),
         }
     }
@@ -656,6 +658,8 @@ struct AttemptFailure {
     continuations: u32,
     thinking: Option<JsonValue>,
     tool_forced: bool,
+    /// The keys of the thinking blocks the request replayed.
+    replayed: Vec<String>,
 }
 
 impl AttemptError {
@@ -761,21 +765,13 @@ impl Inner {
         resolve(&self.config())
     }
 
-    fn drops_stale_thinking(&self, config: &AnthropicModelConfig) -> bool {
-        let model_id = self
-            .drop_stale_thinking_model_id
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        model_id.is_some() && model_id.as_deref() == config.model_id.as_deref()
-    }
-
     fn formatter<'a>(&'a self, config: &'a AnthropicModelConfig) -> Formatter<'a> {
         Formatter {
             config,
             model_info: model_info_of(config),
             api_version: self.api_version.as_ref(),
             bedrock_runtime: self.bedrock_runtime,
-            drops_stale_thinking: self.drops_stale_thinking(config),
+            stale_thinking: &self.stale_thinking,
             client_betas: &self.client_betas,
             max_tokens: resolved_max_tokens(config),
         }
@@ -854,8 +850,8 @@ impl Inner {
     /// the next structured output mechanism after a rejection.
     fn stream(self: Arc<Self>, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
         Box::pin(async_stream::stream! {
-            // Set while a drop_block retry has yielded nothing: the model it was latched over.
-            let mut latched_over = None;
+            // Set while a drop_block retry has yielded nothing: the stale thinking keys it recorded.
+            let mut latched = None;
             loop {
                 let mechanism = self.structured_output_mechanism(&request);
                 let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism);
@@ -863,7 +859,7 @@ impl Inner {
                 while let Some(item) = attempt.next().await {
                     match item {
                         Ok(event) => {
-                            latched_over = None;
+                            latched = None;
                             yield Ok(event);
                         }
                         Err(error) => {
@@ -876,8 +872,8 @@ impl Inner {
                 let Some(failure) = failure else {
                     return;
                 };
-                if let Some(previous) = self.retry_with_drop_block(&failure) {
-                    latched_over = Some(previous);
+                if let Some(recorded) = self.retry_with_drop_block(&failure) {
+                    latched = Some(recorded);
                     continue;
                 }
                 // A mechanism is rejected on a turn's first request, before any event; continuations
@@ -888,8 +884,8 @@ impl Inner {
                     continue;
                 }
                 // A rejected retry must not leave drop_block on for later requests.
-                if let Some(previous) = latched_over {
-                    *self.drop_stale_thinking_model_id.lock().unwrap_or_else(PoisonError::into_inner) = previous;
+                if let Some(recorded) = latched {
+                    self.stale_thinking.forget(&recorded);
                 }
                 yield Err(translate_error(failure.error));
                 return;
@@ -897,27 +893,28 @@ impl Inner {
         })
     }
 
-    /// Turns `drop_block` on for the model after a thinking-binding error on a turn's first
-    /// request, returning the model it was on for before; stale blocks stay in history, so it stays
-    /// on for every later request to the model.
-    fn retry_with_drop_block(&self, failure: &AttemptFailure) -> Option<Option<String>> {
+    /// Records the thinking blocks the failed request replayed as stale after a thinking-binding
+    /// error on a turn's first request, returning the keys it recorded; stale blocks stay in
+    /// history, so `drop_block` stays on for every later request that replays them.
+    fn retry_with_drop_block(&self, failure: &AttemptFailure) -> Option<Vec<String>> {
         let binding = failure.continuations == 0
             && failure.error.status() == Some(400)
             && is_thinking_binding_error(&failure.error.message())
             && thinking_with_drop_block(failure.thinking.as_ref(), failure.tool_forced).is_some();
-        if !binding {
+        let stale = if binding {
+            self.stale_thinking.unrecorded(&failure.replayed)
+        } else {
+            Vec::new()
+        };
+        if stale.is_empty() {
             return None;
         }
-        let model_id = self.config().model_id;
         tracing::warn!(
             "model_id=<{}> | history edit invalidated replayed thinking blocks, retrying with drop_block",
-            model_id.as_deref().unwrap_or_default()
+            self.config().model_id.as_deref().unwrap_or_default()
         );
-        let mut latched = self
-            .drop_stale_thinking_model_id
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Some(std::mem::replace(&mut latched, model_id))
+        self.stale_thinking.record(&stale);
+        Some(stale)
     }
 
     /// One request, resuming a paused server-side tool turn with follow-up requests, so an error
@@ -932,12 +929,16 @@ impl Inner {
             let (mut body, beta) = match self.prepare(&request, mechanism) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    yield Err(AttemptFailure { error: AttemptError::Sdk(error), continuations: 0, thinking: None, tool_forced: false });
+                    yield Err(AttemptFailure { error: AttemptError::Sdk(error), continuations: 0, thinking: None, tool_forced: false, replayed: Vec::new() });
                     return;
                 }
             };
             let thinking = body.get("thinking").cloned();
             let tool_forced = is_tool_forced(&body);
+            let replayed = replayed_thinking_keys(
+                self.config().model_id.as_deref().unwrap_or_default(),
+                body.get("messages"),
+            );
             let mut continuations = 0;
             let mut total = UsageCounters::default();
             loop {
@@ -948,7 +949,7 @@ impl Inner {
                     let event = match event {
                         Ok(event) => event,
                         Err(error) => {
-                            yield Err(AttemptFailure { error: AttemptError::Http(error), continuations, thinking: thinking.clone(), tool_forced });
+                            yield Err(AttemptFailure { error: AttemptError::Http(error), continuations, thinking: thinking.clone(), tool_forced, replayed: replayed.clone() });
                             return;
                         }
                     };
@@ -968,7 +969,7 @@ impl Inner {
                         let error = ModelError::new(format!(
                             "server-side tool turn did not complete after {continuations} continuations"
                         ));
-                        yield Err(AttemptFailure { error: AttemptError::Sdk(error.into()), continuations, thinking: thinking.clone(), tool_forced });
+                        yield Err(AttemptFailure { error: AttemptError::Sdk(error.into()), continuations, thinking: thinking.clone(), tool_forced, replayed: replayed.clone() });
                         return;
                     }
                     continuations += 1;

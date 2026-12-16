@@ -51,6 +51,7 @@ use super::model_info::{
 };
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
 use super::streaming::{ANTHROPIC_REASONING_PROVIDER, ModelStreamEvent, tag_signed_reasoning};
+use super::thinking_binding::{StaleThinking, replayed_thinking_keys};
 use crate::error::{ContextWindowOverflowError, Error, ModelError, Result};
 use crate::logging::warn_once;
 use crate::types::{JsonValue, Message, ToolChoice};
@@ -562,7 +563,7 @@ pub struct BedrockModel {
 struct Inner {
     config: RwLock<BedrockModelConfig>,
     transport: Arc<dyn BedrockTransport>,
-    drop_stale_thinking_model_id: Arc<RwLock<Option<String>>>,
+    stale_thinking: Arc<StaleThinking>,
 }
 
 impl fmt::Debug for BedrockModel {
@@ -620,7 +621,7 @@ impl BedrockModel {
             inner: Arc::new(Inner {
                 config: RwLock::new(stored),
                 transport,
-                drop_stale_thinking_model_id: Arc::default(),
+                stale_thinking: Arc::default(),
             }),
         }
     }
@@ -663,7 +664,7 @@ impl BedrockModel {
             model_info: bedrock_model_info(&config),
             config,
             transport: Arc::clone(&self.inner.transport),
-            drop_stale_thinking_model_id: Arc::clone(&self.inner.drop_stale_thinking_model_id),
+            stale_thinking: Arc::clone(&self.inner.stale_thinking),
         }
     }
 }
@@ -810,7 +811,7 @@ struct Call {
     config: BedrockModelConfig,
     model_info: ModelInfo,
     transport: Arc<dyn BedrockTransport>,
-    drop_stale_thinking_model_id: Arc<RwLock<Option<String>>>,
+    stale_thinking: Arc<StaleThinking>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -909,21 +910,17 @@ impl Call {
     }
 
     /// Sends the request, retrying once with `drop_block` when an edit before replayed thinking
-    /// made it stale (`_send`). An accepted retry turns `drop_block` on for later requests to this
-    /// model.
+    /// made it stale (`_send`). An accepted retry turns `drop_block` on for every later request
+    /// that replays the same thinking blocks, since the stale blocks stay in history.
     async fn send(&self, request: crate::types::JsonObject, api: Api) -> Result<Response, SendError> {
         let model_id = request
             .get("modelId")
             .and_then(JsonValue::as_str)
             .unwrap_or_default()
             .to_owned();
-        let drops_stale = self
-            .drop_stale_thinking_model_id
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_deref()
-            == Some(model_id.as_str());
-        let sent = drops_stale
+        let sent = self
+            .stale_thinking
+            .replayed_by(&model_id, request.get("messages"))
             .then(|| format::request_with_drop_block(&request))
             .flatten()
             .unwrap_or(request);
@@ -933,7 +930,17 @@ impl Call {
         };
         let binding_error =
             error.name == "ValidationException" && super::thinking_binding::is_thinking_binding_error(&error.message);
-        let Some(retry) = binding_error.then(|| format::request_with_drop_block(&sent)).flatten() else {
+        let replayed = if binding_error {
+            replayed_thinking_keys(&model_id, sent.get("messages"))
+        } else {
+            Vec::new()
+        };
+        // Without a replayed key nothing latches, so like AnthropicModel it fails rather than retry
+        // every turn.
+        let Some(retry) = (!replayed.is_empty())
+            .then(|| format::request_with_drop_block(&sent))
+            .flatten()
+        else {
             return Err(error.into());
         };
         tracing::warn!(
@@ -941,10 +948,7 @@ impl Call {
         );
         let response = self.send_once(retry, api).await?;
         // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        *self
-            .drop_stale_thinking_model_id
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(model_id);
+        self.stale_thinking.record(&replayed);
         Ok(response)
     }
 

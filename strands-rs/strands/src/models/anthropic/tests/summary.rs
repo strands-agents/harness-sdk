@@ -115,6 +115,39 @@ async fn sends_a_compaction_request_and_returns_the_summary_block() {
 }
 
 #[tokio::test]
+async fn drops_stale_thinking_in_the_compaction_request_after_a_binding_error() {
+    let (_logs, _guard) = record_logs();
+    let binding_error = || api_error(400, "The block is bound to a different conversation.");
+    let client = MockClient::with_beta(
+        move |call| match call {
+            0 => vec![Err(binding_error())],
+            _ => vec![Ok(message_start(1))],
+        },
+        vec![compaction_response(
+            "compaction",
+            vec![json!({"type": "compaction", "content": "the summary"})],
+            &json!({}),
+        )],
+    );
+    let model = compaction_model(&client);
+    let history = thinking_history("sig");
+
+    collect(&model, request(history.clone())).await.unwrap();
+    model.summarize(history, SummarizeOptions::default()).await.unwrap();
+
+    assert_eq!(
+        client.last()["thinking"],
+        json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}})
+    );
+    assert!(
+        client
+            .last_beta()
+            .unwrap()
+            .contains("thinking-binding-controls-2026-08-01")
+    );
+}
+
+#[tokio::test]
 async fn maps_a_context_overflow_from_the_compaction_request_like_stream() {
     let client = compaction_client(vec![vec![Err(HttpError::decode(
         "prompt is too long: 300000 tokens",

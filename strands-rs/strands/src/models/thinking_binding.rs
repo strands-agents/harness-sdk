@@ -9,6 +9,10 @@
     allow(dead_code, reason = "the providers that replay thinking use these helpers")
 )]
 
+use std::sync::{Mutex, PoisonError};
+
+use indexmap::IndexSet;
+
 use crate::types::{JsonObject, JsonValue};
 
 /// Beta that lets a request drop thinking blocks invalidated by an edit to the history before
@@ -16,6 +20,10 @@ use crate::types::{JsonObject, JsonValue};
 pub(crate) const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 const THINKING_BINDING_ERROR: &str = "bound to a different conversation";
+
+/// Caps a model's stale thinking keys; past it the oldest go first, costing their conversation
+/// one rejected request.
+const MAX_STALE_THINKING: usize = 4096;
 
 /// Whether the provider rejected a replayed thinking block because history before it changed.
 pub(crate) fn is_thinking_binding_error(message: &str) -> bool {
@@ -40,6 +48,86 @@ pub(crate) fn thinking_with_drop_block(thinking: Option<&JsonValue>, tool_forced
         serde_json::json!({"prefix_mismatch_behavior": "drop_block"}),
     );
     Some(thinking)
+}
+
+/// A key per thinking block a formatted request replays: its signature, or a redacted block's
+/// data (`replayedThinkingKeys`). Reads Bedrock Converse and Anthropic Messages content.
+///
+/// Signatures are unique per generation, so keys recorded after one conversation's retry match only
+/// requests that replay the same blocks: that conversation's later turns and summaries, or a fork of
+/// it.
+pub(crate) fn replayed_thinking_keys(model_id: &str, messages: Option<&JsonValue>) -> Vec<String> {
+    let blocks = messages
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message.get("content").and_then(JsonValue::as_array))
+        .flatten();
+    blocks
+        .filter_map(|block| {
+            let key = match block.get("reasoningContent") {
+                Some(reasoning) => reasoning
+                    .pointer("/reasoningText/signature")
+                    .or_else(|| reasoning.get("redactedContent")),
+                None => match block.get("type").and_then(JsonValue::as_str) {
+                    Some("thinking") => block.get("signature"),
+                    Some("redacted_thinking") => block.get("data"),
+                    _ => None,
+                },
+            };
+            key.and_then(JsonValue::as_str)
+                .filter(|key| !key.is_empty())
+                .map(|key| format!("{model_id} {key}"))
+        })
+        .collect()
+}
+
+/// The thinking blocks a binding error showed to be stale, as [`replayed_thinking_keys`] keys,
+/// oldest first.
+#[derive(Debug, Default)]
+pub(crate) struct StaleThinking(Mutex<IndexSet<String>>);
+
+impl StaleThinking {
+    /// Whether `messages` replay a block recorded as stale for `model_id`.
+    pub(crate) fn replayed_by(&self, model_id: &str, messages: Option<&JsonValue>) -> bool {
+        let stale = self.lock();
+        !stale.is_empty()
+            && replayed_thinking_keys(model_id, messages)
+                .iter()
+                .any(|key| stale.contains(key))
+    }
+
+    /// The keys of `keys` not yet recorded.
+    pub(crate) fn unrecorded(&self, keys: &[String]) -> Vec<String> {
+        let stale = self.lock();
+        keys.iter().filter(|key| !stale.contains(*key)).cloned().collect()
+    }
+
+    /// Records `keys` as stale (`recordStaleThinking`).
+    pub(crate) fn record(&self, keys: &[String]) {
+        self.record_capped(keys, MAX_STALE_THINKING);
+    }
+
+    /// Records `keys`, evicting the oldest keys once there are more than `max`.
+    fn record_capped(&self, keys: &[String], max: usize) {
+        let mut stale = self.lock();
+        stale.extend(keys.iter().cloned());
+        while stale.len() > max {
+            stale.shift_remove_index(0);
+        }
+    }
+
+    /// Forgets `keys`, recorded for a retry that was rejected.
+    pub(crate) fn forget(&self, keys: &[String]) {
+        let mut stale = self.lock();
+        for key in keys {
+            stale.shift_remove(key);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, IndexSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[cfg(test)]
@@ -89,5 +177,39 @@ mod tests {
             "thinking block is bound to a different conversation prefix"
         ));
         assert!(!is_thinking_binding_error("some other validation error"));
+    }
+
+    #[test]
+    fn reads_anthropic_and_bedrock_thinking_blocks() {
+        let messages = json!([
+            {"role": "user", "content": "hi"},
+            {"role": "user", "content": [{"text": "hi"}]},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "t", "signature": "anthropic-sig"},
+                    {"type": "redacted_thinking", "data": "anthropic-data"},
+                    {"reasoningContent": {"reasoningText": {"text": "t", "signature": "bedrock-sig"}}},
+                    {"reasoningContent": {"redactedContent": "AQID"}},
+                    {"reasoningContent": {"reasoningText": {"text": "unsigned"}}}
+                ]
+            }
+        ]);
+
+        assert_eq!(
+            replayed_thinking_keys("m1", Some(&messages)),
+            ["m1 anthropic-sig", "m1 anthropic-data", "m1 bedrock-sig", "m1 AQID"]
+        );
+        assert!(replayed_thinking_keys("m1", None).is_empty());
+    }
+
+    #[test]
+    fn evicts_the_oldest_keys_past_the_cap() {
+        let stale = StaleThinking::default();
+
+        stale.record_capped(&["a".to_owned(), "b".to_owned()], 2);
+        stale.record_capped(&["c".to_owned()], 2);
+
+        assert_eq!(stale.lock().iter().collect::<Vec<_>>(), ["b", "c"]);
     }
 }

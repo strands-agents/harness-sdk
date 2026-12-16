@@ -7,6 +7,7 @@ use super::*;
 use crate::cancel::{CancelHandle, CancelOptions};
 use crate::models::native_output::{clear_structured_output_support, to_native_output_schema};
 use crate::models::{AggregatedEvent, ModelCapabilities, ModelInfo};
+use crate::test_support::thinking_history;
 
 fn mode(stream: bool) -> BedrockModelConfig {
     BedrockModelConfig {
@@ -504,10 +505,15 @@ fn sent_fields(transport: &MockTransport, command: Command) -> Vec<JsonValue> {
 async fn retries_the_next_mechanism_with_drop_block_when_its_replayed_thinking_is_stale() {
     let (model, transport) = provider(BedrockModelConfig {
         additional_request_fields: Some(json!({"thinking": thinking()})),
-        ..unique_model("stale-native")
+        // A model id naming no vendor keeps the signed thinking block in the request.
+        ..with_model_id("structured-stale-native")
     });
     rejections(&transport, &[FORCED_REJECTION, BINDING_ERROR]);
-    run(&model, request(person(), structured_output_options(person_schema()))).await;
+    run(
+        &model,
+        request(thinking_history("sig"), structured_output_options(person_schema())),
+    )
+    .await;
     let sent: Vec<(&str, JsonValue)> = transport
         .requests(Command::ConverseStream)
         .iter()
@@ -606,7 +612,7 @@ async fn retries_a_mode_request_once_with_drop_block_and_keeps_it_on() {
             transport.set_default(Vec::new());
         }
         let (logs, guard) = crate::test_support::record_logs();
-        run(&model, request(hello(), Options::default())).await;
+        run(&model, request(thinking_history("sig"), Options::default())).await;
         drop(guard);
         assert_eq!(
             sent_fields(&transport, command),
@@ -617,9 +623,17 @@ async fn retries_a_mode_request_once_with_drop_block_and_keeps_it_on() {
         );
         assert!(logs.text().contains("retrying with drop_block"), "{}", logs.text());
 
-        run(&model, request(hello(), Options::default())).await;
+        run(&model, request(thinking_history("sig"), Options::default())).await;
         assert_eq!(transport.call_count(), 3);
         assert_eq!(sent_fields(&transport, command).last().unwrap(), &drop_block_fields());
+
+        // A history without the stale blocks, like another conversation's or a compacted one, goes
+        // out unchanged.
+        run(&model, request(thinking_history("other-sig"), Options::default())).await;
+        assert_eq!(
+            sent_fields(&transport, command).last().unwrap(),
+            &json!({"thinking": thinking(), "anthropic_beta": ["other-beta"]})
+        );
     }
 }
 
@@ -637,17 +651,29 @@ async fn re_throws_the_binding_error_with_name() {
         (
             "a caller-set block_binding",
             Some(json!({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}})),
+            thinking_history("sig"),
             Options::default(),
         ),
-        ("a forced tool and no thinking config", None, forced()),
+        (
+            "a forced tool and no thinking config",
+            None,
+            thinking_history("sig"),
+            forced(),
+        ),
+        (
+            "no replayed thinking block",
+            Some(json!({"thinking": thinking()})),
+            hello(),
+            Options::default(),
+        ),
     ];
-    for (name, fields, options) in cases {
+    for (name, fields, messages, options) in cases {
         let (model, transport) = provider(BedrockModelConfig {
             additional_request_fields: fields,
             ..with_model_id("m1")
         });
         transport.reject(validation(BINDING_ERROR));
-        let error = run_error(&model, request(hello(), options)).await;
+        let error = run_error(&model, request(messages, options)).await;
         assert!(
             error.to_string().contains("bound to a different conversation"),
             "{name}"
@@ -662,9 +688,9 @@ async fn retries_with_adaptive_thinking_when_no_thinking_config_is_set() {
     transport.reject(validation(BINDING_ERROR));
     transport.set_default(Vec::new());
 
-    run(&model, request(hello(), Options::default())).await;
-    run(&model, request(hello(), Options::default())).await;
-    run(&model, request(hello(), forced())).await;
+    run(&model, request(thinking_history("sig"), Options::default())).await;
+    run(&model, request(thinking_history("sig"), Options::default())).await;
+    run(&model, request(thinking_history("sig"), forced())).await;
 
     let synthetic = json!({
         "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
@@ -687,8 +713,8 @@ async fn keeps_drop_block_on_for_thinking_set_in_additional_args() {
     transport.reject(validation(BINDING_ERROR));
     transport.set_default(Vec::new());
 
-    run(&model, request(hello(), Options::default())).await;
-    run(&model, request(hello(), Options::default())).await;
+    run(&model, request(thinking_history("sig"), Options::default())).await;
+    run(&model, request(thinking_history("sig"), Options::default())).await;
 
     assert_eq!(transport.call_count(), 3);
     assert_eq!(
@@ -707,9 +733,9 @@ async fn does_not_keep_drop_block_on_after_a_rejected_retry() {
     transport.reject(validation("`temperature` may only be set to 1"));
     transport.set_default(Vec::new());
 
-    let error = run_error(&model, request(hello(), Options::default())).await;
+    let error = run_error(&model, request(thinking_history("sig"), Options::default())).await;
     assert!(error.to_string().contains("temperature"), "{error}");
-    run(&model, request(hello(), Options::default())).await;
+    run(&model, request(thinking_history("sig"), Options::default())).await;
 
     assert_eq!(
         sent_fields(&transport, Command::ConverseStream).last().unwrap(),
@@ -724,7 +750,7 @@ async fn re_throws_the_binding_message_on_a_non_validation_error() {
         ..with_model_id("m1")
     });
     transport.reject(plain_error(BINDING_ERROR));
-    let error = run_error(&model, request(hello(), Options::default())).await;
+    let error = run_error(&model, request(thinking_history("sig"), Options::default())).await;
     assert!(error.to_string().contains("bound to a different conversation"));
     assert_eq!(transport.call_count(), 1);
 }
@@ -743,7 +769,7 @@ async fn maps_name_on_the_retry_to_its_sdk_error() {
         });
         transport.reject(validation(BINDING_ERROR));
         transport.push(reply);
-        let error = run_error(&model, request(hello(), Options::default())).await;
+        let error = run_error(&model, request(thinking_history("sig"), Options::default())).await;
         assert_eq!(error.name(), expected);
         assert_eq!(transport.call_count(), 2);
     }
@@ -757,7 +783,7 @@ async fn re_throws_a_second_binding_error_without_retrying_again() {
     });
     transport.reject(validation(BINDING_ERROR));
     transport.reject(validation(BINDING_ERROR));
-    let error = run_error(&model, request(hello(), Options::default())).await;
+    let error = run_error(&model, request(thinking_history("sig"), Options::default())).await;
     assert!(error.to_string().contains("bound to a different conversation"));
     assert_eq!(transport.call_count(), 2);
 }
@@ -770,8 +796,8 @@ async fn keeps_thinking_off_when_a_forced_tool_choice_follows_the_retry() {
     });
     transport.reject(validation(BINDING_ERROR));
     transport.set_default(Vec::new());
-    run(&model, request(hello(), Options::default())).await;
-    run(&model, request(hello(), forced())).await;
+    run(&model, request(thinking_history("sig"), Options::default())).await;
+    run(&model, request(thinking_history("sig"), forced())).await;
     assert_eq!(
         sent_fields(&transport, Command::ConverseStream).last().unwrap(),
         &JsonValue::Null
