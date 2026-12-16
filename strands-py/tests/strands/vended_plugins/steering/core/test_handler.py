@@ -608,10 +608,16 @@ def test_tool_steering_error_deny_returns_denial_to_model():
 
     agent("go")
 
-    tool_result = agent.messages[2]["content"][0]["toolResult"]
     assert calls == []
-    assert tool_result["status"] == "error"
-    assert tool_result["content"] == [{"text": "DENIED: Handler threw: Test exception"}]
+    assert agent.messages[2]["content"] == [
+        {
+            "toolResult": {
+                "toolUseId": "t1",
+                "status": "error",
+                "content": [{"text": "DENIED: Handler threw: Test exception"}],
+            }
+        }
+    ]
 
 
 # Default implementation tests
