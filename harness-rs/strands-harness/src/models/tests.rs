@@ -428,15 +428,31 @@ mod resolve_model {
 
     #[test]
     fn points_ollama_and_litellm_at_their_local_openai_compatible_servers() {
-        for (spec, model_id, base_url) in [
-            ("ollama/llama3", "llama3", "http://127.0.0.1:11434/v1"),
-            ("litellm/gpt-4o", "gpt-4o", "http://127.0.0.1:4000/v1"),
+        for (spec, provider, model_id, base_url) in [
+            ("ollama/llama3", Provider::Ollama, "llama3", "http://127.0.0.1:11434/v1"),
+            (
+                "litellm/gpt-4o",
+                Provider::LiteLLM,
+                "gpt-4o",
+                "http://127.0.0.1:4000/v1",
+            ),
         ] {
-            let resolved = plan(spec, Effort::Auto);
-            assert_eq!(resolved.model_id, model_id);
-            assert_eq!(resolved.base_url.as_deref(), Some(base_url));
-            assert_eq!(resolved.params, None);
-            assert!(!resolved.caching);
+            assert_eq!(
+                plan_with(spec, Effort::Auto, true, true, false).unwrap(),
+                ModelPlan {
+                    spec: spec.to_owned(),
+                    provider,
+                    model_id: model_id.to_owned(),
+                    max_tokens: None,
+                    caching: false,
+                    additional_request_fields: None,
+                    params: None,
+                    anthropic_tools: None,
+                    region: None,
+                    anthropic_messages: false,
+                    base_url: Some(base_url.to_owned()),
+                }
+            );
         }
     }
 
@@ -1022,6 +1038,7 @@ mod resolve_model {
         let mut chunk = [0_u8; 8192];
         while !request.windows(4).any(|window| window == b"\r\n\r\n") {
             let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0, "connection closed before the request headers arrived");
             request.extend_from_slice(&chunk[..read]);
         }
         let head = String::from_utf8_lossy(&request).to_lowercase();
