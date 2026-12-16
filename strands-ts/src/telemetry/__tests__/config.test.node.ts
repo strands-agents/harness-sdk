@@ -218,6 +218,10 @@ describe('setupMeter (node-specific)', () => {
   })
 
   describe('provider views', () => {
+    afterEach(() => {
+      vi.doUnmock('@opentelemetry/sdk-metrics')
+    })
+
     it('forwards views to the MeterProvider it builds', async () => {
       const actual = await vi.importActual<typeof import('@opentelemetry/sdk-metrics')>('@opentelemetry/sdk-metrics')
       const constructorOptions: unknown[] = []
@@ -235,15 +239,14 @@ describe('setupMeter (node-specific)', () => {
       const views = [{ instrumentName: 'request_latency', name: 'latency' }]
       telemetry.setupMeter({ views })
 
-      expect(constructorOptions).toHaveLength(1)
-      expect(constructorOptions[0]).toMatchObject({ views })
-      expect((constructorOptions[0] as { resource?: unknown }).resource).toBeDefined()
-      vi.doUnmock('@opentelemetry/sdk-metrics')
+      expect(constructorOptions).toEqual([{ resource: expect.anything(), readers: [], views }])
     })
 
-    it('ignores views when a custom provider is passed', async () => {
+    it('ignores views with a warning when a custom provider is passed', async () => {
       const { MeterProvider, InMemoryMetricExporter, PeriodicExportingMetricReader, AggregationTemporality } =
         await import('@opentelemetry/sdk-metrics')
+      const { logger } = await import('../../logging/index.js')
+      const warnSpy = vi.spyOn(logger, 'warn')
       const telemetry = await import('../index.js')
 
       const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
@@ -258,6 +261,7 @@ describe('setupMeter (node-specific)', () => {
       await provider.forceFlush()
 
       expect(findMetricValue(exporter.getMetrics(), 'probe')).toBe(1)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('views=<ignored>'))
       await provider.shutdown()
     })
   })

@@ -290,6 +290,9 @@ export function setupMeter(config: MeterConfig = {}): MeterProvider {
   }
 
   if (config.provider) {
+    if (config.views?.length) {
+      logger.warn('views=<ignored> | custom provider is owned by the caller, pass views to its constructor')
+    }
     _meterProvider = config.provider
   } else {
     const readers: MetricReader[] = []
