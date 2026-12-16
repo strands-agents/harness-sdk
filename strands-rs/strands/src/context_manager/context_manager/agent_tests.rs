@@ -5,6 +5,7 @@ use super::*;
 use crate::Agent;
 use crate::context_manager::retrieval_tool::RETRIEVAL_TOOL_NAME;
 use crate::context_manager::{OffloadConditions, OffloadTarget, SummarizeConfig};
+use crate::error::ContextWindowOverflowError;
 use crate::models::streaming::Usage;
 use crate::models::{BaseModelConfig, CountTokensOptions, Model, ModelInfo};
 use crate::testing::{MockModel, MockTurn};
@@ -60,6 +61,76 @@ async fn the_fallback_does_not_offer_the_model_a_retrieval_tool() {
     let mut agent = agent(None);
     agent.invoke("hi").await.unwrap();
     assert!(!agent.tools().iter().any(|tool| tool.name() == RETRIEVAL_TOOL_NAME));
+}
+
+/// A history the heuristic puts over the limit is one the model may still accept, so only the
+/// model's own overflow reduces an agent that configured nothing.
+fn tight_window(model: MockModel) -> MockModel {
+    model
+        .update_config(BaseModelConfig {
+            context_window_limit: Some(50),
+            ..BaseModelConfig::default()
+        })
+        .unwrap();
+    model
+}
+
+fn long_exchange() -> Vec<Message> {
+    (0..10)
+        .map(|index| match index % 2 {
+            0 => Message::user(format!("user message number {index}, long enough to count")),
+            _ => Message::assistant(format!("assistant reply number {index}, long enough to count")),
+        })
+        .collect()
+}
+
+fn agent_with(model: MockModel, context_manager: Option<ContextManagerStrategy>) -> Agent {
+    Agent::builder()
+        .model(model)
+        .messages(long_exchange())
+        .maybe_context_manager(context_manager)
+        .printer(false)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_fallback_leaves_a_history_the_estimate_puts_over_the_limit_alone() {
+    let mut agent = agent_with(tight_window(model()), None);
+    let mut expected = long_exchange();
+
+    agent.invoke("next").await.unwrap();
+
+    expected.push(Message::user("next"));
+    expected.push(Message::assistant("hi"));
+    assert_eq!(shape_of(agent.messages()), shape_of(&expected));
+}
+
+#[tokio::test]
+async fn the_fallback_truncates_and_retries_on_an_overflow_the_model_reports() {
+    let model = tight_window(MockModel::from_turns([
+        MockTurn::error(|| ContextWindowOverflowError::new("too long").into()),
+        MockTurn::text("hi"),
+    ]));
+    let mut agent = agent_with(model, None);
+
+    agent.invoke("next").await.unwrap();
+
+    let texts = all_texts(agent.messages());
+    assert!(!texts.contains(&"assistant reply number 1, long enough to count".to_owned()));
+    assert_eq!(texts.last().unwrap(), "hi");
+    assert_eq!(agent.messages().len(), 10);
+}
+
+fn shape_of(messages: &[Message]) -> Vec<(crate::types::Role, Vec<ContentBlock>)> {
+    messages
+        .iter()
+        .map(|message| (message.role, message.content.clone()))
+        .collect()
+}
+
+fn all_texts(messages: &[Message]) -> Vec<String> {
+    messages.iter().map(Message::text).collect()
 }
 
 #[test]

@@ -98,13 +98,13 @@ enum ArchiveStorage {
 ///
 /// Before each model call it runs its strategy pipeline; on a context window overflow it runs
 /// the pipeline in recovery mode and retries the call, up to three times. An emergency truncation
-/// always runs last and fires only when the window still overflows after the configured strategies
-/// have run. Offloaded content is archived, and the `retrieve_context` tool lets the model read it
-/// back.
+/// always runs last, on an overflow the configured strategies could not resolve and on a history
+/// the estimate alone puts at the limit. Offloaded content is archived, and the `retrieve_context`
+/// tool lets the model read it back.
 ///
-/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one whose only
-/// strategy is the emergency truncation. Cheap to clone: clones are handles to the same manager
-/// and compare equal; separately built managers never do.
+/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one that runs the
+/// emergency truncation alone and only on an overflow. Cheap to clone: clones are handles to the
+/// same manager and compare equal; separately built managers never do.
 ///
 /// ```
 /// use strands::Agent;
@@ -124,7 +124,10 @@ pub struct ContextManager {
     strategies: Arc<[Arc<dyn ContextStrategy>]>,
     archive_storage: ArchiveStorage,
     enable_retrieval_tool: bool,
-    marks_turn_opener: bool,
+    /// Set only by [`Self::fallback`], the manager an agent that configured nothing resolves. It
+    /// registers neither the turn-opener mark nor the pre-model pass, so such an agent's messages
+    /// and token counting stay untouched until the model reports an overflow.
+    is_fallback: bool,
     last_archive: Arc<Mutex<Option<Archive>>>,
 }
 
@@ -285,17 +288,20 @@ impl ContextManager {
             strategies: strategies.into(),
             archive_storage,
             enable_retrieval_tool,
-            marks_turn_opener: true,
+            is_fallback: false,
             last_archive: Arc::default(),
         })
     }
 
-    /// The manager an agent that set no `context_manager` resolves: emergency truncation alone,
-    /// which fires only on an overflow the model reports, and no archive, so no retrieval tool and
-    /// no model calls of its own.
+    /// The manager an agent that set no `context_manager` resolves: emergency truncation alone, run
+    /// only on an overflow the model reports, and no archive, so no retrieval tool and no model
+    /// calls of its own.
     ///
-    /// It marks no turn opener, so an agent that configures nothing sends and stores the messages
-    /// its caller passed; the emergency truncation reads the opener off the unmarked fallback.
+    /// Unlike a manager the agent was given, it registers no pre-model pass, so it neither counts
+    /// tokens before a call nor reduces a history the heuristic estimate puts over the limit — an
+    /// agent that configures nothing keeps every message it has until the model refuses one. It
+    /// marks no turn opener either, so such an agent sends and stores the messages its caller
+    /// passed; the emergency truncation reads the opener off the unmarked fallback.
     ///
     /// # Errors
     ///
@@ -305,7 +311,7 @@ impl ContextManager {
             strategies: Some(Vec::new()),
             archive: Some(Toggle::Off),
         })?;
-        manager.marks_turn_opener = false;
+        manager.is_fallback = true;
         Ok(manager)
     }
 
@@ -490,7 +496,7 @@ impl Plugin for ContextManager {
         for strategy in self.strategies.iter() {
             strategy.init(agent, archive.as_ref())?;
         }
-        if self.marks_turn_opener {
+        if !self.is_fallback {
             // Last, so a later hook that rebuilds the prompt does not drop the mark, which lets the
             // strategies keep the request the turn works on.
             agent.add_hook_with(
@@ -499,27 +505,27 @@ impl Plugin for ContextManager {
                     order: HookOrder::SDK_LAST,
                 },
             );
+            let strategies = self.strategies.clone();
+            let before_archive = archive.clone();
+            agent.add_async_hook::<BeforeModelCallEvent<'_>>(move |event| {
+                let strategies = strategies.clone();
+                let archive = before_archive.clone();
+                Box::pin(async move {
+                    let projected = event.projected_input_tokens();
+                    let invocation_context = event.invocation_context().cloned();
+                    run_strategies(
+                        &strategies,
+                        archive,
+                        event.agent_mut(),
+                        projected,
+                        false,
+                        invocation_context.as_ref(),
+                    )
+                    .await
+                    .map(drop)
+                })
+            });
         }
-        let strategies = self.strategies.clone();
-        let before_archive = archive.clone();
-        agent.add_async_hook::<BeforeModelCallEvent<'_>>(move |event| {
-            let strategies = strategies.clone();
-            let archive = before_archive.clone();
-            Box::pin(async move {
-                let projected = event.projected_input_tokens();
-                let invocation_context = event.invocation_context().cloned();
-                run_strategies(
-                    &strategies,
-                    archive,
-                    event.agent_mut(),
-                    projected,
-                    false,
-                    invocation_context.as_ref(),
-                )
-                .await
-                .map(drop)
-            })
-        });
         let strategies = self.strategies.clone();
         let retries = Arc::new(AtomicU32::new(0));
         agent.add_async_hook::<AfterModelCallEvent<'_>>(move |event| {
