@@ -221,8 +221,9 @@ const CACHE_TTL_RANK: Record<string, number> = { '5m': 0, '1h': 1 }
  * Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a
  * longer TTL after a shorter one. A TTL set on a section itself is kept as written. A section that only
  * inherits `ttl` or the provider default bends to fit: it is raised to a longer TTL set on a later
- * section, or lowered to a shorter TTL set on an earlier one, with a warning either way. TTLs other than
- * `'5m'` and `'1h'` take no part in the ordering.
+ * section, or lowered to a shorter TTL set on an earlier one, with a warning either way; a tools section the
+ * caller never configured bends with a debug log instead. TTLs other than `'5m'` and `'1h'` take no part in the
+ * ordering.
  *
  * @param cacheConfig - The caller's cache configuration.
  * @returns Each section's enabled state and TTL.
@@ -254,10 +255,13 @@ export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSect
     const floor = ranked.find((other) => sections.indexOf(other) > index && other.rank! > section.rank!)
     const cap = ranked.filter((other) => sections.indexOf(other) < index && other.rank! < section.rank!).at(-1)
     if (floor) {
-      warnOnce(
-        logger,
-        `section=<${section.name}>, ttl=<${section.resolved.ttl ?? 'default'}>, ${floor.name}=<${floor.resolved.ttl}> | raised the inherited cache ttl, a longer ttl may not follow a shorter one`
-      )
+      const message = `section=<${section.name}>, ttl=<${section.resolved.ttl ?? 'default'}>, ${floor.name}=<${floor.resolved.ttl}> | raised the inherited cache ttl, a longer ttl may not follow a shorter one`
+      // A tools section the caller never configured is only logged: there is nothing for them to change.
+      if (section.name === 'toolsTTL' && cacheConfig.toolsTTL === undefined) {
+        logger.debug(message)
+      } else {
+        warnOnce(logger, message)
+      }
       section.resolved = { enabled: true, ttl: floor.resolved.ttl! }
     } else if (cap) {
       warnOnce(
@@ -282,7 +286,8 @@ export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSect
 export const MAX_CACHE_POINTS = 4
 
 /**
- * Drops the cache points over {@link MAX_CACHE_POINTS}, the earliest first, with a one-time warning.
+ * Drops the cache points over {@link MAX_CACHE_POINTS}, the earliest first, with a one-time warning (a debug log for
+ * the provider's default tools point).
  *
  * A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
  * The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
@@ -295,6 +300,9 @@ export const MAX_CACHE_POINTS = 4
  * @param isPoint - Whether a part carries a cache point.
  * @param pointTTL - The TTL of a part's cache point, or `undefined` when it has none.
  * @param withoutPoint - The part without its cache point, or `undefined` to drop the whole part.
+ * @param defaultToolsPoint - Whether the provider placed the last point in the tools section for a caller who never
+ *   configured tool caching. Dropping it is logged at debug level, not warned. Points the caller placed on earlier
+ *   tools are still warned about.
  * @returns The sections with the extra points dropped, or `undefined` when the request is within the limit.
  *
  * @internal
@@ -304,7 +312,8 @@ export function limitCachePoints<T>(
   conversationStart: number,
   isPoint: (part: T) => boolean,
   pointTTL: (part: T) => string | undefined,
-  withoutPoint: (part: T) => T | undefined
+  withoutPoint: (part: T) => T | undefined,
+  defaultToolsPoint = false
 ): T[][] | undefined {
   const points = sections.flatMap((parts, index) =>
     parts.flatMap((part, partIndex) => (isPoint(part) ? [[index, partIndex, pointTTL(part)] as const] : []))
@@ -323,10 +332,19 @@ export function limitCachePoints<T>(
       .slice(0, excess)
       .map(([index, partIndex]) => `${index}:${partIndex}`)
   )
-  warnOnce(
-    logger,
-    `count=<${excess}>, limit=<${MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content`
-  )
+  // The provider places its default tools point after every tool the caller could mark, so it is the last one there.
+  const defaultPoint = defaultToolsPoint ? points.filter(([index]) => index === 0).at(-1) : undefined
+  const defaultDropped = defaultPoint !== undefined && dropped.has(`${defaultPoint[0]}:${defaultPoint[1]}`)
+  if (defaultDropped) {
+    logger.debug(`limit=<${MAX_CACHE_POINTS}> | dropped the default tools cache point over the limit`)
+  }
+  const reported = dropped.size - (defaultDropped ? 1 : 0)
+  if (reported > 0) {
+    warnOnce(
+      logger,
+      `count=<${reported}>, limit=<${MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content`
+    )
+  }
 
   return sections.map((parts, index) =>
     parts.flatMap((part, partIndex) => {

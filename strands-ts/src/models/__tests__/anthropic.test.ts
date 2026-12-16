@@ -202,16 +202,24 @@ describe('AnthropicModel', () => {
       expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ defaultHeaders: undefined }))
     })
 
-    it('warns when maxTokens is not explicitly set', () => {
-      new AnthropicModel({ apiKey: 'sk-ant-test' })
+    it('warns when the 64000 maxTokens fallback is used', () => {
+      new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-unknown-9' })
       expect(warnOnce).toHaveBeenCalledWith(
+        expect.objectContaining({ warn: expect.any(Function) }),
+        expect.stringContaining('max_tokens=<64000> | using default maxTokens')
+      )
+    })
+
+    it('does not warn when maxTokens comes from the shared model info', () => {
+      new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' })
+      expect(warnOnce).not.toHaveBeenCalledWith(
         expect.objectContaining({ warn: expect.any(Function) }),
         expect.stringContaining('using default maxTokens')
       )
     })
 
     it('does not warn when maxTokens is explicitly set', () => {
-      new AnthropicModel({ apiKey: 'sk-ant-test', maxTokens: 4096 })
+      new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-unknown-9', maxTokens: 4096 })
       expect(warnOnce).not.toHaveBeenCalledWith(
         expect.objectContaining({ warn: expect.any(Function) }),
         expect.stringContaining('using default maxTokens')
@@ -219,7 +227,11 @@ describe('AnthropicModel', () => {
     })
 
     it('does not warn when maxTokens is pinned through modelInfo', () => {
-      new AnthropicModel({ apiKey: 'sk-ant-test', modelInfo: { limits: { maxOutputTokens: 2_000 } } })
+      new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-unknown-9',
+        modelInfo: { limits: { maxOutputTokens: 2_000 } },
+      })
       expect(warnOnce).not.toHaveBeenCalledWith(
         expect.objectContaining({ warn: expect.any(Function) }),
         expect.stringContaining('using default maxTokens')

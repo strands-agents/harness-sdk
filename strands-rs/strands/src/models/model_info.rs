@@ -285,20 +285,34 @@ fn strip_version_suffix(model_id: &str) -> &str {
     if is_version { head } else { model_id }
 }
 
-/// Strips a trailing snapshot date (`-20260401`, `@20251001`).
+/// Strips a trailing snapshot date (`-20260401`, `@20251001`, `-2026-03-05`).
 fn strip_date_suffix(model_id: &str) -> &str {
     let bytes = model_id.as_bytes();
-    let Some(start) = bytes.len().checked_sub(9) else {
-        return model_id;
-    };
-    let dated = matches!(bytes[start], b'-' | b'@') && bytes[start + 1..].iter().all(u8::is_ascii_digit);
-    if dated { &model_id[..start] } else { model_id }
+    // `d` is one ASCII digit.
+    for shape in [&b"dddddddd"[..], b"dddd-dd-dd"] {
+        let Some(start) = bytes.len().checked_sub(shape.len() + 1) else {
+            continue;
+        };
+        let dated = matches!(bytes[start], b'-' | b'@')
+            && bytes[start + 1..].iter().zip(shape).all(|(byte, want)| {
+                if *want == b'd' {
+                    byte.is_ascii_digit()
+                } else {
+                    byte == want
+                }
+            });
+        if dated {
+            return &model_id[..start];
+        }
+    }
+    model_id
 }
 
 /// Finds the entry for a model id.
 ///
 /// Tries the id as given, then without a trailing Bedrock version suffix, then without a trailing
-/// date, then with each leading dot-separated segment removed in turn
+/// date, then with each leading `provider/` segment removed in turn (`openai/gpt-5.6`, `gpt-5.6`),
+/// then with each leading dot-separated segment removed in turn
 /// (`us.anthropic.claude-x`, `anthropic.claude-x`, `claude-x`), the rule the Python SDK applies.
 pub(crate) fn lookup_model(model_id: &str) -> Option<&'static ModelInfo> {
     lookup_key(model_id).and_then(|key| DATA.models.get(key))
@@ -314,7 +328,8 @@ fn lookup_key(model_id: &str) -> Option<&'static str> {
         if let Some((key, _)) = keys.iter().find_map(|key| models.get_key_value(*key)) {
             return Some(key.as_str());
         }
-        let (_, rest) = candidate.split_once('.')?;
+        // A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
+        let (_, rest) = candidate.split_once('/').or_else(|| candidate.split_once('.'))?;
         candidate = rest;
     }
 }
@@ -606,6 +621,26 @@ mod tests {
             lookup_model("claude-3-5-haiku-20241022").unwrap().limits.context_window,
             Some(200_000)
         );
+        assert_eq!(lookup_model("gpt-5.4-2026-03-05"), lookup_model("gpt-5.4"));
+        assert!(lookup_model("gpt-5.4").is_some());
+        assert_eq!(lookup_model("gpt-4o-mini-2024-07-18"), lookup_model("gpt-4o-mini"));
+        assert!(lookup_model("gpt-4o-mini").is_some());
+    }
+
+    // Regression test for https://github.com/strands-agents/harness-sdk/issues/6347.
+    #[test]
+    fn drops_a_leading_provider_segment() {
+        let cases = [
+            ("openai/gpt-5.6", "gpt-5.6"),
+            ("openai/gpt-5.6-2026-04-23", "gpt-5.6"),
+            ("anthropic/claude-3-7-sonnet-20250219", "claude-3-7-sonnet-20250219"),
+            ("openrouter/openai/gpt-4o", "gpt-4o"),
+            ("bedrock/openai.gpt-6.1-sol", "openai.gpt-6.1-sol"),
+        ];
+        for (model_id, key) in cases {
+            let entry = lookup_model(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(std::ptr::eq(lookup_model(model_id).unwrap(), entry), "{model_id}");
+        }
     }
 
     #[test]
@@ -981,5 +1016,11 @@ mod tests {
         assert_eq!(strip_date_suffix("model-2026040"), "model-2026040");
         assert_eq!(strip_date_suffix("model_20260401"), "model_20260401");
         assert_eq!(strip_date_suffix("é20260401"), "é20260401");
+        assert_eq!(strip_date_suffix("model-2026-03-05"), "model");
+        assert_eq!(strip_date_suffix("model@2026-03-05"), "model");
+        assert_eq!(strip_date_suffix("model-2026-0305"), "model-2026-0305");
+        assert_eq!(strip_date_suffix("model-202603-05"), "model-202603-05");
+        assert_eq!(strip_date_suffix("model_2026-03-05"), "model_2026-03-05");
+        assert_eq!(strip_date_suffix("é2026-03-05"), "é2026-03-05");
     }
 }

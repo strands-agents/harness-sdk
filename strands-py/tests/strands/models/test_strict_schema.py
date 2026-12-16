@@ -1,4 +1,6 @@
-from strands.models._strict_schema import ensure_strict_json_schema
+import pytest
+
+from strands.models._strict_schema import ensure_strict_json_schema, find_unsupported_strict_keywords
 
 
 def test_basic_object():
@@ -386,3 +388,221 @@ def test_ref_with_missing_path_is_ignored():
     assert result["additionalProperties"] is False
     # $ref stays because resolution failed
     assert "$ref" in result["properties"]["item"]
+
+
+def test_moves_every_bound_into_the_description_in_schema_order():
+    schema = {
+        "type": "object",
+        "properties": {
+            "start": {"type": "integer", "minimum": 1, "maximum": 100},
+            "ratio": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "multipleOf": 0.5},
+            "name": {"type": "string", "minLength": 1, "maxLength": 64},
+        },
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "object",
+        "properties": {
+            "start": {"type": "integer", "description": "{minimum: 1, maximum: 100}"},
+            "ratio": {"type": "number", "description": "{exclusiveMinimum: 0, exclusiveMaximum: 1, multipleOf: 0.5}"},
+            "name": {"type": "string", "description": "{minLength: 1, maxLength: 64}"},
+        },
+        "additionalProperties": False,
+    }
+    assert schema["properties"]["start"] == {"type": "integer", "minimum": 1, "maximum": 100}  # input untouched
+    assert ensure_strict_json_schema(result) == result  # a second pass changes nothing
+
+
+def test_bounds_are_appended_to_an_existing_description():
+    schema = {"type": "integer", "description": "First line to return (1-indexed).", "minimum": 1}
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {"type": "integer", "description": "First line to return (1-indexed).\n\n{minimum: 1}"}
+
+
+@pytest.mark.parametrize(
+    ("schema", "exp_schema"),
+    [
+        (
+            {"type": "integer", "minimum": -(2**53 - 1), "maximum": 2**53 - 1, "description": "Page"},
+            {"type": "integer", "description": "Page"},
+        ),
+        ({"type": "integer", "minimum": -(2**53 - 1), "maximum": 2**53 - 1}, {"type": "integer"}),
+        (
+            {"type": "integer", "minimum": -(2**53 - 1), "maximum": 50},
+            {"type": "integer", "description": "{maximum: 50}"},
+        ),
+        (
+            {"type": "integer", "minimum": 2**53 - 1, "maximum": -(2**53 - 1)},
+            {"type": "integer", "description": f"{{minimum: {2**53 - 1}, maximum: {-(2**53 - 1)}}}"},
+        ),
+    ],
+    ids=["defaults_with_description", "defaults_without_description", "default_beside_a_bound", "swapped_values"],
+)
+def test_safe_integer_defaults_are_dropped_and_other_bounds_moved(schema, exp_schema):
+    tru_schema = ensure_strict_json_schema(schema)
+
+    assert tru_schema == exp_schema
+
+
+def test_bounds_inside_nested_objects_array_items_any_of_and_defs():
+    schema = {
+        "type": "object",
+        "properties": {
+            "lines": {"type": "object", "properties": {"end": {"type": "integer", "minimum": 1}}},
+            "indices": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+            "last": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+            "step": {"$ref": "#/$defs/Step"},
+            "by_name": {"type": "object", "additionalProperties": {"type": "integer", "maximum": 9}},
+        },
+        "$defs": {"Step": {"type": "number", "multipleOf": 2}},
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "object",
+        "properties": {
+            "lines": {
+                "type": "object",
+                "properties": {"end": {"type": "integer", "description": "{minimum: 1}"}},
+                "additionalProperties": False,
+            },
+            "indices": {"type": "array", "items": {"type": "integer", "description": "{minimum: 0}"}},
+            "last": {"anyOf": [{"type": "integer", "description": "{minimum: 1}"}, {"type": "null"}]},
+            "step": {"$ref": "#/$defs/Step"},
+            "by_name": {"type": "object", "additionalProperties": {"type": "integer", "description": "{maximum: 9}"}},
+        },
+        "$defs": {"Step": {"type": "number", "description": "{multipleOf: 2}"}},
+        "additionalProperties": False,
+    }
+
+
+def test_a_ref_with_its_own_description_keeps_the_targets_bounds():
+    schema = {
+        "type": "object",
+        "properties": {"start": {"$ref": "#/$defs/Line", "description": "Start line."}},
+        "$defs": {"Line": {"type": "integer", "minimum": 1}},
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result["properties"]["start"] == {"type": "integer", "description": "Start line.\n\n{minimum: 1}"}
+
+
+def test_bounds_inside_tuple_prefix_items():
+    schema = {
+        "type": "array",
+        "prefixItems": [{"type": "integer", "minimum": 3}, {"type": "string", "maxLength": 8}],
+        "items": False,
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "array",
+        "prefixItems": [
+            {"type": "integer", "description": "{minimum: 3}"},
+            {"type": "string", "description": "{maxLength: 8}"},
+        ],
+        "items": False,
+    }
+
+
+def test_a_moved_bound_is_written_as_json():
+    schema = {"type": "number", "minimum": 0, "exclusiveMinimum": True, "description": "Draft-4 exclusive bound"}
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "number",
+        "description": "Draft-4 exclusive bound\n\n{minimum: 0, exclusiveMinimum: true}",
+    }
+
+
+def test_object_inside_tuple_prefix_items_is_closed():
+    schema = {"type": "array", "prefixItems": [{"type": "object", "properties": {"a": {"type": "string"}}}]}
+    result = ensure_strict_json_schema(schema)
+
+    assert result == {
+        "type": "array",
+        "prefixItems": [{"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False}],
+    }
+
+
+def test_max_items_and_min_items_above_one_are_moved_while_zero_and_one_stay():
+    schema = {
+        "type": "object",
+        "properties": {
+            "nodes": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5},
+            "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "edges": {"type": "array", "items": {"type": "string"}, "minItems": 0, "maxItems": 3},
+        },
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result["properties"] == {
+        "nodes": {"type": "array", "items": {"type": "string"}, "description": "{minItems: 2, maxItems: 5}"},
+        "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "edges": {"type": "array", "items": {"type": "string"}, "minItems": 0, "description": "{maxItems: 3}"},
+    }
+
+
+def test_a_property_named_like_a_bound_is_a_property():
+    schema = {
+        "type": "object",
+        "properties": {"minimum": {"type": "number"}, "maxItems": {"type": "integer", "minimum": 2}},
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result["properties"] == {
+        "minimum": {"type": "number"},
+        "maxItems": {"type": "integer", "description": "{minimum: 2}"},
+    }
+
+
+def test_find_unsupported_keywords_reports_open_additional_properties_and_prefix_items_once():
+    schema = {
+        "type": "object",
+        "properties": {
+            "by_name": {"type": "object", "additionalProperties": {"type": "string"}},
+            "range": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "items": False},
+        },
+        "$defs": {"Map": {"type": "object", "additionalProperties": True}, "Step": {"type": "number", "minimum": 1}},
+    }
+
+    assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == [
+        "additionalProperties",
+        "prefixItems",
+    ]
+
+
+@pytest.mark.parametrize(
+    "additional_properties",
+    [{"type": "string"}, True],
+    ids=["schema_valued", "true"],
+)
+def test_find_unsupported_keywords_reports_each_open_additional_properties(additional_properties):
+    schema = {"type": "object", "additionalProperties": additional_properties}
+
+    assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == ["additionalProperties"]
+
+
+def test_find_unsupported_keywords_ignores_bounds_and_closed_objects():
+    schema = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}}
+
+    assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == []
+
+
+def test_find_unsupported_keywords_reports_a_tuple_prefix_items_after_its_item_count_bounds_move():
+    schema = {
+        "type": "object",
+        "properties": {
+            "range": {
+                "type": "array",
+                "prefixItems": [{"type": "number"}, {"type": "number"}],
+                "items": False,
+                "minItems": 2,
+                "maxItems": 2,
+            }
+        },
+    }
+
+    assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == ["prefixItems"]
