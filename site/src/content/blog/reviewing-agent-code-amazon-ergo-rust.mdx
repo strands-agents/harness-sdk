@@ -20,17 +20,13 @@ sample: rust/05-technical-use-cases/ergo-pr-reviewer
 import { pathWithBase } from '../../util/links'
 import BlogSampleSource from '../../components/BlogSampleSource.astro'
 
-When I first used Cursor, autocomplete was the big thing. I'd start typing a line and hit Tab if the suggestion looked
-right. Most of the code was still mine.
+When I first used Cursor, autocomplete was the big thing. I’d start typing a line and hit Tab if the suggestion looked right. I was still writing most of the code.
 
-Then the requests got bigger. Fix this bug. Rewrite this function. I'd read through the model's diff by hand before
-moving on.
+Then I started asking for more. “Fix this bug.” “Rewrite this function.” I’d read the diff before moving on.
 
-An agent can take a ticket and hand back a whole pull request in one shot. The tests can pass before I've read enough of
-the code to explain why it works.
+Now I can hand an agent a ticket and get a whole PR back in one shot. Sometimes the tests are already green and I’m still figuring out how the change works.
 
-I used to ask other engineers to review my pull requests. Why not have one agent review the code another agent wrote?
-This reviewer starts fresh with the diff and a real test run, then gives you findings you can verify before merging.
+I used to ask another engineer to review my PRs. Why not have one agent review the code another agent wrote? Let’s build one that reads the diff, uses the results of a real test run, and flags issues we can verify before merging.
 
 So why Rust? It feels like Rust is taking over the world, one application at a time. GitHub moved the Copilot CLI
 runtime to Rust. Anthropic migrated its Messages API, and OpenAI rewrote the service behind its Habitat storage platform.
