@@ -18,9 +18,9 @@ use serde_json::json;
 use strands::hooks::{
     AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent, InterruptEvent,
 };
-use strands::testing::MockModel;
+use strands::testing::{MockModel, MockTurn};
 use strands::tools::{FunctionTool, ToolExecutorStrategy, ToolStream};
-use strands::types::{ToolResultContent, ToolSpec};
+use strands::types::{ToolResultContent, ToolResultStatus, ToolSpec, ToolUseBlock};
 use strands::{
     Agent, AgentStreamEvent, CancelOptions, ContentBlock, InterruptParams, InterruptResponse, InterruptSource,
     JsonValue, Message, Role, StopReason, Tool, ToolContext, ToolOutcome, ToolResultBlock, ToolSource,
@@ -232,6 +232,74 @@ mod interrupt_from_before_tool_call_event_hook {
                 r#"[{"text":"toolA result"}]"#,
                 r#"[{"text":"toolB result"}]"#,
                 r#"[{"text":"toolC result"}]"#
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn gives_each_call_its_own_interrupt_when_the_model_repeats_a_tool_use_id() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::content([
+                ContentBlock::from(ToolUseBlock::new("deleteTool", "dup", json!({"key": "X"}))),
+                ContentBlock::from(ToolUseBlock::new("wipeTool", "dup", json!({"key": "Y"}))),
+            ]))
+            .with_turn("Done");
+        let executed = log();
+        let tools = ["deleteTool", "wipeTool"]
+            .map(|name| ToolSource::from(logging_tool(name, &executed)))
+            .to_vec();
+        let mut agent = agent(&model, tools);
+        agent.add_hook(|event: &mut BeforeToolCallEvent| {
+            let reason = format!("Approve {}?", event.tool_use().name);
+            match event.interrupt(InterruptParams::new("approve").with_reason(reason)) {
+                Ok(approval) if approval == json!("yes") => {}
+                Ok(_) => event.set_cancel("not approved"),
+                Err(_) => {}
+            }
+        });
+
+        let interrupted = agent.invoke("Delete X, wipe Y").await.unwrap();
+
+        assert_eq!(interrupted.stop_reason(), StopReason::Interrupt);
+        let interrupts = interrupted.interrupts();
+        assert_eq!(interrupts.len(), 2);
+        assert_ne!(interrupts[0].id, interrupts[1].id);
+        let responses = interrupts
+            .iter()
+            .map(|interrupt| {
+                let approve = interrupt.reason == Some(json!("Approve deleteTool?"));
+                InterruptResponse::new(&interrupt.id, json!(if approve { "yes" } else { "no" }))
+            })
+            .collect::<Vec<_>>();
+
+        let result = agent.invoke(responses).await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(entries(&executed), ["deleteTool"]);
+        let tool_uses = agent.messages()[1]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse(tool_use) => Some((tool_use.name.clone(), tool_use.tool_use_id.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tool_uses[0], ("deleteTool".to_owned(), "dup".to_owned()));
+        assert_eq!(tool_uses[1].0, "wipeTool");
+        assert_ne!(tool_uses[1].1, "dup");
+        let results = agent.messages()[2]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some((result.tool_use_id.clone(), result.status)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            results,
+            [
+                (tool_uses[0].1.clone(), ToolResultStatus::Success),
+                (tool_uses[1].1.clone(), ToolResultStatus::Error),
             ]
         );
     }
