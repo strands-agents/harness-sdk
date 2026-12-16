@@ -252,7 +252,13 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     (Rust has no `ContextOffloader`).
   - The five JSON/XML document cases of [#6771](https://github.com/strands-agents/harness-sdk/pull/6771), after the pin,
     are ported in `bedrock/tests/config.rs` and `bedrock/tests/format.rs` and not counted until the pin moves; the
-    streaming/non-streaming `it.each` table is one Rust test
+    streaming/non-streaming `it.each` table is one Rust test.
+  - The nine Nova json-as-text cases of [#5783](https://github.com/strands-agents/harness-sdk/pull/5783), the six blank
+    key cases of [#6976](https://github.com/strands-agents/harness-sdk/pull/6976) and the nine non-object json cases of
+    [#4936](https://github.com/strands-agents/harness-sdk/pull/4936) are ported in `bedrock/tests/format.rs`
+    (`tool_json`) and not counted until the pin moves; each `it.each` table loops in one test, the "without mutating it"
+    checks are dropped (the formatter borrows the messages), and Rust adds non-object json sent as text for Nova instead
+    of wrapped
 
 ### `src/models/__tests__/bedrock-cache.test.ts`
 
