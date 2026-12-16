@@ -9,7 +9,7 @@
 import { z } from 'zod'
 import { tool } from '../tools/tool-factory.js'
 import { patternRegex, resolveScope, safeLabel, searchContent } from '../vended-plugins/context-offloader/search.js'
-import { matchingSections, queryTokensOf, tokenOverlapScore } from '../storage/search/keyword.js'
+import { matchingSections, queryTokensOf, searchOrScan, tokenOverlapScore } from '../storage/search/keyword.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
 import { CitationsBlock } from '../types/citations.js'
 import {
@@ -459,7 +459,7 @@ async function queryMatches(
   contextLines: number
 ): Promise<ArchiveMatches> {
   const filter = pattern ? patternRegex(pattern) : undefined
-  const ids = distinctIds((await archive.search(query)).map((result) => result.key))
+  const ids = distinctIds((await searchOrScan(archive.searchStorage, query)).map((result) => result.key))
 
   const matches: ReferenceMatch[] = []
   for (const id of ids) {

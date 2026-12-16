@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Archive, formatArchiveKey, parseArchiveKey } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
+import { searchOrScan } from '../../storage/search/keyword.js'
 import { Message, TextBlock, ToolResultBlock, OffloadedBlock } from '../../types/messages.js'
 import { ImageBlock } from '../../types/media.js'
 import { logger } from '../../logging/logger.js'
@@ -119,7 +120,7 @@ describe('Archive', () => {
     })
   })
 
-  describe('search', () => {
+  describe('searchStorage', () => {
     const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 
     /** Records the keys the strategy is given, so a test can assert what a search read. */
@@ -138,7 +139,7 @@ describe('Archive', () => {
       await mine.store('tool-1', 0, bytes({ text: 'mine' }))
       await theirs.store('tool-2', 0, bytes({ text: 'theirs' }))
 
-      await mine.search('anything')
+      await searchOrScan(mine.searchStorage, 'anything')
 
       expect(scanned).toStrictEqual(['tool-1_0'])
     })
@@ -147,7 +148,7 @@ describe('Archive', () => {
       const archive = new Archive(new InMemoryStorage(), 'sess-1', 'agent-a')
       await archive.store('tool-1', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
 
-      const results = await archive.search('connection pool exhausted')
+      const results = await searchOrScan(archive.searchStorage, 'connection pool exhausted')
 
       expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
     })
@@ -159,7 +160,7 @@ describe('Archive', () => {
       await archive.store('tool-1', 0, bytes({ text: 'shared' }))
       await storage.write('elsewhere/tool-2_0', bytes({ text: 'outside' }))
 
-      await archive.search('anything')
+      await searchOrScan(archive.searchStorage, 'anything')
 
       expect(scanned).toStrictEqual(['tool-1_0'])
     })
@@ -176,7 +177,7 @@ describe('Archive', () => {
       await mine.store('tool-1', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
       await theirs.store('tool-2', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
 
-      const results = await mine.search('connection pool exhausted')
+      const results = await searchOrScan(mine.searchStorage, 'connection pool exhausted')
 
       expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
     })

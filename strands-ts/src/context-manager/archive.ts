@@ -9,8 +9,6 @@
  */
 
 import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
-import type { StorageSearchResult } from '../storage/storage.js'
-import { searchOrScan } from '../storage/search/keyword.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
@@ -69,12 +67,17 @@ export function parseArchiveKey(key: string): ArchiveKey | null {
  */
 export class Archive {
   private readonly _storage: Storage
-  private readonly _searchStorage: Storage
   private readonly _baseStorage: Storage
   private readonly _sessionId: string
 
   /** Name of the base storage constructor, for diagnostic logging. */
   readonly storageTypeName: string
+
+  /**
+   * This agent's archive root as a searchable storage, keying results relative to itself. Separate from
+   * the storage every other method uses — see the constructor for why.
+   */
+  readonly searchStorage: Storage
 
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
     const prefix = `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
@@ -91,7 +94,7 @@ export class Archive {
     // `search` lists and reads only the entries in scope. The built-in view cannot: it delegates to the
     // backend's unscoped `search` and filters after, so every entry gets read and a strategy that limits
     // its own results fills them from the whole backend first.
-    this._searchStorage = callerScoped ? storage : (storage.namespace?.(prefix) ?? this._storage)
+    this.searchStorage = callerScoped ? storage : (storage.namespace?.(prefix) ?? this._storage)
 
     this.storageTypeName = storage.constructor.name || 'unknown'
   }
@@ -263,15 +266,6 @@ export class Archive {
     const bytes = await this._storage.read(reference)
     if (bytes === null) return null
     return { data: decode(bytes) }
-  }
-
-  /**
-   * The archived keys most relevant to `query`, best-first, as the storage's search strategy ranks them.
-   * Keys are relative to the archive root. A storage without `search`, or whose strategy fails, is
-   * scanned by keyword instead.
-   */
-  async search(query: string): Promise<StorageSearchResult[]> {
-    return searchOrScan(this._searchStorage, query)
   }
 
   /**
