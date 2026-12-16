@@ -573,6 +573,48 @@ async def test_structured_output_unsupported_model(litellm_acompletion, model, t
     assert tru_result == exp_result
 
 
+def _response_schema_response(content):
+    choice = unittest.mock.Mock()
+    choice.message.content = content
+    return unittest.mock.Mock(choices=[choice])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"John","age":30}',
+        ' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n',
+    ],
+)
+async def test_structured_output_repeated_document(litellm_acompletion, model, test_output_model_cls, alist, content):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    litellm_acompletion.return_value = _response_schema_response(content)
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+    ],
+)
+async def test_structured_output_invalid_content_raises(litellm_acompletion, model, test_output_model_cls, content):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    litellm_acompletion.return_value = _response_schema_response(content)
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model: Extra data"):
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+
 def test_config_validation_warns_on_unknown_keys(litellm_acompletion, captured_warnings):
     """Test that unknown config keys emit a warning."""
     LiteLLMModel(client_args={"api_key": "test"}, model_id="test-model", invalid_param="test")

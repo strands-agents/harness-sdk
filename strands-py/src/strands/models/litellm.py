@@ -39,7 +39,7 @@ from ._cache_points import (
 from ._model_info import ModelCapabilities, ModelInfo, lookup_model, lookup_model_info
 from ._validation import _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, CacheConfig
-from .openai import OpenAIModel
+from .openai import OpenAIModel, _repeated_json_document
 
 logger = logging.getLogger(__name__)
 
@@ -659,10 +659,15 @@ class LiteLLMModel(OpenAIModel):
         if not response.choices:
             raise ValueError("No choices found in response")
 
-        choice = response.choices[0]
+        content = response.choices[0].message.content
         try:
-            # Parse the message content as JSON
-            tool_call_data = json.loads(choice.message.content)
+            try:
+                tool_call_data = json.loads(content)
+            except json.JSONDecodeError:
+                document = _repeated_json_document(content)
+                if document is None:
+                    raise
+                tool_call_data = json.loads(document)
             # Instantiate the output model with the parsed data
             return output_model(**tool_call_data)
         except (json.JSONDecodeError, TypeError, ValueError) as e:
