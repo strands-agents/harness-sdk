@@ -717,6 +717,7 @@ mod blocks {
 
     use super::super::*;
     use crate::models::bedrock::IncludeToolResultStatus;
+    use crate::models::model_proxy::prepare_request_for;
     use crate::types::{
         AudioBlock, AudioFormat, AudioSource, Citation, CitationGeneratedContent, CitationSourceContent,
         CitationsBlock, DocumentBlock, DocumentCharLocation, DocumentChunkLocation, DocumentFormat,
@@ -796,13 +797,47 @@ mod blocks {
     }
 
     #[tokio::test]
-    async fn formats_document_block_in_tool_result() {
-        let document = DocumentBlock::new("report.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![7, 8, 9]));
+    async fn keeps_pdf_and_sends_xml_as_txt_in_a_tool_result() {
+        let pdf = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![7, 8, 9]));
+        let xml = DocumentBlock::new(
+            "city",
+            DocumentFormat::Xml,
+            DocumentSource::Bytes("<city>東京</city>".as_bytes().to_vec()),
+        );
         assert_eq!(
-            default_messages(vec![tool_result(vec![ToolResultContent::Document(document)])]).await,
-            tool_result_json(
-                &json!([{"document": {"name": "report.pdf", "format": "pdf", "source": {"bytes": "BwgJ"}}}])
+            default_messages(vec![tool_result(vec![
+                ToolResultContent::Document(pdf),
+                ToolResultContent::Document(xml),
+            ])])
+            .await,
+            tool_result_json(&json!([
+                {"document": {"name": "report", "format": "pdf", "source": {"bytes": "BwgJ"}}},
+                {"document": {"name": "city", "format": "txt", "source": {"bytes": "PGNpdHk+5p2x5LqsPC9jaXR5Pg=="}}}
+            ]))
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_a_json_document_in_a_tool_result_as_txt_with_its_s3_location() {
+        let source = DocumentSource::Location(
+            S3Location::new("s3://example-bucket/data.json").with_bucket_owner("123456789012"),
+        );
+        let document = DocumentBlock::new("data", DocumentFormat::Json, source);
+
+        assert_eq!(
+            messages_json(
+                with_model_id("amazon.nova-pro-v1:0"),
+                vec![tool_result(vec![ToolResultContent::Document(document)])],
             )
+            .await,
+            tool_result_json(&json!([{"document": {
+                "name": "data",
+                "format": "txt",
+                "source": {"s3Location": {
+                    "uri": "s3://example-bucket/data.json",
+                    "bucketOwner": "123456789012"
+                }}
+            }}]))
         );
     }
 
@@ -906,6 +941,89 @@ mod blocks {
         assert_eq!(
             single_block(block).await,
             json!({"video": {"format": "mp4", "source": {"s3Location": {"uri": "s3://bucket/clip.mp4"}}}})
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_json_and_xml_attachments_as_txt_in_streaming_and_non_streaming_requests() {
+        for streaming in [true, false] {
+            let (model, transport) = provider(BedrockModelConfig {
+                stream: Some(streaming),
+                ..with_model_id("us.anthropic.claude-sonnet-4-6")
+            });
+            let json = ContentBlock::Document(
+                DocumentBlock::new(
+                    "record",
+                    DocumentFormat::Json,
+                    DocumentSource::Text("{\n  \"name\": \"東京\"\n}".into()),
+                )
+                .with_citations(crate::types::DocumentCitations::new(true))
+                .with_context("Customer data"),
+            );
+            let xml = ContentBlock::Document(DocumentBlock::new(
+                "name",
+                DocumentFormat::Xml,
+                DocumentSource::Bytes("<name>東京</name>".as_bytes().to_vec()),
+            ));
+            let messages = vec![user(vec![ContentBlock::text("Read the attachments"), json, xml])];
+            let prepared = prepare_request_for(&model, request(messages, Options::default()));
+
+            run(&model, prepared).await;
+
+            let command = if streaming {
+                Command::ConverseStream
+            } else {
+                Command::Converse
+            };
+            let sent = transport.requests(command).pop().expect("a Converse request");
+            assert_eq!(
+                sent["messages"][0]["content"],
+                json!([
+                    {"text": "Read the attachments"},
+                    {"document": {
+                        "name": "record",
+                        "format": "txt",
+                        "source": {"bytes": "ewogICJuYW1lIjogIuadseS6rCIKfQ=="},
+                        "citations": {"enabled": true},
+                        "context": "Customer data"
+                    }},
+                    {"document": {
+                        "name": "name",
+                        "format": "txt",
+                        "source": {"bytes": "PG5hbWU+5p2x5LqsPC9uYW1lPg=="}
+                    }}
+                ]),
+                "streaming={streaming}"
+            );
+        }
+    }
+
+    #[test]
+    fn omits_json_and_xml_attachments_for_a_text_only_model() {
+        let (model, _) = provider(with_model_id("amazon.nova-micro-v1:0"));
+        let messages = vec![user(vec![
+            ContentBlock::text("Read the attachments"),
+            ContentBlock::Document(DocumentBlock::new(
+                "record",
+                DocumentFormat::Json,
+                DocumentSource::Text("{\"city\":\"Tokyo\"}".into()),
+            )),
+            ContentBlock::Document(DocumentBlock::new(
+                "city",
+                DocumentFormat::Xml,
+                DocumentSource::Text("<city>Tokyo</city>".into()),
+            )),
+        ])];
+
+        let prepared = prepare_request_for(&model, request(messages, Options::default()));
+
+        assert_eq!(
+            prepared.messages[0].content,
+            vec![
+                ContentBlock::text("Read the attachments"),
+                ContentBlock::text("[document \"record\" omitted: this model can't read application/json]"),
+                ContentBlock::text("[document \"city\" omitted: this model can't read application/xml]")
+            ]
         );
     }
 

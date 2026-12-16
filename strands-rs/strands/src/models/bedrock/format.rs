@@ -20,10 +20,10 @@ use crate::models::strict_schema::{ensure_strict_json_schema, find_unsupported_s
 use crate::models::thinking_binding::{THINKING_BINDING_BETA, thinking_with_drop_block};
 use crate::tools::{NOOP_TOOL_SPEC, STRUCTURED_OUTPUT_TOOL_NAME};
 use crate::types::{
-    AudioSource, Citation, CitationLocation, CitationsBlock, ContentBlock, DocumentBlock, DocumentSource,
-    GuardContentBlock, ImageSource, JsonObject, JsonSchema, JsonValue, Message, ReasoningBlock, Role, S3Location,
-    SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec, VideoFormat,
-    VideoSource,
+    AudioSource, Citation, CitationLocation, CitationsBlock, ContentBlock, DocumentBlock, DocumentFormat,
+    DocumentSource, GuardContentBlock, ImageSource, JsonObject, JsonSchema, JsonValue, Message, ReasoningBlock, Role,
+    S3Location, SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec,
+    VideoFormat, VideoSource,
 };
 
 /// Models Bedrock documents as accepting `status` in tool results (`MODELS_INCLUDE_STATUS`).
@@ -720,7 +720,11 @@ fn format_document_source(source: &DocumentSource) -> JsonValue {
 fn format_document(document: &DocumentBlock) -> JsonValue {
     let mut body = JsonObject::new();
     body.insert("name".to_owned(), json!(document.name));
-    body.insert("format".to_owned(), json!(document.format));
+    let format = match document.format {
+        DocumentFormat::Json | DocumentFormat::Xml => DocumentFormat::Txt,
+        format => format,
+    };
+    body.insert("format".to_owned(), json!(format));
     body.insert("source".to_owned(), format_document_source(&document.source));
     if let Some(citations) = &document.citations {
         body.insert("citations".to_owned(), json!({"enabled": citations.enabled}));
