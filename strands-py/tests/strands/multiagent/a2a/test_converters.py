@@ -1,11 +1,14 @@
 """Tests for A2A converter functions."""
 
+import base64
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from a2a.types import (
     DataPart,
+    FilePart,
+    FileWithBytes,
     Part,
     Role,
     Task,
@@ -162,13 +165,133 @@ def test_convert_message_list_finds_last_user_message():
     assert message.parts[0].root.text == "Second"
 
 
-def test_convert_content_blocks_skips_non_text():
-    """Test that non-text content blocks are skipped."""
-    content_blocks = [{"text": "Hello"}, {"image": "data"}, {"text": "World"}]
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        pytest.param(
+            {"image": {"format": "png", "source": {"bytes": bytes([137, 80, 78, 71])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([137, 80, 78, 71])).decode(), mime_type="image/png"),
+            id="image with bytes",
+        ),
+        pytest.param(
+            {"video": {"format": "mp4", "source": {"bytes": bytes([0, 0, 0])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([0, 0, 0])).decode(), mime_type="video/mp4"),
+            id="video with bytes",
+        ),
+        pytest.param(
+            {"video": {"format": "three_gp", "source": {"bytes": bytes([0])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([0])).decode(), mime_type="video/3gpp"),
+            id="video with three_gp format",
+        ),
+        pytest.param(
+            {"document": {"name": "doc.pdf", "format": "pdf", "source": {"bytes": bytes([37, 80])}}},
+            FileWithBytes(
+                bytes=base64.b64encode(bytes([37, 80])).decode(), mime_type="application/pdf", name="doc.pdf"
+            ),
+            id="document with bytes",
+        ),
+    ],
+)
+def test_convert_content_blocks_converts_media_with_bytes_to_file_part(block, expected):
+    parts = convert_content_blocks_to_parts([block])
+
+    assert [part.root for part in parts] == [FilePart(kind="file", file=expected)]
+
+
+def test_convert_content_blocks_handles_mixed_text_and_media():
+    content_blocks = [
+        {"text": "Caption"},
+        {"image": {"format": "png", "source": {"bytes": bytes([1, 2])}}},
+        {"text": "End"},
+    ]
 
     parts = convert_content_blocks_to_parts(content_blocks)
 
-    assert len(parts) == 2
+    assert [part.root for part in parts] == [
+        TextPart(kind="text", text="Caption"),
+        FilePart(
+            kind="file",
+            file=FileWithBytes(bytes=base64.b64encode(bytes([1, 2])).decode(), mime_type="image/png"),
+        ),
+        TextPart(kind="text", text="End"),
+    ]
+
+
+def test_convert_content_blocks_skips_media_without_bytes():
+    s3_source = {"location": {"type": "s3", "uri": "s3://bucket/key"}}
+    content_blocks = [
+        {"image": {"format": "png", "source": s3_source}},
+        {"video": {"format": "mp4", "source": s3_source}},
+        {"document": {"name": "doc", "format": "pdf", "source": s3_source}},
+    ]
+
+    assert convert_content_blocks_to_parts(content_blocks) == []
+
+
+def test_convert_content_blocks_skips_unsupported_block_types():
+    content_blocks = [
+        {"text": "Hello"},
+        {"toolUse": {"name": "test", "toolUseId": "id-1", "input": {}}},
+        {"reasoningContent": {"reasoningText": {"text": "thinking"}}},
+    ]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert [part.root for part in parts] == [TextPart(kind="text", text="Hello")]
+
+
+@pytest.mark.parametrize(
+    "content_blocks",
+    [
+        pytest.param([], id="empty input"),
+        pytest.param([{"toolUse": {"name": "test", "toolUseId": "id-1", "input": {}}}], id="no convertible blocks"),
+    ],
+)
+def test_convert_content_blocks_returns_empty_list(content_blocks):
+    assert convert_content_blocks_to_parts(content_blocks) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_format", "mime_type"),
+    [
+        ("image", "png", "image/png"),
+        ("image", "jpg", "image/jpeg"),
+        ("image", "jpeg", "image/jpeg"),
+        ("image", "gif", "image/gif"),
+        ("image", "webp", "image/webp"),
+        ("video", "mkv", "video/x-matroska"),
+        ("video", "mov", "video/quicktime"),
+        ("video", "mp4", "video/mp4"),
+        ("video", "webm", "video/webm"),
+        ("video", "flv", "video/x-flv"),
+        ("video", "mpeg", "video/mpeg"),
+        ("video", "mpg", "video/mpeg"),
+        ("video", "wmv", "video/x-ms-wmv"),
+        ("video", "three_gp", "video/3gpp"),
+        ("document", "pdf", "application/pdf"),
+        ("document", "csv", "text/csv"),
+        ("document", "doc", "application/msword"),
+        ("document", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("document", "xls", "application/vnd.ms-excel"),
+        ("document", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("document", "html", "text/html"),
+        ("document", "txt", "text/plain"),
+        ("document", "md", "text/markdown"),
+        ("image", "PNG", "image/png"),
+        ("video", "Mp4", "video/mp4"),
+        ("document", "PDF", "application/pdf"),
+        ("document", "unknown", None),
+        ("document", "bmp", None),
+        ("document", "", None),
+        ("image", "pdf", None),
+    ],
+)
+def test_convert_content_blocks_sets_mime_type_from_format(kind, media_format, mime_type):
+    content_blocks = [{kind: {"name": "f", "format": media_format, "source": {"bytes": b"x"}}}]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert parts[0].root.file.mime_type == mime_type
 
 
 def test_convert_an_offloaded_block_to_the_text_the_model_receives():

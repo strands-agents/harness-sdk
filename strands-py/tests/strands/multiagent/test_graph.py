@@ -1717,6 +1717,66 @@ async def test_graph_streaming_with_failures(mock_strands_tracer, mock_use_span)
 
 
 @pytest.mark.asyncio
+async def test_graph_propagates_cancelled_error_from_child_stream(mock_strands_tracer, mock_use_span):
+    """A child stream cancellation must not be reported as successful graph completion (#4419)."""
+    cancelled_agent = create_mock_agent("cancelled_agent")
+
+    async def cancelled_stream(*args, **kwargs):
+        if False:
+            yield None
+        raise asyncio.CancelledError("child cancelled itself")
+
+    cancelled_agent.stream_async = Mock(side_effect=cancelled_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(cancelled_agent, "cancelled")
+    builder.set_entry_point("cancelled")
+    graph = builder.build()
+
+    with pytest.raises(asyncio.CancelledError, match="child cancelled itself"):
+        await graph.invoke_async("Test child cancellation")
+
+
+@pytest.mark.asyncio
+async def test_graph_child_cancellation_cancels_parallel_sibling(mock_strands_tracer, mock_use_span):
+    """A child cancellation cancels other nodes in the same parallel batch (#4419)."""
+    cancelled_agent = create_mock_agent("cancelled_agent")
+    blocking_agent = create_mock_agent("blocking_agent")
+    sibling_started = asyncio.Event()
+    sibling_cancelled = asyncio.Event()
+
+    async def cancelled_stream(*args, **kwargs):
+        await sibling_started.wait()
+        if False:
+            yield None
+        raise asyncio.CancelledError("child cancelled itself")
+
+    async def blocking_stream(*args, **kwargs):
+        sibling_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sibling_cancelled.set()
+        if False:
+            yield None
+
+    cancelled_agent.stream_async = Mock(side_effect=cancelled_stream)
+    blocking_agent.stream_async = Mock(side_effect=blocking_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(cancelled_agent, "cancelled")
+    builder.add_node(blocking_agent, "blocking")
+    builder.set_entry_point("cancelled")
+    builder.set_entry_point("blocking")
+    graph = builder.build()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(graph.invoke_async("Test parallel child cancellation"), timeout=1)
+
+    assert sibling_cancelled.is_set()
+
+
+@pytest.mark.asyncio
 async def test_graph_single_node_optimization(mock_strands_tracer, mock_use_span):
     """Test that single node execution uses direct path (optimization)."""
     agent = create_mock_agent("single_agent", "Single response")
@@ -4206,3 +4266,55 @@ async def test_graph_rejects_content_block_tool_use_task():
     assert calls == []
     assert model.index == 0
     assert entry.messages == []
+
+
+def _user_texts(agent):
+    return [block["text"] for message in agent.messages if message["role"] == "user" for block in message["content"]]
+
+
+def test_graph_new_task_starts_clean_after_rejected_resume(interrupt_hook):
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}]),
+        callback_handler=None,
+    )
+    builder = GraphBuilder()
+    builder.add_node(agent, "test_agent")
+    builder.set_hook_providers([interrupt_hook])
+    graph = builder.build()
+
+    assert graph("old task").status == Status.INTERRUPTED
+    unknown = [{"interruptResponse": {"interruptId": "unknown-id", "response": "approved"}}]
+    with pytest.raises(KeyError, match="no interrupt found"):
+        graph(unknown)
+    assert graph._interrupt_state.activated
+
+    paused = graph("new task")
+    assert paused.status == Status.INTERRUPTED
+    responses = [{"interruptResponse": {"interruptId": paused.interrupts[0].id, "response": "approved"}}]
+    result = graph(responses)
+
+    assert result.status == Status.COMPLETED
+    assert _user_texts(agent) == ["new task"]
+
+
+def test_graph_new_task_clears_interrupted_node_agent():
+    @tool(context=True)
+    def approve(tool_context) -> str:
+        return tool_context.interrupt("approval", reason="need approval")
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]}
+    model = MockedModelProvider([tool_use, {"role": "assistant", "content": [{"text": "done"}]}])
+    agent = Agent(model=model, tools=[approve], callback_handler=None)
+    builder = GraphBuilder()
+    builder.add_node(agent, "test_agent")
+    graph = builder.build()
+
+    assert graph("old task").status == Status.INTERRUPTED
+    assert agent._interrupt_state.activated
+
+    result = graph("new task")
+
+    assert result.status == Status.COMPLETED
+    assert agent._interrupt_state.activated is False
+    assert graph._interrupt_state.activated is False
+    assert agent.messages[-2]["content"] == [{"text": "new task"}]

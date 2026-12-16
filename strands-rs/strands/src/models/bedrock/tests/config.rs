@@ -483,7 +483,7 @@ fn warns_once_when_max_tokens_is_defaulted() {
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("max_tokens=<128000> | using default maxTokens")),
+            .any(|warning| warning.contains("max_tokens=<128000> | using default max_tokens")),
         "{warnings:?}"
     );
 }
@@ -509,7 +509,7 @@ fn does_not_warn_about_max_tokens_when() {
         assert!(
             !warnings
                 .iter()
-                .any(|warning| warning.contains("using default maxTokens")),
+                .any(|warning| warning.contains("using default max_tokens")),
             "{name}"
         );
     }

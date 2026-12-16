@@ -223,7 +223,7 @@ impl InterruptStateData {
         let pending = object.remove("pendingToolExecution");
         let mut data: Self = serde_json::from_value(JsonValue::Object(object))?;
         data.pending_tool_execution = match pending {
-            Some(pending) if data.activated && !pending.is_null() => Some(validate_pending_tool_execution(pending)?),
+            Some(pending) if data.activated && !pending.is_null() => validate_pending_tool_execution(pending)?,
             _ => None,
         };
         Ok(data)
@@ -235,7 +235,11 @@ const PENDING_RESULTS_FIELD: &str = "field=<pendingToolExecution.completedToolRe
 
 /// Checks that restored pending tool execution data can be resumed: an assistant message with
 /// tool uses, and completed results keyed by tool use ids from that message.
-fn validate_pending_tool_execution(pending: JsonValue) -> SdkResult<PendingToolExecution> {
+///
+/// Well-formed data the agent loop could not replay (no tool uses, or a result for an unknown tool
+/// use) is dropped with a warning, so a persisted session stays loadable and the next invocation
+/// calls the model again.
+fn validate_pending_tool_execution(pending: JsonValue) -> SdkResult<Option<PendingToolExecution>> {
     let mut pending = match pending {
         JsonValue::Object(object) => object,
         _ => JsonObject::new(),
@@ -257,10 +261,10 @@ fn validate_pending_tool_execution(pending: JsonValue) -> SdkResult<PendingToolE
         })
         .collect();
     if tool_use_ids.is_empty() {
-        return Err(SessionError::new(
-            "field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses",
-        )
-        .into());
+        tracing::warn!(
+            "field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses, dropping it"
+        );
+        return Ok(None);
     }
     let Some(JsonValue::Object(results)) = pending.remove("completedToolResults") else {
         return Err(SessionError::new(format!(
@@ -271,20 +275,21 @@ fn validate_pending_tool_execution(pending: JsonValue) -> SdkResult<PendingToolE
     let mut completed_tool_results = IndexMap::new();
     for (tool_use_id, value) in results {
         let field = format!("{PENDING_RESULTS_FIELD}, tool_use_id=<{tool_use_id}>");
-        if !tool_use_ids.contains(&tool_use_id.as_str()) {
-            return Err(SessionError::new(format!(
-                "{field} | does not match a tool use in the pending assistant message"
-            ))
-            .into());
-        }
         let wrapped = match value {
             JsonValue::Object(mut wrapped) => wrapped.remove("toolResult").unwrap_or(JsonValue::Null),
             _ => JsonValue::Null,
         };
         let result: ToolResultBlock = parse_restored(&field, wrapped)?;
+        if !tool_use_ids.contains(&tool_use_id.as_str()) {
+            tracing::warn!("{field} | does not match a tool use in the pending assistant message, dropping it");
+            return Ok(None);
+        }
         completed_tool_results.insert(tool_use_id, result);
     }
-    Ok(PendingToolExecution::new(assistant_message, completed_tool_results))
+    Ok(Some(PendingToolExecution::new(
+        assistant_message,
+        completed_tool_results,
+    )))
 }
 
 /// Parses restored data, turning a failure into a `SessionError` with the field context and the
@@ -560,6 +565,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::capture_logs;
     use crate::types::{ContentBlock, InterruptResponse, Role, ToolResultContent, ToolUseBlock, UnknownBlock};
 
     fn pending_tool_execution() -> JsonValue {
@@ -925,22 +931,8 @@ mod tests {
                 "field=<pendingToolExecution.assistantMessageData>",
             ),
             (
-                json!({
-                    "assistantMessageData": {"role": "assistant", "content": [{"text": "hello"}]},
-                    "completedToolResults": {}
-                }),
-                "field=<pendingToolExecution.assistantMessageData.content>",
-            ),
-            (
                 with("completedToolResults", json!(["t-0"])),
                 "field=<pendingToolExecution.completedToolResults>",
-            ),
-            (
-                with(
-                    "completedToolResults",
-                    json!({"t-9": {"toolResult": {"toolUseId": "t-9", "status": "success", "content": []}}}),
-                ),
-                "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9>",
             ),
             (
                 with(
@@ -948,6 +940,13 @@ mod tests {
                     json!({"t-0": {"toolResult": {"toolUseId": "t-0"}}}),
                 ),
                 "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-0>",
+            ),
+            (
+                with(
+                    "completedToolResults",
+                    json!({"t-9": {"toolResult": {"toolUseId": "t-9"}}}),
+                ),
+                "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9> | failed to parse",
             ),
         ];
         for (pending, message) in cases {
@@ -957,6 +956,37 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.name(), "SessionError");
             assert!(error.to_string().contains(message), "{error} should contain {message}");
+        }
+    }
+
+    #[test]
+    fn drops_the_restored_pending_tool_execution_with_a_warning_when_it_cannot_be_replayed() {
+        let mut unknown_result = pending_tool_execution();
+        unknown_result["completedToolResults"] =
+            json!({"t-9": {"toolResult": {"toolUseId": "t-9", "status": "success", "content": []}}});
+        let cases = [
+            (
+                json!({
+                    "assistantMessageData": {"role": "assistant", "content": [{"text": "hello"}]},
+                    "completedToolResults": {}
+                }),
+                "field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses, dropping it",
+            ),
+            (
+                unknown_result,
+                "field=<pendingToolExecution.completedToolResults>, tool_use_id=<t-9> | does not match a tool use in the pending assistant message, dropping it",
+            ),
+        ];
+        for (pending, message) in cases {
+            let (data, logs) = capture_logs(|| {
+                InterruptStateData::from_json(
+                    json!({"interrupts": {}, "activated": true, "pendingToolExecution": pending}),
+                )
+                .unwrap()
+            });
+            assert!(data.activated);
+            assert!(data.pending_tool_execution.is_none());
+            assert!(logs.contains(message), "{logs} should contain {message}");
         }
     }
 

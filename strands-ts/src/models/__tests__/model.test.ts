@@ -1419,6 +1419,38 @@ class RecordingModel extends TestModelProvider {
   }
 }
 
+/** Answers with a tool call for the first `_toolCallingAttempts` streams and with text after that. */
+class ToolCallingModel extends RecordingModel {
+  private _attempt = 0
+
+  constructor(
+    private readonly _toolCallingAttempts = 1,
+    private readonly _retryError?: Error
+  ) {
+    super()
+  }
+
+  override async *stream(messages: Message[], options?: StreamOptions): AsyncGenerator<ModelStreamEvent> {
+    this.calls.push({ messages, options })
+    this._attempt += 1
+    if (this._attempt > 1 && this._retryError) throw this._retryError
+    yield { type: 'modelMessageStartEvent', role: 'assistant' }
+    if (this._attempt <= this._toolCallingAttempts) {
+      yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', toolUseId: 't1', name: 'lookup' } }
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"q": "x"}' } }
+      yield { type: 'modelContentBlockStopEvent' }
+      yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+      yield { type: 'modelMetadataEvent', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } }
+    } else {
+      yield { type: 'modelContentBlockStartEvent' }
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'the summary' } }
+      yield { type: 'modelContentBlockStopEvent' }
+      yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+      yield { type: 'modelMetadataEvent', usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 } }
+    }
+  }
+}
+
 describe('summarize', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -1525,6 +1557,59 @@ describe('summarize', () => {
       )
     }
   )
+
+  describe('when the reply calls a tool', () => {
+    const toolSpecs = [{ name: 'lookup', description: 'Look up', inputSchema: { type: 'object' as const } }]
+
+    it('asks again without the tool specs and never runs the tool', async () => {
+      const model = new ToolCallingModel()
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const result = await model.summarize(history(), { toolSpecs })
+
+      expect(result).toEqual({
+        content: [new SummaryBlock({ text: 'the summary' })],
+        usage: { inputTokens: 22, outputTokens: 5, totalTokens: 27 },
+      })
+      expect(model.calls).toHaveLength(2)
+      expect(model.calls[0]!.options?.toolSpecs).toEqual(toolSpecs)
+      expect(model.calls[1]!.options?.toolSpecs).toBeUndefined()
+    })
+
+    it('drops the deferred tools from the retry', async () => {
+      const model = new ToolCallingModel()
+      const deferredTools = new Set(['lookup'])
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      await model.summarize(history(), { toolSpecs, deferredTools })
+
+      expect(model.calls[0]!.options?.deferredTools).toBe(deferredTools)
+      expect(model.calls[1]!.options?.deferredTools).toBeUndefined()
+    })
+
+    it('keeps the first reply when the retry fails', async () => {
+      const model = new ToolCallingModel(1, new Error('provider is down'))
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const result = await model.summarize(history(), { toolSpecs })
+
+      expect(result).toEqual({ content: [], usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } })
+      expect(model.calls).toHaveLength(2)
+      expect(model.calls[0]!.options?.toolSpecs).toEqual(toolSpecs)
+      expect(model.calls[1]!.options?.toolSpecs).toBeUndefined()
+    })
+
+    it('returns an empty summary when the retry calls a tool too', async () => {
+      const model = new ToolCallingModel(2)
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const result = await model.summarize(history(), { toolSpecs })
+
+      expect(result).toEqual({ content: [], usage: { inputTokens: 20, outputTokens: 2, totalTokens: 22 } })
+      expect(model.calls).toHaveLength(2)
+      expect(model.calls[1]!.options?.toolSpecs).toBeUndefined()
+    })
+  })
 
   it('returns an empty summary when cancelled mid-stream', async () => {
     const controller = new AbortController()
@@ -2013,7 +2098,7 @@ describe('resolveCacheSections', () => {
 
   it.each<[CacheConfig, string]>([
     [
-      { systemPromptTTL: '1h', messagesTTL: false },
+      { toolsTTL: true, systemPromptTTL: '1h', messagesTTL: false },
       'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl',
     ],
     [
@@ -2027,6 +2112,25 @@ describe('resolveCacheSections', () => {
 
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning))
     warnSpy.mockRestore()
+  })
+
+  it('raises an unset toolsTTL with a debug log, not a warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+
+    expect(resolveCacheSections({ systemPromptTTL: '1h', messagesTTL: false }).toolsTTL).toStrictEqual({
+      enabled: true,
+      ttl: '1h',
+    })
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl'
+      )
+    )
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
   })
 
   it('does not warn when every inherited ttl already fits', () => {
@@ -2068,6 +2172,51 @@ describe('limitCachePoints', () => {
     expect(sections).toStrictEqual(original)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the earliest cache points over the limit'))
     warnSpy.mockRestore()
+  })
+
+  it('drops the default tools point with a debug log, not a warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    const sections = [
+      ['t', 'P1'],
+      ['s', 'P2', 's', 'P3', 's', 'P4'],
+      ['m', 'P5'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined, true))).toStrictEqual([
+      [],
+      ['P2', 'P3', 'P4'],
+      ['P5'],
+    ])
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the default tools cache point'))
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
+  })
+
+  it('warns when it drops points the caller put on earlier tools, counting only those', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    // Each warning text is logged once per process, so this count is one no other test here produces.
+    const sections = [
+      ['P1', 'P2', 'P3', 'P4'],
+      ['s', 'P5'],
+      ['m', 'P6'],
+      ['m', 'P7'],
+      ['m', 'P8'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined, true))).toStrictEqual([
+      [],
+      ['P5'],
+      ['P6'],
+      ['P7'],
+      ['P8'],
+    ])
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('count=<3>, limit=<4> | dropped the earliest'))
+    expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the default tools cache point'))
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
   })
 
   it('keeps the last 1h point, so a 1h TTL is not lost to the 5m points after it', () => {

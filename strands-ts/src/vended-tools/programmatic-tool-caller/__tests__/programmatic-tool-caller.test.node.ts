@@ -495,10 +495,10 @@ describe('programmatic_tool_caller', () => {
       inputSchema: z.object({}),
       callback: () => new Promise<string>((resolve) => globalThis.setTimeout(() => resolve('late'), 5000)),
     })
-    const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 300 })
+    const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 1000 })
     const result = await run(agentOf(quick, slow), "print('start')\nawait slow()", 'quick')
     expect(result.status).toBe('error')
-    expect(text(result)).toBe('Error: start\n\nExecution error: timed out after 0.3 seconds.')
+    expect(text(result)).toBe('Error: start\n\nExecution error: timed out after 1 seconds.')
   })
 
   it('defaults to an hour per run and half an hour per tool call', async () => {

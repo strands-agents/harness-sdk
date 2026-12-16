@@ -35,8 +35,8 @@ import { withToolReferenceText } from './tool-references.js'
 import { Message, SummaryBlock } from '../types/messages.js'
 import type { ContentBlock, SystemPrompt, ToolResultContent } from '../types/messages.js'
 import type { ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
-import { accumulateUsage, createEmptyUsage } from '../models/streaming.js'
-import type { SummarizeResult } from './summarize.js'
+import { createEmptyUsage } from '../models/streaming.js'
+import { sumUsage, type SummarizeResult } from './summarize.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
 import type { Citation } from '../types/citations.js'
 import type { ImageBlock, DocumentBlock } from '../types/media.js'
@@ -230,8 +230,9 @@ function withNativeOutput(
  * block, so a block the caller passed in through `params` is never changed.
  *
  * @param request - The formatted request, modified in place.
+ * @param defaultToolsPoint - Whether the tools cache point is one the caller never configured.
  */
-function limitAnthropicCachePoints(request: Anthropic.MessageStreamParams): void {
+function limitAnthropicCachePoints(request: Anthropic.MessageStreamParams, defaultToolsPoint: boolean): void {
   type Part = { cache_control?: unknown }
   const system = Array.isArray(request.system) ? request.system : []
   const contents = request.messages.map((message) => (Array.isArray(message.content) ? message.content : []))
@@ -240,7 +241,8 @@ function limitAnthropicCachePoints(request: Anthropic.MessageStreamParams): void
     2,
     (part) => part.cache_control !== undefined && part.cache_control !== null,
     (part) => (part.cache_control as { ttl?: string }).ttl,
-    ({ cache_control: _dropped, ...rest }) => rest
+    ({ cache_control: _dropped, ...rest }) => rest,
+    defaultToolsPoint
   )
   if (!limited) return
   if (request.tools) request.tools = limited[0] as NonNullable<Anthropic.MessageStreamParams['tools']>
@@ -339,14 +341,6 @@ function formatCompactionUsage(usage: CompactionUsage): Usage {
     totals[key] = iterations.reduce((sum, iteration) => sum + (iteration[key] ?? 0), 0)
   }
   return formatUsage(totals)
-}
-
-/** Returns the combined usage of two calls, or whichever one reported usage. */
-function sumUsage(first: Usage | undefined, second: Usage | undefined): Usage | undefined {
-  if (first === undefined || second === undefined) return first ?? second
-  const total = { ...first }
-  accumulateUsage(total, second)
-  return total
 }
 
 /** Whether `block` holds a compaction block Anthropic returned. */
@@ -478,12 +472,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
     }
 
+    // Warn only on the fixed fallback, not when the model info supplies the limit.
     if (
-      modelConfig.maxTokens === undefined &&
-      paramsMaxTokens(modelConfig) === undefined &&
-      modelConfig.modelInfo?.limits?.maxOutputTokens === undefined
+      paramsMaxTokens(this._config) === undefined &&
+      resolveMaxTokens(this._config, this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId) === undefined
     ) {
-      warnOnce(logger, defaultMaxTokensWarningMessage(this._resolvedMaxTokens()))
+      warnOnce(logger, defaultMaxTokensWarningMessage(MODEL_DEFAULTS.anthropic.maxTokens))
     }
 
     if (client) {
@@ -1198,6 +1192,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     if (toolsCache.enabled && lastTool) {
       lastTool.cache_control = this._formatCacheControl(toolsCache.ttl)
     }
+    const defaultToolsPoint =
+      toolsCache.enabled && lastTool !== undefined && this._config.cacheConfig?.toolsTTL === undefined
 
     if (tools.length > 0 && options?.toolChoice) {
       if ('auto' in options.toolChoice) {
@@ -1226,7 +1222,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     // params.tools is already merged into tools above; never let it bypass the forced-turn rule.
     if (tools.length > 0) request.tools = tools
     else delete request.tools
-    limitAnthropicCachePoints(request)
+    limitAnthropicCachePoints(request, defaultToolsPoint)
 
     return request
   }

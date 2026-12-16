@@ -766,6 +766,53 @@ describe('Agent interrupt system', () => {
 
       expect(finalResult.stopReason).toBe('endTurn')
     })
+
+    it('rejects a resume for an interrupt that was already answered', async () => {
+      const model = new MockMessageModel()
+        .addTurn({
+          type: 'toolUseBlock',
+          name: 'confirmTool',
+          toolUseId: 'tool-1',
+          input: {},
+        })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+        // Consumed by a phantom call if the stale resume is accepted, else by the follow-up prompt.
+        .addTurn({ type: 'textBlock', text: 'Next' })
+
+      const tool = createMockTool('confirmTool', (context) => {
+        const response = context.interrupt({ name: 'confirm', reason: 'Confirm?' })
+        return `Got: ${response}`
+      })
+
+      const agent = new Agent({ model, tools: [tool], printer: false })
+
+      const interruptResult = await agent.invoke('Test')
+      expect(interruptResult.stopReason).toBe('interrupt')
+
+      const response = new InterruptResponseContent({
+        interruptId: interruptResult.interrupts![0]!.id,
+        response: 'approved',
+      })
+
+      const finalResult = await agent.invoke([response])
+      expect(finalResult.stopReason).toBe('endTurn')
+
+      const callCountAfterResume = model.callCount
+      const rolesAfterResume = agent.messages.map((m) => m.role)
+
+      const error = await agent.invoke([response]).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(TypeError)
+      expect((error as TypeError).message).toMatch(
+        /^Received interrupt responses but agent is not in interrupt state\./
+      )
+
+      expect(model.callCount).toBe(callCountAfterResume)
+      expect(agent.messages.map((m) => m.role)).toEqual(rolesAfterResume)
+
+      // The rejection must release the invocation lock.
+      const nextResult = await agent.invoke('Continue')
+      expect(nextResult.stopReason).toBe('endTurn')
+    })
   })
 
   describe('multiple hook interrupts', () => {
@@ -1592,6 +1639,31 @@ describe('Agent interrupt system', () => {
       expect(result.stopReason).toBe('endTurn')
       expect(model.callCount).toBe(1)
       expect(toolInvocations).toEqual([])
+    })
+
+    it('calls the model on resume when a restored pending tool execution has no tool uses', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'Hello back' })
+        .addTurn({ type: 'textBlock', text: 'Next' })
+      const tool = createMockTool('recordTool', () => 'recorded')
+      const agent = await createAgentFromSession(
+        {
+          interrupts: { 'interrupt-1': { id: 'interrupt-1', name: 'approval' } },
+          activated: true,
+          pendingToolExecution: {
+            assistantMessageData: { role: 'assistant', content: [{ text: 'thinking' }] },
+            completedToolResults: {},
+          },
+        },
+        model,
+        tool
+      )
+
+      const result = await agent.invoke([new InterruptResponseContent({ interruptId: 'interrupt-1', response: 'yes' })])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(model.callCount).toBe(1)
+      expect((await agent.invoke('Next')).stopReason).toBe('endTurn')
     })
 
     it('resumes a pending tool execution restored from a snapshot after an interrupt response', async () => {

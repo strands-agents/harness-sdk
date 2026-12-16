@@ -330,7 +330,7 @@ mod constructor {
     fn construction_logs(options: AnthropicModelOptions) -> String {
         constructing(|| {
             forget_warning(&default_model_warning_message("claude-sonnet-4-6"));
-            forget_warning(&default_max_tokens_warning_message(128_000));
+            forget_warning(&default_max_tokens_warning_message(64_000));
             capture_logs(|| {
                 AnthropicModel::with_env(options, &|name| (name == "ANTHROPIC_API_KEY").then(|| "sk".to_owned()))
                     .unwrap()
@@ -340,18 +340,48 @@ mod constructor {
     }
 
     #[test]
-    fn warns_when_max_tokens_is_not_explicitly_set() {
-        let logs = construction_logs(AnthropicModelOptions::default());
+    fn warns_when_the_64000_max_tokens_fallback_is_used() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .build_options(),
+        );
         assert!(
-            logs.contains("WARN") && logs.contains("using default maxTokens"),
+            logs.contains("WARN") && logs.contains("max_tokens=<64000> | using default max_tokens"),
             "{logs}"
         );
     }
 
     #[test]
+    fn does_not_warn_when_max_tokens_comes_from_the_shared_model_info() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-sonnet-4-6")
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
+    }
+
+    #[test]
     fn does_not_warn_when_max_tokens_is_explicitly_set() {
-        let logs = construction_logs(AnthropicModelOptions::builder().max_tokens(4096).build_options());
-        assert!(!logs.contains("using default maxTokens"), "{logs}");
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .max_tokens(4096)
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
+    }
+
+    #[test]
+    fn does_not_warn_when_max_tokens_is_set_through_params() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .params(serde_json::json!({"max_tokens": 1000}))
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
     }
 
     #[test]
@@ -363,8 +393,13 @@ mod constructor {
             },
             ..Default::default()
         };
-        let logs = construction_logs(AnthropicModelOptions::builder().model_info(info).build_options());
-        assert!(!logs.contains("using default maxTokens"), "{logs}");
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .model_info(info)
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
     }
 
     #[test]

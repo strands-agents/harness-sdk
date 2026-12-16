@@ -613,7 +613,7 @@ async fn drop_all_keeps_a_tool_use_whose_result_preserve_recent_protects() {
     assert!(apply(&strategy, &mut agent, 0.5).await);
     let marker = offload_placeholder(OffloadMethod::Drop, &format_dropped_messages(removed), None, removed);
     let mut carrier = tool_use.content.clone();
-    carrier.push(ContentBlock::Text(marker));
+    carrier.insert(0, ContentBlock::Text(marker));
     let expected = vec![q1, tool_use.with_content(carrier), result.clone(), a3];
     assert_eq!(agent.messages(), expected.as_slice());
     assert_eq!(agent.messages()[2].tracking_id(), result.tracking_id());
@@ -1047,6 +1047,41 @@ fn insert_marker_appends_to_the_assistant_message_after_the_gap() {
     );
 }
 
+// A text block after a toolUse reads as assistant prefill to Anthropic models with thinking enabled.
+#[test]
+fn insert_marker_places_the_marker_before_trailing_tool_use_blocks() {
+    let calls = [
+        ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-1", JsonValue::Object(JsonObject::new()))),
+        ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-2", JsonValue::Object(JsonObject::new()))),
+    ];
+    let carrier = Message::new(
+        Role::Assistant,
+        [ContentBlock::text("a1")].into_iter().chain(calls.clone()).collect(),
+    );
+    let mut messages = vec![user("task"), carrier, user("u1")];
+
+    insert_marker(&mut messages, 1, TextBlock::new("marker"));
+
+    assert_eq!(
+        messages[1].content,
+        [ContentBlock::text("a1"), ContentBlock::text("marker")]
+            .into_iter()
+            .chain(calls)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn insert_marker_places_the_marker_first_when_the_carrier_is_all_tool_use_blocks() {
+    let call = ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-1", JsonValue::Object(JsonObject::new())));
+    let carrier = Message::new(Role::Assistant, vec![call.clone()]);
+    let mut messages = vec![user("task"), carrier, user("u1")];
+
+    insert_marker(&mut messages, 1, TextBlock::new("marker"));
+
+    assert_eq!(messages[1].content, [ContentBlock::text("marker"), call]);
+}
+
 #[test]
 fn insert_marker_clamps_the_index_into_the_history_after_message_0() {
     for (index, expected) in [(0, ["task", "marker", "u1"]), (5, ["task", "u1", "marker"])] {
@@ -1160,9 +1195,21 @@ async fn repeated_message_level_reduction_keeps_message_0_verbatim() {
 
 #[tokio::test]
 async fn conditions_fire_at_the_configured_utilization() {
-    let cases: [(OffloadConditions, Option<u64>, f64, bool); 4] = [
+    let cases: [(OffloadConditions, Option<u64>, f64, bool); 6] = [
         (utilization("70%"), None, 0.7, true),
         (utilization("70%"), None, 0.69, false),
+        (
+            OffloadConditions::builder().context_utilization(0.7).build(),
+            None,
+            0.7,
+            true,
+        ),
+        (
+            OffloadConditions::builder().context_utilization(0.7).build(),
+            None,
+            0.69,
+            false,
+        ),
         (
             OffloadConditions::builder().context_utilization(50_000).build(),
             Some(100_000),
@@ -1220,10 +1267,11 @@ fn warns_and_skips_the_window_check_on_init_when_the_model_has_no_context_window
 
 #[test]
 fn inits_with_a_window_and_utilization() {
-    let cases: [(Option<u64>, ConditionValue); 3] = [
+    let cases: [(Option<u64>, ConditionValue); 4] = [
         (Some(100_000), 100_000.into()),
         (Some(100_000), "100%".into()),
         (None, "80%".into()),
+        (None, 0.8.into()),
     ];
     for (window, value) in cases {
         let strategy = drop_strategy(OffloadTarget::All)
@@ -1891,6 +1939,50 @@ async fn emergency_truncate_truncates_when_the_messages_alone_fill_the_window() 
     let mut agent = proactive_agent(five_messages(), 110_000);
     assert!(apply(&EmergencyTruncateStrategy::new(), &mut agent, 0.2).await);
     assert!(agent.messages().len() < 5);
+}
+
+#[tokio::test]
+async fn drop_all_repairs_alternation_when_a_pass_fails_after_removing_an_earlier_run() {
+    let (u0, a0, u1) = (user(&large()), assistant("short-0"), user(&large()));
+    let (a1, u2, a2, u3) = (
+        assistant("short-1"),
+        user(&large()),
+        assistant("short-2"),
+        user(&large()),
+    );
+    let target = u1.tracking_id().to_owned();
+    let counts = std::sync::atomic::AtomicUsize::new(0);
+    // The second count of u1: the first sizes it against the threshold, the second is the removal's.
+    let model = TestModel::new().with_count_failing_when(move |messages| {
+        matches!(messages, [message] if message.tracking_id() == target)
+            && counts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
+    });
+    let mut agent = agent_with(Arc::new(model), vec![u0, a0, u1, a1, u2, a2, u3]);
+    let strategy = drop_strategy(OffloadTarget::All).when(threshold(2500)).unwrap();
+
+    let mut context = ContextState::new(&mut agent, 0.5);
+    assert!(strategy.apply(&mut context).await.is_err());
+
+    // u2 was removed and its marker folded into a1 before u1's count failed, leaving a1 and a2
+    // adjacent; the repair merges them.
+    let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+    assert_eq!(
+        roles,
+        [Role::User, Role::Assistant, Role::User, Role::Assistant, Role::User]
+    );
+}
+
+#[tokio::test]
+async fn drop_all_leaves_the_history_alone_when_the_first_run_fails() {
+    let messages = vec![user(&large()), assistant("short-0"), user(&large()), user(&large())];
+    let mut agent = agent_with(Arc::new(TestModel::new().with_failing_count()), messages.clone());
+    let strategy = drop_strategy(OffloadTarget::All).when(threshold(2500)).unwrap();
+
+    let mut context = ContextState::new(&mut agent, 0.5);
+    assert!(strategy.apply(&mut context).await.is_err());
+
+    // Nothing was spliced out, so the consecutive user messages the caller already had stay as they are.
+    assert_eq!(agent.messages(), messages.as_slice());
 }
 
 #[tokio::test]
