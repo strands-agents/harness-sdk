@@ -67,10 +67,7 @@ const { id, categories } = Astro.props;
     padding: 24px 32px 32px var(--nav-tab-pad, 20px);
     z-index: 100;
     min-width: 220px;
-    /* The menu keeps its full height and is revealed top-down with
-       clip-path. Animating max-height instead made the content overflow
-       for the whole animation, so a scrollbar flashed and the text
-       rewrapped when it went away. */
+    /* Reveal with clip-path, not max-height, so no scrollbar flashes mid-animation. */
     max-height: calc(100vh - var(--sl-nav-height, 84px));
     overflow-y: auto;
     clip-path: inset(0 0 100% 0);
