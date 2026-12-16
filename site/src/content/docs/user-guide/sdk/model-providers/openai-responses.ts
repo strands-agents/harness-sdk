@@ -2,7 +2,7 @@
  * TypeScript examples for OpenAI Responses API documentation.
  */
 
-import { Agent } from '@strands-agents/sdk'
+import { Agent, AudioBlock, TextBlock } from '@strands-agents/sdk'
 import { OpenAIModel } from '@strands-agents/sdk/models/openai'
 
 // Basic usage
@@ -166,4 +166,22 @@ import { OpenAIModel } from '@strands-agents/sdk/models/openai'
   })
   // --8<-- [end:prompt_caching_alias]
   void model
+}
+
+// Audio input
+{
+  const audioBytes = new Uint8Array()
+  // --8<-- [start:audio_input]
+  const model = new OpenAIModel({
+    modelId: 'gpt-6.3-astra',
+    apiKey: '<KEY>',
+  })
+
+  const agent = new Agent({ model })
+  const response = await agent.invoke([
+    new TextBlock('Answer the question in this recording.'),
+    new AudioBlock({ format: 'mp3', source: { bytes: audioBytes } }),
+  ])
+  // --8<-- [end:audio_input]
+  void response
 }

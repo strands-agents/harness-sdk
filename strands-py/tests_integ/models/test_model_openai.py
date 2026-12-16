@@ -341,6 +341,36 @@ def test_responses_caches_the_system_prompt_on_gpt_6_2():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+def test_responses_audio_input(pineapple_audio):
+    model = OpenAIResponsesModel(model_id="gpt-6.3-astra", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    agent = Agent(model=model, callback_handler=None)
+
+    result = agent(
+        [
+            {"text": "Transcribe the final word spoken in the audio. Output only that word."},
+            {"audio": {"format": "mp3", "source": {"bytes": pineapple_audio}}},
+        ]
+    )
+
+    assert "pineapple" in str(result).lower()
+
+
+@pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+def test_responses_tool_returning_audio(pineapple_audio):
+    @tool
+    def play_recording() -> dict:
+        """Play the voicemail recording."""
+        return {"status": "success", "content": [{"audio": {"format": "mp3", "source": {"bytes": pineapple_audio}}}]}
+
+    model = OpenAIResponsesModel(model_id="gpt-6.3-astra", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    agent = Agent(model=model, tools=[play_recording], callback_handler=None)
+
+    result = agent("Play the voicemail recording and tell me the final word spoken in it. Output only that word.")
+
+    assert "pineapple" in str(result).lower()
+
+
+@pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
 @retry_on_flaky(
     "OpenAI web_search occasionally leaks raw internal citation markers in text without emitting "
     "url_citation annotations.",

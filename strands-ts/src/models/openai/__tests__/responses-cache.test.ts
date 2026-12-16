@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type OpenAI from 'openai'
 import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../../types/messages.js'
-import { ImageBlock } from '../../../types/media.js'
+import { AudioBlock, ImageBlock } from '../../../types/media.js'
 import { formatResponsesRequest } from '../responses-adapter.js'
 import { OpenAIModel } from '../model.js'
 import type { OpenAIResponsesConfig } from '../types.js'
@@ -161,6 +161,17 @@ describe('Responses durable prompt caching', () => {
       {
         role: 'user',
         content: [{ type: 'input_image', image_url: 'data:image/png;base64,AQID', prompt_cache_breakpoint: marker }],
+      },
+    ])
+  })
+
+  it('checkpoints durable audio-only input', () => {
+    const audio = new AudioBlock({ format: 'wav', source: { bytes: new Uint8Array([1, 2, 3]) } })
+    const req = request([new Message({ role: 'user', content: [audio] })])
+    expect(req).toHaveProperty('input', [
+      {
+        role: 'user',
+        content: [{ type: 'input_audio', audio_url: 'data:audio/wav;base64,AQID', prompt_cache_breakpoint: marker }],
       },
     ])
   })

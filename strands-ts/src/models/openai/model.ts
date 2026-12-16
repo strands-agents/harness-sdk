@@ -12,7 +12,7 @@ import OpenAI, { APIUserAbortError } from 'openai'
 import type { ResponseStreamEvent } from 'openai/resources/responses/responses'
 import { Model, resolveConfigMetadata } from '../model.js'
 import type { StreamOptions } from '../model.js'
-import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from '../model-info.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType, lookupModelInfo } from '../model-info.js'
 import type { ChatCompletionsTools } from '../model-info.js'
 import type { Message } from '../../types/messages.js'
 import type { ModelStreamEvent, Usage } from '../streaming.js'
@@ -33,6 +33,7 @@ import {
 import {
   DEFAULT_RESPONSES_MODEL_ID,
   REASONING_PROVIDER,
+  RESPONSES_AUDIO_FORMATS,
   createResponsesStreamState,
   finalizeResponsesStream,
   formatResponsesRequest,
@@ -167,7 +168,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
   /**
    * Adds whether this model manages conversation state server-side: `true` only for
    * `api: 'responses'` with `stateful === true`. Chat Completions is always stateless, and
-   * Responses defaults to stateless. Turns `serverSideSummary` off.
+   * Responses defaults to stateless. Turns `serverSideSummary` off. Audio in `acceptedMimeTypes` narrows to
+   * the formats the Responses API takes, and to none for `api: 'chat'`, whose formatter has no audio part.
    */
   override get modelInfo(): ModelInfo {
     const stateful = this._api === 'responses' && this._config.stateful === true
@@ -176,9 +178,26 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
     return ModelInfo.merge(
       super.modelInfo,
       SERVER_SIDE_SUMMARY_OFF,
-      { capabilities: { stateful, ...(reasoningProvider && { reasoningProvider }) } },
+      {
+        capabilities: {
+          stateful,
+          ...(reasoningProvider && { reasoningProvider }),
+          acceptedMimeTypes: this._acceptedMimeTypes(),
+        },
+      },
       this._config.modelInfo
     )
+  }
+
+  private _acceptedMimeTypes(): string[] | undefined {
+    const shared = lookupModelInfo(this.modelId ?? '')
+    const accepted = shared.capabilities?.acceptedMimeTypes
+    if (!accepted) return undefined
+    const withoutAudio = accepted.filter((type) => !type.toLowerCase().startsWith('audio/'))
+    if (this._api === 'chat') return withoutAudio
+    // ModelProxy checks audio as `audio/<format>`.
+    const audio = [...RESPONSES_AUDIO_FORMATS].map((format) => `audio/${format}`)
+    return [...withoutAudio, ...audio.filter((type) => acceptsMimeType(shared, type))]
   }
 
   /**
