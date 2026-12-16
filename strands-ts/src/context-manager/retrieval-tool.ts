@@ -8,7 +8,7 @@
 
 import { z } from 'zod'
 import { tool } from '../tools/tool-factory.js'
-import { patternRegex, searchContent } from '../vended-plugins/context-offloader/search.js'
+import { patternRegex, safeLabel, searchContent } from '../vended-plugins/context-offloader/search.js'
 import { matchingSections, queryTokensOf, tokenOverlapScore } from '../storage/search/keyword.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
 import { CitationsBlock } from '../types/citations.js'
@@ -308,9 +308,11 @@ function searchByQuery(
     return `[showing ${shown} of ${ranked.length} relevant section${ranked.length > 1 ? 's' : ''} for '${label}'${scopeLabel}${note}]`
   }
 
-  // Reserved against the widest header the body could end up under, so the header never overruns maxChars.
-  const room = maxChars - header(1).length - String(ranked.length).length - 2
-  const taken = fitWindows(lines, ranked, room)
+  // How many sections fit depends on the header's width, which depends on how many fit. Broken by sizing
+  // against the header's widest form: `header(1)` withholds the most, so it carries the longest note, plus
+  // room for its `shown` to reach the digits of `ranked.length`, plus the blank line before the body.
+  const headerRoom = header(1).length + String(ranked.length).length + 2
+  const taken = fitWindows(lines, ranked, maxChars - headerRoom)
 
   // A single window wider than the whole budget is still returned, cut by render rather than dropped.
   const shown = taken.length > 0 ? taken : [ranked[0]!]
@@ -484,11 +486,6 @@ async function referenceLines(archive: Archive, id: string): Promise<string[] | 
   const entries = await resolveReference(archive, id)
   const text = entries.some(isOffloaded) ? null : joinText(entries.map(entryText))
   return text ? text.split('\n') : null
-}
-
-/** A query or pattern as a header can echo it: no newlines or delimiters of its own, and bounded. */
-function safeLabel(text: string): string {
-  return text.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
 }
 
 /** The 0-indexed inclusive bounds a query ranks within. */

@@ -56,6 +56,18 @@ export function patternRegex(pattern: string): RegExp {
   }
 }
 
+/**
+ * A query or pattern as a header can echo it: no newlines or delimiters of its own, and bounded.
+ *
+ * @param text - Caller-supplied query or pattern
+ * @returns The text with its own delimiters replaced by spaces, cut to 50 characters
+ *
+ * @internal
+ */
+export function safeLabel(text: string): string {
+  return text.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
+}
+
 /** Finds lines matching a pattern, expands with context, and formats with truncation. */
 function searchByPattern(
   lines: string[],
@@ -84,8 +96,7 @@ function searchByPattern(
     }
   }
 
-  const safePattern = pattern.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
-  const header = `[${matchedSet.size} match${matchedSet.size > 1 ? 'es' : ''} for /${safePattern}/${scopeLabel}]`
+  const header = `[${matchedSet.size} match${matchedSet.size > 1 ? 'es' : ''} for /${safeLabel(pattern)}/${scopeLabel}]`
   const body = formatLines(
     lines,
     [...visible].sort((a, b) => a - b),
