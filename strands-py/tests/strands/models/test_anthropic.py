@@ -1,3 +1,4 @@
+import base64
 import copy
 import importlib
 import importlib.metadata
@@ -1132,11 +1133,20 @@ def test_format_chunk_content_block_start_other(model):
                 }
             },
         ),
+        (
+            {"type": "redacted_thinking_delta", "data": "cjE="},
+            {
+                "reasoningContent": {
+                    "redactedContent": b"r1",
+                    "providerData": {"provider": "anthropic", "modelId": "m1", "data": {}},
+                }
+            },
+        ),
         ({"type": "thinking_delta", "thinking": "t1"}, {"reasoningContent": {"text": "t1"}}),
         ({"type": "input_json_delta", "partial_json": "{"}, {"toolUse": {"input": "{"}}),
         ({"type": "text_delta", "text": "hello"}, {"text": "hello"}),
     ],
-    ids=["signature_delta", "thinking_delta", "input_json_delta", "text_delta"],
+    ids=["signature_delta", "redacted_thinking_delta", "thinking_delta", "input_json_delta", "text_delta"],
 )
 def test_format_chunk_content_block_delta(delta, exp_delta, model):
     event = {"delta": delta, "index": 0, "type": "content_block_delta"}
@@ -1309,6 +1319,75 @@ async def test_stream(anthropic_client, model, alist):
         "tools": [],
     }
     anthropic_client.messages.stream.assert_called_once_with(**expected_request)
+
+
+@pytest.mark.asyncio
+async def test_stream_redacted_thinking_round_trip(anthropic_client, model, alist):
+    redacted_data = "EmwKAgIBc2VjcmV0LWRhdGE="
+    events = _stream_events(
+        {"type": "message_start"},
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "redacted_thinking", "data": redacted_data},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello"}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "message_stop", "message": {"stop_reason": "end_turn"}},
+    )
+    anthropic_client.messages.stream.return_value = generate_mock_stream_context(
+        events,
+        final_message=unittest.mock.Mock(
+            usage=unittest.mock.Mock(model_dump=lambda: {"input_tokens": 1, "output_tokens": 2}),
+        ),
+    )
+
+    stream_events = await alist(
+        strands.event_loop.streaming.process_stream(model.stream([{"role": "user", "content": [{"text": "hello"}]}]))
+    )
+    assistant_message = stream_events[-1]["stop"][1]
+
+    assert assistant_message["content"] == [
+        {
+            "reasoningContent": {
+                "redactedContent": base64.b64decode(redacted_data),
+                "providerData": {"provider": "anthropic", "modelId": "m1", "data": {}},
+            }
+        },
+        {"text": "Hello"},
+    ]
+
+    formatted_request = model.format_request([assistant_message])
+    assert formatted_request["messages"] == [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "redacted_thinking", "data": redacted_data},
+                {"type": "text", "text": "Hello"},
+            ],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_redacted_thinking_empty_data_omits_delta(anthropic_client, model, alist):
+    events = _stream_events(
+        {"type": "message_start"},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "redacted_thinking", "data": ""}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_stop", "message": {"stop_reason": "end_turn"}},
+    )
+    anthropic_client.messages.stream.return_value = generate_mock_stream_context(
+        events,
+        final_message=unittest.mock.Mock(
+            usage=unittest.mock.Mock(model_dump=lambda: {"input_tokens": 1, "output_tokens": 1}),
+        ),
+    )
+
+    chunks = await alist(model.stream([{"role": "user", "content": [{"text": "hello"}]}]))
+    assert not any("contentBlockDelta" in chunk for chunk in chunks)
 
 
 @pytest.mark.asyncio
