@@ -52,7 +52,7 @@ PRETTIER = [
 @dataclass
 class Layout:
     header: tuple  # the table's column headers, which identify the table to convert
-    heading: str  # the column that becomes each row's heading
+    heading: str | None  # the column that becomes each row's heading; None makes each row a bullet
     group: str | None = None  # a column whose runs of equal values get one heading above the rows
     wrapper: str | None = None  # a heading placed above all the sections
     level: int = 3  # the heading level of each row
@@ -68,8 +68,9 @@ LAYOUTS = {
     "strands-py/docs/DIVERGENCES.md": Layout(
         ("Area", "Topic", "Difference", "Reason", "Wire impact"), "Topic", group="Area"
     ),
+    # No topic column: one heading per area, and each row is a bullet with its other cells nested under it.
     "harness-rs/docs/DIVERGENCES.md": Layout(
-        ("Area", "Difference", "Reason", "Wire impact"), "Area", wrapper="## Differences"
+        ("Area", "Difference", "Reason", "Wire impact"), None, group="Area", wrapper="## Differences"
     ),
 }
 
@@ -157,6 +158,8 @@ def sentences(text):
 
 def render(header, rows, layout):
     """The sections for `rows`, unwrapped; prettier wraps them."""
+    if layout.heading is None:
+        return render_bullets(header, rows, layout)
     out = []
     if layout.wrapper:
         out += [layout.wrapper, ""]
@@ -183,6 +186,23 @@ def render(header, rows, layout):
     return out
 
 
+def render_bullets(header, rows, layout):
+    """One heading per `layout.group` run; each row a bullet of its first other cell, the rest nested."""
+    out = [layout.wrapper, ""] if layout.wrapper else []
+    lead, *rest = [name for name in header if name != layout.group]
+    group_value = None
+    for row in rows:
+        cells = dict(zip(header, row))
+        if cells[layout.group] != group_value:
+            group_value = cells[layout.group]
+            out += ([""] if out[-1:] != [""] else []) + ["#" * layout.level + " " + group_value, ""]
+        if not cells[lead]:
+            raise SystemExit(f"a `{group_value}` row has an empty `{lead}`")
+        out.append(f"- {cells[lead]}")
+        out += [f"  - {name}: {cells[name]}" for name in rest if cells[name]]
+    return out + [""]
+
+
 def prettier(text):
     # package-lock.json resolves prettier from the public registry; a private default registry may need a login.
     env = {**os.environ, "npm_config_registry": "https://registry.npmjs.org/"}
@@ -196,8 +216,30 @@ def prettier(text):
 ITEM = re.compile(r"^( *)- (.*)$")
 
 
+def parse_bullets(lines, header, layout):
+    """The rows that `render_bullets` produced, read from wrapped lines."""
+    lead = next(name for name in header if name != layout.group)
+    rows, group_value, current = [], None, None
+    for line in lines:
+        if line.startswith("#" * layout.level + " "):
+            group_value = line.partition(" ")[2]
+            continue
+        match = ITEM.match(line)
+        if match and not match.group(1):
+            rows.append({layout.group: group_value, lead: match.group(2)})
+            current = lead
+        elif match:
+            current, _, value = match.group(2).partition(":")
+            rows[-1][current] = value.strip()
+        elif line.strip() and rows and current:
+            rows[-1][current] += " " + line.strip()
+    return [[row.get(name, "") for name in header] for row in rows]
+
+
 def parse(lines, header, layout):
     """The rows that `render` produced, read from wrapped section lines."""
+    if layout.heading is None:
+        return parse_bullets(lines, header, layout)
     rows, cells, group_value, items = [], None, None, []
 
     def finish():
@@ -284,10 +326,14 @@ def resolve(relative):
     """Three-way merge `relative` during a merge of main into a branch that edits the table."""
 
     def show(rev):
-        return subprocess.run(
-            ["git", "show", f"{rev}:{relative}"], cwd=ROOT, capture_output=True, text=True, check=True
-        ).stdout
+        shown = subprocess.run(["git", "show", f"{rev}:{relative}"], cwd=ROOT, capture_output=True, text=True)
+        if shown.returncode:
+            raise SystemExit(f"{relative}: not in {rev}; resolve it by hand")
+        return shown.stdout
 
+    merging = subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=ROOT, capture_output=True)
+    if merging.returncode:
+        raise SystemExit("--resolve runs while `git merge origin/main` stops on a conflict; no merge is in progress")
     base_rev = subprocess.run(
         ["git", "merge-base", "HEAD", "MERGE_HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.strip()
