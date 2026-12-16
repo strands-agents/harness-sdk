@@ -164,3 +164,15 @@ def _has_location_source(content: ContentBlock) -> bool:
     if "audio" in content:
         return "location" in content["audio"].get("source", {})
     return False
+
+
+def _citations_text(content: Mapping[str, Any]) -> str:
+    """Extract concatenated generated text from a ``citationsContent`` block.
+
+    Args:
+        content: Content block containing ``citationsContent``.
+
+    Returns:
+        Concatenated text from ``citationsContent["content"]``.
+    """
+    return "".join(c["text"] for c in content["citationsContent"].get("content", []) if "text" in c)

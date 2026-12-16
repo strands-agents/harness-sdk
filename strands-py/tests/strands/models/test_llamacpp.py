@@ -1552,3 +1552,23 @@ async def test_structured_output_without_params_leaves_config_without_params():
         assert "params" not in model.config
     finally:
         await model.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_format_request_with_citations_content():
+    model = LlamaCppModel()
+    try:
+        messages = [
+            {"role": "user", "content": [{"text": "q"}]},
+            {
+                "role": "assistant",
+                "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+            },
+        ]
+        formatted = model._format_request(messages)["messages"]
+        assert formatted[1] == {
+            "role": "assistant",
+            "content": [{"text": "Cited reply.", "type": "text"}],
+        }
+    finally:
+        await model.client.aclose()

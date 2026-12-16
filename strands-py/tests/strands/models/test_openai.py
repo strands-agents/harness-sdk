@@ -3139,3 +3139,32 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     assert len(messages_logged) == 2
     assert "count=<3> | Location sources are not supported by OpenAI" in messages_logged[0]
     assert "count=<3> | cachePoint content block is not supported by OpenAI" in messages_logged[1]
+
+
+def test_format_request_messages_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "search something"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 0, "end": 10}},
+                                "sourceContent": [{"text": "cited text"}],
+                            }
+                        ],
+                        "content": [{"text": "The answer "}, {"text": "with citations."}],
+                    }
+                }
+            ],
+        },
+        {"role": "user", "content": [{"text": "follow up"}]},
+    ]
+    formatted = model.format_request(messages)["messages"]
+    assert formatted[1] == {
+        "role": "assistant",
+        "content": [{"text": "The answer with citations.", "type": "text"}],
+    }

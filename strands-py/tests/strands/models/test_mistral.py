@@ -1253,3 +1253,18 @@ async def test_stream_non_streaming_model_length_is_max_tokens(mistral_client, m
     tru_chunks = await alist(model.stream([{"role": "user", "content": [{"text": "q"}]}]))
 
     assert tru_chunks[-1] == {"messageStop": {"stopReason": "max_tokens"}}
+
+
+def test_format_request_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    formatted = model.format_request(messages)["messages"]
+    assert formatted == [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "Cited reply."},
+    ]
