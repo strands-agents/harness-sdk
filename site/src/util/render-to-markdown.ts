@@ -3,6 +3,7 @@ import { getCollection, render } from 'astro:content'
 import { experimental_AstroContainer } from 'astro/container'
 import { loadRenderers } from 'astro:container'
 import { getContainerRenderer } from '@astrojs/mdx'
+import { resolveBlogSample } from './blog-samples'
 import { htmlToMarkdown } from './html-to-markdown'
 import { pathWithBase } from './links'
 import { relatedUserGuideFor } from './related-docs'
@@ -86,8 +87,11 @@ export async function renderEntryToMarkdown(
   // Pass the request with the correct URL path so relative links resolve properly
   const urlPath = basePath ?? `/${entry.id}/`
   const pageUrl = new URL(pathWithBase(urlPath), 'https://localhost')
+  const sample =
+    entry.collection === 'blog' && entry.data.sample ? await resolveBlogSample(entry.data.sample) : undefined
   const html = await container.renderToString(Content, {
     request: new Request(pageUrl),
+    props: { sample },
   })
 
   const body = htmlToMarkdown(html)
