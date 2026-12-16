@@ -1135,7 +1135,7 @@ impl McpClient {
             "tool_name=<{}>, error=<{error}> | mcp session lost, retrying tool call once",
             tool.server_tool_name()
         );
-        let broken = session.filter(|_| error.is_session_terminated());
+        let broken = session.filter(|_| error.is_session_terminated() || error.is_network_failure());
         self.rebuild(broken, signal).await?;
         self.send_tool_call(tool, args, &options).await
     }

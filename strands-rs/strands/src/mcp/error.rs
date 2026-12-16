@@ -143,7 +143,15 @@ impl McpError {
                 ..
             }
         );
-        closed || self.is_session_terminated()
+        closed || self.is_session_terminated() || self.is_network_failure()
+    }
+
+    /// Whether a streamable HTTP request failed on the network: refused, reset or cut off.
+    pub(crate) fn is_network_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Sdk { code: McpSdkErrorCode::SendFailed, message } if message.starts_with(NETWORK_FAILURE)
+        )
     }
 
     /// Whether the server rejected the call because it no longer knows the session, whose
@@ -174,6 +182,8 @@ const SESSION_LOST_ERROR_PATTERNS: [&str; 2] = ["session terminated", "session n
 // The message given to a 404 for a request that carried a session id, so the check above does not
 // depend on how `rmcp` words it.
 const SESSION_EXPIRED: &str = "Session expired (HTTP 404)";
+// The prefix given to a streamable HTTP request that failed on the network.
+const NETWORK_FAILURE: &str = "Streamable HTTP request failed: ";
 
 impl From<ErrorData> for McpError {
     fn from(error: ErrorData) -> Self {
@@ -194,6 +204,9 @@ impl From<ServiceError> for McpError {
             other => match streamable_http_send_failure(&other) {
                 Some((code, true)) => Self::sdk(code, SESSION_EXPIRED),
                 Some((code, false)) => Self::sdk(code, other.to_string()),
+                None if is_streamable_http_network_failure(&other) => {
+                    Self::sdk(McpSdkErrorCode::SendFailed, format!("{NETWORK_FAILURE}{other}"))
+                }
                 None => Self::transport(other),
             },
         }
@@ -221,6 +234,23 @@ fn streamable_http_send_failure(error: &ServiceError) -> Option<(McpSdkErrorCode
                 Some((McpSdkErrorCode::ClientHttpUnexpectedContent, false))
             }
             _ => None,
+        },
+    )
+}
+
+/// Whether a streamable HTTP send failed on the network rather than on the request itself.
+fn is_streamable_http_network_failure(error: &ServiceError) -> bool {
+    let ServiceError::TransportSend(error) = error else {
+        return false;
+    };
+    std::iter::successors(Some(error as &(dyn std::error::Error + 'static)), |error| {
+        error.source()
+    })
+    .any(
+        |error| match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+            Some(StreamableHttpError::Client(error)) => error.is_connect() || error.is_request(),
+            Some(StreamableHttpError::Io(_)) => true,
+            _ => false,
         },
     )
 }
@@ -282,10 +312,10 @@ mod tests {
             (McpError::from(ServiceError::TransportClosed), true, false),
             (send_failure(StreamableHttpError::TransportChannelClosed), true, false),
             (send_failure(StreamableHttpError::SessionExpired), true, true),
-            // A send that failed on the way may have reached the server.
+            // Like Python, a request that failed on the network is resent, even if it may have reached the server.
             (
                 send_failure(StreamableHttpError::Io(std::io::ErrorKind::ConnectionReset.into())),
-                false,
+                true,
                 false,
             ),
             (
@@ -328,6 +358,24 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn treats_a_refused_streamable_http_request_as_a_lost_session() {
+        let refused = reqwest::Client::new()
+            .post("http://127.0.0.1:1/mcp")
+            .send()
+            .await
+            .unwrap_err();
+        let error = send_failure(StreamableHttpError::Client(refused));
+        assert!(error.is_session_lost() && error.is_network_failure(), "{error:?}");
+        assert!(matches!(
+            error,
+            McpError::Sdk {
+                code: McpSdkErrorCode::SendFailed,
+                ..
+            }
+        ));
     }
 
     #[test]

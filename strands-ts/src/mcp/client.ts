@@ -144,6 +144,9 @@ const RECONNECT_FAILURE_COOLDOWN_MS = 5000
 // error carrying one of these codes. -32001 also means request timeout, which matches no pattern.
 const SESSION_LOST_ERROR_CODES = new Set([-32600, 32600, -32001])
 const SESSION_LOST_ERROR_PATTERNS = ['session terminated', 'session not found']
+// Node socket and undici errors under a `fetch failed`. Like Python, these are resent even when the
+// request may have reached the server.
+const NETWORK_FAILURE_CODE = /^(E[A-Z]+|UND_ERR_[A-Z_]+)$/
 
 interface Rebuild {
   promise: Promise<void>
@@ -1299,7 +1302,7 @@ export class McpClient {
       logger.warn(
         `client=<${this._clientName}>, tool=<${tool.name}>, error=<${error}> | mcp session lost, retrying tool call once`
       )
-      if (isSessionTerminatedError(error)) brokenEpoch = epoch
+      if (isSessionTerminatedError(error) || isNetworkFailure(error)) brokenEpoch = epoch
     }
     await this._reconnect(brokenEpoch, signal)
     return await invoke()
@@ -1818,7 +1821,18 @@ function isSessionLostError(error: unknown): boolean {
   ) {
     return true
   }
-  return isSessionTerminatedError(error)
+  return isSessionTerminatedError(error) || isNetworkFailure(error)
+}
+
+/** Whether a fetch failed on the network (refused, reset, cut off) rather than with an HTTP response. */
+function isNetworkFailure(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false
+  for (let cause: unknown = error.cause, depth = 0; cause && depth < 3; depth++) {
+    const code = (cause as { code?: unknown }).code
+    if (typeof code === 'string' && NETWORK_FAILURE_CODE.test(code)) return true
+    cause = (cause as { cause?: unknown }).cause
+  }
+  return false
 }
 
 /** Whether the server rejected the call because it no longer knows the session (transport still alive). */

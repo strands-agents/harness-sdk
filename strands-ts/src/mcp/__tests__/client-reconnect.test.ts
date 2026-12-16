@@ -99,6 +99,8 @@ const sessionNotFound = (): SdkHttpError =>
     { status: 404, statusText: 'Not Found' }
   )
 const connectionRefused = (): Error => new TypeError('fetch failed: server down')
+const fetchFailed = (code: string): Error =>
+  new TypeError(`fetch failed (${code})`, { cause: Object.assign(new Error(code), { code }) })
 
 describe('McpClient autoReconnect', () => {
   let server: FakeServer
@@ -275,6 +277,11 @@ describe('McpClient autoReconnect', () => {
       }),
       lost: false,
     },
+    { error: fetchFailed('ECONNREFUSED'), lost: true },
+    { error: fetchFailed('ENOTFOUND'), lost: true },
+    // Like Python: a request cut off on the network is resent even though it may have reached the server.
+    { error: fetchFailed('UND_ERR_SOCKET'), lost: true },
+    { error: new TypeError('not a network failure'), lost: false },
     { error: new Error('tool raised'), lost: false },
   ])('decides a lost session by the error: $error.message is lost=$lost', async ({ error, lost }) => {
     const { client, tool } = await connectClient()
@@ -318,6 +325,19 @@ describe('McpClient autoReconnect', () => {
     expect(backoffDelays()).toEqual([500, 1000])
     expect(server.transports).toHaveLength(4)
     expect(server.toolCalls).toBe(1)
+  })
+
+  it('backs off when a call finds the server down and a new session once it is back', async () => {
+    vi.useFakeTimers()
+    const { client, tool } = await connectClient()
+    server.failToolCall.mockImplementation((session) => (session === 0 ? fetchFailed('ECONNREFUSED') : undefined))
+    server.refuse.mockReturnValueOnce(connectionRefused())
+
+    await expect(settle(call(client, tool))).resolves.toMatchObject({ status: 'fulfilled', value: ok() })
+
+    expect(backoffDelays()).toEqual([500])
+    expect(server.transports).toHaveLength(3)
+    expect(server.toolCalls).toBe(2)
   })
 
   it('gives up after the maximum number of attempts', async () => {
