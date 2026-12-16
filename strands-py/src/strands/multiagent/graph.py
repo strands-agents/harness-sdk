@@ -609,7 +609,6 @@ class Graph(MultiAgentBase):
                 self._plugin_registry.add_and_init(plugin)
 
         self._resume_next_nodes: list[GraphNode] = []
-        self._batch_failed = False
         self._resume_from_session = False
         self._current_invocation_state: dict[str, Any] = {}
         self._current_invocation_context = _create_invocation_context()
@@ -968,7 +967,7 @@ class Graph(MultiAgentBase):
         for node in nodes:
             node.execution_status = Status.DISPATCHED
 
-        self._batch_failed = False
+        batch_failed = asyncio.Event()
         slots: contextlib.AbstractAsyncContextManager[Any] = (
             asyncio.Semaphore(self.max_concurrency) if self.max_concurrency is not None else contextlib.nullcontext()
         )
@@ -982,6 +981,7 @@ class Graph(MultiAgentBase):
                     event_queue,
                     invocation_state,
                     slots,
+                    batch_failed,
                     queued=self.max_concurrency is not None and index >= self.max_concurrency,
                 )
             )
@@ -1038,6 +1038,7 @@ class Graph(MultiAgentBase):
         event_queue: asyncio.Queue[Any | None | BaseException],
         invocation_state: dict[str, Any],
         slots: contextlib.AbstractAsyncContextManager[Any],
+        batch_failed: asyncio.Event,
         queued: bool = False,
     ) -> None:
         """Stream events from a node to the shared queue with optional timeout."""
@@ -1052,7 +1053,7 @@ class Graph(MultiAgentBase):
                     if not should_continue:
                         self.state.status = Status.FAILED
                         logger.debug("reason=<%s> | stopping execution", reason)
-                if queued and (self._batch_failed or self.state.status != Status.EXECUTING):
+                if queued and (batch_failed.is_set() or self.state.status != Status.EXECUTING):
                     node.execution_status = Status.PENDING
                     return
 
@@ -1068,7 +1069,7 @@ class Graph(MultiAgentBase):
                         try:
                             await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
                         except asyncio.TimeoutError:
-                            self._batch_failed = True
+                            batch_failed.set()
                             # Handle timeout and send exception through queue
                             timeout_exc = await self._handle_node_timeout(node, event_queue)
                             await event_queue.put(timeout_exc)
@@ -1077,7 +1078,7 @@ class Graph(MultiAgentBase):
                         async for event in self._execute_node(node, invocation_state):
                             await event_queue.put(event)
                 except Exception:
-                    self._batch_failed = True
+                    batch_failed.set()
                     raise
         except asyncio.CancelledError as error:
             if queued and node.execution_status == Status.DISPATCHED:

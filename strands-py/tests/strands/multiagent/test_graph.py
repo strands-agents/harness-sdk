@@ -4034,11 +4034,11 @@ class TestResumeDispatchedSibling:
         # Capture the real implementation before patching so the wrapper can delegate to it.
         real_stream_node_to_queue = graph._stream_node_to_queue
 
-        async def blocking_right_dispatch(node, event_queue, invocation_state, slots, queued=False):
+        async def blocking_right_dispatch(node, event_queue, invocation_state, slots, batch_failed, queued=False):
             # Hold right in the DISPATCHED window until left's AfterNodeCallEvent has captured the state.
             if node.node_id == "right":
                 await release_right.wait()
-            await real_stream_node_to_queue(node, event_queue, invocation_state, slots, queued)
+            await real_stream_node_to_queue(node, event_queue, invocation_state, slots, batch_failed, queued)
 
         graph._stream_node_to_queue = blocking_right_dispatch  # type: ignore[method-assign]
 
