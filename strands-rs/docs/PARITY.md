@@ -1736,7 +1736,13 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     filter disables and its "invalid context" span is one a subscriber without an OpenTelemetry layer records.
   - Not ported: the `it.each` "returns null when ... throws internally" (4 rows; starting a `tracing` span cannot fail).
   - Rust adds span parenting, tool definitions omitted without the opt-in, array trace attributes, block types in the
-    latest parts, and local-trace nesting with concurrent tool traces and a stale handle after a new invocation
+    latest parts, and local-trace nesting with concurrent tool traces and a stale handle after a new invocation.
+  - The two specs TS added after the pin for `OTEL_SDK_DISABLED` and `STRANDS_OTEL_DISABLED`
+    ([#6786](https://github.com/strands-agents/harness-sdk/pull/6786)) are ported and not counted until the pin moves:
+    `utils.test.node.ts` in `strands/src/telemetry/tests/utils.rs` (2 / 2, the `describe.each` × `it.each` table is one
+    test), and `telemetry-disabled.test.node.ts` in `strands/src/telemetry/tests/telemetry_disabled.rs` (4 / 5; the env
+    comes through an injected lookup and the meter cases pass the provider in place of the global one).
+  - Not ported: "exports no decision span when STRANDS_OTEL_DISABLED is set" (decision models come later)
 
 ### `src/telemetry/__tests__/local-trace.test.ts`
 
