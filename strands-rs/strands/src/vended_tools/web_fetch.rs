@@ -36,10 +36,8 @@ pub(crate) const WEB_FETCH_DESCRIPTION_MARKDOWN: &str = concat!(
 
 /// The description of the agentic-mode tool (`WEB_FETCH_DESCRIPTION_AGENTIC`).
 pub(crate) const WEB_FETCH_DESCRIPTION_AGENTIC: &str = concat!(
-    "Fetches an HTTP(S) URL and answers a prompt about its content. ",
-    "The analyst processes the page directly so the full content never enters ",
-    "the main agent's context. ",
-    "The prompt parameter is required."
+    "Fetches an HTTP(S) URL. With a prompt, an analyst reads the page and returns only its answer, ",
+    "keeping the page out of your context. Without one, returns the page as markdown."
 );
 
 const USER_AGENT: &str = "strands-agents-web-fetch/1.0";
@@ -109,9 +107,15 @@ fn input_schema(mode: WebFetchMode) -> JsonSchema {
             "type": "object",
             "properties": {
                 "url": url,
-                "prompt": {"type": "string", "description": "Question or instruction about the page content."}
+                "prompt": {
+                    "description": concat!(
+                        "Question or instruction about the page content. ",
+                        "Leave empty to get the page content itself instead of an answer."
+                    ),
+                    "type": "string"
+                }
             },
-            "required": ["url", "prompt"],
+            "required": ["url"],
             "additionalProperties": false
         }),
     }
@@ -145,8 +149,8 @@ pub fn web_fetch() -> FunctionTool {
 ///
 /// The tool GETs `url` (http and https only), reads at most `max_bytes` of the body, decodes it
 /// with the response charset, converts HTML and XML to markdown and truncates the result to
-/// `max_content_chars`. In markdown mode that is the result; in agentic mode a fresh analyst
-/// agent answers `prompt` from it. The request is cancelled with the call.
+/// `max_content_chars`. In markdown mode, or in agentic mode with an empty `prompt`, that is the
+/// result; otherwise a fresh analyst agent answers `prompt` from it. The request is cancelled with the call.
 ///
 /// ```
 /// use strands::vended_tools::web_fetch::{MakeWebFetchOptions, WebFetchMode, make_web_fetch};
@@ -206,18 +210,15 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
     let mut reader = InputReader::new(input);
     let url = reader.string("url");
     let prompt = match settings.mode {
-        WebFetchMode::Agentic => reader.string("prompt"),
+        WebFetchMode::Agentic => reader.optional_string("prompt"),
         WebFetchMode::Markdown => None,
     };
     reader.finish()?;
     let url = url.unwrap_or_default();
     let signal = context.cancel_signal();
-    if settings.mode == WebFetchMode::Markdown {
-        return page_content(settings, url, signal).await;
-    }
     let prompt = prompt.unwrap_or_default();
-    if prompt.trim().is_empty() {
-        return Err(ToolError::msg("web_fetch: agentic mode requires a non-empty prompt."));
+    if settings.mode == WebFetchMode::Markdown || prompt.trim().is_empty() {
+        return page_content(settings, url, signal).await;
     }
     let model = settings
         .model
