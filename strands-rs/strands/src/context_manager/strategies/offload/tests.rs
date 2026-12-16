@@ -613,7 +613,7 @@ async fn drop_all_keeps_a_tool_use_whose_result_preserve_recent_protects() {
     assert!(apply(&strategy, &mut agent, 0.5).await);
     let marker = offload_placeholder(OffloadMethod::Drop, &format_dropped_messages(removed), None, removed);
     let mut carrier = tool_use.content.clone();
-    carrier.push(ContentBlock::Text(marker));
+    carrier.insert(0, ContentBlock::Text(marker));
     let expected = vec![q1, tool_use.with_content(carrier), result.clone(), a3];
     assert_eq!(agent.messages(), expected.as_slice());
     assert_eq!(agent.messages()[2].tracking_id(), result.tracking_id());
@@ -1045,6 +1045,41 @@ fn insert_marker_appends_to_the_assistant_message_after_the_gap() {
         messages[1].content,
         [ContentBlock::text("a1"), ContentBlock::text("marker")]
     );
+}
+
+// A text block after a toolUse reads as assistant prefill to Anthropic models with thinking enabled.
+#[test]
+fn insert_marker_places_the_marker_before_trailing_tool_use_blocks() {
+    let calls = [
+        ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-1", JsonValue::Object(JsonObject::new()))),
+        ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-2", JsonValue::Object(JsonObject::new()))),
+    ];
+    let carrier = Message::new(
+        Role::Assistant,
+        [ContentBlock::text("a1")].into_iter().chain(calls.clone()).collect(),
+    );
+    let mut messages = vec![user("task"), carrier, user("u1")];
+
+    insert_marker(&mut messages, 1, TextBlock::new("marker"));
+
+    assert_eq!(
+        messages[1].content,
+        [ContentBlock::text("a1"), ContentBlock::text("marker")]
+            .into_iter()
+            .chain(calls)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn insert_marker_places_the_marker_first_when_the_carrier_is_all_tool_use_blocks() {
+    let call = ContentBlock::ToolUse(ToolUseBlock::new("read", "tu-1", JsonValue::Object(JsonObject::new())));
+    let carrier = Message::new(Role::Assistant, vec![call.clone()]);
+    let mut messages = vec![user("task"), carrier, user("u1")];
+
+    insert_marker(&mut messages, 1, TextBlock::new("marker"));
+
+    assert_eq!(messages[1].content, [ContentBlock::text("marker"), call]);
 }
 
 #[test]
@@ -1904,6 +1939,63 @@ async fn emergency_truncate_truncates_when_the_messages_alone_fill_the_window() 
     let mut agent = proactive_agent(five_messages(), 110_000);
     assert!(apply(&EmergencyTruncateStrategy::new(), &mut agent, 0.2).await);
     assert!(agent.messages().len() < 5);
+}
+
+/// A behavior whose message-level pass removes the message at `remove` and then fails, standing in
+/// for a multi-run pass interrupted after an earlier run was spliced out.
+struct FailsAfterRemoving {
+    remove: usize,
+}
+
+#[async_trait]
+impl OffloadBehavior for FailsAfterRemoving {
+    async fn replace_block(
+        &self,
+        _core: &OffloadCore,
+        _block: &ContentBlock,
+        _tokens: u64,
+        _message: &Message,
+        _agent: &LocalAgent,
+        _archive_ref: Option<&str>,
+        _tool_name: Option<&str>,
+        _invocation_context: Option<&InvocationContext>,
+    ) -> Result<Option<ContentBlock>> {
+        unreachable!("target All runs the message-level pass")
+    }
+
+    async fn apply_per_message(&self, _core: &OffloadCore, context: &mut ContextState<'_>) -> Result<bool> {
+        context.agent.messages_mut().remove(self.remove);
+        Err(Error::other("pass interrupted"))
+    }
+}
+
+#[tokio::test]
+async fn repairs_alternation_when_a_pass_fails_after_removing_a_message() {
+    let messages = vec![user("u0"), assistant("a1"), user("u2"), assistant("a2"), user("u3")];
+    let mut agent = agent(messages);
+    let core = OffloadCore::new(OffloadMethod::Drop, OffloadTarget::All, None).unwrap();
+    let behavior = FailsAfterRemoving { remove: 2 };
+
+    let mut context = ContextState::new(&mut agent, 0.5);
+    assert!(core.apply(&behavior, &mut context).await.is_err());
+
+    // u2 went out before the pass failed, leaving a1 and a2 adjacent; the repair merges them rather
+    // than handing the model consecutive assistant messages.
+    let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::User]);
+}
+
+#[tokio::test]
+async fn drop_all_leaves_the_history_alone_when_the_first_run_fails() {
+    let messages = vec![user(&large()), assistant("short-0"), user(&large()), user(&large())];
+    let mut agent = agent_with(Arc::new(TestModel::new().with_failing_count()), messages.clone());
+    let strategy = drop_strategy(OffloadTarget::All).when(threshold(2500)).unwrap();
+
+    let mut context = ContextState::new(&mut agent, 0.5);
+    assert!(strategy.apply(&mut context).await.is_err());
+
+    // Nothing was spliced out, so the consecutive user messages the caller already had stay as they are.
+    assert_eq!(agent.messages(), messages.as_slice());
 }
 
 #[tokio::test]

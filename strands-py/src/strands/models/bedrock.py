@@ -30,7 +30,6 @@ from ..tools.structured_output.structured_output_utils import _output_json_schem
 from ..types.content import (
     CachePoint,
     ContentBlock,
-    Message,
     Messages,
     ReasoningContentBlock,
     ReasoningProviderData,
@@ -1358,9 +1357,8 @@ class BedrockModel(Model):
         Returns:
             Index of the last user message with text/image content, or None if not found
         """
-        idx: int
-        msg: Message
-        for idx, msg in reversed(list(enumerate(messages))):
+        for idx in reversed(range(len(messages))):
+            msg = messages[idx]
             if msg["role"] == "user" and any("text" in cb or "image" in cb for cb in msg.get("content", [])):
                 return idx
         return None

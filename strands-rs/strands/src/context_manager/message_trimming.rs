@@ -135,9 +135,9 @@ pub(crate) fn with_pairs(messages: &[Message], to_remove: &[usize]) -> Vec<usize
 
 /// Adds a marker as assistant content at the gap left by removed messages (`insertMarker`).
 ///
-/// The marker is appended to an assistant message beside the gap, which keeps that message's
-/// tracking id and block indices for archive refs, or becomes its own assistant message. It never
-/// joins message 0.
+/// The marker joins an assistant message beside the gap, before any trailing `toolUse` blocks,
+/// which keeps that message's tracking id and block indices for archive refs; otherwise it becomes
+/// its own assistant message. It never joins message 0.
 pub(crate) fn insert_marker(messages: &mut Vec<Message>, index: usize, marker: TextBlock) {
     let index = index.min(messages.len()).max(1);
     for neighbor in [index - 1, index] {
@@ -146,12 +146,25 @@ pub(crate) fn insert_marker(messages: &mut Vec<Message>, index: usize, marker: T
                 .get_mut(neighbor)
                 .filter(|carrier| carrier.role == Role::Assistant)
         {
-            carrier.content.push(ContentBlock::Text(marker));
+            let at = marker_position(&carrier.content);
+            carrier.content.insert(at, ContentBlock::Text(marker));
             return;
         }
     }
     let index = index.min(messages.len());
     messages.insert(index, Message::new(Role::Assistant, vec![ContentBlock::Text(marker)]));
+}
+
+/// Where a marker goes in a carrier's content: before its trailing `toolUse` blocks
+/// (`contentWithMarker`).
+///
+/// Anthropic models with thinking enabled reject a request whose assistant message carries a text
+/// block after a `toolUse` block, as assistant prefill.
+fn marker_position(content: &[ContentBlock]) -> usize {
+    content
+        .iter()
+        .rposition(|block| !matches!(block, ContentBlock::ToolUse(_)))
+        .map_or(0, |index| index + 1)
 }
 
 /// Merges consecutive same-role messages to restore user/assistant alternation
