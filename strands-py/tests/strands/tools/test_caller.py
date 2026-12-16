@@ -98,8 +98,10 @@ async def test_agent_tool_in_async_context(randint, agent):
 
 
 def test_agent_tool_returns_a_tool_handle(agent):
-    assert agent.tool is agent.tool
-    assert isinstance(agent.tool.test_tool, ToolHandle)
+    first, second = agent.tool, agent.tool
+
+    assert first is second
+    assert isinstance(first.test_tool, ToolHandle)
 
 
 @pytest.mark.asyncio
