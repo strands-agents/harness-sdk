@@ -32,6 +32,11 @@ SteeringAction handling for steer_after_model:
     Proceed: Model response accepted without modification
     Guide: Discard model response and retry (message is dropped, model is called again)
     Interrupt: Model response handling paused for human input via interrupt system
+
+Error handling:
+    When steer_before_tool or steer_after_model raises, the handler's on_error setting applies:
+    "throw" (default) re-raises and the invocation fails, "deny" cancels the tool call (it has no
+    effect on a model response, which is accepted), and "proceed" logs and continues (fail-open).
 """
 
 import logging
@@ -39,6 +44,9 @@ from typing import TYPE_CHECKING, Any
 
 from ....agent.invocation_context import _invocation_context_kwargs
 from ....hooks.events import AfterModelCallEvent, BeforeToolCallEvent
+from ....interrupt import InterruptException
+from ....interventions.handler import OnError
+from ....interventions.registry import _resolve_handler_error
 from ....plugins import Plugin, hook
 from ....types.content import Message
 from ....types.streaming import StopReason
@@ -60,6 +68,8 @@ class SteeringHandler(Plugin):
     """
 
     name: str = "steering"
+    on_error: OnError = "throw"
+    """What to do when a steering method raises: ``"throw"`` (default), ``"deny"`` or ``"proceed"``."""
 
     def __init__(self, context_providers: list[SteeringContextProvider] | None = None):
         """Initialize the steering handler.
@@ -101,11 +111,12 @@ class SteeringHandler(Plugin):
                 tool_use=event.tool_use,
                 **_invocation_context_kwargs(self.steer_before_tool, event.invocation_context),
             )
+            self._handle_tool_steering_action(action, event, tool_name)
+        except InterruptException:
+            raise
         except Exception as e:
-            logger.debug("tool_name=<%s>, error=<%s> | tool steering handler guidance failed", tool_name, e)
-            return
-
-        self._handle_tool_steering_action(action, event, tool_name)
+            if deny := _resolve_handler_error(self.name, self.on_error, "steer_before_tool", e):
+                event.cancel_tool = f"DENIED: {deny.reason}"
 
     def _handle_tool_steering_action(
         self, action: ToolSteeringAction, event: BeforeToolCallEvent, tool_name: str
@@ -148,11 +159,12 @@ class SteeringHandler(Plugin):
             action = await self.steer_after_model(
                 agent=event.agent, message=event.stop_response.message, stop_reason=event.stop_response.stop_reason
             )
+            await self._handle_model_steering_action(action, event)
+        except InterruptException:
+            raise
         except Exception as e:
-            logger.debug("error=<%s> | model steering handler guidance failed", e)
-            return
-
-        await self._handle_model_steering_action(action, event)
+            if _resolve_handler_error(self.name, self.on_error, "steer_after_model", e):
+                logger.warning("handler=<%s>, event=<steer_after_model> | deny has no effect, proceeding", self.name)
 
     async def _handle_model_steering_action(self, action: ModelSteeringAction, event: AfterModelCallEvent) -> None:
         """Handle the steering action for model responses by modifying response handling flow.

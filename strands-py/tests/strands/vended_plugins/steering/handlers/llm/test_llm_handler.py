@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from strands.agent.invocation_context import _create_invocation_context, _reached_limit
+from strands.hooks.events import BeforeToolCallEvent
 from strands.models import BedrockModel, CacheConfig
 from strands.tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
 from strands.vended_plugins.steering.core.action import Guide, Interrupt, Proceed
@@ -149,30 +150,30 @@ async def test_steer_interrupt_decision(mock_agent_class):
 
 @pytest.mark.asyncio
 @patch("strands.agent.Agent")
-async def test_steer_unknown_decision(mock_agent_class):
-    """Test steer method with unknown decision defaults to proceed."""
-    system_prompt = "Test prompt"
-    handler = LLMSteeringHandler(system_prompt)
+async def test_steer_unknown_decision_raises(mock_agent_class):
+    """An unrecognized decision is an error, so the handler's on_error applies."""
+    handler = LLMSteeringHandler("Test prompt")
+    mock_steering_decision = Mock(decision="unknown", reason="Invalid decision")
+    mock_agent_class.return_value = Mock(return_value=Mock(structured_output=mock_steering_decision))
 
-    mock_steering_agent = Mock()
-    mock_agent_class.return_value = mock_steering_agent
+    with pytest.raises(ValueError, match="Unknown LLM steering decision: unknown"):
+        await handler.steer_before_tool(agent=Mock(), tool_use={"name": "test_tool", "input": {}})
 
-    # Mock LLMSteering with unknown decision (bypass validation)
-    mock_steering_decision = Mock()
-    mock_steering_decision.decision = "unknown"
-    mock_steering_decision.reason = "Invalid decision"
 
-    mock_result = Mock()
-    mock_result.structured_output = mock_steering_decision
-    mock_steering_agent.return_value = mock_result
+@pytest.mark.asyncio
+@patch("strands.agent.Agent")
+async def test_unknown_decision_with_on_error_deny_cancels_tool(mock_agent_class):
+    handler = LLMSteeringHandler("Test prompt")
+    handler.on_error = "deny"
+    mock_steering_decision = Mock(decision="unknown", reason="Invalid decision")
+    mock_agent_class.return_value = Mock(return_value=Mock(structured_output=mock_steering_decision))
+    event = BeforeToolCallEvent(
+        agent=Mock(), selected_tool=None, tool_use={"name": "test_tool", "input": {}}, invocation_state={}
+    )
 
-    agent = Mock()
-    tool_use = {"name": "test_tool", "input": {"param": "value"}}
+    await handler.provide_tool_steering_guidance(event)
 
-    result = await handler.steer_before_tool(agent=agent, tool_use=tool_use)
-
-    assert isinstance(result, Proceed)
-    assert "Unknown LLM decision, defaulting to proceed" in result.reason
+    assert event.cancel_tool == "DENIED: Handler threw: Unknown LLM steering decision: unknown"
 
 
 @pytest.mark.asyncio

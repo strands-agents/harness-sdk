@@ -20,7 +20,7 @@ from ..hooks.registry import HookOrder, HookRegistry
 from ..interrupt import InterruptException
 from ..types.content import _generate_tracking_id
 from .actions import Confirm, Deny, Guide, InterventionAction, LifecycleEvent, Proceed, Transform, default_evaluate
-from .handler import InterventionHandler
+from .handler import InterventionHandler, OnError
 
 logger = logging.getLogger(__name__)
 
@@ -248,20 +248,22 @@ class InterventionRegistry:
             apply(event, Guide(feedback=feedback), "")
 
     def _handle_error(self, handler: InterventionHandler, method: str, error: Exception) -> InterventionAction | None:
-        error_msg = str(error)
+        return _resolve_handler_error(handler.name, handler.on_error, method, error)
 
-        if handler.on_error == "throw":
-            raise error
-        elif handler.on_error == "deny":
-            logger.warning("handler=<%s>, event=<%s>, on_error=<deny> | %s", handler.name, method, error_msg)
-            return Deny(reason=f"Handler threw: {error_msg}")
-        elif handler.on_error == "proceed":
-            logger.warning(
-                "handler=<%s>, event=<%s>, on_error=<proceed> | handler error skipped (fail-open) | %s",
-                handler.name,
-                method,
-                error_msg,
-            )
-            return None
-        else:
-            raise error
+
+def _resolve_handler_error(handler_name: str, on_error: OnError, method: str, error: Exception) -> Deny | None:
+    """Apply an ``on_error`` policy: re-raise for ``'throw'``, return a Deny for ``'deny'``, None for ``'proceed'``."""
+    error_msg = str(error)
+
+    if on_error == "deny":
+        logger.warning("handler=<%s>, event=<%s>, on_error=<deny> | %s", handler_name, method, error_msg)
+        return Deny(reason=f"Handler threw: {error_msg}")
+    elif on_error == "proceed":
+        logger.warning(
+            "handler=<%s>, event=<%s>, on_error=<proceed> | handler error skipped (fail-open) | %s",
+            handler_name,
+            method,
+            error_msg,
+        )
+        return None
+    raise error

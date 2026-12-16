@@ -200,6 +200,39 @@ Attach the handler through the interventions framework:
 
 For best practices on writing steering prompts, see the [Agent Standard Operating Procedures (SOP)](https://github.com/strands-agents/agent-sop) framework.
 
+## Error handling
+
+If a steering handler raises (a bug in your code, an unreachable model, or an LLM
+decision the handler does not recognize), its <Syntax py="on_error" ts="onError" />
+setting decides what happens, as for any
+[intervention handler](./index.mdx#error-handling):
+
+- `'throw'` (default): the error is re-raised and the invocation fails.
+- `'deny'`: the tool call is cancelled (fail-closed). After a model response it has no
+  effect and the response is accepted.
+- `'proceed'`: the tool call or model response continues as if the handler returned
+  `Proceed` (fail-open).
+
+`'deny'` and `'proceed'` log the error at warning level. An interrupt raised for human
+input always propagates, whatever the setting.
+
+<Tabs>
+<Tab label="Python">
+
+```python
+--8<-- "user-guide/sdk/agents/interventions/steering.py:error_handling"
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```typescript
+--8<-- "user-guide/sdk/agents/interventions/steering.ts:error_handling"
+```
+
+</Tab>
+</Tabs>
+
 ## The tool ledger provider
 
 The built-in tool ledger provider tracks tool call history within a session so the steering handler can reason about patterns like repeated failures, excessive retries, or tool usage sequences. It records each tool call's name and input arguments, start and end timestamps, execution status (`pending`, `success`, `error`), and result or error content.
