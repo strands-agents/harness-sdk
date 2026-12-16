@@ -448,10 +448,11 @@ pub(crate) async fn count_block_tokens(agent: &LocalAgent, role: Role, block: &C
 
 const EMERGENCY_REMOVAL_RATIO: f64 = 0.2;
 
-/// The last-resort strategy the context manager appends: when the window still overflows after
-/// every configured strategy, it drops the oldest 20% of the messages after message 0, ignoring
-/// pins so an all-pinned overflow is still recoverable, but keeping the user message that opened
-/// the current turn (`EmergencyTruncateStrategy`).
+/// The last-resort strategy the context manager appends: it drops the oldest 20% of the messages
+/// after message 0 on an overflow the model reported, and in the pre-model pass on a count of its
+/// own that puts the estimate at the limit. Pins are ignored so an all-pinned overflow is still
+/// recoverable, but the user message that opened the current turn is kept
+/// (`EmergencyTruncateStrategy`).
 #[derive(Debug, Default)]
 pub struct EmergencyTruncateStrategy;
 
