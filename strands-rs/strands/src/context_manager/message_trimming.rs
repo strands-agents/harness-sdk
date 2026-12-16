@@ -208,7 +208,7 @@ fn merge_metadata(earlier: Option<MessageMetadata>, later: Option<MessageMetadat
 ///
 /// # Errors
 ///
-/// The placeholder's error, such as a failed token count.
+/// The placeholder's error.
 pub(crate) async fn remove_messages(
     agent: &mut LocalAgent,
     to_remove: &[usize],
@@ -225,7 +225,7 @@ pub(crate) async fn remove_messages(
 ///
 /// # Errors
 ///
-/// The placeholder's error, such as a failed token count.
+/// The placeholder's error.
 pub(crate) async fn remove_messages_keeping(
     agent: &mut LocalAgent,
     to_remove: &[usize],
