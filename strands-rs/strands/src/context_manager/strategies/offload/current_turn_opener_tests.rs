@@ -351,16 +351,8 @@ async fn keeps_the_request_as_a_user_message_after_summarizing_the_tool_loop() {
         Some(SUMMARY_FOLLOWS_NEXT_USER_MESSAGE)
     );
     assert_eq!(messages[2].tracking_id(), opener);
-    assert!(matches!(messages[3].content[0], ContentBlock::ToolUse(_)));
-    assert!(
-        messages[3]
-            .content
-            .last()
-            .unwrap()
-            .as_text()
-            .unwrap()
-            .starts_with("[Summarized")
-    );
+    assert!(messages[3].content[0].as_text().unwrap().starts_with("[Summarized"));
+    assert!(matches!(messages[3].content.last(), Some(ContentBlock::ToolUse(_))));
     assert_eq!(model.summarize_calls().len(), 1);
 }
 
