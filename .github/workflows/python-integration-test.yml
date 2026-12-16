@@ -153,7 +153,11 @@ jobs:
         run: |
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '"\(.state) \(.head.sha)"')
           read -r state head <<< "$pr"
-          if [ "$state" != open ] || [ "$head" != "$HEAD_SHA" ]; then
+          if [ "$state" != closed ] && { [ "$state" != open ] || ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; }; then
+            echo "::error::Unexpected API response for PR #$PR_NUMBER: '$pr'"
+            exit 1
+          fi
+          if [ "$state" = closed ] || [ "$head" != "$HEAD_SHA" ]; then
             echo "::notice::PR #$PR_NUMBER is $state at $head, this run is for $HEAD_SHA; skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "publish=false" >> "$GITHUB_OUTPUT"
