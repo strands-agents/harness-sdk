@@ -12,7 +12,7 @@ import {
 import { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { McpClient, McpStartupTimeoutError, type McpClientConfig } from '../client.js'
-import type { McpTool } from '../../tools/mcp-tool.js'
+import { McpTool } from '../../tools/mcp-tool.js'
 import { logger } from '../../logging/index.js'
 
 const transportFactory = vi.hoisted(() => ({ create: (): unknown => undefined }))
@@ -483,6 +483,15 @@ describe('McpClient autoReconnect', () => {
     expect(results).toEqual(Array(4).fill(expect.objectContaining(ok())))
     expect(server.transports).toHaveLength(2)
     expect(server.toolCalls).toBe(8)
+  })
+
+  it('replaces a terminated session on the first call of a client that connected lazily', async () => {
+    const client = new McpClient({ url: 'https://example.com/mcp', autoReconnect: true })
+    const tool = new McpTool({ name: 'echo', description: '', inputSchema: { type: 'object' }, client })
+    server.failToolCall.mockImplementation((session) => (session === 0 ? sessionNotFound() : undefined))
+
+    await expect(call(client, tool)).resolves.toEqual(expect.objectContaining(ok()))
+    expect(server.transports).toHaveLength(2)
   })
 
   it('fails an in-flight call over to the session another caller rebuilt', async () => {

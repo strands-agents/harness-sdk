@@ -1289,8 +1289,10 @@ export class McpClient {
         // A rebuild this call ran uses up its retry; one another caller already finished does not.
         retryAllowed = false
         retryAllowed = !(await this._reconnect(undefined, signal))
-        epoch = this._sessionEpoch
       }
+      // Connects a client that never has before, so `epoch` names the session the call runs on.
+      await this._connectOrThrow()
+      epoch = this._sessionEpoch
       return await invoke()
     } catch (error) {
       if (!retryAllowed || !isSessionLostError(error) || !this._canReconnect()) throw error
