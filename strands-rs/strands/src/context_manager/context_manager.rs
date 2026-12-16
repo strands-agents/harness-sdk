@@ -23,6 +23,7 @@ use crate::error::{Error, Result};
 use crate::hooks::{
     AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, HookCallbackOptions, HookOrder, MessageAddedEvent,
 };
+use crate::logging::warn_once;
 use crate::models::Model;
 use crate::models::model_proxy::{CallTools, count_request_tokens};
 use crate::plugins::Plugin;
@@ -198,6 +199,20 @@ fn agentic_strategies() -> Result<Vec<Arc<dyn ContextStrategy>>> {
     preset_strategies(8_000, "100%")
 }
 
+/// A count the provider cannot give runs the pipeline on a zero count rather than failing the
+/// turn. An overflow pass needs no measurement, so there it changes nothing; ahead of one it means
+/// no reduction until the model refuses a request, which is worth saying but not worth repeating
+/// every turn for an outage that persists.
+fn log_count_failure(agent_id: &str, error: &Error, overflow: bool) {
+    if overflow {
+        tracing::debug!("agent_id=<{agent_id}>, error=<{error}> | token count failed, reducing unmeasured");
+        return;
+    }
+    warn_once(&format!(
+        "agent_id=<{agent_id}>, error=<{error}> | token count failed, not reducing ahead of the limit"
+    ));
+}
+
 /// Runs the pipeline once; a failing strategy is logged and the next runs.
 async fn run_strategies(
     strategies: &[Arc<dyn ContextStrategy>],
@@ -213,11 +228,8 @@ async fn run_strategies(
         Some(tokens) => Ok(tokens),
         None => count_request_tokens(agent, agent.messages()).await,
     };
-    // A count the provider cannot give is not fatal: reducing ahead of the limit is an
-    // optimization, and an overflow pass needs no measurement at all, so the pipeline runs on a
-    // zero count rather than failing the turn.
     if let Err(error) = &input_tokens {
-        tracing::warn!("agent_id=<{agent_id}>, error=<{error}> | token count failed, utilization unknown");
+        log_count_failure(&agent_id, error, overflow);
     }
     let mut state = ContextState::new(agent, model.estimate_utilization(input_tokens.unwrap_or(0)))
         .with_overflow(overflow)

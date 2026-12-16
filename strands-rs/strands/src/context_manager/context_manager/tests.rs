@@ -12,6 +12,7 @@ use crate::context_manager::test_support::{
 use crate::error::ContextWindowOverflowError;
 use crate::models::{CountTokensOptions, Model};
 use crate::plugins::PluginRegistry;
+use crate::test_support::record_logs;
 use crate::types::{ContentBlock, Message, Role, ToolResultBlock, ToolResultContent};
 
 struct Scripted {
@@ -358,6 +359,49 @@ async fn runs_on_a_zero_count_when_the_count_fails_and_nothing_is_projected() {
     fire_before_model_call_unprojected(&mut agent).await;
 
     assert_eq!(*utilization.lock().unwrap(), Some(0.0));
+}
+
+/// Running unmeasured ahead of the limit means not reducing at all, which is worth saying — but a
+/// counting API stays down for more than one turn, so saying it per turn floods the logs
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>).
+#[tokio::test]
+async fn warns_once_that_a_failing_count_stops_reduction_ahead_of_the_limit() {
+    let (logs, _guard) = record_logs();
+    let manager = manager_with(Scripted::new(false));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 0.9).with_failing_count());
+    let mut agent = LocalAgent::new("warn-once-count-agent", failing);
+    *agent.messages_mut() = alternating(&["a", "b"]);
+    manager.init_agent(&mut agent).await.unwrap();
+
+    fire_before_model_call_unprojected(&mut agent).await;
+    fire_before_model_call_unprojected(&mut agent).await;
+
+    let text = logs.text();
+    assert_eq!(
+        text.matches("agent_id=<warn-once-count-agent>, error=<").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("not reducing ahead of the limit"), "{text}");
+}
+
+/// An overflow pass skips the utilization check, so a count it could not get changed nothing and
+/// warning about it would be noise.
+#[tokio::test]
+async fn does_not_warn_about_a_failing_count_on_overflow() {
+    let (logs, _guard) = record_logs();
+    let manager = manager_with(Scripted::new(true));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 0.0).with_failing_count());
+    let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
+
+    assert!(fire_overflow(&mut agent).await);
+
+    let warnings = logs.text();
+    let warnings: Vec<&str> = warnings
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("token count failed"))
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 #[tokio::test]
