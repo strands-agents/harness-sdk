@@ -341,6 +341,27 @@ async fn retrieves_json_content_as_parsed_object() {
 }
 
 #[tokio::test]
+async fn refuses_stored_audio_a_tool_result_cannot_carry() {
+    for extra in [json!({}), json!({"pattern": "A"})] {
+        let archive = archive();
+        let data = json!({"audio": {"format": "mp3", "source": {"bytes": "AAAA"}}});
+        let reference = archive
+            .store("msg-1", 1, &serde_json::to_vec(&data).unwrap())
+            .await
+            .unwrap();
+        let mut input = json!({"reference": reference});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(
+            invoke_error(&archive, input).await,
+            format!("content for reference {reference} is audio, which a tool result cannot carry")
+        );
+    }
+}
+
+#[tokio::test]
 async fn returns_error_when_searching_non_text_content() {
     let archive = archive();
     let data = json!({"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}});

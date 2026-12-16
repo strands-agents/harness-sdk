@@ -27,6 +27,7 @@ from ..types.tools import ToolChoice, ToolSpec, ToolUse
 from ._cache_points import (
     cache_control,
     cache_point,
+    defaults_tools_point,
     limit_cache_points,
     messages_with_cache_point,
     section_ttls,
@@ -411,7 +412,7 @@ class LiteLLMModel(OpenAIModel):
 
         Builds the request as ``OpenAIModel`` does. For a backend that takes cache points, with ``cache_config`` set,
         it first places cache points on the system prompt and the latest user message, ahead of its rebuilt trailing
-        blocks. It also marks the last tool when ``cache_config.tools_ttl`` asks for it and keeps the request within
+        blocks. It also marks the last tool unless ``cache_config.tools_ttl`` is False, and keeps the request within
         the backend's cache point limit;
         for any other backend it drops message cache points, which only those backends accept. It then leaves out
         the ``prompt_cache_key`` resolved from ``cache_config`` when LiteLLM would reject it for the model.
@@ -464,8 +465,8 @@ class LiteLLMModel(OpenAIModel):
             **kwargs,
         )
         if takes_cache_points:
-            _add_tools_cache_point(request, cache_config)
-            _limit_cache_points(request)
+            tools_marked = _add_tools_cache_point(request, cache_config)
+            _limit_cache_points(request, tools_marked and defaults_tools_point(cache_config))
         self._drop_rejected_cache_key(request)
         return request
 
@@ -987,16 +988,17 @@ def _without_message_cache_points(messages: Messages) -> Messages:
     return [{**message, "content": [b for b in message["content"] if "cachePoint" not in b]} for message in messages]
 
 
-def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | None) -> None:
-    """Mark the last tool with ``cache_control`` when ``tools_ttl`` is True or a TTL string."""
-    if cache_config is None or cache_config.tools_ttl in (None, False) or not request.get("tools"):
-        return
+def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | None) -> bool:
+    """Mark the last tool with ``cache_control`` unless ``tools_ttl`` is False, and return whether it was marked."""
+    if cache_config is None or cache_config.tools_ttl is False or not request.get("tools"):
+        return False
     ttl = section_ttls(cache_config).tools
     marked = {**request["tools"][-1], "cache_control": cache_control(ttl)}
     request["tools"] = [*request["tools"][:-1], marked]
+    return True
 
 
-def _limit_cache_points(request: dict[str, Any]) -> None:
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
     """Drop cache points over the backend's limit, the earliest first."""
     messages = [message for message in request["messages"] if isinstance(message.get("content"), list)]
     system_messages = next((index for index, m in enumerate(messages) if m.get("role") != "system"), len(messages))
@@ -1006,6 +1008,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         lambda part: part.get("cache_control") is not None,
         lambda part: part["cache_control"].get("ttl"),
         lambda part: {key: value for key, value in part.items() if key != "cache_control"},
+        default_tools_point=default_tools_point,
     )
     if limited is None:
         return
