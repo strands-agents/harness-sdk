@@ -214,9 +214,12 @@ pub(crate) struct EndToolCallSpanOptions<'a> {
     pub(crate) error: Option<SpanError>,
 }
 
+/// A span with an empty field per attribute, or a disabled span when telemetry is `$disabled`, so
+/// the caller's span stays current.
 macro_rules! gen_ai_span {
-    ($parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
+    ($disabled:expr, $parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
         match $parent {
+            _ if $disabled => Span::none(),
             Some(parent) => tracing::info_span!(
                 target: TARGET, parent: &parent, $name,
                 "otel.name" = Empty, "otel.status_code" = Empty, "otel.status_description" = Empty,
@@ -234,9 +237,9 @@ macro_rules! gen_ai_span {
 }
 
 macro_rules! usage_fields {
-    ($parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
+    ($disabled:expr, $parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
         gen_ai_span!(
-            $parent, $name,
+            $disabled, $parent, $name,
             "gen_ai.usage.prompt_tokens", "gen_ai.usage.input_tokens", "gen_ai.usage.completion_tokens",
             "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens", "gen_ai.usage.cache_read.input_tokens",
             "gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cache_creation.input_tokens",
@@ -344,6 +347,7 @@ impl Tracer {
             state.current_cycle = None;
         }
         let span = usage_fields!(
+            self.settings.disabled,
             None::<Span>,
             "invoke_agent",
             "gen_ai.operation.name",
@@ -411,7 +415,12 @@ impl Tracer {
             state.tool_order.clear();
             (state.agent_span.clone(), state.generation, cycle)
         };
-        let span = gen_ai_span!(parent, "execute_agent_loop_cycle", "agent_loop.cycle_id");
+        let span = gen_ai_span!(
+            self.settings.disabled,
+            parent,
+            "execute_agent_loop_cycle",
+            "agent_loop.cycle_id"
+        );
         if !span.is_disabled() {
             let mut attributes = Attributes::new();
             attributes.set("agent_loop.cycle_id", cycle_id);
@@ -432,6 +441,7 @@ impl Tracer {
     pub(crate) fn start_model_invoke_span(self: &Arc<Self>, options: StartModelInvokeSpanOptions<'_>) -> ModelSpan {
         let (parent, trace) = self.child_trace(AgentTrace::start("stream_messages"));
         let span = usage_fields!(
+            self.settings.disabled,
             parent,
             "chat",
             "gen_ai.operation.name",
@@ -465,6 +475,7 @@ impl Tracer {
         trace.metadata.insert("toolName".to_owned(), json!(tool.name));
         let (parent, trace) = self.child_trace(trace);
         let span = gen_ai_span!(
+            self.settings.disabled,
             parent,
             "execute_tool",
             "gen_ai.operation.name",
