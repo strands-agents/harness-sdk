@@ -7,6 +7,7 @@ const PROBABILITY_TOLERANCE = 1e-6
 // System One servers such as strands-decider round each probability to 4 decimals,
 // so a distribution over N choices may sum to 1 within N * 5e-5.
 const PROBABILITY_ROUNDING_TOLERANCE = 5e-5
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 
 /**
  * Request mapping and limits shared by every System One transport.
@@ -88,9 +89,20 @@ export function resolveSystemOneProviderConfig(
     apiKey,
     modelId,
     defaultMinConfidence,
-    fetch: (input, init) => fetchImplementation(input, init),
+    // Like Python's default httpx client, only the default fetch gets a timeout; a caller's fetch sets its own.
+    fetch:
+      options.fetch === undefined
+        ? (input, init): Promise<Response> =>
+            fetchImplementation(input, { ...init, signal: withDefaultTimeout(init?.signal) })
+        : (input, init): Promise<Response> => fetchImplementation(input, init),
     ...(defaults.maxQuestions !== undefined && { maxQuestions: defaults.maxQuestions }),
   }
+}
+
+/** Aborting the fetch signal also aborts reading the response body, so the deadline covers the whole request. */
+function withDefaultTimeout(cancelSignal: AbortSignal | null | undefined): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS)
+  return cancelSignal ? AbortSignal.any([cancelSignal, timeoutSignal]) : timeoutSignal
 }
 
 interface WireNoulQuestion {

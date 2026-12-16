@@ -376,6 +376,64 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
       await expect(pending).rejects.toBeInstanceOf(ModelError)
     })
 
+    it('bounds a request through the default fetch with a 30-second timeout', async () => {
+      const timeoutController = new AbortController()
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutController.signal)
+      const fetch = vi.fn(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          })
+      )
+      vi.stubGlobal('fetch', fetch)
+      const decision = create({ apiKey: 'test-key' })
+
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      const timeoutError = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      timeoutController.abort(timeoutError)
+      const error = await pending.then(
+        () => undefined,
+        (caught: unknown) => caught
+      )
+
+      expect(timeout).toHaveBeenCalledWith(30_000)
+      expect(error).toBeInstanceOf(ModelError)
+      expect((error as Error).message).toBe(
+        `${providerName} decision request failed: The operation was aborted due to timeout`
+      )
+      expect((error as Error).cause).toBe(timeoutError)
+    })
+
+    it('combines the default timeout with the cancel signal', async () => {
+      const timeoutSignal = new AbortController().signal
+      vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutSignal)
+      const fetch = fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }))
+      vi.stubGlobal('fetch', fetch)
+      const decision = create({ apiKey: 'test-key' })
+      const controller = new AbortController()
+
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } }, { cancelSignal: controller.signal })
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+
+      const [combined, timeoutOnly] = vi.mocked(fetch).mock.calls.map(([, init]) => init?.signal)
+      expect(timeoutOnly).toBe(timeoutSignal)
+      expect(combined?.aborted).toBe(false)
+      controller.abort(new Error('cancelled'))
+      expect(combined?.aborted).toBe(true)
+      expect(combined?.reason).toEqual(new Error('cancelled'))
+    })
+
+    it('leaves the timeout of a caller-supplied fetch to the caller', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      const fetch = fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }))
+      const decision = create({ apiKey: 'test-key', fetch })
+
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+
+      expect(timeout).not.toHaveBeenCalled()
+      expect(vi.mocked(fetch).mock.calls[0]?.[1]).not.toHaveProperty('signal')
+    })
+
     it.each([429, 503, 529])('maps HTTP %s to ModelThrottledError with the HTTP failure as cause', async (status) => {
       const decision = create({
         apiKey: 'test-key',
