@@ -333,6 +333,7 @@ class ToolRegistry:
 
     def _register_tool_provider(self, provider: ToolProvider) -> list[str]:
         """Load a provider's tools, recording which it owns and following an MCP client's tool-list changes."""
+        # Imported here so `import strands` stays free of the mcp SDK and httpx (an import-cost test checks this).
         from .mcp.mcp_client import MCPClient
 
         self._tool_providers.append(provider)
