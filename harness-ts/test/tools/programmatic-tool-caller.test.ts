@@ -167,7 +167,7 @@ describe('programmatic_tool_caller', () => {
     ['import subprocess', 'ModuleNotFoundError'],
     ['import socket', 'ModuleNotFoundError'],
     ['print(().__class__.__bases__)', 'AttributeError'],
-    ["print(eval('1 + 1'))", 'NameError'],
+    ['print(eval("__import__(\'os\')"))', 'NameError'],
     ['print(__builtins__)', 'NameError'],
   ])('keeps the host unreachable: %s', async (code, expected) => {
     const result = await run(agentWith(calculator), code)
@@ -176,8 +176,8 @@ describe('programmatic_tool_caller', () => {
   })
 
   it('bounds a synchronous busy loop via the VM duration limit', async () => {
-    const previous = LIMITS.maxDurationSecs
-    LIMITS.maxDurationSecs = 0.3
+    const previous = LIMITS.maxFeedDurationSecs
+    LIMITS.maxFeedDurationSecs = 0.3
     try {
       const start = Date.now()
       const result = await run(agentWith(calculator), 'while True:\n    pass')
@@ -185,7 +185,7 @@ describe('programmatic_tool_caller', () => {
       expect(text(result)).toContain('TimeoutError')
       expect(Date.now() - start).toBeLessThan(5000)
     } finally {
-      LIMITS.maxDurationSecs = previous
+      LIMITS.maxFeedDurationSecs = previous
     }
   })
 

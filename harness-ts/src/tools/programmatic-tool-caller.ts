@@ -46,7 +46,7 @@ type MontyModule = typeof import('@pydantic/monty')
 // is bounded separately by `timeoutMs`. Suspensions are host round trips: a sequentially awaited
 // tool call costs two, a gathered one about one, so this is roughly 500 sequential calls per run.
 // Exported for tests, which lower the duration to exercise the limit quickly.
-export const LIMITS = { maxDurationSecs: 60, maxMemory: 256 * 1024 * 1024, maxSuspensions: 1_000 }
+export const LIMITS = { maxFeedDurationSecs: 60, maxMemory: 256 * 1024 * 1024, maxSuspensions: 1_000 }
 
 // Inner tool calls in flight at once per run: `asyncio.gather` over a big list must not fan out
 // unbounded against the same agent (a model turn is naturally bounded by its handful of tool_use blocks).
@@ -84,9 +84,9 @@ export const DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION =
   '`math`, `datetime`, `collections`, `itertools`, `functools`, `dataclasses`, `typing`, `base64` ' +
   "are importable; filesystem, network, and subprocess access do not exist -- use the agent's tools " +
   'for those; other standard-library modules may be missing (for example `difflib`, `string`, `heapq`). ' +
-  'Generators (`yield`), class inheritance, `match`, and `del` are not supported, and `%` string ' +
-  'formatting may not be -- use f-strings. `asyncio.gather` takes positional arguments only (no ' +
-  '`return_exceptions`; catch errors inside each coroutine instead), and `re` has no `subn`. Use this ' +
+  'Generators (`yield`), class inheritance, and `del` are not supported. `asyncio.gather` takes ' +
+  'positional arguments only (no `return_exceptions`; catch errors inside each coroutine instead), and ' +
+  '`re` has no `subn`. Use this ' +
   'to chain, loop over, filter, or parallelize tool calls in a single turn instead of one tool call ' +
   'per model round-trip, keeping large intermediate results out of the conversation.'
 
@@ -530,7 +530,7 @@ export function makeProgrammaticToolCaller(options: MakeProgrammaticToolCallerOp
         const { monty, inProcess } = await loadMonty()
         const { Monty, MontyError, MontyRuntimeError, MontySyntaxError } = monty
         const limits = inProcess
-          ? { ...LIMITS, maxDurationSecs: Math.min(LIMITS.maxDurationSecs, WASM_MAX_DURATION_SECS) }
+          ? { ...LIMITS, maxFeedDurationSecs: Math.min(LIMITS.maxFeedDurationSecs, WASM_MAX_DURATION_SECS) }
           : LIMITS
         const pool = await Monty.create()
         try {
