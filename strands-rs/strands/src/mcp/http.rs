@@ -39,6 +39,11 @@ use crate::types::JsonValue;
 /// names one of the same class (such as `localhost`); set
 /// [`allow_private_addresses`](Self::allow_private_addresses) for an authorization server on a
 /// private network. Link-local and other reserved addresses are always refused.
+///
+/// With [`issuer`](Self::issuer) set, the client does its own discovery instead. It reads
+/// metadata only from the MCP server's origin and the issuer's, without the private-address
+/// check, and these reads carry no secret. `allow_private_addresses` then applies only to the
+/// token request, so a private-network issuer still needs it.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, bon::Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(on(String, into))]
@@ -51,12 +56,19 @@ pub struct McpClientCredentials {
     #[serde(default)]
     pub scopes: Option<Vec<String>>,
     /// Lets discovered metadata name hosts that resolve to private addresses
-    /// (`allowPrivateAddresses`). Defaults to `false`.
+    /// (`allowPrivateAddresses`). With `issuer` set, it lets the token request reach one.
+    /// Defaults to `false`.
     #[serde(default)]
     #[builder(default)]
     pub allow_private_addresses: bool,
     /// Issuer URL of the authorization server the credentials belong to. When set, they are only
     /// sent there, and only to an `https` token endpoint unless it is on a loopback host.
+    ///
+    /// The first authorization server the MCP server advertises (else its origin) must equal it,
+    /// and so must the `issuer` of the metadata this URL publishes; without metadata, `/token`
+    /// on its origin is used. One trailing `/` is tolerated, with no other normalization (case,
+    /// default port). Anything else fails the connect before a token request. A value that is
+    /// not an `http://` or `https://` URL fails [`McpClient::new`](super::McpClient::new).
     #[serde(default)]
     pub issuer: Option<String>,
 }
