@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { Agent } from '../agent.js'
-import type { Snapshot } from '../../types/snapshot.js'
-import { SNAPSHOT_SCHEMA_VERSION } from '../../types/snapshot.js'
+import type { Snapshot, StoredSnapshot } from '../../types/snapshot.js'
+import { SNAPSHOT_SCHEMA_VERSION, normalizeSnapshot } from '../../types/snapshot.js'
 import {
   ALL_SNAPSHOT_FIELDS,
   SNAPSHOT_PRESETS,
@@ -351,6 +351,34 @@ describe('Snapshot API', () => {
       loadSnapshot(agent, snapshot)
 
       expect(agent.appState.get('existing')).toBe('value')
+    })
+
+    it('restores the data keys strands-py writes', () => {
+      const writtenByPython: StoredSnapshot = {
+        scope: 'agent',
+        schema_version: '1.0',
+        created_at: '2026-11-11T12:00:00.000Z',
+        data: {
+          messages: [{ role: 'user', content: [{ text: 'Hello' }] }],
+          state: { key: 'value' },
+          conversation_manager_state: { __name__: 'SlidingWindowConversationManager', removed_message_count: 0 },
+          interrupt_state: { interrupts: {}, activated: true },
+          system_prompt: 'Restored system prompt',
+          model_state: { responseId: 'resp-1' },
+        },
+        app_data: {},
+      }
+
+      loadSnapshot(agent, normalizeSnapshot(writtenByPython))
+
+      expect(agent.messages).toHaveLength(1)
+      expect(agent.messages[0]).toEqual(
+        new Message({ role: 'user', content: [new TextBlock('Hello')], trackingId: anyTrackingId })
+      )
+      expect(agent.appState.get('key')).toBe('value')
+      expect(agent.systemPrompt).toBe('Restored system prompt')
+      expect(agent.modelState.get('responseId')).toBe('resp-1')
+      expect((agent as unknown as { _interruptState: InterruptState })._interruptState.activated).toBe(true)
     })
   })
 

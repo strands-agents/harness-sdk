@@ -333,6 +333,45 @@ fn restores_nothing_when_part_of_the_snapshot_does_not_decode() {
 }
 
 #[test]
+fn restores_the_data_keys_strands_py_writes() {
+    let written_by_python = r#"{
+        "scope": "agent",
+        "schema_version": "1.0",
+        "created_at": "2026-11-11T12:00:00.000Z",
+        "data": {
+            "messages": [{"role": "user", "content": [{"text": "Hello"}]}],
+            "state": {"key": "value"},
+            "conversation_manager_state": {"__name__": "SlidingWindowConversationManager", "removed_message_count": 0},
+            "interrupt_state": {"interrupts": {}, "activated": true},
+            "system_prompt": "Restored system prompt",
+            "model_state": {"responseId": "resp-1"}
+        },
+        "app_data": {}
+    }"#;
+    let mut agent = agent();
+
+    agent
+        .load_snapshot(&serde_json::from_str::<Snapshot>(written_by_python).unwrap())
+        .unwrap();
+
+    assert_eq!(agent.messages().len(), 1);
+    assert_eq!(agent.messages()[0].content, [ContentBlock::text("Hello")]);
+    assert_eq!(
+        agent.app_state().get::<String>("key").unwrap().as_deref(),
+        Some("value")
+    );
+    assert_eq!(
+        agent.system_prompt(),
+        Some(&SystemPrompt::from("Restored system prompt"))
+    );
+    assert_eq!(
+        agent.model_state().get::<String>("responseId").unwrap().as_deref(),
+        Some("resp-1")
+    );
+    assert!(agent.local.interrupt_state().activated());
+}
+
+#[test]
 fn preserves_messages_through_save_load_cycle() {
     let mut agent = agent();
     let original = vec![

@@ -2377,7 +2377,8 @@ class Agent(AgentBase, LocalAgent):
             self.state = AgentState(data["state"])
         if "conversation_manager_state" in data:
             self.conversation_manager.restore_from_session(copy.deepcopy(data["conversation_manager_state"]))
-        if "interrupt_state" in data:
+        # strands-ts and strands-rs write a null payload when there is no interrupt state.
+        if data.get("interrupt_state") is not None:
             self._interrupt_state = _InterruptState.from_dict(copy.deepcopy(data["interrupt_state"]))
         if "system_prompt" in data:
             self.system_prompt = copy.deepcopy(data["system_prompt"])

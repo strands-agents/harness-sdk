@@ -6,8 +6,9 @@ import {
   DeleteObjectsCommand,
 } from '@aws-sdk/client-s3'
 import type { SnapshotStorage, SnapshotLocation } from './storage.js'
-import type { Snapshot, SnapshotManifest } from './types.js'
+import type { Snapshot, SnapshotManifest, StoredSnapshot } from './types.js'
 import { SessionError } from '../errors.js'
+import { normalizeSnapshot } from '../types/snapshot.js'
 import { validateIdentifier, validateScope, validateUuidV7 } from './validation.js'
 
 const MANIFEST = 'manifest.json'
@@ -117,7 +118,8 @@ export class S3Storage implements SnapshotStorage {
       params.snapshotId === undefined
         ? this._getLatestSnapshotKey(params.location)
         : this._getHistorySnapshotKey(params.location, params.snapshotId)
-    return this._readJSON<Snapshot>(key)
+    const stored = await this._readJSON<StoredSnapshot>(key)
+    return stored === null ? null : normalizeSnapshot(stored)
   }
 
   /**

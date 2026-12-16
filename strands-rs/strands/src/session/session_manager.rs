@@ -1,6 +1,7 @@
 //! The session manager: saves an agent's snapshots to a [`Storage`] and restores them when the
 //! agent initializes.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -152,6 +153,23 @@ struct Inner {
     snapshot_trigger: Option<SnapshotTriggerCallback>,
     ids: UuidV7Source,
     agent_archive: RwLock<Option<Archive>>,
+    /// Scope folders adopted from another SDK, keyed by this SDK's agent id. Set when a restore
+    /// finds the session only under the other SDK's default folder, so later saves continue the
+    /// conversation there instead of forking it into two folders under one session id.
+    adopted_scope_ids: RwLock<HashMap<String, String>>,
+}
+
+/// The scope folder the other SDKs write for an agent that did not set an id.
+///
+/// strands-py defaults an agent's id to `default` where this SDK and strands-ts default to `agent`,
+/// so one session id lands in a different folder in each. Maps each default to the other so a
+/// session started in either is found from the other, and leaves every explicit id alone.
+fn cross_sdk_default_scope_id(scope_id: &str) -> Option<&'static str> {
+    match scope_id {
+        "agent" => Some("default"),
+        "default" => Some("agent"),
+        _ => None,
+    }
 }
 
 impl SessionManager {
@@ -184,6 +202,7 @@ impl SessionManager {
                 snapshot_trigger: config.snapshot_trigger,
                 ids,
                 agent_archive: RwLock::new(None),
+                adopted_scope_ids: RwLock::new(HashMap::new()),
             }),
         })
     }
@@ -264,7 +283,72 @@ impl Inner {
     }
 
     fn location(&self, agent: &LocalAgent) -> SnapshotLocation {
-        SnapshotLocation::new(&self.session_id, Scope::Agent, agent.id())
+        let scope_id = self
+            .adopted_scope_ids
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent.id())
+            .cloned();
+        SnapshotLocation::new(
+            &self.session_id,
+            Scope::Agent,
+            scope_id.unwrap_or_else(|| agent.id().to_owned()),
+        )
+    }
+
+    /// Loads a snapshot, falling back to the scope folder the other SDKs write.
+    ///
+    /// An agent that did not set an id also looks under strands-py's default folder and adopts it
+    /// for the rest of the session, so a conversation started in another SDK continues rather than
+    /// starting over in a second folder under the same session id.
+    async fn load_agent_snapshot(&self, agent: &LocalAgent, snapshot_id: Option<&str>) -> Result<Option<Snapshot>> {
+        let adapter = self.adapter()?;
+        let location = self.location(agent);
+        if let Some(snapshot) = adapter.load_snapshot(&location, snapshot_id).await? {
+            return Ok(Some(snapshot));
+        }
+        let Some(other_scope_id) = cross_sdk_default_scope_id(&location.scope_id) else {
+            return Ok(None);
+        };
+        let other = SnapshotLocation::new(&self.session_id, Scope::Agent, other_scope_id);
+        let Some(snapshot) = adapter.load_snapshot(&other, snapshot_id).await? else {
+            return Ok(None);
+        };
+        tracing::info!(
+            "agent_id=<{}>, scope_folder=<{other_scope_id}>, session_id=<{}> | resuming a session another SDK wrote",
+            agent.id(),
+            self.session_id
+        );
+        self.adopted_scope_ids
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(agent.id().to_owned(), other_scope_id.to_owned());
+        Ok(Some(snapshot))
+    }
+
+    /// Warns when one session id holds a snapshot in both SDKs' default scope folders.
+    ///
+    /// Two snapshots under one session id are confusing to debug, and only the one this agent
+    /// restored is carried forward.
+    async fn warn_on_split_session(&self, agent: &LocalAgent) -> Result<()> {
+        let adopted = self
+            .adopted_scope_ids
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(agent.id());
+        let Some(other_scope_id) = cross_sdk_default_scope_id(agent.id()).filter(|_| !adopted) else {
+            return Ok(());
+        };
+        let other = SnapshotLocation::new(&self.session_id, Scope::Agent, other_scope_id);
+        if self.adapter()?.load_snapshot(&other, None).await?.is_none() {
+            return Ok(());
+        }
+        tracing::warn!(
+            "agent_id=<{}>, other_scope_folder=<{other_scope_id}>, session_id=<{}> | session has a snapshot in both SDKs' default scope folders, continuing this agent's",
+            agent.id(),
+            self.session_id
+        );
+        Ok(())
     }
 
     async fn save_snapshot(&self, agent: &LocalAgent, is_latest: bool) -> Result<()> {
@@ -281,8 +365,7 @@ impl Inner {
     }
 
     async fn restore_snapshot(&self, agent: &mut LocalAgent, snapshot_id: Option<&str>) -> Result<bool> {
-        let location = self.location(agent);
-        let Some(snapshot) = self.adapter()?.load_snapshot(&location, snapshot_id).await? else {
+        let Some(snapshot) = self.load_agent_snapshot(agent, snapshot_id).await? else {
             return Ok(false);
         };
         agent.load_snapshot(&snapshot)?;
@@ -293,6 +376,9 @@ impl Inner {
     async fn on_initialized(&self, agent: &mut LocalAgent) -> Result<()> {
         let had_messages = !agent.messages().is_empty();
         let restored = self.restore_snapshot(agent, None).await?;
+        if restored {
+            self.warn_on_split_session(agent).await?;
+        }
         if restored && had_messages {
             tracing::warn!(
                 "agent_id=<{}>, session_id=<{}> | agent had existing messages that were overwritten by session restore",

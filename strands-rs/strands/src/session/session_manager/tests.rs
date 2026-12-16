@@ -413,6 +413,109 @@ async fn does_not_warn_when_restoring_into_agent_with_no_messages() {
     assert!(!logs.text().contains("WARN"));
 }
 
+// --- cross-SDK scope folders -------------------------------------------------------------------
+
+/// The snapshot another SDK leaves for an agent that did not set an id.
+fn foreign_snapshot(text: &str) -> Snapshot {
+    serde_json::from_value(json!({
+        "schemaVersion": "1.0",
+        "scope": "agent",
+        "createdAt": "2024-01-01T00:00:00.000Z",
+        "data": {"messages": [{"role": "user", "content": [{"text": text}]}]},
+        "appData": {}
+    }))
+    .unwrap()
+}
+
+/// The text of each message's first content block.
+fn message_texts(agent: &LocalAgent) -> Vec<String> {
+    serde_json::to_value(agent.messages())
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| Some(message.pointer("/content/0/text")?.as_str()?.to_owned()))
+        .collect()
+}
+
+/// Guards <https://github.com/strands-agents/harness-sdk/issues/6804>: strands-py names an
+/// unconfigured agent's scope folder `default`, so with default ids each SDK read only its own and
+/// silently recalled nothing from the other.
+#[tokio::test]
+async fn resumes_the_scope_folder_strands_py_writes() {
+    let fixture = Fixture::new();
+    fixture
+        .store("default", "latest", &foreign_snapshot("written by strands-py"))
+        .await;
+    let manager = fixture.manager(SESSION, None);
+    let mut target = agent("agent");
+    attach(&manager, &mut target).await;
+
+    fire_initialized(&mut target).await;
+
+    assert_eq!(message_texts(&target), ["written by strands-py"]);
+}
+
+#[tokio::test]
+async fn keeps_a_resumed_foreign_session_in_one_scope_folder() {
+    let fixture = Fixture::new();
+    fixture
+        .store("default", "latest", &foreign_snapshot("written by strands-py"))
+        .await;
+    let manager = fixture.manager(SESSION, None);
+    let mut target = agent("agent");
+    attach(&manager, &mut target).await;
+
+    fire_initialized(&mut target).await;
+    target.messages_mut().push(Message::user("and another thing"));
+    fire_after_invocation(&mut target).await;
+
+    assert!(fixture.latest(SESSION, "agent").await.is_none());
+    let adopted = fixture.latest(SESSION, "default").await.unwrap();
+    assert_eq!(
+        adopted.data.get("messages").and_then(JsonValue::as_array).map(Vec::len),
+        Some(2)
+    );
+}
+
+#[tokio::test]
+async fn does_not_read_another_agents_scope_folder_for_an_explicit_agent_id() {
+    let fixture = Fixture::new();
+    fixture
+        .store("default", "latest", &foreign_snapshot("written by strands-py"))
+        .await;
+    let manager = fixture.manager(SESSION, None);
+    let mut target = agent("travel");
+    attach(&manager, &mut target).await;
+
+    fire_initialized(&mut target).await;
+
+    assert!(target.messages().is_empty());
+}
+
+#[tokio::test]
+async fn warns_when_a_session_has_a_snapshot_in_both_default_scope_folders() {
+    let fixture = Fixture::new();
+    fixture
+        .store("default", "latest", &foreign_snapshot("written by strands-py"))
+        .await;
+    fixture
+        .store("agent", "latest", &foreign_snapshot("written by strands-rs"))
+        .await;
+    let manager = fixture.manager(SESSION, None);
+    let mut target = agent("agent");
+    attach(&manager, &mut target).await;
+
+    let (logs, guard) = record_logs();
+    fire_initialized(&mut target).await;
+    drop(guard);
+
+    assert_eq!(message_texts(&target), ["written by strands-rs"]);
+    assert!(logs.text().contains(
+        "WARN agent_id=<agent>, other_scope_folder=<default>, session_id=<test-session> | session has a snapshot in both SDKs' default scope folders, continuing this agent's"
+    ));
+}
+
 // --- MessageAddedEvent -------------------------------------------------------------------------
 
 #[tokio::test]

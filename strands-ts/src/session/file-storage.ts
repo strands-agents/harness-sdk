@@ -1,9 +1,10 @@
 import type { SnapshotStorage, SnapshotLocation } from './storage.js'
-import type { Snapshot, SnapshotManifest } from './types.js'
+import type { Snapshot, SnapshotManifest, StoredSnapshot } from './types.js'
 
 import { SessionError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
+import { normalizeSnapshot } from '../types/snapshot.js'
 import { validateIdentifier, validateScope, validateUuidV7 } from './validation.js'
 
 const MANIFEST = 'manifest.json'
@@ -96,7 +97,8 @@ export class FileStorage implements SnapshotStorage {
       params.snapshotId === undefined
         ? await this._getLatestSnapshotPath(params.location)
         : await this._getHistorySnapshotPath(params.location, params.snapshotId)
-    return this._readJSON<Snapshot>(path)
+    const stored = await this._readJSON<StoredSnapshot>(path)
+    return stored === null ? null : normalizeSnapshot(stored)
   }
 
   /**

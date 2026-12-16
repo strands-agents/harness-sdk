@@ -47,6 +47,16 @@ impl SnapshotField {
             Self::Interrupts => "interrupts",
         }
     }
+
+    /// The key strands-py writes this field under, when it differs.
+    fn python_key(self) -> Option<&'static str> {
+        match self {
+            Self::Messages | Self::State => None,
+            Self::SystemPrompt => Some("system_prompt"),
+            Self::ModelState => Some("model_state"),
+            Self::Interrupts => Some("interrupt_state"),
+        }
+    }
 }
 
 impl fmt::Display for SnapshotField {
@@ -259,15 +269,13 @@ pub(crate) fn load_snapshot(agent: &mut LocalAgent, snapshot: &Snapshot) -> Resu
         .get("messages")
         .map(|messages| serde_json::from_value::<Vec<Message>>(messages.clone()))
         .transpose()?;
-    let system_prompt = data
-        .get("systemPrompt")
+    let system_prompt = data_field(data, SnapshotField::SystemPrompt)
         .map(|system_prompt| match system_prompt {
             JsonValue::Null => Ok(None),
             value => serde_json::from_value::<SystemPrompt>(value.clone()).map(Some),
         })
         .transpose()?;
-    let interrupts = data
-        .get("interrupts")
+    let interrupts = data_field(data, SnapshotField::Interrupts)
         .filter(|value| !value.is_null())
         .map(|value| InterruptStateData::from_json(value.clone()))
         .transpose()?;
@@ -281,13 +289,19 @@ pub(crate) fn load_snapshot(agent: &mut LocalAgent, snapshot: &Snapshot) -> Resu
     if let Some(system_prompt) = system_prompt {
         agent.set_system_prompt(system_prompt);
     }
-    if let Some(model_state) = data.get("modelState") {
+    if let Some(model_state) = data_field(data, SnapshotField::ModelState) {
         agent.model_state().load_json(model_state.clone());
     }
     if let Some(interrupts) = interrupts {
         agent.interrupt_state().load_data(interrupts);
     }
     Ok(())
+}
+
+/// A `data` field, read under the key Strands writes or the one strands-py writes.
+fn data_field(data: &JsonObject, field: SnapshotField) -> Option<&JsonValue> {
+    data.get(field.as_str())
+        .or_else(|| field.python_key().and_then(|key| data.get(key)))
 }
 
 #[cfg(test)]
