@@ -6,33 +6,28 @@ import { promisify } from 'node:util'
 import { gzipSync } from 'node:zlib'
 import type { APIRoute, GetStaticPaths } from 'astro'
 import { getEntry } from 'astro:content'
+import { ergoReviewerFiles, getErgoReviewerSample } from '../../util/ergo-reviewer-sample'
 
 const sample = 'ergo-pr-reviewer'
 const filename = `${sample}.tar.gz`
-const sampleFiles = [
-  'Cargo.lock',
-  'Cargo.toml',
-  'README.md',
-  'review-prompt.md',
-  'src/main.rs',
-  'src/repository.rs',
-  'src/verification.rs',
-]
-const licenseFiles = ['LICENSE.APACHE', 'NOTICE']
+const licenseFiles = ['LICENSE', 'NOTICE']
 const run = promisify(execFile)
 
 export const getStaticPaths: GetStaticPaths = async () => {
   const post = await getEntry('blog', 'reviewing-agent-code-amazon-ergo-rust')
-  return post && (!import.meta.env.PROD || !post.data.draft) ? [{ params: { sample } }] : []
+  return post && (!import.meta.env.PROD || !post.data.draft) && getErgoReviewerSample() ? [{ params: { sample } }] : []
 }
 
 export const GET: APIRoute = async () => {
+  const sourceProject = getErgoReviewerSample()
+  if (!sourceProject) return new Response(null, { status: 404 })
+
   const staging = await mkdtemp(join(tmpdir(), `${sample}-`))
   try {
     await mkdir(join(staging, sample, 'src'), { recursive: true })
     const sources = [
-      ...sampleFiles.map((file) => [join('examples', sample, file), file] as const),
-      ...licenseFiles.map((file) => [join('..', file), file] as const),
+      ...ergoReviewerFiles.map((file) => [join(sourceProject.projectDirectory, file), file] as const),
+      ...licenseFiles.map((file) => [join(sourceProject.samplesRoot, file), file] as const),
     ]
     await Promise.all(
       sources.map(async ([source, file]) => {

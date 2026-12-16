@@ -61,7 +61,6 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── AGENTS.md
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
-├── examples/                    # Standalone source projects for site downloads
 ├── external-docs.config.json    # Upstream refs plus site-owned routes and navigation
 ├── SITE-ARCHITECTURE.md          # Detailed Astro/Starlight customizations
 ├── .build/
@@ -78,6 +77,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── components/               # Custom Astro components
 │   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
 │   │   ├── CourseNotice.astro    # Course recording and example update notices
+│   │   ├── ErgoReviewerSource.astro # Blog code excerpts from the samples checkout
 │   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
 │   │   ├── HarnessLandingPage.astro  # Shared landing page design for Harness and Harness SDK
 │   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
@@ -148,6 +148,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── public/
 │   └── docs/api/rust/reference/  # Generated rustdoc HTML (not committed)
 ├── astro.config.mjs              # Astro configuration
+├── ec.config.mjs                 # Shared Expressive Code config for Markdown and components
 ├── package.json                  # Node.js dependencies and scripts
 ├── tsconfig.json                 # TypeScript configuration
 ├── LICENSE
@@ -203,6 +204,9 @@ Run a local development server at http://localhost:4321/:
 ```bash
 npm run dev
 ```
+
+To preview the Ergo reviewer article with its code and download, set `SAMPLES_SOURCE_DIR` to a checkout of
+`strands-agents/samples` that contains `rust/05-technical-use-cases/ergo-pr-reviewer`.
 
 ### 2. Making Changes
 
