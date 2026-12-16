@@ -143,7 +143,7 @@ DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION = (
     "tools for those; other standard-library modules may be missing (for example `difflib`, `string`, "
     "`heapq`). Generators (`yield`), class inheritance, and `del` are not supported. `asyncio.gather` "
     "takes positional arguments only (no `return_exceptions`; catch errors inside each coroutine instead), "
-    "`json.loads` takes no keyword arguments, and `re` has no `subn`. Use this "
+    "and `re` has no `subn`. Use this "
     "to chain, loop over, filter, or parallelize tool calls in a single turn instead of one tool call "
     "per model round-trip, keeping large intermediate results out of the conversation."
 )
