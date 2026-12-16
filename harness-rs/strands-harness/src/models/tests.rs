@@ -1092,8 +1092,11 @@ mod resolve_model {
     #[test]
     fn names_the_openai_feature_for_ollama_and_litellm() {
         for spec in ["ollama/llama3", "litellm/gpt-4o"] {
+            let error = resolve_model(Some(&spec.into()), DEFAULT, ModelRequest::default(), &offline_env())
+                .err()
+                .unwrap();
             assert_eq!(
-                feature_disabled(&plan(spec, Effort::Auto)).to_string(),
+                error.to_string(),
                 format!("model '{spec}' requires the strands-harness feature \"openai\"")
             );
         }
