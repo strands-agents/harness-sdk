@@ -21,6 +21,7 @@ use crate::types::{
 };
 
 type CountFn = Box<dyn Fn(&[Message]) -> u64 + Send + Sync>;
+type CountFailsFn = Box<dyn Fn(&[Message]) -> bool + Send + Sync>;
 type UtilizationFn = Box<dyn Fn(u64) -> f64 + Send + Sync>;
 type StreamHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -47,7 +48,7 @@ pub(crate) struct TestModel {
     inner: MockModel,
     count: CountFn,
     utilization: UtilizationFn,
-    count_fails: bool,
+    count_fails: Option<CountFailsFn>,
     stream_hook: Mutex<Option<StreamHook>>,
     state: Mutex<State>,
 }
@@ -85,7 +86,7 @@ impl TestModel {
             inner: MockModel::new().with_turn(MockTurn::text("Summary of content.").with_usage(stream_usage())),
             count: Box::new(heuristic_count_tokens),
             utilization: Box::new(|_| 0.0),
-            count_fails: false,
+            count_fails: None,
             stream_hook: Mutex::new(None),
             state: Mutex::new(State::default()),
         }
@@ -98,8 +99,17 @@ impl TestModel {
     }
 
     /// Every token count fails.
-    pub(crate) fn with_failing_count(mut self) -> Self {
-        self.count_fails = true;
+    pub(crate) fn with_failing_count(self) -> Self {
+        self.with_count_failing_when(|_| true)
+    }
+
+    /// Token counts fail for the messages `fails` accepts; it is called for every count, so a test
+    /// can fail the nth count of one message.
+    pub(crate) fn with_count_failing_when(
+        mut self,
+        fails: impl Fn(&[Message]) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.count_fails = Some(Box::new(fails));
         self
     }
 
@@ -201,7 +211,7 @@ impl Model for TestModel {
             state.count_calls.push(messages.to_vec());
             state.count_options.push(options);
         }
-        if self.count_fails {
+        if self.count_fails.as_ref().is_some_and(|fails| fails(messages)) {
             return Err(crate::Error::other("count failed"));
         }
         Ok((self.count)(messages))
