@@ -493,7 +493,7 @@ describe('summarize instructions', () => {
   })
 
   it('the guard asks to keep tool results', () => {
-    // Without it, gpt-4o sometimes reported the last tool call as rejected and dropped its result.
+    // Keeps tool results in the summary (#7190).
     expect(SUMMARIZE_GUARD).toContain('including the results of any tool calls')
   })
 
