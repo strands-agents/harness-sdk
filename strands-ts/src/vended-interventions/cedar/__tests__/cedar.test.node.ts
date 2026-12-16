@@ -619,6 +619,26 @@ describe('CedarAuthorization', () => {
         expect(child.agent.appState.get('cedar-authorization')).toStrictEqual({ send_email: 1 })
         expect(parent.agent.appState.get('cedar-authorization')).toStrictEqual({ send_email: 2 })
       })
+
+      it('resetCallCounts without an agent clears every tracked agent', async () => {
+        const cedar = createRateLimit(3)
+        const child = createSender(cedar, 2, 1)
+        const parent = createSender(cedar, 2, 1)
+        await child.agent.invoke('Send', { invocationState: {} })
+        await parent.agent.invoke('Send', { invocationState: {} })
+
+        cedar.resetCallCounts()
+        expect(child.agent.appState.get('cedar-authorization')).toStrictEqual({})
+        expect(parent.agent.appState.get('cedar-authorization')).toStrictEqual({})
+
+        await child.agent.invoke('Send again', { invocationState: {} })
+        await parent.agent.invoke('Send again', { invocationState: {} })
+
+        expect(child.sent.count).toBe(3)
+        expect(parent.sent.count).toBe(3)
+        expect(child.agent.appState.get('cedar-authorization')).toStrictEqual({ send_email: 1 })
+        expect(parent.agent.appState.get('cedar-authorization')).toStrictEqual({ send_email: 1 })
+      })
     })
   })
 
