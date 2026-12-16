@@ -5,6 +5,10 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use rmcp::RoleClient;
+use rmcp::model::{ClientJsonRpcMessage, ClientRequest};
+use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
+use rmcp::transport::{IntoTransport, Transport};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -163,6 +167,16 @@ fn session_ready(client: &McpClient) -> bool {
 
 async fn connected(restartable: &Restartable) -> McpClient {
     let client = restartable.client();
+    client.connect(false).await.unwrap();
+    client
+}
+
+async fn connected_within(restartable: &Restartable, startup_timeout: Duration) -> McpClient {
+    let client = restartable.client_with(McpClientOptions {
+        auto_reconnect: true,
+        startup_timeout: Some(startup_timeout),
+        ..McpClientOptions::default()
+    });
     client.connect(false).await.unwrap();
     client
 }
@@ -351,6 +365,75 @@ async fn does_not_resend_a_tool_call_the_server_answered_with_an_http_error() {
     assert_eq!(sessions.len(), 1, "{sessions:?}");
 }
 
+/// Delivers a `tools/call` and then reports its send as failed, as a connection that resets after
+/// the request went out does.
+struct ResetAfterSend<T>(T);
+
+impl<T: Transport<RoleClient>> Transport<RoleClient> for ResetAfterSend<T> {
+    type Error = std::io::Error;
+
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        let is_tool_call = matches!(
+            &item,
+            ClientJsonRpcMessage::Request(request) if matches!(request.request, ClientRequest::CallToolRequest(_))
+        );
+        let sent = self.0.send(item);
+        async move {
+            sent.await.map_err(std::io::Error::other)?;
+            if is_tool_call {
+                return Err(std::io::ErrorKind::ConnectionReset.into());
+            }
+            Ok(())
+        }
+    }
+
+    fn receive(&mut self) -> impl Future<Output = Option<RxJsonRpcMessage<RoleClient>>> + Send {
+        self.0.receive()
+    }
+
+    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let closing = self.0.close();
+        async move { closing.await.map_err(std::io::Error::other) }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn does_not_resend_a_tool_call_whose_send_failed_in_transit() {
+    let server = TestServer::new();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let transport = McpTransport::from_fn({
+        let (server, starts) = (server.clone(), starts.clone());
+        move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+            let duplex = IntoTransport::<RoleClient, _, _>::into_transport(serve_duplex(server.clone()));
+            async move { Ok::<_, BoxError>(ResetAfterSend(duplex)) }
+        }
+    });
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(transport),
+        options: McpClientOptions {
+            auto_reconnect: true,
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    client.connect(false).await.unwrap();
+
+    let error = call(&client).await.unwrap_err();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    let crate::Error::Mcp(McpError::Sdk { code, .. }) = &error else {
+        panic!("expected an SDK error, got {error:?}");
+    };
+    assert_eq!(*code, McpSdkErrorCode::SendFailed);
+    assert_eq!(server.calls(), ["echo"]);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn keeps_listed_tools_usable_after_a_failed_reconnect_and_the_next_call_tries_again() {
     let server = TestServer::new();
@@ -406,6 +489,64 @@ async fn gives_up_after_the_maximum_number_of_attempts() {
     assert_eq!(restartable.starts(), 1 + 4);
     assert!(!session_ready(&client));
     assert!(server.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn does_not_retry_after_an_attempt_that_waited_out_the_startup_timeout() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = connected_within(&restartable, Duration::from_millis(100)).await;
+    restartable.drop_sessions(&client).await;
+    restartable.slow_connects(Duration::from_millis(500));
+    restartable.refuse(usize::MAX);
+    let started = Instant::now();
+
+    let error = call(&client).await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "MCP client 'strands-agents-rs-sdk' did not start in 100 ms (startup_timeout)"
+    );
+    assert_eq!(started.elapsed(), Duration::from_millis(100));
+    assert_eq!(restartable.starts(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stops_retrying_once_the_next_backoff_delay_would_overrun_the_startup_timeout() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = connected_within(&restartable, Duration::from_millis(400)).await;
+    restartable.drop_sessions(&client).await;
+    restartable.slow_connects(Duration::from_millis(200));
+    restartable.refuse(usize::MAX);
+    let started = Instant::now();
+
+    let error = call(&client).await.unwrap_err();
+
+    assert_eq!(error.to_string(), "connection refused");
+    assert_eq!(started.elapsed(), Duration::from_millis(200));
+    assert_eq!(restartable.starts(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gives_a_later_attempt_only_what_is_left_of_the_startup_timeout() {
+    let restartable = Restartable::new(TestServer::new());
+    let client = connected_within(&restartable, Duration::from_secs(2)).await;
+    restartable.drop_sessions(&client).await;
+    restartable.slow_connects(Duration::from_millis(300));
+    restartable.refuse(1);
+    let started = Instant::now();
+    let pending = spawn_call(&client, None);
+    // The first attempt is refused at 300 ms; the second starts after the 500 ms backoff and hangs.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    restartable.slow_connects(Duration::from_secs(60));
+
+    let error = pending.await.unwrap().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "MCP client 'strands-agents-rs-sdk' did not start in 2000 ms (startup_timeout)"
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert_eq!(restartable.starts(), 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -705,8 +846,32 @@ async fn rebuilds_from_the_failed_state_on_the_next_call_under_continue_on_error
     assert_eq!(client.connection_state(), McpConnectionState::Connected);
 }
 
+#[tokio::test]
+async fn does_not_rebuild_a_legacy_sse_client() {
+    let http = server::serve_http(TestServer::new(), None).await;
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(McpTransport::sse(&http.url("/missing"), None).unwrap()),
+        options: McpClientOptions {
+            auto_reconnect: true,
+            continue_on_error: true,
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    client.connect(false).await.unwrap();
+
+    let error = call(&client).await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "MCP server failed to connect. Call connect(true) to retry."
+    );
+    assert_eq!(http.recorded.paths(), ["/missing"]);
+}
+
 #[tokio::test(start_paused = true)]
-async fn one_shot_transport_cannot_be_rebuilt() {
+async fn says_how_to_reconnect_when_a_caller_supplied_transport_cannot_start_again() {
     let server = TestServer::new();
     let mut server_end = serve_duplex(server.clone());
     let (client_end, mut proxy_end) = tokio::io::duplex(1 << 16);
@@ -740,9 +905,9 @@ async fn one_shot_transport_cannot_be_rebuilt() {
 
     let error = call(&client).await.unwrap_err();
 
-    assert!(
-        error.to_string().starts_with("MCP transport already started"),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        "MCP transport already started and cannot start again; construct a new McpClient or use McpTransport::from_fn"
     );
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert!(!logs.text().contains("mcp reconnect failed, retrying"));

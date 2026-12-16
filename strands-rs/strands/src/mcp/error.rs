@@ -136,21 +136,24 @@ impl McpError {
 
     /// Whether a failed tool call points at a dropped session rather than at the tool itself.
     pub(crate) fn is_session_lost(&self) -> bool {
-        match self {
-            Self::Sdk { code, .. } => matches!(
-                code,
-                McpSdkErrorCode::ConnectionClosed | McpSdkErrorCode::NotConnected | McpSdkErrorCode::SendFailed
-            ),
-            Self::Protocol { .. } => self.is_session_terminated(),
-            Self::StartupTimeout { .. } | Self::Other(_) => false,
-        }
+        let closed = matches!(
+            self,
+            Self::Sdk {
+                code: McpSdkErrorCode::ConnectionClosed | McpSdkErrorCode::NotConnected,
+                ..
+            }
+        );
+        closed || self.is_session_terminated()
     }
 
-    /// Whether the session must be replaced even though its transport looks alive: the server no
-    /// longer knows it, or the transport failed to deliver.
+    /// Whether the server rejected the call because it no longer knows the session, whose
+    /// transport is still alive.
     pub(crate) fn is_session_terminated(&self) -> bool {
         match self {
-            Self::Sdk { code, .. } => *code == McpSdkErrorCode::SendFailed,
+            Self::Sdk {
+                code: McpSdkErrorCode::ClientHttpNotImplemented,
+                message,
+            } => message.ends_with(SESSION_EXPIRED),
             Self::Protocol { code, message, .. } => {
                 let message = message.to_lowercase();
                 SESSION_LOST_ERROR_CODES.contains(code)
@@ -158,7 +161,7 @@ impl McpError {
                         .iter()
                         .any(|pattern| message.contains(pattern))
             }
-            Self::StartupTimeout { .. } | Self::Other(_) => false,
+            _ => false,
         }
     }
 }
@@ -168,6 +171,8 @@ impl McpError {
 // matches no pattern.
 const SESSION_LOST_ERROR_CODES: [i32; 3] = [-32600, 32600, -32001];
 const SESSION_LOST_ERROR_PATTERNS: [&str; 2] = ["session terminated", "session not found"];
+// How `rmcp` words a 404 to a streamable HTTP request that carried a session id.
+const SESSION_EXPIRED: &str = "Session expired (HTTP 404)";
 
 impl From<ErrorData> for McpError {
     fn from(error: ErrorData) -> Self {
@@ -185,7 +190,7 @@ impl From<ServiceError> for McpError {
                 format!("Request timed out after {}ms", timeout.as_millis()),
             ),
             ServiceError::UnexpectedResponse => Self::sdk(McpSdkErrorCode::InvalidResult, "Unexpected response type"),
-            other => match http_response_failure(&other) {
+            other => match streamable_http_send_failure(&other) {
                 Some(code) => Self::sdk(code, other.to_string()),
                 None => Self::transport(other),
             },
@@ -193,9 +198,9 @@ impl From<ServiceError> for McpError {
     }
 }
 
-/// The code of a send the server answered with a failure: it got the request, so the failure is
-/// not a lost session.
-fn http_response_failure(error: &ServiceError) -> Option<McpSdkErrorCode> {
+/// The code of a streamable HTTP send that failed for a reason other than delivery: the transport
+/// had closed, or the server answered with an error status or an unreadable body.
+fn streamable_http_send_failure(error: &ServiceError) -> Option<McpSdkErrorCode> {
     let ServiceError::TransportSend(error) = error else {
         return None;
     };
@@ -204,7 +209,10 @@ fn http_response_failure(error: &ServiceError) -> Option<McpSdkErrorCode> {
     })
     .find_map(
         |error| match error.downcast_ref::<StreamableHttpError<reqwest::Error>>()? {
-            StreamableHttpError::HttpStatus(_) => Some(McpSdkErrorCode::ClientHttpNotImplemented),
+            StreamableHttpError::TransportChannelClosed => Some(McpSdkErrorCode::ConnectionClosed),
+            StreamableHttpError::HttpStatus(_) | StreamableHttpError::SessionExpired => {
+                Some(McpSdkErrorCode::ClientHttpNotImplemented)
+            }
             StreamableHttpError::UnexpectedServerResponse(_)
             | StreamableHttpError::UnexpectedContentType(_)
             | StreamableHttpError::ResponseBodyTooLarge { .. } => Some(McpSdkErrorCode::ClientHttpUnexpectedContent),
@@ -268,17 +276,23 @@ mod tests {
                 false,
             ),
             (McpError::from(ServiceError::TransportClosed), true, false),
-            (
-                McpError::transport("Transport send error: Session expired (HTTP 404)"),
-                true,
-                true,
-            ),
+            (send_failure(StreamableHttpError::TransportChannelClosed), true, false),
             (send_failure(StreamableHttpError::SessionExpired), true, true),
+            // A send that failed on the way may have reached the server.
             (
-                send_failure(StreamableHttpError::Io(std::io::ErrorKind::BrokenPipe.into())),
-                true,
-                true,
+                send_failure(StreamableHttpError::Io(std::io::ErrorKind::ConnectionReset.into())),
+                false,
+                false,
             ),
+            (
+                send_failure(StreamableHttpError::Client(
+                    reqwest::Client::new().get("not a url").build().unwrap_err(),
+                )),
+                false,
+                false,
+            ),
+            (send_failure(StreamableHttpError::SessionRecoveryTimeout), false, false),
+            (McpError::transport("connection reset"), false, false),
             (
                 send_failure(StreamableHttpError::HttpStatus(HttpStatusError::new(500, None))),
                 false,
@@ -314,13 +328,28 @@ mod tests {
 
     #[test]
     fn reports_an_http_error_status_by_its_code() {
-        let McpError::Sdk { code, message } =
-            send_failure(StreamableHttpError::HttpStatus(HttpStatusError::new(500, None)))
-        else {
+        let cases = [
+            (
+                StreamableHttpError::HttpStatus(HttpStatusError::new(500, None)),
+                "HTTP 500",
+            ),
+            (StreamableHttpError::SessionExpired, "Session expired (HTTP 404)"),
+        ];
+        for (error, text) in cases {
+            let McpError::Sdk { code, message } = send_failure(error) else {
+                panic!("expected an SDK error");
+            };
+            assert_eq!(code, McpSdkErrorCode::ClientHttpNotImplemented, "{message}");
+            assert!(message.ends_with(text), "{message}");
+        }
+    }
+
+    #[test]
+    fn reports_a_send_on_a_closed_streamable_http_transport_as_connection_closed() {
+        let McpError::Sdk { code, .. } = send_failure(StreamableHttpError::TransportChannelClosed) else {
             panic!("expected an SDK error");
         };
-        assert_eq!(code, McpSdkErrorCode::ClientHttpNotImplemented);
-        assert!(message.ends_with("HTTP 500"), "{message}");
+        assert_eq!(code, McpSdkErrorCode::ConnectionClosed);
     }
 
     #[test]

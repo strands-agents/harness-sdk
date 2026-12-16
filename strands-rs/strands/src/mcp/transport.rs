@@ -176,6 +176,13 @@ impl McpTransport {
         }
     }
 
+    /// Whether `auto_reconnect` rebuilds a session on this transport. A stdio server that exits
+    /// has crashed or been killed and a restart would lose its state; a dropped SSE connection is
+    /// not rebuilt either.
+    pub(crate) fn auto_reconnects(&self) -> bool {
+        !matches!(self.kind, "stdio" | "sse")
+    }
+
     /// Whether [`start`](Self::start) can still succeed: a one-shot transport starts only once.
     pub(crate) fn can_start(&self) -> bool {
         match &self.source {
