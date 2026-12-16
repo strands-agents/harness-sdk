@@ -228,7 +228,7 @@ export class MockMessageModel extends Model<BaseModelConfig> {
             type: 'toolUseStart',
             name: block.name,
             toolUseId: block.toolUseId,
-            ...(block.namespace && { namespace: block.namespace }),
+            ...(block.providerData && { providerData: block.providerData }),
           },
         }
         yield {

@@ -1068,12 +1068,13 @@ describe('Model', () => {
       })
     })
 
-    it('aggregates a server tool delta into a ServerToolBlock, and keeps the namespace of a tool use', async () => {
+    it('aggregates a server tool delta into a ServerToolBlock, and keeps the provider data of a tool use', async () => {
       const providerData = {
         provider: 'openai_responses',
         modelId: 'gpt-5.4',
         data: { type: 'tool_search_output', tools: [] },
       }
+      const callData = { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } }
       const provider = new TestModelProvider(async function* () {
         yield { type: 'modelMessageStartEvent', role: 'assistant' }
         yield { type: 'modelContentBlockStartEvent' }
@@ -1084,7 +1085,7 @@ describe('Model', () => {
         yield { type: 'modelContentBlockStopEvent' }
         yield {
           type: 'modelContentBlockStartEvent',
-          start: { type: 'toolUseStart', name: 'get_weather', toolUseId: 'call_1', namespace: 'get_weather' },
+          start: { type: 'toolUseStart', name: 'get_weather', toolUseId: 'call_1', providerData: callData },
         }
         yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } }
         yield { type: 'modelContentBlockStopEvent' }
@@ -1097,7 +1098,7 @@ describe('Model', () => {
 
       expect(result.message.content).toEqual([
         new ServerToolBlock({ loadedTools: ['get_weather'], providerData }),
-        new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: {}, namespace: 'get_weather' }),
+        new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: {}, providerData: callData }),
       ])
     })
 

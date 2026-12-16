@@ -552,9 +552,10 @@ function formatToolCall(block: ToolUseBlock, deferral: DeferredToolsRequest | un
     name: block.name,
     arguments: JSON.stringify(block.input),
   }
+  const reported = block.providerData?.provider === REASONING_PROVIDER ? block.providerData.data.namespace : undefined
+  if (typeof reported === 'string') return { ...call, namespace: reported }
   // A call another model made has no namespace, which the API wants for a tool a client tool search loaded.
-  const namespace = block.namespace ?? (deferral?.searchLoaded.has(block.name) ? block.name : undefined)
-  return namespace ? { ...call, namespace } : call
+  return deferral?.searchLoaded.has(block.name) ? { ...call, namespace: block.name } : call
 }
 
 /** A tool result as a function call output, or as the client tool search output of a loader call that loaded tools. */
@@ -1014,7 +1015,9 @@ export function finalizeResponsesStream(state: ResponsesStreamState): ModelStrea
         type: 'toolUseStart',
         name: tc.name,
         toolUseId: tc.callId,
-        ...(tc.namespace && { namespace: tc.namespace }),
+        ...(tc.namespace && {
+          providerData: { provider: REASONING_PROVIDER, modelId: state.modelId, data: { namespace: tc.namespace } },
+        }),
       },
     })
     events.push({

@@ -1656,7 +1656,7 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
         name: 'get_weather',
         toolUseId: 'call_1',
         input: { city: 'Paris' },
-        namespace: 'get_weather',
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } },
       }),
     ])
   })
@@ -1724,7 +1724,7 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
             name: 'get_weather',
             toolUseId: 'call_1',
             input: { city: 'Paris' },
-            namespace: 'get_weather',
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } },
           }),
           new TextBlock('Checking.'),
         ],
@@ -1827,7 +1827,7 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
             name: 'get_weather',
             toolUseId: 'call_1',
             input: { city: 'Paris' },
-            namespace: 'get_weather',
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } },
           }),
         ],
       }),
@@ -1891,6 +1891,36 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
         tools: [functionTool(weather, true)],
       },
     ])
+  })
+
+  it("sends no namespace from another provider's data on a call", async () => {
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({
+            name: 'get_weather',
+            toolUseId: 'call_1',
+            input: { city: 'Paris' },
+            providerData: { provider: 'anthropic', modelId: 'claude-sonnet-4-6', data: { namespace: 'get_weather' } },
+          }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] })],
+      }),
+    ]
+
+    const { request } = await run({ toolSpecs }, { messages })
+
+    expect(request.input.find((item: { type: string }) => item.type === 'function_call')).toEqual({
+      type: 'function_call',
+      call_id: 'call_1',
+      name: 'get_weather',
+      arguments: '{"city":"Paris"}',
+    })
   })
 
   it("puts a call another model made to a tool a client tool search loaded in that tool's namespace", async () => {

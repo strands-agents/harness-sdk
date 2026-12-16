@@ -409,12 +409,12 @@ export interface ToolUseBlockData {
   reasoningSignature?: string
 
   /**
-   * Namespace the model called the tool in, which the OpenAI Responses API reports for a tool it loaded with tool
-   * search and needs back with the call.
+   * Provider-native data for the call, which goes back only to the provider that wrote it, such as the namespace the
+   * OpenAI Responses API gives a tool its tool search loaded and needs back with the call.
    *
    * @experimental
    */
-  namespace?: string
+  providerData?: ProviderData
 }
 
 /**
@@ -449,12 +449,12 @@ export class ToolUseBlock implements ToolUseBlockData, JSONSerializable<{ toolUs
   readonly reasoningSignature?: string
 
   /**
-   * Namespace the model called the tool in, which the OpenAI Responses API reports for a tool it loaded with tool
-   * search and needs back with the call.
+   * Provider-native data for the call, which goes back only to the provider that wrote it, such as the namespace the
+   * OpenAI Responses API gives a tool its tool search loaded and needs back with the call.
    *
    * @experimental
    */
-  readonly namespace?: string
+  readonly providerData?: ProviderData
 
   constructor(data: ToolUseBlockData) {
     this.name = data.name
@@ -463,8 +463,8 @@ export class ToolUseBlock implements ToolUseBlockData, JSONSerializable<{ toolUs
     if (data.reasoningSignature !== undefined) {
       this.reasoningSignature = data.reasoningSignature
     }
-    if (data.namespace !== undefined) {
-      this.namespace = data.namespace
+    if (data.providerData !== undefined) {
+      this.providerData = data.providerData
     }
   }
 
@@ -479,7 +479,7 @@ export class ToolUseBlock implements ToolUseBlockData, JSONSerializable<{ toolUs
         toolUseId: this.toolUseId,
         input: this.input,
         reasoningSignature: this.reasoningSignature,
-        namespace: this.namespace,
+        providerData: this.providerData,
       }),
     }
   }

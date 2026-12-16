@@ -416,12 +416,11 @@ export interface ToolUseStart {
   reasoningSignature?: string
 
   /**
-   * Namespace the model called the tool in, which the OpenAI Responses API reports for a tool it loaded with tool
-   * search.
+   * Provider-native data for the call, as `ToolUseBlock.providerData` holds it.
    *
    * @experimental
    */
-  namespace?: string
+  providerData?: ProviderData
 }
 
 /**

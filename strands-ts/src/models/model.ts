@@ -3,6 +3,7 @@ import {
   Message,
   type MessageMetadata,
   ReasoningBlock,
+  type ProviderData,
   type ReasoningProviderData,
   type Role,
   type StopReason,
@@ -780,7 +781,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let toolName = ''
       let toolUseId = ''
       let toolReasoningSignature = ''
-      let toolNamespace = ''
+      let toolProviderData: ProviderData | undefined
       let serverTool: ServerToolDelta | undefined
       let accumulatedReasoning: {
         text?: string
@@ -801,7 +802,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
         toolName = ''
         toolUseId = ''
         toolReasoningSignature = ''
-        toolNamespace = ''
+        toolProviderData = undefined
         accumulatedReasoning = {}
         accumulatedCitations.reset()
         serverTool = undefined
@@ -838,7 +839,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               toolName = event.start.name
               toolUseId = event.start.toolUseId
               toolReasoningSignature = event.start.reasoningSignature ?? ''
-              toolNamespace = event.start.namespace ?? ''
+              toolProviderData = event.start.providerData
             }
             break
 
@@ -876,7 +877,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                   toolUseId: toolUseId,
                   input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
                   ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
-                  ...(toolNamespace && { namespace: toolNamespace }),
+                  ...(toolProviderData && { providerData: toolProviderData }),
                 })
               } else if (serverTool) {
                 block = new ServerToolBlock(serverTool)
