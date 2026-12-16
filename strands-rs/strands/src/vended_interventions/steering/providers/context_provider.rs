@@ -55,6 +55,15 @@ pub trait SteeringContextProvider: Send + Sync + 'static {
 
     /// Subscribes the provider's hooks to the owning agent.
     ///
+    /// Implementations should be idempotent: the blanket
+    /// [`InterventionHandler`](crate::interventions::InterventionHandler) impl of
+    /// [`SteeringHandler`](super::super::handlers::SteeringHandler) calls `observe_agent` on every
+    /// provider, and short-circuits the loop on error, so a later provider's failure may leave the
+    /// handler's own `init_agent` in a partial state that the agent retries on the next
+    /// `initialize` attempt. Re-subscribing the same hook twice is the failure mode to guard
+    /// against — gate the registration with a flag, or key the subscription on the provider
+    /// identity.
+    ///
     /// # Errors
     ///
     /// A setup failure propagates through the handler's `init_agent`.

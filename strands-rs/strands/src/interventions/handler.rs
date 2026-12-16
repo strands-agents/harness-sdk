@@ -76,18 +76,25 @@ pub trait InterventionHandler: Send + Sync + 'static {
     /// `Confirm` raises.
     fn name(&self) -> &str;
 
-    /// What to do when this handler fails. Defaults to [`OnError::Throw`].
+    /// What to do when this handler fails at a lifecycle method (`on_error`). Defaults to
+    /// [`OnError::Throw`]. Not consulted for [`init_agent`](Self::init_agent): a setup failure
+    /// always fails `initialize`.
     fn on_error(&self) -> OnError {
         OnError::Throw
     }
 
-    /// Sets up handler state against the owning agent (`init_agent`); runs once during the agent's
-    /// first `initialize`, after plugins are initialized and before the `InitializedEvent` fires.
-    /// The default is a no-op.
+    /// Sets up handler state against the owning agent (`init_agent`). [`Agent::initialize`] calls
+    /// it once per handler, in registration order, after plugins are initialized and before the
+    /// `InitializedEvent` fires. Agent-level progress tracking means a retry after a later step
+    /// fails skips handlers that already finished, so an implementation never sees a second call
+    /// unless its own `init_agent` returned `Err` on the previous attempt. The default is a no-op.
+    ///
+    /// [`Agent::initialize`]: crate::Agent::initialize
     ///
     /// # Errors
     ///
-    /// A setup failure fails `initialize`.
+    /// A setup failure fails `initialize` (the handler's [`on_error`](Self::on_error) policy does
+    /// not apply here).
     async fn init_agent(&self, _agent: &mut LocalAgent) -> Result<()> {
         Ok(())
     }

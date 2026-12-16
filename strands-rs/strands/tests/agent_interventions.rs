@@ -17,8 +17,10 @@ use std::sync::{Arc, Mutex};
 
 use common::{MockTool, async_tool, tool_use_turn};
 use serde_json::json;
+use strands::agent::LocalAgent;
 use strands::hooks::{
     AfterModelCallEvent, AfterToolCallEvent, BeforeModelCallEvent, BeforeToolCallEvent, HookCallbackOptions, HookOrder,
+    InitializedEvent,
 };
 use strands::interventions::{InterventionAction, InterventionHandler, InterventionResult};
 use strands::testing::MockModel;
@@ -448,4 +450,56 @@ async fn a_refused_inner_approval_reaches_after_tool_call_and_completes_the_oute
     let returned = &outer_result["content"][0]["toolResult"]["content"][0]["json"];
     assert_eq!(returned["status"], "error");
     assert_eq!(returned["content"][0]["text"], "rewritten by a hook");
+}
+
+/// Records every `init_agent` call and registers an `InitializedEvent` hook that fails on its
+/// first run and succeeds on retries.
+struct FlakyInit {
+    init_calls: Arc<AtomicUsize>,
+    attempts: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl InterventionHandler for FlakyInit {
+    fn name(&self) -> &str {
+        "flaky-init"
+    }
+
+    async fn init_agent(&self, agent: &mut LocalAgent) -> strands::Result<()> {
+        self.init_calls.fetch_add(1, Ordering::SeqCst);
+        let attempts = self.attempts.clone();
+        agent.add_hook(move |_: &mut InitializedEvent<'_>| -> strands::Result<()> {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(strands::Error::other("initialized fails once"));
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn init_agent_runs_once_even_when_a_later_initialize_step_fails() {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let handler = FlakyInit {
+        init_calls: init_calls.clone(),
+        attempts: attempts.clone(),
+    };
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn("Done"))
+        .interventions([handler])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    let first = agent.initialize().await;
+    assert!(
+        first.is_err(),
+        "first initialize should fail on the flaky InitializedEvent"
+    );
+    agent.initialize().await.expect("retry should succeed");
+
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1, "init_agent must not run twice");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "InitializedEvent re-fires on retry");
 }

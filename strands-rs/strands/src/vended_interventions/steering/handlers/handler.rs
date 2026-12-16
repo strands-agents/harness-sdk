@@ -35,12 +35,14 @@ impl ToolSteeringAction {
     }
 
     /// Steer the model with feedback.
+    #[must_use]
     pub fn guide(feedback: impl Into<String>) -> Self {
         Self::Guide(Guide::new(feedback))
     }
 
     /// Ask a human before the call runs, with the default approval test and no pre-collected
     /// answer. Build a [`Confirm`] directly for the options.
+    #[must_use]
     pub fn confirm(prompt: impl Into<String>) -> Self {
         Self::Confirm(Confirm::new(prompt))
     }
@@ -93,6 +95,7 @@ impl ModelSteeringAction {
     }
 
     /// Discard the output and retry with the feedback appended.
+    #[must_use]
     pub fn guide(feedback: impl Into<String>) -> Self {
         Self::Guide(Guide::new(feedback))
     }
