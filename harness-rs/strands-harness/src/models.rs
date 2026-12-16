@@ -53,6 +53,12 @@ const BEDROCK_GPT_PREFIXES: [&str; 4] = [
     "openai.gpt-6-",
     "openai.gpt-6.",
 ];
+const BEDROCK_GPT_NO_NONE_PREFIXES: [&str; 4] = [
+    "openai.gpt-6-astra",
+    "openai.gpt-6.1-sol",
+    "openai.gpt-6.2-astra",
+    "openai.gpt-6.2-sol",
+];
 const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
 
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -70,13 +76,21 @@ const OPENAI_NON_REASONING_PREFIXES: [&str; 8] = [
     "o1-preview",
 ];
 const BEDROCK_GPT_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
-// Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol.
+// Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol/6.2 Astra/6.2 Sol.
 const BEDROCK_GPT_NO_MAX_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
 const BEDROCK_GPT_NO_NONE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const BEDROCK_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_QWEN_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BEDROCK_XAI_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 const BEDROCK_ERGO_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const OPENAI_MODEL_LEVELS: [(&str, &[&str]); 3] = [
+    ("gpt-6-astra", OPENAI_GPT6_LEVELS),
+    ("gpt-6.1-sol", OPENAI_GPT6_LEVELS),
+    ("gpt-6.2-", OPENAI_GPT6_LEVELS),
+];
 // Gemma 4 on Mantle only reasons at `high`.
 const MANTLE_MODEL_LEVELS: [(&str, &[&str]); 1] = [("google.gemma-4-", &["none", "high"])];
 const NO_THINKING_LEVELS: &[&str] = &[];
@@ -371,7 +385,10 @@ fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
     if family.starts_with("openai.gpt-5.4") || family.starts_with("openai.gpt-5.5") {
         return BEDROCK_GPT_NO_MAX_LEVELS;
     }
-    if family.starts_with("openai.gpt-6-astra") || family.starts_with("openai.gpt-6.1-sol") {
+    if BEDROCK_GPT_NO_NONE_PREFIXES
+        .iter()
+        .any(|prefix| family.starts_with(prefix))
+    {
         return BEDROCK_GPT_NO_NONE_LEVELS;
     }
     if is_bedrock_gpt(family) {
@@ -482,6 +499,14 @@ pub(crate) struct ModelRequest {
     pub(crate) caching_explicit: bool,
 }
 
+/// The levels of the first `table` row whose prefix starts `name`, else the provider's levels.
+fn model_levels(table: &[(&str, &'static [&'static str])], name: &str, provider: Provider) -> &'static [&'static str] {
+    table
+        .iter()
+        .find(|(prefix, _)| name.starts_with(prefix))
+        .map_or(provider.levels(), |(_, levels)| *levels)
+}
+
 /// Plans the model for a `"provider/name"` string.
 pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strands::Result<ModelPlan> {
     let (provider_name, name) = split_provider(spec);
@@ -501,11 +526,12 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
     let (levels, recommended) = match provider {
         Provider::Anthropic if claude_thinking_mode(name).is_none() => (NO_THINKING_LEVELS, None),
         Provider::OpenAI if is_openai_non_reasoning(name) => (NO_THINKING_LEVELS, None),
+        Provider::OpenAI => (
+            model_levels(&OPENAI_MODEL_LEVELS, name, provider),
+            provider.recommended(),
+        ),
         Provider::BedrockMantle => (
-            MANTLE_MODEL_LEVELS
-                .iter()
-                .find(|(prefix, _)| name.starts_with(prefix))
-                .map_or(provider.levels(), |(_, levels)| *levels),
+            model_levels(&MANTLE_MODEL_LEVELS, name, provider),
             provider.recommended(),
         ),
         _ => (provider.levels(), provider.recommended()),

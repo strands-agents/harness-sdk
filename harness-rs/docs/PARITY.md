@@ -117,7 +117,13 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
     BedrockModel instance and false for another Model", "covers every Bedrock API: Anthropic Bedrock/Mantle clients and
     OpenAI bedrockMantleConfig" (its string assertions are in `web_search_kind_names_the_backend`) and "is true for an
     all-Bedrock ModelRouter and false for a mixed one"; `web_search_kind_names_the_backend` drops the `BedrockModel`
-    instance line. 3 further cases TS added by `d6c5fae7c` are not counted as ported yet
+    instance line. 3 further cases TS added by `d6c5fae7c` are not counted as ported yet.
+  - After the pin, [#6472](https://github.com/strands-agents/harness-sdk/pull/6472) adds GPT-6.2 Astra and Sol to the
+    Bedrock no-none case (`resolves_bedrock_gpt_effort_without_none`), and
+    [#6696](https://github.com/strands-agents/harness-sdk/pull/6696) adds "resolves GPT-6 effort without none or minimal
+    on OpenAI" and "keeps none and minimal for default OpenAI models"
+    (`resolves_gpt_6_effort_without_none_or_minimal_on_openai`, `keeps_none_and_minimal_for_default_openai_models`);
+    these are ported and not counted until the pin moves
 
 ### `model-info.test.ts`
 
