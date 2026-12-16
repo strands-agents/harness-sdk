@@ -1,7 +1,8 @@
 //! Interventions through the agent, including these guarantees: inner `ToolAgent::call_tool` calls
 //! are gated, a `Confirm` resumes from an interrupt, an approval an inner call needs stops the outer tool and approves
 //! the inner call on resume, `call_tool_without_interrupts` refuses that approval through
-//! `AfterToolCallEvent`, and the intervention hooks run at their `HookOrder` slots.
+//! `AfterToolCallEvent` and runs inline with its stream events kept from hooks, and the
+//! intervention hooks run at their `HookOrder` slots.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,13 +18,17 @@ use std::sync::{Arc, Mutex};
 
 use common::{MockTool, async_tool, tool_use_turn};
 use serde_json::json;
+use strands::agent::DirectToolCallOptions;
 use strands::hooks::{
     AfterModelCallEvent, AfterToolCallEvent, BeforeModelCallEvent, BeforeToolCallEvent, HookCallbackOptions, HookOrder,
+    ToolStreamUpdateEvent,
 };
 use strands::interventions::{InterventionAction, InterventionHandler, InterventionResult};
 use strands::testing::MockModel;
+use strands::tools::{FunctionTool, FunctionToolItem};
+use strands::types::ToolResultContent;
 use strands::vended_interventions::hitl::{HumanInTheLoop, HumanInTheLoopConfig};
-use strands::{Agent, InterruptResponse, StopReason, ToolSource, async_trait};
+use strands::{Agent, BackgroundTasksConfig, InterruptResponse, StopReason, ToolSource, async_trait};
 
 struct BlockTool(&'static str);
 
@@ -448,4 +453,79 @@ async fn a_refused_inner_approval_reaches_after_tool_call_and_completes_the_oute
     let returned = &outer_result["content"][0]["toolResult"]["content"][0]["json"];
     assert_eq!(returned["status"], "error");
     assert_eq!(returned["content"][0]["text"], "rewritten by a hook");
+}
+
+fn inner_caller(inner: &'static str) -> FunctionTool {
+    async_tool("outer", move |_, context| async move {
+        let result = context
+            .agent()
+            .call_tool_without_interrupts(inner, json!({}), |_| "refused".to_owned())
+            .await
+            .unwrap();
+        Ok(serde_json::to_value(result).unwrap())
+    })
+}
+
+#[tokio::test]
+async fn an_inner_call_without_interrupts_to_a_background_tool_runs_inline() {
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("outer", "tool-1", json!({})))
+        .with_turn("Done");
+    let mut agent = Agent::builder()
+        .model(model)
+        .tools([
+            inner_caller("work"),
+            async_tool("work", |_, _| async { Ok(json!("done")) }),
+        ])
+        .background_tasks(BackgroundTasksConfig {
+            always: Some(vec!["work".into()]),
+            ..Default::default()
+        })
+        .printer(false)
+        .build()
+        .unwrap();
+
+    agent.invoke("Test").await.unwrap();
+
+    let outer_result = serde_json::to_value(&agent.messages()[2]).unwrap();
+    let returned = &outer_result["content"][0]["toolResult"]["content"][0]["json"];
+    assert_eq!(returned["status"], "success", "{returned}");
+    assert_eq!(returned["content"], json!([{"text": "done"}]));
+}
+
+#[tokio::test]
+async fn an_inner_call_without_interrupts_keeps_its_stream_events_from_tool_stream_update_event_hooks() {
+    let chatty = FunctionTool::builder("chatty", "Yields progress, then returns.").stream_callback(|_, _| {
+        futures::stream::iter([
+            Ok(FunctionToolItem::Update(json!("progress"))),
+            Ok(FunctionToolItem::Return(json!("finished"))),
+        ])
+    });
+    let mut agent = Agent::builder()
+        .tools([inner_caller("chatty"), chatty])
+        .printer(false)
+        .build()
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    agent.add_hook(move |event: &mut ToolStreamUpdateEvent| {
+        recorded.lock().unwrap().push(event.event().data.clone());
+    });
+
+    let result = agent
+        .tool("outer")
+        .invoke_with(
+            json!({}),
+            DirectToolCallOptions {
+                record_direct_tool_call: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+
+    let ToolResultContent::Json(returned) = &result.content[0] else {
+        panic!("expected the inner result, got {result:?}");
+    };
+    assert_eq!(returned.json["content"], json!([{"text": "finished"}]));
+    assert!(seen.lock().unwrap().is_empty());
 }

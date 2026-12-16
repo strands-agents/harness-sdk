@@ -613,3 +613,88 @@ async fn live_reads_the_cache_on_each_later_user_turn_with_nova() {
         );
     }
 }
+
+#[cfg(feature = "programmatic-tool-caller")]
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_runs_model_written_code_that_calls_a_tool_in_a_loop_and_returns_what_it_printed() {
+    use strands::vended_tools::programmatic_tool_caller::{
+        Isolation, MakeProgrammaticToolCallerOptions, make_programmatic_tool_caller,
+    };
+    require_credentials!();
+    let looked_up = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = looked_up.clone();
+    let get_stock = FunctionTool::builder("get_stock", "Returns the units in stock for an item.")
+        .input_schema(json!({"type": "object", "properties": {"item": {"type": "string"}}, "required": ["item"]}))
+        .callback(move |input, _| {
+            let item = input["item"].as_str().unwrap_or_default().to_owned();
+            record.lock().unwrap().push(item.clone());
+            let stock = match item.as_str() {
+                "apples" => 12,
+                "pears" => 7,
+                "plums" => 23,
+                _ => 0,
+            };
+            async move { Ok(json!(stock)) }
+        });
+    let caller = make_programmatic_tool_caller(
+        MakeProgrammaticToolCallerOptions::builder()
+            .isolation(Isolation::InProcess)
+            .build(),
+    );
+    let tools: Vec<Arc<dyn strands::Tool>> = vec![Arc::new(caller), Arc::new(get_stock)];
+    let mut agent = Agent::builder()
+        .model(model(HAIKU, 2_000))
+        .tools(tools)
+        .printer(false)
+        .build()
+        .unwrap();
+    agent
+        .invoke(
+            "With a single programmatic_tool_caller call, loop over apples, pears and plums, look up the stock of each with get_stock, and print the total.",
+        )
+        .await
+        .unwrap();
+
+    let blocks: Vec<&ContentBlock> = agent.messages().iter().flat_map(|message| &message.content).collect();
+    let code_runs: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(tool_use) if tool_use.name == "programmatic_tool_caller" => {
+                Some(tool_use.tool_use_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let printed: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result)
+                if result.status == strands::ToolResultStatus::Success
+                    && code_runs.contains(&result.tool_use_id.as_str()) =>
+            {
+                Some(
+                    result
+                        .content
+                        .iter()
+                        .filter_map(|content| match content {
+                            ToolResultContent::Text(text) => Some(text.text.clone()),
+                            _ => None,
+                        })
+                        .collect::<String>(),
+                )
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse(tool_use) if tool_use.name == "get_stock"))
+    );
+    let mut items = looked_up.lock().unwrap().clone();
+    items.sort();
+    items.dedup();
+    assert_eq!(items, ["apples", "pears", "plums"]);
+    assert!(printed.join("\n").contains("42"), "{printed:?}");
+}

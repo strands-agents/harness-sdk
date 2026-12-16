@@ -39,6 +39,8 @@ Features of `strands`:
 | `otel`              | OpenTelemetry export (`telemetry::setup_tracer`, `setup_meter`); its OpenTelemetry crate versions are public API |
 | `cedar`             | `CedarAuthorization`                                                                                             |
 | `dogwood`           | `DogwoodAuthorization`; shares `cedar-policy` 4.14.0 with `cedar`                                                |
+| `programmatic-tool-caller` | The `programmatic_tool_caller` vended tool (`monty`, `monty-types`)                                     |
+| `monty-pool`        | Runs `programmatic_tool_caller` in `monty` worker subprocesses; turns on `programmatic-tool-caller`              |
 
 Code behind a feature carries `#[cfg(feature = "...")]` and, for public items, shows on docs.rs through `doc_cfg`. Every
 combination the gates run (all features, no default features) must build and pass.
@@ -83,6 +85,14 @@ directory can replace each other's artifacts and fail doctests with E0463.
 - Public items need rustdoc. Code snippets in docs are compiled doctests.
 - Logging uses `tracing` with the cross-SDK format: `tracing::warn!("tool_name=<{name}> | tool not found")`.
 - `InvocationState` belongs to the user; SDK code never stores internal state in it.
+
+## Programmatic tool caller
+
+`programmatic_tool_caller` runs its interpreter in a `monty` 1.5.0 worker (`cargo install monty-runtime --version 1.5.0
+--locked`, found through `MONTY_BIN`, `PATH`, then a `target/{debug,release}` build in the executable's cargo workspace,
+as `@pydantic/monty` does) and falls back to in-process. Unit tests pin `Isolation::InProcess`; the worker cases in
+`vended_tools/programmatic_tool_caller/tests/isolation.rs` run with `--ignored` and `MONTY_BIN` set. Keep the `monty`,
+`monty-types` and `monty-pool` pins equal.
 
 ## Model info
 

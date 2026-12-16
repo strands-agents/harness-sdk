@@ -140,6 +140,11 @@ const PAGES_WITH_NON_DEFAULT_RUST_PREREQUISITES = [
     setupCommands: ['cargo add strands --features mcp'],
   },
   {
+    page: 'user-guide/sdk/tools/vended-tools/programmatic-tool-caller',
+    sourceMarkers: ['use strands::vended_tools::programmatic_tool_caller::', 'use futures::StreamExt;', 'serde_json::from_value'],
+    setupCommands: ['cargo add strands --features programmatic-tool-caller,monty-pool', 'cargo add futures serde_json'],
+  },
+  {
     page: 'user-guide/sdk/tools/mcp-transports',
     sourceMarkers: ['use strands::mcp::{'],
     setupCommands: ['cargo add strands --features mcp'],

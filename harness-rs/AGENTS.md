@@ -29,7 +29,7 @@ harness-rs/
 │   │   ├── sandbox.rs          # shell dialect probe shared by tools and plugins
 │   │   ├── telemetry.rs        # OTEL_TRACES_EXPORTER -> strands::telemetry::setup_tracer
 │   │   ├── factory.rs          # constructor table for the built-in tools and plugins
-│   │   ├── tools/              # file_tools, web_fetch, web_search, programmatic_tool_caller
+│   │   ├── tools/              # file_tools, web_fetch, web_search, programmatic_tool_caller (over the SDK's)
 │   │   └── plugins/            # environment
 │   └── tests/
 └── docs/DIVERGENCES.md
@@ -50,12 +50,9 @@ harness-rs/
   match harness-ts.
 - Byte-observable strings (system prompt, tool descriptions and results, collision rules, limits) follow harness-ts
   exactly. Port the harness-ts test that pins them.
-- `programmatic_tool_caller` runs its interpreter in a `monty` 1.5.0 worker
-  (`cargo install monty-runtime --version 1.5.0 --locked`, found through `MONTY_BIN`, `PATH`, then a
-  `target/{debug,release}` build in the executable's cargo workspace, as `@pydantic/monty` does) and falls back to
-  in-process. Unit tests pin `Isolation::InProcess`; the worker cases in
-  `tools/programmatic_tool_caller/tests/isolation.rs` run with `--ignored` and `MONTY_BIN` set. Keep the `monty`,
-  `monty-types` and `monty-pool` pins equal.
+- `tools/programmatic_tool_caller` is the SDK's tool (`strands` feature `programmatic-tool-caller`) with the harness-ts
+  description and run timeout and the portable config; the harness `monty-pool` feature turns on the SDK's. Its tests
+  and worker notes are in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md#programmatic-tool-caller).
 
 ## Releasing
 

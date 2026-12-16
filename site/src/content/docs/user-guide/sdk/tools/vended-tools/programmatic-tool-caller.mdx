@@ -5,7 +5,7 @@ tags: [tool-authoring]
 sourceLinks:
   - path: strands-ts/src/vended-tools/programmatic-tool-caller/programmatic-tool-caller.ts
   - path: strands-py/src/strands/vended_tools/programmatic_tool_caller/programmatic_tool_caller.py
-  - path: harness-rs/strands-harness/src/tools/programmatic_tool_caller.rs
+  - path: strands-rs/strands/src/vended_tools/programmatic_tool_caller.rs
 ---
 
 Lets the model orchestrate the agent's other tools by writing Python, instead of making
@@ -40,14 +40,16 @@ npm install @pydantic/monty@^1.6.0
 ```
 </Tab>
 <Tab label="Rust">
-The tool ships in the `strands-harness` crate and works with a plain `strands` agent:
+The tool is behind the `programmatic-tool-caller` feature of the `strands` crate. The
+`monty-pool` feature adds the worker process transport:
 
 ```bash
-cargo add strands-harness strands
+cargo add strands --features programmatic-tool-caller,monty-pool
 ```
 
 To isolate interpreter crashes and hard-cap its memory, also install the worker version
-the crate pins. Without it, the interpreter runs in your process with a warning:
+the crate pins. Without it, or without `monty-pool`, the interpreter runs in your process
+with a warning:
 
 ```bash
 cargo install monty-runtime --version 1.5.0 --locked
@@ -97,8 +99,7 @@ The tool description tells the model how to write the code:
 - **Call tools.** Each exposed tool is an `async` function that takes keyword arguments
   only: `await tool_name(key=value)`. `asyncio.gather` runs calls concurrently. A run
   that ends with calls still unfinished (not awaited, or left behind by a failed
-  `asyncio.gather`) cancels them and returns an error naming those tools. In Rust, such
-  calls are dropped without an error.
+  `asyncio.gather`) cancels them and returns an error naming those tools.
 - **Print what matters.** Only text sent to `print()` returns to the model.
 - **Use results as data.** Structured content and JSON text (an object or array) arrive
   parsed, as a `dict` or `list`. Anything else arrives as a string.
@@ -172,8 +173,11 @@ asyncio.run(main())
 </Tab>
 <Tab label="Rust">
 
-The Rust tool does not stream what the code prints. The output arrives once, as the tool
-result.
+This example also needs `cargo add futures serde_json`.
+
+```rust
+--8<-- "user-guide/sdk/tools/vended-tools/programmatic-tool-caller.rs:stream"
+```
 
 </Tab>
 </Tabs>
@@ -225,7 +229,7 @@ agent = Agent(tools=[programmatic_tool_caller, read, write])
 --8<-- "user-guide/sdk/tools/vended-tools/programmatic-tool-caller.rs:custom"
 ```
 
-See [`MakeProgrammaticToolCallerOptions`](@api/rust/strands_harness/tools/programmatic_tool_caller/struct.MakeProgrammaticToolCallerOptions.html)
+See [`MakeProgrammaticToolCallerOptions`](@api/rust/strands/vended_tools/programmatic_tool_caller/struct.MakeProgrammaticToolCallerOptions.html)
 for every option.
 
 </Tab>
@@ -233,14 +237,13 @@ for every option.
 
 - <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />: registry names of the tools the code
   can call. Defaults to every other registered tool.
-- `timeout`: wall-clock ceiling for one run, tool calls included. Defaults to 60 minutes
-  (15 minutes in Rust).
+- `timeout`: wall-clock ceiling for one run, tool calls included. Defaults to 60 minutes.
   When it expires, the run stops and the model receives an error, along with anything the
   code already printed.
-- `tool_timeout` (Python) or `toolTimeout` (TypeScript): wall-clock ceiling for one tool
+- `tool_timeout` (Python, Rust) or `toolTimeout` (TypeScript): wall-clock ceiling for one tool
   call made by the code. Defaults to 30 minutes. An expired call raises a `RuntimeError`
   that the code can catch. The tool is asked to cancel, but one that cannot be interrupted
-  may still finish. Rust has no per-call timeout; only `timeout` bounds the run.
+  may still finish. In Rust the expired call is dropped, which stops it.
 - `name` and `description`: the tool name (`programmatic_tool_caller` by default) and the
   description shown to the model.
 - `isolation` (Rust only): where the interpreter runs. The default, `Isolation::Auto`, uses
@@ -251,8 +254,9 @@ Timeouts are in seconds in Python (defaults `3600` and `1800`) and in millisecon
 TypeScript (defaults `3_600_000` and `1_800_000`). Pass
 <Syntax py="None" ts="Infinity" rs="None" /> to disable one. In Python and TypeScript any other
 value must be a positive, finite number, and in TypeScript a whole number of at most
-2,147,483,647 ms (about 24.8 days), or the tool cannot be created. In Rust the timeout is a
-`Duration`, set with `.timeout(Some(duration))`.
+2,147,483,647 ms (about 24.8 days), or the tool cannot be created. In Rust each timeout is a
+`Duration`, set with `.timeout(Some(duration))` and `.tool_timeout(Some(duration))`. Skip the call to keep
+the default.
 
 The defaults are long on purpose, so the code can drive slow tools such as subagents.
 Lower them when you want tighter bounds.
