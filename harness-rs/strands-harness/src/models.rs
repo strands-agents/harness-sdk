@@ -6,8 +6,8 @@
 //! own request fields here, so the caller sets one value whatever the provider. Prompt caching
 //! reaches Bedrock and Anthropic as an SDK cache config (cache points plus cached tool
 //! definitions) and OpenAI and Bedrock Mantle as one too (a per-session cache key, plus cache
-//! points on models that take them). A pre-built instance cannot be configured, so effort and
-//! caching are only warned about there.
+//! points on models that take them); LiteLLM caches server-side and Ollama does not cache. A
+//! pre-built instance cannot be configured, so effort and caching are only warned about there.
 //!
 //! Claude on Bedrock runs through the Anthropic Messages API (an `AnthropicModel` on Bedrock's
 //! InvokeModel API) so it gets the Anthropic-API features Converse does not expose; other Bedrock
@@ -112,10 +112,19 @@ pub(crate) enum Provider {
     BedrockMantle,
     Anthropic,
     OpenAI,
+    Ollama,
+    LiteLLM,
 }
 
 impl Provider {
-    const ALL: [Self; 4] = [Self::Anthropic, Self::Bedrock, Self::BedrockMantle, Self::OpenAI];
+    const ALL: [Self; 6] = [
+        Self::Anthropic,
+        Self::Bedrock,
+        Self::BedrockMantle,
+        Self::LiteLLM,
+        Self::Ollama,
+        Self::OpenAI,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -123,6 +132,8 @@ impl Provider {
             Self::BedrockMantle => "bedrock-mantle",
             Self::Anthropic => "anthropic",
             Self::OpenAI => "openai",
+            Self::Ollama => "ollama",
+            Self::LiteLLM => "litellm",
         }
     }
 
@@ -132,13 +143,14 @@ impl Provider {
 
     /// The level `'auto'` maps to.
     fn recommended(self) -> Option<&'static str> {
-        Some("high")
+        (!matches!(self, Self::Ollama | Self::LiteLLM)).then_some("high")
     }
 
     fn levels(self) -> &'static [&'static str] {
         match self {
             Self::Bedrock | Self::Anthropic => ANTHROPIC_LEVELS,
             Self::BedrockMantle | Self::OpenAI => OPENAI_LEVELS,
+            Self::Ollama | Self::LiteLLM => NO_THINKING_LEVELS,
         }
     }
 
@@ -146,7 +158,28 @@ impl Provider {
     /// OpenAI and Mantle, Anthropic server tools. Bedrock has no native search, so every other
     /// Bedrock API gets AgentCore web search as a harness tool instead (`web_search_kind`).
     fn web_search(self) -> bool {
-        self != Self::Bedrock
+        !matches!(self, Self::Bedrock | Self::Ollama | Self::LiteLLM)
+    }
+
+    /// Whether prompt caching is in effect when requested: LiteLLM caches server-side through its
+    /// OpenAI-compatible backend, so the harness configures nothing there.
+    fn caching(self) -> bool {
+        self != Self::Ollama
+    }
+
+    /// The base URL variable, its default and the API key variable and its fallback, for the
+    /// providers served on an OpenAI-compatible Chat endpoint.
+    fn compatible_endpoint(self) -> Option<[&'static str; 4]> {
+        match self {
+            Self::Ollama => Some(["OLLAMA_HOST", "http://127.0.0.1:11434", "OLLAMA_API_KEY", "ollama"]),
+            Self::LiteLLM => Some([
+                "LITELLM_BASE_URL",
+                "http://127.0.0.1:4000",
+                "LITELLM_API_KEY",
+                "litellm",
+            ]),
+            _ => None,
+        }
     }
 
     /// The cargo feature of `strands-harness` (and of `strands`, under the same name) the provider
@@ -156,14 +189,14 @@ impl Provider {
             Self::Bedrock => "bedrock",
             Self::Anthropic => "anthropic",
             Self::BedrockMantle => "mantle",
-            Self::OpenAI => "openai",
+            Self::OpenAI | Self::Ollama | Self::LiteLLM => "openai",
         }
     }
 }
 
 /// Providers a model string can name that this crate does not support yet, with whether each
 /// takes a reasoning level, so [`supports_thinking`] still answers for them.
-const UNSUPPORTED_PROVIDERS: [(&str, bool); 3] = [("google", true), ("ollama", false), ("litellm", false)];
+const UNSUPPORTED_PROVIDERS: [(&str, bool); 1] = [("google", true)];
 
 /// The provider and exact config a model string resolves to, before the provider is built.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +219,8 @@ pub(crate) struct ModelPlan {
     /// Claude on Bedrock: an `AnthropicModel` on Bedrock's InvokeModel API rather than a
     /// Converse `BedrockModel`.
     pub(crate) anthropic_messages: bool,
+    /// Ollama and LiteLLM: the OpenAI-compatible Chat API base URL, ending in `/v1`.
+    pub(crate) base_url: Option<String>,
 }
 
 /// A parsed Claude model id (`CLAUDE_ID`): the optional leading version, the family and the
@@ -487,6 +522,24 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
     let (provider_name, name) = split_provider(spec);
     let provider = provider_of(provider_name, spec)?;
     let native_search = request.web_search && has_web_search(provider, name);
+    if request.caching && !provider.caching() {
+        let supported: Vec<&str> = Provider::ALL
+            .into_iter()
+            .filter(|provider| provider.caching())
+            .map(Provider::name)
+            .collect();
+        require_or_warn(
+            request.caching_explicit,
+            format!(
+                "Provider {} does not support prompt caching. Providers with caching: {}. Pass caching: false, or switch to a supported provider.",
+                json_string(provider_name),
+                supported.join(", ")
+            ),
+            &format!(
+                "provider=<{provider_name}> | prompt caching not supported by this provider; continuing without it"
+            ),
+        )?;
+    }
     let unsupported_caching =
         provider == Provider::Bedrock && bedrock_family(name).starts_with("anthropic.claude-3-haiku-");
     if request.caching && unsupported_caching {
@@ -523,7 +576,8 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
         let fallback = default_effort(name, levels, recommended);
         resolve_effort(request.effort, fallback, levels, &format!("model {name}"))?
     };
-    let caching = request.caching && !unsupported_caching;
+    // LiteLLM caches server-side, so it gets no cache config either.
+    let caching = request.caching && !unsupported_caching && provider.caching() && provider != Provider::LiteLLM;
     let region = env.get("AWS_REGION").or_else(|| env.get("AWS_DEFAULT_REGION"));
     let base = ModelPlan {
         spec: spec.to_owned(),
@@ -536,6 +590,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
         anthropic_tools: None,
         region: None,
         anthropic_messages: false,
+        base_url: None,
     };
     Ok(match provider {
         Provider::Bedrock if is_bedrock_claude(name) => ModelPlan {
@@ -580,7 +635,26 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
                 ..base
             }
         }
+        Provider::Ollama | Provider::LiteLLM => {
+            let [base_url_var, default_base_url, ..] = provider.compatible_endpoint().unwrap_or_default();
+            ModelPlan {
+                base_url: Some(openai_compatible_base_url(
+                    &env.get(base_url_var).unwrap_or_else(|| default_base_url.to_owned()),
+                )),
+                ..base
+            }
+        }
     })
+}
+
+/// `value` with `/v1` appended unless it already ends with it, ignoring trailing slashes.
+fn openai_compatible_base_url(value: &str) -> String {
+    let trimmed = value.trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/v1")
+    }
 }
 
 fn feature_disabled(plan: &ModelPlan) -> strands::Error {
@@ -676,6 +750,27 @@ fn build_openai(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dyn Model>> 
     })?))
 }
 
+#[cfg(feature = "openai")]
+fn build_openai_compatible(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dyn Model>> {
+    use strands::models::openai::{OpenAIApi, OpenAIClientConfig, OpenAIModel, OpenAIModelOptions};
+
+    let [.., api_key_var, default_api_key] = plan.provider.compatible_endpoint().unwrap_or_default();
+    Ok(Arc::new(OpenAIModel::new(OpenAIModelOptions {
+        api: OpenAIApi::Chat,
+        api_key: Some(
+            env.get(api_key_var)
+                .unwrap_or_else(|| default_api_key.to_owned())
+                .into(),
+        ),
+        client_config: Some(
+            OpenAIClientConfig::builder()
+                .maybe_base_url(plan.base_url.clone())
+                .build(),
+        ),
+        ..openai_options(plan)
+    })?))
+}
+
 #[cfg(feature = "mantle")]
 fn build_mantle(plan: &ModelPlan) -> strands::Result<Arc<dyn Model>> {
     use strands::models::openai::{BedrockMantleConfig, OpenAIModel};
@@ -700,6 +795,8 @@ pub(crate) fn build_model(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dy
         Provider::Anthropic => build_anthropic(plan, env),
         #[cfg(feature = "openai")]
         Provider::OpenAI => build_openai(plan, env),
+        #[cfg(feature = "openai")]
+        Provider::Ollama | Provider::LiteLLM => build_openai_compatible(plan, env),
         #[cfg(feature = "mantle")]
         Provider::BedrockMantle => build_mantle(plan),
         #[allow(unreachable_patterns, reason = "reachable when a provider feature is disabled")]
@@ -818,6 +915,12 @@ pub(crate) fn plan_web_fetch_model(
     {
         warn_once(&format!(
             "model=<{main}> | {base_url_var} points provider <{provider_name}> at a non-default endpoint, which serves its own model list, so the vended summarizer may not exist there; reusing the main model. Pass builtinTools.web_fetch.model to choose a smaller one."
+        ));
+        return plan_summarizer(main, env).map(SummarizerPlan::Plan);
+    }
+    if matches!(provider, Provider::Ollama | Provider::LiteLLM) {
+        warn_once(&format!(
+            "model=<{main}> | no separate web_fetch summarizer is configured for provider <{provider_name}>; reusing the main model. Pass builtinTools.web_fetch.model to choose another model."
         ));
         return plan_summarizer(main, env).map(SummarizerPlan::Plan);
     }

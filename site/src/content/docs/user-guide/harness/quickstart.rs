@@ -63,6 +63,28 @@ mod openai {
     // --8<-- [end:openai]
 }
 
+mod ollama {
+    // --8<-- [start:ollama]
+    use strands_harness::{HarnessAgentOptions, create_harness};
+
+    #[tokio::main]
+    async fn main() -> strands::Result<()> {
+        let options = HarnessAgentOptions::builder()
+            .model("ollama/llama3.1")
+            .build();
+        let mut agent = create_harness(options).await?;
+        agent
+            .invoke(
+                "Research the three most common strategies for versioning a \
+                 REST API, compare their tradeoffs, and write a recommendation \
+                 to api-versioning.md",
+            )
+            .await?;
+        agent.shutdown().await
+    }
+    // --8<-- [end:ollama]
+}
+
 mod session {
     // --8<-- [start:session]
     use strands_harness::{HarnessAgentOptions, SessionConfig, create_harness};

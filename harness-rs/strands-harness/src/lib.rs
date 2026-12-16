@@ -34,7 +34,7 @@
 //! # Models
 //!
 //! `model` takes a model or router, or a string: `bedrock/<id>`, `bedrock-mantle/<id>`,
-//! `anthropic/<id>`, `openai/<id>`, or a bare Bedrock model id. The default is
+//! `anthropic/<id>`, `openai/<id>`, `ollama/<id>`, `litellm/<id>`, or a bare Bedrock model id. The default is
 //! `bedrock/global.anthropic.claude-opus-5-5`. [`Effort`] maps to each provider's reasoning fields,
 //! and prompt caching is on by default.
 //!
@@ -44,7 +44,7 @@
 //! |---|---|
 //! | `bedrock` (default) | `bedrock/` model strings and the default model |
 //! | `anthropic` (default) | `anthropic/` model strings |
-//! | `openai` (default) | `openai/` model strings |
+//! | `openai` (default) | `openai/`, `ollama/` and `litellm/` model strings |
 //! | `mantle` (default) | `bedrock-mantle/` model strings; turns on `openai` |
 //! | `mcp` (default) | `mcp_servers` |
 //! | `cedar` (default) | `.cedar` interventions |

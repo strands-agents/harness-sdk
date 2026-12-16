@@ -267,6 +267,29 @@ let mut agent = Agent::builder().model(model).build()?;
 # }
 ```
 
+**Local models** (feature `openai`)
+
+Ollama, LiteLLM and other OpenAI-compatible servers work through `OpenAIModel` on `OpenAIApi::Chat`, pointed at the
+server's `/v1` base URL. They take any non-empty API key.
+
+```rust,no_run
+# #[cfg(feature = "openai")]
+# async fn example() -> strands::Result<()> {
+use strands::Agent;
+use strands::models::openai::{OpenAIApi, OpenAIClientConfig, OpenAIModel};
+
+let model = OpenAIModel::builder()
+    .api(OpenAIApi::Chat)
+    .model_id("llama3.1")
+    .api_key("ollama")
+    .client_config(OpenAIClientConfig::builder().base_url("http://localhost:11434/v1").build())
+    .build()?;
+
+let mut agent = Agent::builder().model(model).build()?;
+# Ok(())
+# }
+```
+
 ### Streaming
 
 `agent.stream(..)` yields the same run as a stream of `AgentStreamEvent`s: text deltas as the model writes, the hook
