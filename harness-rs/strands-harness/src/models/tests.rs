@@ -1012,11 +1012,73 @@ mod resolve_model {
         );
     }
 
+    /// Answers one Chat Completions request and returns its request line and `authorization` header.
     #[cfg(feature = "openai")]
+    async fn serve_one_chat_completion(listener: tokio::net::TcpListener) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            request.extend_from_slice(&chunk[..read]);
+        }
+        let head = String::from_utf8_lossy(&request).to_lowercase();
+        let delta = json!({ "choices": [{ "index": 0, "delta": { "content": "hi" } }] });
+        let stop = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+        let body = format!("data: {delta}\n\ndata: {stop}\n\ndata: [DONE]\n\n");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        head.lines()
+            .filter(|line| line.starts_with("post ") || line.starts_with("authorization:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn sends_ollama_and_litellm_requests_to_the_chat_api_with_their_keys() {
+        for (spec, base_url_var, extra, expected_auth) in [
+            ("ollama/llama3", "OLLAMA_HOST", None, "authorization: bearer ollama"),
+            (
+                "litellm/gpt-4o",
+                "LITELLM_BASE_URL",
+                Some(("LITELLM_API_KEY", "sk-proxy")),
+                "authorization: bearer sk-proxy",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let mut vars = vec![(base_url_var, base_url.as_str())];
+            vars.extend(extra);
+            let resolved = resolve_model(Some(&spec.into()), DEFAULT, ModelRequest::default(), &env(&vars)).unwrap();
+            let server = tokio::spawn(serve_one_chat_completion(listener));
+            let mut agent = strands::Agent::builder()
+                .printer(false)
+                .model(resolved.source)
+                .build()
+                .unwrap();
+            agent.invoke("hello").await.unwrap();
+            assert_eq!(
+                server.await.unwrap(),
+                format!("post /v1/chat/completions http/1.1\n{expected_auth}"),
+                "{spec}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "openai"))]
     #[test]
-    fn builds_ollama_and_litellm_without_an_api_key_in_the_environment() {
+    fn names_the_openai_feature_for_ollama_and_litellm() {
         for spec in ["ollama/llama3", "litellm/gpt-4o"] {
-            resolve_model(Some(&spec.into()), DEFAULT, ModelRequest::default(), &env(&[])).unwrap();
+            assert_eq!(
+                feature_disabled(&plan(spec, Effort::Auto)).to_string(),
+                format!("model '{spec}' requires the strands-harness feature \"openai\"")
+            );
         }
     }
 

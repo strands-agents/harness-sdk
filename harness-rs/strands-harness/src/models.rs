@@ -161,25 +161,15 @@ impl Provider {
         !matches!(self, Self::Bedrock | Self::Ollama | Self::LiteLLM)
     }
 
-    /// Whether prompt caching is in effect when requested: LiteLLM caches server-side through its
-    /// OpenAI-compatible backend, so the harness configures nothing there.
+    /// Whether prompt caching is in effect when requested.
     fn caching(self) -> bool {
         self != Self::Ollama
     }
 
-    /// The base URL variable, its default and the API key variable and its fallback, for the
-    /// providers served on an OpenAI-compatible Chat endpoint.
-    fn compatible_endpoint(self) -> Option<[&'static str; 4]> {
-        match self {
-            Self::Ollama => Some(["OLLAMA_HOST", "http://127.0.0.1:11434", "OLLAMA_API_KEY", "ollama"]),
-            Self::LiteLLM => Some([
-                "LITELLM_BASE_URL",
-                "http://127.0.0.1:4000",
-                "LITELLM_API_KEY",
-                "litellm",
-            ]),
-            _ => None,
-        }
+    /// Whether the provider gets a cache config: LiteLLM caches server-side through its
+    /// OpenAI-compatible backend, so the harness configures nothing there.
+    fn configures_cache(self) -> bool {
+        !matches!(self, Self::Ollama | Self::LiteLLM)
     }
 
     /// The cargo feature of `strands-harness` (and of `strands`, under the same name) the provider
@@ -193,6 +183,32 @@ impl Provider {
         }
     }
 }
+
+/// Where an OpenAI-compatible Chat provider's base URL and API key come from, and their defaults.
+#[cfg_attr(
+    not(feature = "openai"),
+    allow(dead_code, reason = "the key is read when the provider is built")
+)]
+struct CompatibleEndpoint {
+    base_url_var: &'static str,
+    default_base_url: &'static str,
+    api_key_var: &'static str,
+    default_api_key: &'static str,
+}
+
+const OLLAMA: CompatibleEndpoint = CompatibleEndpoint {
+    base_url_var: "OLLAMA_HOST",
+    default_base_url: "http://127.0.0.1:11434",
+    api_key_var: "OLLAMA_API_KEY",
+    default_api_key: "ollama",
+};
+
+const LITELLM: CompatibleEndpoint = CompatibleEndpoint {
+    base_url_var: "LITELLM_BASE_URL",
+    default_base_url: "http://127.0.0.1:4000",
+    api_key_var: "LITELLM_API_KEY",
+    default_api_key: "litellm",
+};
 
 /// Providers a model string can name that this crate does not support yet, with whether each
 /// takes a reasoning level, so [`supports_thinking`] still answers for them.
@@ -576,8 +592,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
         let fallback = default_effort(name, levels, recommended);
         resolve_effort(request.effort, fallback, levels, &format!("model {name}"))?
     };
-    // LiteLLM caches server-side, so it gets no cache config either.
-    let caching = request.caching && !unsupported_caching && provider.caching() && provider != Provider::LiteLLM;
+    let caching = request.caching && !unsupported_caching && provider.configures_cache();
     let region = env.get("AWS_REGION").or_else(|| env.get("AWS_DEFAULT_REGION"));
     let base = ModelPlan {
         spec: spec.to_owned(),
@@ -635,16 +650,19 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
                 ..base
             }
         }
-        Provider::Ollama | Provider::LiteLLM => {
-            let [base_url_var, default_base_url, ..] = provider.compatible_endpoint().unwrap_or_default();
-            ModelPlan {
-                base_url: Some(openai_compatible_base_url(
-                    &env.get(base_url_var).unwrap_or_else(|| default_base_url.to_owned()),
-                )),
-                ..base
-            }
-        }
+        Provider::Ollama => compatible_plan(&OLLAMA, env, base),
+        Provider::LiteLLM => compatible_plan(&LITELLM, env, base),
     })
+}
+
+fn compatible_plan(endpoint: &CompatibleEndpoint, env: &Env, base: ModelPlan) -> ModelPlan {
+    let base_url = env
+        .get(endpoint.base_url_var)
+        .unwrap_or_else(|| endpoint.default_base_url.to_owned());
+    ModelPlan {
+        base_url: Some(openai_compatible_base_url(&base_url)),
+        ..base
+    }
 }
 
 /// `value` with `/v1` appended unless it already ends with it, ignoring trailing slashes.
@@ -751,17 +769,19 @@ fn build_openai(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dyn Model>> 
 }
 
 #[cfg(feature = "openai")]
-fn build_openai_compatible(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dyn Model>> {
+fn build_openai_compatible(
+    plan: &ModelPlan,
+    endpoint: &CompatibleEndpoint,
+    env: &Env,
+) -> strands::Result<Arc<dyn Model>> {
     use strands::models::openai::{OpenAIApi, OpenAIClientConfig, OpenAIModel, OpenAIModelOptions};
 
-    let [.., api_key_var, default_api_key] = plan.provider.compatible_endpoint().unwrap_or_default();
+    let api_key = env
+        .get(endpoint.api_key_var)
+        .unwrap_or_else(|| endpoint.default_api_key.to_owned());
     Ok(Arc::new(OpenAIModel::new(OpenAIModelOptions {
         api: OpenAIApi::Chat,
-        api_key: Some(
-            env.get(api_key_var)
-                .unwrap_or_else(|| default_api_key.to_owned())
-                .into(),
-        ),
+        api_key: Some(api_key.into()),
         client_config: Some(
             OpenAIClientConfig::builder()
                 .maybe_base_url(plan.base_url.clone())
@@ -796,7 +816,9 @@ pub(crate) fn build_model(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dy
         #[cfg(feature = "openai")]
         Provider::OpenAI => build_openai(plan, env),
         #[cfg(feature = "openai")]
-        Provider::Ollama | Provider::LiteLLM => build_openai_compatible(plan, env),
+        Provider::Ollama => build_openai_compatible(plan, &OLLAMA, env),
+        #[cfg(feature = "openai")]
+        Provider::LiteLLM => build_openai_compatible(plan, &LITELLM, env),
         #[cfg(feature = "mantle")]
         Provider::BedrockMantle => build_mantle(plan),
         #[allow(unreachable_patterns, reason = "reachable when a provider feature is disabled")]
@@ -881,8 +903,9 @@ pub(crate) enum SummarizerPlan {
 /// An explicit `web_fetch_model` wins. Otherwise the small fast model of the main agent's
 /// provider is used so it shares its credentials; a main model instance (provider unknown) is
 /// reused. On Bedrock the summarizer follows the main model's family, and a family with no
-/// mapped small model reuses the main model with a warning. Reasoning is never applied, and caching is not
-/// forwarded: each fetch would write a cache entry no later call can read.
+/// mapped small model reuses the main model with a warning, as Ollama and LiteLLM do. Reasoning
+/// is never applied, and caching is not forwarded: each fetch would write a cache entry no later
+/// call can read.
 pub(crate) fn plan_web_fetch_model(
     main_model: Option<&ModelSource>,
     web_fetch_model: Option<&ModelSource>,

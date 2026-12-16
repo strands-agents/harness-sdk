@@ -270,7 +270,7 @@ let mut agent = Agent::builder().model(model).build()?;
 **Local models** (feature `openai`)
 
 Ollama, LiteLLM and other OpenAI-compatible servers work through `OpenAIModel` on `OpenAIApi::Chat`, pointed at the
-server's `/v1` base URL. They take any non-empty API key.
+server's `/v1` base URL. Ollama ignores the key; a LiteLLM proxy with auth enabled needs one of its keys.
 
 ```rust,no_run
 # #[cfg(feature = "openai")]
