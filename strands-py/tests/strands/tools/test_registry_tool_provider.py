@@ -441,6 +441,38 @@ def test_mcp_refresh_from_the_client_thread_is_applied_on_the_reader_thread():
     assert applied_on == [threading.current_thread()]
 
 
+def test_a_write_from_another_thread_waits_for_a_refresh_being_applied():
+    """Test that a write from another thread, like the tool watcher's, is not lost to a refresh applied meanwhile."""
+    in_apply, release = threading.Event(), threading.Event()
+
+    class SlowTool(MockAgentTool):
+        @property
+        def tool_name(self):
+            in_apply.set()
+            release.wait(5)
+            return "mcp_b"
+
+    client = _mcp_client_with_tools([MockAgentTool("mcp_a")])
+    registry = ToolRegistry()
+    registry.process_tools([client, MockAgentTool("local")])
+    client._tools_changed_listeners[registry._registry_id](["mcp_a"], [SlowTool("mcp_b")])
+    reloaded = MockAgentTool("local")
+
+    reader = threading.Thread(target=lambda: registry.registry)
+    reader.start()
+    assert in_apply.wait(5)
+    writer = threading.Thread(target=registry.replace, args=(reloaded,))
+    writer.start()
+    writer.join(0.2)
+    writer_blocked = writer.is_alive()
+    release.set()
+    reader.join()
+    writer.join()
+
+    assert writer_blocked
+    assert registry.registry["local"] is reloaded
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])

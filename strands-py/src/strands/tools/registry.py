@@ -53,6 +53,7 @@ class ToolRegistry:
         self._names_before_provider: dict[int, set[str]] = {}
         self._pending_provider_tools: dict[int, list[AgentTool]] = {}
         self._refresh_holds = 0
+        # Guards registry writes and refresh state; the tool watcher writes from its own thread.
         self._lock = threading.RLock()
 
     def process_tools(self, tools: list[Any]) -> list[str]:
@@ -250,30 +251,31 @@ class ToolRegistry:
             tool.is_dynamic,
         )
 
-        # Check duplicate tool name, throw on duplicate tool names except if hot_reloading is enabled
-        if tool.tool_name in self.registry and not tool.supports_hot_reload:
-            raise ValueError(
-                f"Tool name '{tool.tool_name}' already exists. Cannot register tools with exact same name."
-            )
-
-        # Check for normalized name conflicts (- vs _)
-        if self.registry.get(tool.tool_name) is None:
-            normalized_name = tool.tool_name.replace("-", "_")
-
-            matching_tools = [
-                tool_name
-                for (tool_name, tool) in self.registry.items()
-                if tool_name.replace("-", "_") == normalized_name
-            ]
-
-            if matching_tools:
+        with self._lock:
+            # Check duplicate tool name, throw on duplicate tool names except if hot_reloading is enabled
+            if tool.tool_name in self.registry and not tool.supports_hot_reload:
                 raise ValueError(
-                    f"Tool name '{tool.tool_name}' already exists as '{matching_tools[0]}'."
-                    " Cannot add a duplicate tool which differs by a '-' or '_'"
+                    f"Tool name '{tool.tool_name}' already exists. Cannot register tools with exact same name."
                 )
 
-        # Register in main registry
-        self.registry[tool.tool_name] = tool
+            # Check for normalized name conflicts (- vs _)
+            if self.registry.get(tool.tool_name) is None:
+                normalized_name = tool.tool_name.replace("-", "_")
+
+                matching_tools = [
+                    tool_name
+                    for (tool_name, tool) in self.registry.items()
+                    if tool_name.replace("-", "_") == normalized_name
+                ]
+
+                if matching_tools:
+                    raise ValueError(
+                        f"Tool name '{tool.tool_name}' already exists as '{matching_tools[0]}'."
+                        " Cannot add a duplicate tool which differs by a '-' or '_'"
+                    )
+
+            # Register in main registry
+            self.registry[tool.tool_name] = tool
 
         # Register in dynamic tools if applicable
         if tool.is_dynamic:
@@ -304,11 +306,12 @@ class ToolRegistry:
         """
         tool_name = new_tool.tool_name
 
-        if tool_name not in self.registry:
-            raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
+        with self._lock:
+            if tool_name not in self.registry:
+                raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
 
-        # Update main registry
-        self.registry[tool_name] = new_tool
+            # Update main registry
+            self.registry[tool_name] = new_tool
 
         # Update dynamic_tools to match new tool's dynamic status
         if new_tool.is_dynamic:
@@ -324,7 +327,8 @@ class ToolRegistry:
         Args:
             tool_name: Name of the tool to remove.
         """
-        self.registry.pop(tool_name, None)
+        with self._lock:
+            self.registry.pop(tool_name, None)
         self.dynamic_tools.pop(tool_name, None)
 
     def _register_tool_provider(self, provider: ToolProvider) -> list[str]:
@@ -363,8 +367,11 @@ class ToolRegistry:
         Reading it first applies MCP tool-list refreshes, unless an invocation is holding them. Refreshes arrive on
         the MCP client's thread, so applying them here keeps every registry write on the caller's thread.
         """
-        if self._pending_provider_tools and self._refresh_holds == 0:
-            self._apply_provider_refreshes()
+        if self._pending_provider_tools:
+            with self._lock:
+                # Checked under the lock so an invocation taking its hold can't slip in between.
+                if self._pending_provider_tools and self._refresh_holds == 0:
+                    self._apply_provider_refreshes()
         return self._registry
 
     @registry.setter
