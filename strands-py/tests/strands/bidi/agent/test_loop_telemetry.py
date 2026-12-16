@@ -15,6 +15,7 @@ import unittest.mock
 
 import pytest
 import pytest_asyncio
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.trace import StatusCode
@@ -66,6 +67,20 @@ async def mock_tool_func() -> str:
         Result.
     """
     return "tool result"
+
+
+@tool(name="current_span_tool")
+async def current_span_tool() -> str:
+    """Return the name of the current span.
+
+    Returns:
+        Span name.
+    """
+    return _current_span_name()
+
+
+def _current_span_name():
+    return getattr(trace.get_current_span(), "name", None)
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +147,24 @@ async def test_session_span_closed_on_stop(loop, agent, agenerator):
 
 
 @pytest.mark.asyncio
+async def test_session_span_current_in_model_reader(loop, agent, agenerator):
+    """Spans made while reading the model nest under the session span."""
+    span_names = []
+
+    def receive():
+        span_names.append(_current_span_name())
+        return agenerator([])
+
+    agent.model.receive = unittest.mock.Mock(side_effect=receive)
+
+    await loop.start()
+    await loop._model_task
+    await loop.stop()
+
+    assert span_names == ["bidi_session Strands Agents"]
+
+
+@pytest.mark.asyncio
 async def test_session_span_records_error_on_start_failure(loop, agent, otel_setup):
     """Session and connection spans record error when model.start() fails."""
     agent.model.start = unittest.mock.AsyncMock(side_effect=ConnectionError("bad credentials"))
@@ -164,6 +197,19 @@ async def test_connection_span_created_during_start(loop, agent, agenerator, ote
     connect_spans = [s for s in spans if "bidi_connect" in s.name]
     assert len(connect_spans) == 1
     assert connect_spans[0].attributes["gen_ai.operation.name"] == "bidi_connect"
+
+
+@pytest.mark.asyncio
+async def test_connection_span_current_during_start(loop, agent, agenerator):
+    """Spans made while the model connects nest under the bidi_connect span."""
+    span_names = []
+    agent.model.start.side_effect = lambda **_: span_names.append(_current_span_name())
+    agent.model.receive = unittest.mock.Mock(return_value=agenerator([]))
+
+    await loop.start()
+    await loop.stop()
+
+    assert span_names == ["bidi_connect"]
 
 
 @pytest.mark.asyncio
@@ -284,6 +330,26 @@ async def test_tool_call_span_created(loop, agent, agenerator, otel_setup, tool_
 
 
 @pytest.mark.asyncio
+async def test_tool_call_span_current_during_tool(loop, agent, agenerator):
+    """Spans made by a tool nest under its execute_tool span."""
+    agent.tool_registry.process_tools([current_span_tool])
+    tool_use = {"toolUseId": "t1", "name": "current_span_tool", "input": {}}
+    agent.model.receive = unittest.mock.Mock(return_value=agenerator([BidiToolUseBlocksEvent([tool_use])]))
+
+    await loop.start()
+
+    async for event in loop.receive():
+        if isinstance(event, ToolResultMessageEvent):
+            break
+
+    await loop.stop()
+
+    tru_result = event["message"]["content"][0]["toolResult"]["content"]
+    exp_result = [{"text": "execute_tool current_span_tool"}]
+    assert tru_result == exp_result
+
+
+@pytest.mark.asyncio
 async def test_tool_call_span_closed_on_error(loop, agent, agenerator, otel_setup):
     """Tool call span is closed with error status when tool execution raises."""
     tool_use = {"toolUseId": "t1", "name": "mock_tool", "input": {}}
@@ -328,6 +394,33 @@ async def test_connection_restart_span(loop, agent, agenerator, otel_setup):
     assert len(restart_spans) == 1
     assert restart_spans[0].attributes["gen_ai.bidi.restart_reason"] == "timeout"
     assert restart_spans[0].attributes["gen_ai.bidi.restart_error_message"] == "8 minute timeout"
+
+
+@pytest.mark.asyncio
+async def test_restart_spans_current_during_restart(loop, agent, agenerator):
+    """Spans made while restarting nest under the restart span, and the new reader's under the session span."""
+    span_names = []
+    timeout_error = ConnectionTimeoutError("8 minute timeout")
+    close_event = BidiConnectionStopEvent(connection_id="test", reason="user_request")
+
+    def receive():
+        if span_names:
+            span_names.append(_current_span_name())
+            return agenerator([close_event])
+        raise timeout_error
+
+    agent.model.restart.side_effect = lambda *_, **__: span_names.append(_current_span_name())
+    agent.model.receive = unittest.mock.Mock(side_effect=receive)
+
+    await loop.start()
+
+    async for event in loop.receive():
+        if isinstance(event, BidiConnectionStopEvent):
+            break
+
+    await loop.stop()
+
+    assert span_names == ["bidi_connection_restart", "bidi_session Strands Agents"]
 
 
 @pytest.mark.asyncio
@@ -467,6 +560,30 @@ async def test_response_span_closed_on_model_error(loop, agent, otel_setup, remo
     response_spans = [s for s in spans if "bidi_response" in s.name]
     assert len(response_spans) == 1
     assert response_spans[0].status.status_code == StatusCode.ERROR
+
+
+@pytest.mark.asyncio
+async def test_session_span_records_error_raised_by_receive(loop, agent, agenerator, otel_setup):
+    """The session span ends with the error that receive() raised, and the next session starts clean."""
+    agent.model.receive = unittest.mock.Mock(side_effect=[RuntimeError("model crashed"), agenerator([])])
+
+    await loop.start()
+
+    with pytest.raises(RuntimeError, match="model crashed"):
+        async for _ in loop.receive():
+            pass
+
+    await loop.stop()
+    await loop.start()
+    await loop.stop()
+
+    tru_statuses = [
+        (span.status.status_code, span.status.description)
+        for span in otel_setup.get_finished_spans()
+        if "bidi_session" in span.name
+    ]
+    exp_statuses = [(StatusCode.ERROR, "model crashed"), (StatusCode.OK, None)]
+    assert tru_statuses == exp_statuses
 
 
 @pytest.mark.asyncio
