@@ -772,9 +772,9 @@ state explicitly.
 
 `LocalFileStorage` on the host filesystem creates the storage root and new
 directories below it with mode `0o700`, and writes files with mode `0o600`. It
-leaves existing directory permissions unchanged, and in Python warns when an existing storage root is accessible by group or others. It refuses to read or write a
-file when the file, or any directory between the storage root and the file, is a
-symlink; the root itself and the directories above it may be symlinks. It also
+leaves existing directory permissions unchanged; in Python it warns when an existing
+storage root is accessible by group or others. It refuses to read or write a file when
+the file, or any directory between the storage root and the file, is a symlink; the root itself and the directories above it may be symlinks. It also
 refuses to read anything that is not a regular file, such as a named pipe. The
 directory checks run before the file is opened, so they do not stop a process
 with write access inside the root that swaps in a link at that moment. A

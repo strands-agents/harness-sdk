@@ -12,6 +12,7 @@ import asyncio
 import inspect
 import json
 import re
+import warnings
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -124,6 +125,12 @@ class TestConstructor:
     def test_raises_when_explicit_path_is_empty(self):
         with pytest.raises(ValueError, match="path must not be empty"):
             TestMemoryStore(name="notes", path="   ")
+
+    def test_does_not_report_permissions_of_the_explicit_path_directory(self, tmp_path):
+        tmp_path.chmod(0o755)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            TestMemoryStore(name="notes", path=str(tmp_path / "notes.json"))
 
     def test_does_no_filesystem_io_on_construction(self, make_store, store_path):
         make_store()

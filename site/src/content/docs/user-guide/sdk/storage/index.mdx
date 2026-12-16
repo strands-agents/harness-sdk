@@ -205,16 +205,17 @@ arguments. Fast, zero-config, gone when the process exits.
 Each key becomes a file under a base directory. Writes are atomic
 (temp file + rename).
 
-In Python and TypeScript, on the host filesystem, the directories it creates from the
+In Python and TypeScript, on a POSIX host filesystem, the directories it creates from the
 base directory down and the files it writes are accessible to the owner only (`0o700`
 and `0o600`). Reading or writing a key whose file is a symbolic link raises a
 `StorageError`, and so does reading, writing or deleting through a directory between
 the base directory and the file that is one; the base directory itself may be a link.
 A key that is not a regular file, such as a named pipe, is not read. The directory
 checks run before the file is opened, so they do not stop a process that can write
-inside the base directory and swaps in a link at that moment. An existing directory keeps its permissions, and an existing file
-becomes `0o600` when it is next written. In Python, constructing a `LocalFileStorage`
-over an existing base directory that group or others can access emits a `UserWarning`. When bound to a sandbox, permissions and
+inside the base directory and swaps in a link at that moment. An existing directory
+keeps its permissions, and an existing file becomes `0o600` when it is next written. In
+Python, constructing a `LocalFileStorage` over an existing base directory that group or
+others can access emits a `UserWarning`. When bound to a sandbox, permissions and
 symbolic links are handled by the sandbox.
 
 | Parameter | Default | Description |

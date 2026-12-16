@@ -28,6 +28,14 @@ _INTERNAL_PREFIX = ".__strands_"
 _BINARY = getattr(os, "O_BINARY", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_warned_messages: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    """Log a warning once per process; keyword search retries a refused key on every search."""
+    if message not in _warned_messages:
+        _warned_messages.add(message)
+        logger.warning(message)
 
 
 def _has_link_below(root: str, path: str) -> bool:
@@ -248,13 +256,11 @@ class LocalFileStorage:
 
             if _has_link_below(self._root_dir, path):
                 raise self._refuse_link_read(key, path)
-            # O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above, and
+            # O_NOFOLLOW (not on Windows) also refuses a link swapped in at the key after the check above, and
             # O_NONBLOCK keeps a named pipe at the key from blocking the open.
             with os.fdopen(os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK | _BINARY), "rb") as f:
                 if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    logger.warning(
-                        "path=<%s> | refusing to read a path that is not a regular file in local storage", path
-                    )
+                    _warn_once(f"path=<{path}> | refusing to read a path that is not a regular file in local storage")
                     raise StorageError(f"Refusing to read '{key}': not a regular file in local storage")
                 return f.read()
         except (FileNotFoundError, NotADirectoryError):
@@ -374,7 +380,7 @@ class LocalFileStorage:
 
         Callers such as keyword search skip a key that fails to read, so the refusal is also logged.
         """
-        logger.warning("path=<%s> | refusing to read symbolic link in local storage", path)
+        _warn_once(f"path=<{path}> | refusing to read symbolic link in local storage")
         return StorageError(f"Refusing to read '{key}' through a symbolic link in local storage")
 
     def _list_keys_host(self, prefix: str) -> builtins.list[str]:

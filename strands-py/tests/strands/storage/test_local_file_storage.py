@@ -525,6 +525,39 @@ async def test_write_refuses_symbolic_link(root_dir, outside_dir, plant):
 
 @posix_only
 @pytest.mark.asyncio
+async def test_read_refusal_is_logged_once_per_path(root_dir, outside_dir, caplog):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    key = _link_at_key(root_dir, outside_dir)
+    storage = LocalFileStorage(root_dir)
+
+    with caplog.at_level("WARNING", logger="strands.storage.local_file_storage"):
+        for _ in range(3):
+            with pytest.raises(StorageError):
+                await storage.read(key)
+
+    assert len(caplog.messages) == 1
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_write_refuses_dangling_link_at_key_and_keeps_existing_directory_modes(root_dir, umask_022):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.chmod(f"{root_dir}/ns", 0o755)
+    os.symlink(f"{root_dir}/missing", f"{root_dir}/ns/key.txt")
+    storage = LocalFileStorage(root_dir)
+
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await storage.write("ns/key.txt", b"stored")
+    await storage.write("ns/sub/key.txt", b"stored")
+
+    assert not os.path.lexists(f"{root_dir}/missing")
+    assert (_mode(f"{root_dir}/ns"), _mode(f"{root_dir}/ns/sub")) == (0o755, 0o700)
+
+
+@posix_only
+@pytest.mark.asyncio
 async def test_namespace_refuses_linked_directory(root_dir, outside_dir):
     os.makedirs(f"{root_dir}/ns", mode=0o700)
     os.chmod(root_dir, 0o700)
