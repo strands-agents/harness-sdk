@@ -27,7 +27,10 @@ from strands.bidi.models import BidiModel, ConnectionTimeoutError
 from strands.hooks.events import (
     AfterMultiAgentInvocationEvent,
     AfterNodeCallEvent,
+    AgentInitializedEvent,
     BeforeMultiAgentInvocationEvent,
+    MessageAddedEvent,
+    MessageUpdatedEvent,
     MultiAgentInitializedEvent,
 )
 from strands.hooks.registry import HookOrder
@@ -397,6 +400,62 @@ def test_interrupted_swarm_restores_before_applying_response(storage, agenerator
 
     assert result.status == Status.COMPLETED
     resumed_agent.stream_async.assert_called_once_with(responses, invocation_state={}, invocation_context=ANY)
+
+
+def _interrupting_agent(agenerator):
+    interrupt = Interrupt(id="approval", name="approval", reason="approval required")
+    agent = Agent(model=_model("unused"), agent_id="n1")
+    agent._interrupt_state.interrupts[interrupt.id] = interrupt
+    agent._interrupt_state.activate()
+    result = AgentResult(message={}, stop_reason="interrupt", state={}, metrics=None, interrupts=[interrupt])
+    agent.stream_async = Mock(return_value=agenerator([{"result": result}]))
+    return agent
+
+
+def _completing_agent(agenerator):
+    agent = Agent(model=_model("unused"), agent_id="n1")
+    message = {"role": "assistant", "content": [{"text": "done"}]}
+    result = AgentResult(message=message, stop_reason="end_turn", state={}, metrics=None)
+    agent.stream_async = Mock(return_value=agenerator([{"result": result}]))
+    return agent
+
+
+def test_restored_paused_graph_starts_new_task_clean(storage, agenerator):
+    """A new task on a Graph whose pause is restored from a snapshot drops the pause instead of raising."""
+
+    def _graph(agent):
+        builder = GraphBuilder()
+        builder.add_node(agent, "n1")
+        builder.set_graph_id("g1")
+        builder.set_session_manager(SnapshotSessionManager("mm", storage=storage))
+        return builder.build()
+
+    assert asyncio.run(_graph(_interrupting_agent(agenerator)).invoke_async("old task")).status == Status.INTERRUPTED
+
+    agent = _completing_agent(agenerator)
+    graph = _graph(agent)
+    result = asyncio.run(graph.invoke_async("new task"))
+
+    assert result.status == Status.COMPLETED
+    assert graph.state.task == "new task"
+    assert agent.stream_async.call_args.args[0] == [{"text": "new task"}]
+
+
+def test_restored_paused_swarm_starts_new_task_clean(storage, agenerator):
+    """A new task on a Swarm whose pause is restored from a snapshot drops the pause instead of raising."""
+
+    def _swarm(agent):
+        return Swarm(nodes=[agent], session_manager=SnapshotSessionManager("mm-swarm", storage=storage), id="sw1")
+
+    assert asyncio.run(_swarm(_interrupting_agent(agenerator)).invoke_async("old task")).status == Status.INTERRUPTED
+
+    agent = _completing_agent(agenerator)
+    swarm = _swarm(agent)
+    result = asyncio.run(swarm.invoke_async("new task"))
+
+    assert result.status == Status.COMPLETED
+    assert swarm.state.task == "new task"
+    assert "User Request: new task" in agent.stream_async.call_args.args[0][0]["text"]
 
 
 def test_load_snapshot_restores_mid_run_state(storage):
@@ -1787,6 +1846,26 @@ async def test_bidi_agent_restores_across_instances_before_start(storage):
 
 
 @pytest.mark.asyncio
+async def test_bidi_agent_init_hook_sees_restored_session(storage):
+    agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
+    await agent.start()
+    await agent.send("hi")
+    await agent.stop()
+
+    class InitHook:
+        def register_hooks(self, registry):
+            registry.add_callback(AgentInitializedEvent, self.on_init)
+
+        def on_init(self, event):
+            self.texts = _texts(event.agent)
+
+    hook = InitHook()
+    _bidi_agent(SnapshotSessionManager("s1", storage=storage), hooks=[hook])
+
+    assert hook.texts == ["hi"]
+
+
+@pytest.mark.asyncio
 async def test_bidi_agent_snapshot_contains_only_bidi_fields(storage):
     agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage), system_prompt="prompt")
     await agent._append_messages({"role": "user", "content": [{"text": "hi"}]})
@@ -1895,6 +1974,63 @@ async def test_bidi_agent_defaults_to_message_strategy_saving_replacements_and_a
 
     await agent.hooks.invoke_callbacks_async(bidi_save_event(agent=agent))
     assert save_keys == [_on_disk_key("s1", "b1")] * 3
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_message_strategy_saves_before_default_order_user_hooks(storage):
+    """A default-order user hook sees the message already saved, as on Agent."""
+    saved_texts = []
+
+    def capture(event: MessageAddedEvent | MessageUpdatedEvent) -> None:
+        saved_texts.append(_texts(_bidi_agent(SnapshotSessionManager("s1", storage=storage))))
+
+    agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage), hooks=[capture])
+
+    placeholder = {"role": "assistant", "content": [{"text": ""}]}
+    await agent._append_messages(placeholder)
+    replacement = {
+        "role": "assistant",
+        "content": [{"text": "complete"}],
+        "tracking_id": placeholder["tracking_id"],
+    }
+    await agent._update_message(replacement)
+
+    assert saved_texts == [[""], ["complete"]]
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_message_strategy_keeps_a_message_added_during_a_replacement_save(storage):
+    """A replacement's save finishes before a later message is added, so the latest snapshot keeps both."""
+    agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
+    placeholder = {"role": "assistant", "content": [{"text": ""}]}
+    await agent._append_messages(placeholder)
+
+    original = storage.write
+    first_write_started = asyncio.Event()
+    release_first_write = asyncio.Event()
+
+    async def gated_write(key, data, **kwargs):
+        if not first_write_started.is_set():
+            first_write_started.set()
+            await release_first_write.wait()
+        await original(key, data, **kwargs)
+
+    storage.write = gated_write  # type: ignore[method-assign]
+    replacement = {
+        "role": "assistant",
+        "content": [{"text": "complete"}],
+        "tracking_id": placeholder["tracking_id"],
+    }
+    update = asyncio.create_task(agent._update_message(replacement))
+    await first_write_started.wait()
+    append = asyncio.create_task(agent._append_messages({"role": "user", "content": [{"text": "later"}]}))
+    await asyncio.wait([append], timeout=0.1)
+    assert not append.done()
+    release_first_write.set()
+    await asyncio.gather(update, append)
+
+    restored = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
+    assert _texts(restored) == ["complete", "later"]
 
 
 @pytest.mark.asyncio

@@ -269,8 +269,30 @@ async fn stores_removed_messages_under_one_reference() {
     let archive = archive();
     let removed = [Message::user("q1").with_tracking_id("m1"), Message::assistant("a1")];
     let reference = archive.store_removed(&removed).await.unwrap();
-    assert_eq!(reference, "removed-m1");
-    assert_eq!(archive.keys_of(&reference).await.unwrap(), ["removed-m1_0"]);
+    assert!(reference.starts_with("removed-"));
+    assert_eq!(archive.keys_of(&reference).await.unwrap(), [format!("{reference}_0")]);
+}
+
+/// Two removals can begin at the same message, so a reference derived from it would have the second
+/// overwrite the first (https://github.com/strands-agents/harness-sdk/issues/6197).
+#[tokio::test]
+async fn gives_every_removal_its_own_reference() {
+    let archive = archive();
+    let opener = Message::user("start").with_tracking_id("m1");
+    let run = |text: &str| [opener.clone(), Message::assistant(text).with_tracking_id("m2")];
+
+    let first = archive.store_removed(&run("first")).await.unwrap();
+    let second = archive.store_removed(&run("second")).await.unwrap();
+
+    assert_ne!(first, second);
+    assert!(
+        uuid::Uuid::parse_str(first.trim_start_matches("removed-")).is_ok(),
+        "{first}"
+    );
+    for (reference, text) in [(&first, "first"), (&second, "second")] {
+        let stored = archive.retrieve(&format!("{reference}_0")).await.unwrap();
+        assert_eq!(stored, Some(serde_json::to_value(run(text)).unwrap()), "{reference}");
+    }
 }
 
 #[tokio::test]
