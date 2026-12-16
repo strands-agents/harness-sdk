@@ -193,9 +193,9 @@ class Bm25SearchStrategy:
             parent = os.path.dirname(storage_path)
             basename = os.path.basename(storage_path)
             db_path = os.path.join(parent, f".__strands_{basename}-fts5.sqlite")
+            # The index holds a copy of every document, so a new one is private; SQLite's journal files take its mode.
+            os.close(os.open(db_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
 
-        # The index holds a copy of every document, so a new one is private; SQLite's journal files take its mode.
-        os.close(os.open(db_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
         conn = sqlite3.connect(db_path, check_same_thread=False)
         try:
             conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS documents USING fts5(key, content)")
