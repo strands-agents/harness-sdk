@@ -4266,3 +4266,47 @@ async def test_graph_rejects_content_block_tool_use_task():
     assert calls == []
     assert model.index == 0
     assert entry.messages == []
+
+
+@pytest.mark.asyncio
+async def test_graph_restored_failed_node_recovers_on_successful_retry(mock_strands_tracer, mock_use_span):
+    """A successful retry must remove the restored node from the failed set."""
+    failing_agent = create_mock_agent("retry")
+
+    async def fail_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        raise RuntimeError("transient failure")
+
+    failing_agent.stream_async = Mock(side_effect=fail_stream)
+    builder = GraphBuilder()
+    builder.add_node(failing_agent, "retry")
+    builder.add_node(create_mock_agent("downstream"), "downstream")
+    builder.add_edge("retry", "downstream")
+    original = builder.build()
+
+    with pytest.raises(RuntimeError, match="transient failure"):
+        await original.invoke_async("task")
+
+    checkpoint = original.serialize_state()
+    assert checkpoint["failed_nodes"] == ["retry"]
+    assert checkpoint["next_nodes_to_execute"] == ["retry"]
+
+    retry_agent = create_mock_agent("retry", "Recovered")
+    downstream_agent = create_mock_agent("downstream")
+    builder = GraphBuilder()
+    builder.add_node(retry_agent, "retry")
+    builder.add_node(downstream_agent, "downstream")
+    builder.add_edge("retry", "downstream")
+    restored = builder.build()
+    restored.deserialize_state(checkpoint)
+
+    result = await restored.invoke_async("task")
+
+    assert result.status == Status.COMPLETED
+    assert result.failed_nodes == 0
+    assert result.results["retry"].status == Status.COMPLETED
+    assert retry_agent.stream_async.call_count == 1
+    assert downstream_agent.stream_async.call_count == 1
+    persisted = restored.serialize_state()
+    assert persisted["failed_nodes"] == []
+    assert persisted["completed_nodes"] == ["retry", "downstream"]
