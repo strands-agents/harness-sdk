@@ -4340,21 +4340,36 @@ async def test_graph_max_concurrency_limits_nodes_in_batch(
 
 
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_fan_in_runs_join_once(mock_strands_tracer, mock_use_span):
-    agent_c = create_slow_mock_agent("c", "c-reply")
-    builder = GraphBuilder()
-    builder.add_node(create_slow_mock_agent("a", "a-reply"), "a")
-    builder.add_node(create_slow_mock_agent("b", "b-reply"), "b")
-    builder.add_node(agent_c, "c")
-    builder.add_edge("a", "c")
-    builder.add_edge("b", "c")
-    graph = builder.set_max_concurrency(1).build()
+async def test_graph_max_concurrency_fan_in_runs_join_once_on_resume(mock_strands_tracer, mock_use_span):
+    """A join fed by a sibling still waiting for a slot is not resumed early, so it runs once."""
 
-    result = await graph.invoke_async("start")
+    def build(agents):
+        builder = GraphBuilder()
+        for node_id, agent in agents.items():
+            builder.add_node(agent, node_id)
+        builder.add_edge("a", "c")
+        builder.add_edge("b", "c")
+        return builder.set_max_concurrency(1).build()
+
+    graph1 = build({node_id: create_slow_mock_agent(node_id, f"{node_id}-reply") for node_id in ("a", "b", "c")})
+    captured: dict = {}
+
+    def capture_after_a(event):
+        if event.node_id == "a":
+            assert graph1.nodes["b"].execution_status == Status.DISPATCHED
+            captured["payload"] = event.source.serialize_state()
+
+    graph1.add_hook(capture_after_a, AfterNodeCallEvent)
+    await graph1.invoke_async("start")
+    assert captured["payload"]["next_nodes_to_execute"] == ["b"]
+
+    agents2 = {node_id: create_slow_mock_agent(node_id, f"{node_id}-reply") for node_id in ("a", "b", "c")}
+    graph2 = build(agents2)
+    graph2.deserialize_state(captured["payload"])
+    result = await graph2.invoke_async("start")
 
     assert result.status == Status.COMPLETED
-    assert [node.node_id for node in result.execution_order][-1] == "c"
-    assert agent_c.stream_async.call_count == 1
+    assert [agents2[node_id].stream_async.call_count for node_id in ("a", "b", "c")] == [0, 1, 1]
     assert "c-reply" in str(result.results["c"].result)
 
 
@@ -4395,10 +4410,10 @@ async def test_graph_max_concurrency_slot_wait_not_charged_to_node_timeout(mock_
         return agent
 
     builder = GraphBuilder()
-    builder.add_node(agent_sleeping("a", 0.1), "a")
-    builder.add_node(agent_sleeping("b", 0.1), "b")
-    # b waits ~0.1s for a's slot, then runs ~0.1s: over the timeout in total, under it per run.
-    graph = builder.set_max_concurrency(1).set_node_timeout(0.15).build()
+    builder.add_node(agent_sleeping("a", 0.2), "a")
+    builder.add_node(agent_sleeping("b", 0.2), "b")
+    # b waits ~0.2s for a's slot, then runs ~0.2s: over the timeout in total, under it per run.
+    graph = builder.set_max_concurrency(1).set_node_timeout(0.3).build()
 
     result = await graph.invoke_async("go")
 
