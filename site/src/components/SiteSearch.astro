@@ -118,6 +118,7 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
 
   interface Pagefind {
     options(options: { baseUrl: string }): Promise<void>
+    filters(): Promise<unknown>
     search(term: string, options: { filters: PagefindFilters }): Promise<PagefindSearch>
     /** Resolves to null when a later call supersedes this one. */
     debouncedSearch(term: string, options: { filters: PagefindFilters }, timeoutMs: number): Promise<PagefindSearch | null>
@@ -132,6 +133,8 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
     const base = import.meta.env.BASE_URL
     const pagefind: Pagefind = await import(/* @vite-ignore */ `${base.replace(/\/$/, '')}/pagefind/pagefind.js`)
     await pagefind.options({ baseUrl: base })
+    // Without this, a search with no filter (All) returns empty per-product counts.
+    await pagefind.filters()
     return pagefind
   }
 
