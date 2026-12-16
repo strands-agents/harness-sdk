@@ -539,6 +539,24 @@ async def test_model_steering_error_deny_or_proceed_accepts_response(on_error, c
 
     assert event.retry is False
     assert f"on_error=<{on_error}>" in caplog.text
+    assert ("deny has no effect" in caplog.text) == (on_error == "deny")
+
+
+@pytest.mark.asyncio
+async def test_on_error_does_not_cover_errors_applying_the_action():
+    """on_error covers the steering decision, not failures while the agent applies it."""
+
+    class GuideHandler(SteeringHandler):
+        on_error = "proceed"
+
+        async def steer_after_model(self, *, agent, message, stop_reason, **kwargs):
+            return Guide(reason="be nicer")
+
+    event = _model_event()
+    event.agent._append_messages = AsyncMock(side_effect=OSError("session store down"))
+
+    with pytest.raises(OSError, match="session store down"):
+        await GuideHandler().provide_model_steering_guidance(event)
 
 
 @pytest.mark.asyncio

@@ -160,20 +160,38 @@ async def test_steer_unknown_decision_raises(mock_agent_class):
         await handler.steer_before_tool(agent=Mock(), tool_use={"name": "test_tool", "input": {}})
 
 
-@pytest.mark.asyncio
-@patch("strands.agent.Agent")
-async def test_unknown_decision_with_on_error_deny_cancels_tool(mock_agent_class):
-    handler = LLMSteeringHandler("Test prompt")
-    handler.on_error = "deny"
-    mock_steering_decision = Mock(decision="unknown", reason="Invalid decision")
-    mock_agent_class.return_value = Mock(return_value=Mock(structured_output=mock_steering_decision))
-    event = BeforeToolCallEvent(
+def _tool_event():
+    return BeforeToolCallEvent(
         agent=Mock(), selected_tool=None, tool_use={"name": "test_tool", "input": {}}, invocation_state={}
     )
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("on_error", "expected_cancel"),
+    [("deny", "DENIED: Handler threw: Unknown LLM steering decision: unknown"), ("proceed", False)],
+)
+@patch("strands.agent.Agent")
+async def test_unknown_decision_follows_on_error(mock_agent_class, on_error, expected_cancel):
+    handler = LLMSteeringHandler("Test prompt")
+    handler.on_error = on_error
+    mock_steering_decision = Mock(decision="unknown", reason="Invalid decision")
+    mock_agent_class.return_value = Mock(return_value=Mock(structured_output=mock_steering_decision))
+    event = _tool_event()
+
     await handler.provide_tool_steering_guidance(event)
 
-    assert event.cancel_tool == "DENIED: Handler threw: Unknown LLM steering decision: unknown"
+    assert event.cancel_tool == expected_cancel
+
+
+@pytest.mark.asyncio
+@patch("strands.agent.Agent")
+async def test_steering_model_failure_raises_by_default(mock_agent_class):
+    handler = LLMSteeringHandler("Test prompt")
+    mock_agent_class.return_value = Mock(side_effect=RuntimeError("steering model throttled"))
+
+    with pytest.raises(RuntimeError, match="steering model throttled"):
+        await handler.provide_tool_steering_guidance(_tool_event())
 
 
 @pytest.mark.asyncio

@@ -213,8 +213,8 @@ setting decides what happens, as for any
 - `'proceed'`: the tool call or model response continues as if the handler returned
   `Proceed` (fail-open).
 
-`'deny'` and `'proceed'` log the error at warning level. An interrupt raised for human
-input always propagates, whatever the setting.
+In Python, `'deny'` and `'proceed'` log the error at warning level. An interrupt raised
+for human input always propagates, whatever the setting.
 
 <Tabs>
 <Tab label="Python">

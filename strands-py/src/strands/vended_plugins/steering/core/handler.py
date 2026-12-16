@@ -111,12 +111,14 @@ class SteeringHandler(Plugin):
                 tool_use=event.tool_use,
                 **_invocation_context_kwargs(self.steer_before_tool, event.invocation_context),
             )
-            self._handle_tool_steering_action(action, event, tool_name)
         except InterruptException:
             raise
         except Exception as e:
             if deny := _resolve_handler_error(self.name, self.on_error, "steer_before_tool", e):
                 event.cancel_tool = f"DENIED: {deny.reason}"
+            return
+
+        self._handle_tool_steering_action(action, event, tool_name)
 
     def _handle_tool_steering_action(
         self, action: ToolSteeringAction, event: BeforeToolCallEvent, tool_name: str
@@ -159,12 +161,14 @@ class SteeringHandler(Plugin):
             action = await self.steer_after_model(
                 agent=event.agent, message=event.stop_response.message, stop_reason=event.stop_response.stop_reason
             )
-            await self._handle_model_steering_action(action, event)
         except InterruptException:
             raise
         except Exception as e:
             if _resolve_handler_error(self.name, self.on_error, "steer_after_model", e):
                 logger.warning("handler=<%s>, event=<steer_after_model> | deny has no effect, proceeding", self.name)
+            return
+
+        await self._handle_model_steering_action(action, event)
 
     async def _handle_model_steering_action(self, action: ModelSteeringAction, event: AfterModelCallEvent) -> None:
         """Handle the steering action for model responses by modifying response handling flow.
