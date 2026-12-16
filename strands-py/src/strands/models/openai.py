@@ -100,8 +100,11 @@ def _apply_chat_completions_tools(client: Any, request: dict[str, Any]) -> ChatC
 _JSON_WHITESPACE = " \t\n\r"
 
 
-def _repeated_json_document(content: str) -> str | None:
-    """Return the first document if content is one JSON document repeated, as Chat Completions occasionally returns."""
+def _repeated_json_document(content: str) -> tuple[str, int] | None:
+    """Return the first document and the count if content is one JSON document repeated, else None.
+
+    Chat Completions occasionally returns the structured output repeated.
+    """
     decoder = json.JSONDecoder()
     documents: list[Any] = []
     first = ""
@@ -119,10 +122,7 @@ def _repeated_json_document(content: str) -> str | None:
         repeated = len(documents) > 1 and all(document == documents[0] for document in documents)
     except RecursionError:
         return None
-    if not repeated:
-        return None
-    logger.warning("document_count=<%d> | model returned the structured output repeated", len(documents))
-    return first
+    return (first, len(documents)) if repeated else None
 
 
 def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
@@ -134,10 +134,13 @@ def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
     content = errors[0].get("input") if len(errors) == 1 else None
     if not isinstance(content, str) or errors[0]["type"] != "json_invalid" or errors[0]["loc"] != ():
         raise error
-    document = _repeated_json_document(content)
-    if document is None:
+    repeated = _repeated_json_document(content)
+    if repeated is None:
         raise error
-    return output_model.model_validate_json(document)
+    document, document_count = repeated
+    parsed = output_model.model_validate_json(document)
+    logger.warning("document_count=<%d> | OpenAI returned the structured output repeated", document_count)
+    return parsed
 
 
 def _with_responses_hint(error: openai.BadRequestError, model_id: str) -> openai.BadRequestError:

@@ -660,18 +660,23 @@ class LiteLLMModel(OpenAIModel):
             raise ValueError("No choices found in response")
 
         content = response.choices[0].message.content
+        document_count = 1
         try:
             try:
                 tool_call_data = json.loads(content)
             except json.JSONDecodeError:
-                document = _repeated_json_document(content)
-                if document is None:
+                repeated = _repeated_json_document(content)
+                if repeated is None:
                     raise
+                document, document_count = repeated
                 tool_call_data = json.loads(document)
             # Instantiate the output model with the parsed data
-            return output_model(**tool_call_data)
+            parsed = output_model(**tool_call_data)
         except (json.JSONDecodeError, TypeError, ValueError) as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
+        if document_count > 1:
+            logger.warning("document_count=<%d> | LiteLLM returned the structured output repeated", document_count)
+        return parsed
 
     async def _structured_output_using_tool(
         self, output_model: type[T], prompt: Messages, system_prompt: str | None = None
