@@ -13,6 +13,7 @@ from strands.hooks.registry import HookProvider, HookRegistry
 from strands.interrupt import Interrupt, _InterruptState
 from strands.multiagent.base import MultiAgentBase, MultiAgentResult, NodeResult
 from strands.multiagent.graph import Graph, GraphBuilder, GraphEdge, GraphNode, GraphResult, GraphState, Status
+from strands.multiagent.swarm import Swarm
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeCancelEvent
@@ -935,6 +936,134 @@ def test_accumulate_metrics_without_cache_counters_omits_them():
     tru_usage = graph.state.accumulated_usage
     exp_usage = {"inputTokens": 10, "outputTokens": 20, "totalTokens": 30}
     assert tru_usage == exp_usage
+
+
+def _text_message(text):
+    return {"role": "assistant", "content": [{"text": text}]}
+
+
+def _usage(tokens):
+    return {"inputTokens": tokens, "outputTokens": 0, "totalTokens": tokens}
+
+
+@tool(name="approve", context=True)
+def _approve(tool_context) -> str:
+    """Ask for approval."""
+    return tool_context.interrupt("approval", reason="approve?")
+
+
+_APPROVE_TOOL_USE = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reset_on_revisit", [False, True])
+async def test_graph_counts_each_call_of_a_revisited_node_once(reset_on_revisit):
+    router_model = MockedModelProvider([_text_message("route"), _text_message("final")], [_usage(10), _usage(100)])
+    expert_model = MockedModelProvider([_text_message("answer")], [_usage(1000)])
+    builder = GraphBuilder()
+    builder.add_node(Agent(name="router", model=router_model, callback_handler=None), "router")
+    builder.add_node(Agent(name="expert", model=expert_model, callback_handler=None), "expert")
+    builder.add_edge("router", "expert", condition=lambda state: "expert" not in state.results)
+    builder.add_edge("expert", "router")
+    builder.set_entry_point("router")
+    builder.set_max_node_executions(5)
+    builder.reset_on_revisit(reset_on_revisit)
+    graph = builder.build()
+
+    result = await graph.invoke_async("question")
+
+    assert [node.node_id for node in result.execution_order] == ["router", "expert", "router"]
+    assert result.accumulated_usage == _usage(1110)
+    assert result.results["router"].accumulated_usage == _usage(100)
+
+
+@pytest.mark.asyncio
+async def test_graph_result_usage_covers_only_its_own_run():
+    model = MockedModelProvider([_text_message("first"), _text_message("second")], [_usage(5), _usage(7)])
+    builder = GraphBuilder()
+    builder.add_node(Agent(name="solo", model=model, callback_handler=None), "solo")
+    builder.set_max_node_executions(5)
+    graph = builder.build()
+
+    first = await graph.invoke_async("first task")
+    second = await graph.invoke_async("second task")
+
+    assert first.accumulated_usage == _usage(5)
+    assert first.results["solo"].accumulated_usage == _usage(5)
+    assert second.accumulated_usage == _usage(7)
+
+
+@pytest.mark.asyncio
+async def test_graph_counts_each_run_of_a_nested_swarm_once():
+    inner_model = MockedModelProvider([_text_message("first"), _text_message("second")], [_usage(1000), _usage(2000)])
+    swarm = Swarm([Agent(name="inner", model=inner_model, callback_handler=None)])
+    router_model = MockedModelProvider(
+        [_text_message("r1"), _text_message("r2"), _text_message("r3")], [_usage(1), _usage(10), _usage(100)]
+    )
+    builder = GraphBuilder()
+    builder.add_node(Agent(name="router", model=router_model, callback_handler=None), "router")
+    builder.add_node(swarm, "swarm")
+    builder.add_edge(
+        "router", "swarm", condition=lambda state: [n.node_id for n in state.execution_order].count("swarm") < 2
+    )
+    builder.add_edge("swarm", "router")
+    builder.set_entry_point("router")
+    builder.set_max_node_executions(10)
+    graph = builder.build()
+
+    result = await graph.invoke_async("question")
+
+    assert [node.node_id for node in result.execution_order] == ["router", "swarm", "router", "swarm", "router"]
+    assert result.accumulated_usage == _usage(3111)
+    assert result.results["swarm"].accumulated_usage == _usage(2000)
+
+
+@pytest.mark.asyncio
+async def test_graph_keeps_the_usage_spent_before_an_interrupt():
+    model = MockedModelProvider([_APPROVE_TOOL_USE, _text_message("done")], [_usage(1000), _usage(7)])
+    builder = GraphBuilder()
+    builder.add_node(Agent(name="solo", model=model, tools=[_approve], callback_handler=None), "solo")
+    graph = builder.build()
+
+    interrupted = await graph.invoke_async("task")
+    assert interrupted.accumulated_usage == _usage(1000)
+    responses = [{"interruptResponse": {"interruptId": interrupted.interrupts[0].id, "response": "yes"}}]
+    result = await graph.invoke_async(responses)
+
+    assert result.status == Status.COMPLETED
+    assert result.accumulated_usage == _usage(1007)
+    assert result.execution_count == 1
+
+
+@pytest.mark.asyncio
+async def test_graph_resumed_from_session_keeps_the_usage_spent_before_an_interrupt(tmp_path):
+    def build(model):
+        builder = GraphBuilder()
+        builder.add_node(Agent(name="solo", model=model, tools=[_approve], callback_handler=None), "solo")
+        builder.set_session_manager(FileSessionManager(session_id="s", storage_dir=str(tmp_path)))
+        return builder.build()
+
+    interrupted = await build(MockedModelProvider([_APPROVE_TOOL_USE], [_usage(1000)])).invoke_async("task")
+    responses = [{"interruptResponse": {"interruptId": interrupted.interrupts[0].id, "response": "yes"}}]
+    result = await build(MockedModelProvider([_text_message("done")], [_usage(7)])).invoke_async(responses)
+
+    assert result.status == Status.COMPLETED
+    assert result.accumulated_usage == _usage(1007)
+
+
+@pytest.mark.asyncio
+async def test_graph_new_task_after_an_interrupt_counts_only_its_own_call():
+    model = MockedModelProvider([_APPROVE_TOOL_USE, _text_message("done")], [_usage(1000), _usage(7)])
+    builder = GraphBuilder()
+    builder.add_node(Agent(name="solo", model=model, tools=[_approve], callback_handler=None), "solo")
+    graph = builder.build()
+
+    assert (await graph.invoke_async("old task")).status == Status.INTERRUPTED
+    result = await graph.invoke_async("new task")
+
+    assert result.status == Status.COMPLETED
+    assert result.accumulated_usage == _usage(7)
+    assert result.results["solo"].accumulated_usage == _usage(7)
 
 
 def test_graph_dataclasses_and_enums():

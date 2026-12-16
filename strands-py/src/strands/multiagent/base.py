@@ -3,6 +3,7 @@
 Provides minimal foundation for multi-agent patterns (Swarm, Graph).
 """
 
+import copy
 import logging
 import time
 import warnings
@@ -234,6 +235,36 @@ def _request_kwargs(invocation_context: "InvocationContext | None", limits: "Lim
     if limits is not None:
         request_kwargs["limits"] = limits
     return request_kwargs
+
+
+def _call_baseline(executor: Any) -> tuple[Any, Usage, Metrics]:
+    """Snapshot an agent's running usage totals before a call, so the call can be measured on its own."""
+    loop_metrics = getattr(executor, "event_loop_metrics", None)
+    return (
+        loop_metrics,
+        copy.deepcopy(getattr(loop_metrics, "accumulated_usage", Usage(inputTokens=0, outputTokens=0, totalTokens=0))),
+        copy.deepcopy(getattr(loop_metrics, "accumulated_metrics", Metrics(latencyMs=0))),
+    )
+
+
+def _call_usage(
+    result_metrics: Any, baseline: tuple[Any, Usage, Metrics], default_latency_ms: int
+) -> tuple[Usage, Metrics]:
+    """Return the usage and metrics of the single call that produced ``result_metrics``.
+
+    An Agent's metrics are running totals across calls, so this returns the difference from the pre-call baseline.
+    """
+    loop_metrics, usage_before, metrics_before = baseline
+    usage = getattr(result_metrics, "accumulated_usage", Usage(inputTokens=0, outputTokens=0, totalTokens=0))
+    metrics = getattr(result_metrics, "accumulated_metrics", Metrics(latencyMs=default_latency_ms))
+    # Executors such as A2AAgent return per-call metrics rather than the agent's running totals.
+    if result_metrics is not loop_metrics:
+        return copy.deepcopy(usage), copy.deepcopy(metrics)
+    return _subtract_totals(usage, usage_before), _subtract_totals(metrics, metrics_before)
+
+
+def _subtract_totals(after: Mapping[str, Any], before: Mapping[str, Any]) -> Any:
+    return {key: value - before.get(key, 0) for key, value in after.items()}
 
 
 class MultiAgentBase(ABC):

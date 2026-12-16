@@ -65,6 +65,8 @@ from .base import (
     NodeResult,
     Status,
     _accumulate_cache_usage,
+    _call_baseline,
+    _call_usage,
     _is_interrupt_resume,
     _parse_metrics,
     _parse_usage,
@@ -1174,6 +1176,7 @@ class Graph(MultiAgentBase):
                 agent_response = None
                 # Captured before stream_async's finally clears it.
                 node_cancel_signal_set = False
+                baseline = _call_baseline(node.executor)
                 async for event in node.executor.stream_async(
                     node_input, invocation_state=invocation_state, invocation_context=self._current_invocation_context
                 ):
@@ -1191,11 +1194,7 @@ class Graph(MultiAgentBase):
                     raise ValueError(f"Node '{node.node_id}' did not produce a result event")
 
                 # Extract metrics with defaults
-                response_metrics = getattr(agent_response, "metrics", None)
-                usage = getattr(
-                    response_metrics, "accumulated_usage", Usage(inputTokens=0, outputTokens=0, totalTokens=0)
-                )
-                metrics = getattr(response_metrics, "accumulated_metrics", Metrics(latencyMs=0))
+                usage, metrics = _call_usage(getattr(agent_response, "metrics", None), baseline, 0)
 
                 # Handle stop_reason and interrupts (use getattr for AgentBase compatibility)
                 stop_reason = getattr(agent_response, "stop_reason", "end_turn")
@@ -1232,6 +1231,7 @@ class Graph(MultiAgentBase):
             node.execution_time = node_result.execution_time
 
             if node_result.status == Status.INTERRUPTED:
+                self._accumulate_interrupted_usage(node, node_result)
                 yield self._activate_interrupt(node, node_result.interrupts)
                 return
 
@@ -1302,12 +1302,25 @@ class Graph(MultiAgentBase):
 
     def _accumulate_metrics(self, node_result: NodeResult) -> None:
         """Accumulate metrics from a node result."""
+        self._accumulate_usage(node_result)
+        self.state.execution_count += node_result.execution_count
+
+    def _accumulate_interrupted_usage(self, node: GraphNode, node_result: NodeResult) -> None:
+        """Count an interrupted agent call's usage now, since its resume is measured from a new baseline.
+
+        A nested orchestrator's resumed result already includes what it spent before the interrupt.
+        """
+        if isinstance(node.executor, MultiAgentBase):
+            return
+        self._accumulate_usage(node_result)
+
+    def _accumulate_usage(self, node_result: NodeResult) -> None:
+        """Add a node result's usage and latency to the graph totals."""
         self.state.accumulated_usage["inputTokens"] += node_result.accumulated_usage.get("inputTokens", 0)
         self.state.accumulated_usage["outputTokens"] += node_result.accumulated_usage.get("outputTokens", 0)
         self.state.accumulated_usage["totalTokens"] += node_result.accumulated_usage.get("totalTokens", 0)
         _accumulate_cache_usage(self.state.accumulated_usage, node_result.accumulated_usage)
         self.state.accumulated_metrics["latencyMs"] += node_result.accumulated_metrics.get("latencyMs", 0)
-        self.state.execution_count += node_result.execution_count
 
     def _build_node_input(self, node: GraphNode) -> list[ContentBlock]:
         """Build input text for a node based on dependency outputs.

@@ -526,6 +526,98 @@ def test_accumulate_metrics_without_cache_counters_omits_them():
     assert tru_usage == exp_usage
 
 
+def _usage(tokens):
+    return {"inputTokens": tokens, "outputTokens": 0, "totalTokens": tokens}
+
+
+def _handoff_message(agent_name, tool_use_id):
+    return {
+        "role": "assistant",
+        "content": [
+            {
+                "toolUse": {
+                    "toolUseId": tool_use_id,
+                    "name": "handoff_to_agent",
+                    "input": {"agent_name": agent_name, "message": "over to you"},
+                }
+            }
+        ],
+    }
+
+
+def _text_message(text):
+    return {"role": "assistant", "content": [{"text": text}]}
+
+
+@tool(name="approve", context=True)
+def _approve(tool_context) -> str:
+    """Ask for approval."""
+    return tool_context.interrupt("approval", reason="approve?")
+
+
+_APPROVE_TOOL_USE = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]}
+
+
+@pytest.mark.asyncio
+async def test_swarm_counts_each_call_of_a_revisited_node_once():
+    router_model = MockedModelProvider(
+        [_handoff_message("expert", "r1"), _text_message("routed"), _text_message("final")],
+        [_usage(10), _usage(1), _usage(100)],
+    )
+    expert_model = MockedModelProvider(
+        [_handoff_message("router", "e1"), _text_message("answered")],
+        [_usage(1000), _usage(2)],
+    )
+    router = Agent(name="router", model=router_model, callback_handler=None)
+    expert = Agent(name="expert", model=expert_model, callback_handler=None)
+    swarm = Swarm([router, expert], entry_point=router)
+
+    result = await swarm.invoke_async("question")
+
+    assert [node.node_id for node in result.node_history] == ["router", "expert", "router"]
+    assert result.accumulated_usage == _usage(1113)
+    assert result.results["router"].accumulated_usage == _usage(100)
+
+
+@pytest.mark.asyncio
+async def test_swarm_result_usage_covers_only_its_own_run():
+    model = MockedModelProvider([_text_message("first"), _text_message("second")], [_usage(5), _usage(7)])
+    swarm = Swarm([Agent(name="solo", model=model, callback_handler=None)])
+
+    first = await swarm.invoke_async("first task")
+    second = await swarm.invoke_async("second task")
+
+    assert first.accumulated_usage == _usage(5)
+    assert first.results["solo"].accumulated_usage == _usage(5)
+    assert second.accumulated_usage == _usage(7)
+
+
+@pytest.mark.asyncio
+async def test_swarm_counts_an_interrupted_call_once_after_resume():
+    model = MockedModelProvider([_APPROVE_TOOL_USE, _text_message("done")], [_usage(1000), _usage(7)])
+    swarm = Swarm([Agent(name="solo", model=model, tools=[_approve], callback_handler=None)])
+
+    interrupted = await swarm.invoke_async("task")
+    responses = [{"interruptResponse": {"interruptId": interrupted.interrupts[0].id, "response": "yes"}}]
+    result = await swarm.invoke_async(responses)
+
+    assert result.status == Status.COMPLETED
+    assert result.accumulated_usage == _usage(1007)
+
+
+@pytest.mark.asyncio
+async def test_swarm_new_task_after_an_interrupt_counts_only_its_own_call():
+    model = MockedModelProvider([_APPROVE_TOOL_USE, _text_message("done")], [_usage(1000), _usage(7)])
+    swarm = Swarm([Agent(name="solo", model=model, tools=[_approve], callback_handler=None)])
+
+    assert (await swarm.invoke_async("old task")).status == Status.INTERRUPTED
+    result = await swarm.invoke_async("new task")
+
+    assert result.status == Status.COMPLETED
+    assert result.accumulated_usage == _usage(7)
+    assert result.results["solo"].accumulated_usage == _usage(7)
+
+
 def test_swarm_auto_completion_without_handoff():
     """Test swarm auto-completion when no handoff occurs."""
     # Create a simple agent that doesn't hand off
