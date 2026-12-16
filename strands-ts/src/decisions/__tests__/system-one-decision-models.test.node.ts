@@ -398,10 +398,11 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
 
       expect(timeout).toHaveBeenCalledWith(30_000)
       expect(error).toBeInstanceOf(ModelError)
-      expect((error as Error).message).toBe(
-        `${providerName} decision request failed: The operation was aborted due to timeout`
+      expect(error).toEqual(
+        new ModelError(`${providerName} decision request failed: The operation was aborted due to timeout`, {
+          cause: timeoutError,
+        })
       )
-      expect((error as Error).cause).toBe(timeoutError)
     })
 
     it('combines the default timeout with the cancel signal', async () => {
