@@ -696,6 +696,14 @@ export function ChatApp({
         openUrl('https://strandsagents.com')
         return
       }
+      if (invocation?.prefix === '/' && invocation.name.toLowerCase() === 'zerg') {
+        nextFrogId.current += 1
+        setFrog({ id: nextFrogId.current, variant: 'rush' })
+        if (invocation.argument) {
+          void controller.submit(prompt)
+        }
+        return
+      }
       const variant = parseFrogCommand(prompt, previousFrogVariant.current)
       if (variant) {
         nextFrogId.current += 1

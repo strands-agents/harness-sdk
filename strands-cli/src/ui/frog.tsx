@@ -14,11 +14,12 @@ const ANIMATIONS: Record<FrogVariant, { durationMs: number; staticProgress: numb
   fly: { durationMs: 3_400, staticProgress: 0.7 },
   peek: { durationMs: 2_200, staticProgress: 0.5 },
   firefly: { durationMs: 3_800, staticProgress: 0.66 },
+  rush: { durationMs: 3_200, staticProgress: 0.55 },
 }
 const FROG_VARIANTS = Object.keys(ANIMATIONS) as FrogVariant[]
 
 export function parseFrogCommand(input: string, previous?: FrogVariant): FrogVariant | undefined {
-  const match = input.trim().match(/^\/frog(?:\s+(hop|fly|peek|firefly))?$/i)
+  const match = input.trim().match(/^\/frog(?:\s+(hop|fly|peek|firefly|rush))?$/i)
   if (!match) {
     return undefined
   }

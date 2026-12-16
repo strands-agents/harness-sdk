@@ -101,7 +101,49 @@ describe('/strands', () => {
   })
 })
 
-const VARIANTS = ['hop', 'fly', 'peek', 'firefly'] as const
+describe('/zerg', () => {
+  const startChat = (target: ReturnType<typeof idleBackend>) => {
+    const input = ttyInput()
+    const controller = new ChatController(target, { settings: { animations: false } })
+    const instance = render(createElement(ChatApp, { controller }), {
+      stdin: input,
+      stdout: ttyOutput(80, 20),
+      stderr: ttyOutput(80, 20),
+      exitOnCtrlC: false,
+      patchConsole: false,
+    })
+    return { input, instance, controller }
+  }
+
+  it('should play the rush as a hidden command without starting a turn when /zerg has no task', async () => {
+    const target = idleBackend({ stream: vi.fn() })
+    const { input, instance, controller } = startChat(target)
+
+    input.write('/zerg')
+    await instance.waitUntilRenderFlush()
+    input.write('\r')
+    await instance.waitUntilRenderFlush()
+
+    expect(commandAssistance('/zerg')?.message).toBe("hmm... you've discovered an ancient secret...")
+    expect(commandAssistance('/zer')?.completions ?? []).toEqual([])
+    expect(controller.getSnapshot().completedTurns).toEqual([])
+    expect(target.stream).not.toHaveBeenCalled()
+  })
+
+  it('should start a turn that shows the typed command when /zerg has a task', async () => {
+    const { input, instance, controller } = startChat(idleBackend())
+
+    input.write('/zerg map every module')
+    await instance.waitUntilRenderFlush()
+    input.write('\r')
+
+    await vi.waitFor(() =>
+      expect(controller.getSnapshot().completedTurns.map((turn) => turn.prompt)).toEqual(['/zerg map every module'])
+    )
+  })
+})
+
+const VARIANTS = ['hop', 'fly', 'peek', 'firefly', 'rush'] as const
 
 describe('frog themes', () => {
   it.each(FROG_THEMES)('renders %s in startup, intro, click, and all overlay animations', (theme) => {

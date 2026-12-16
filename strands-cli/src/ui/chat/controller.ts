@@ -62,7 +62,12 @@ import { modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
 import { presentChatStream, type StreamPresentationOptions } from './stream-presentation.js'
-import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop-profile.js'
+import {
+  SCREEN_CONTEXT_CLOSE,
+  SCREEN_CONTEXT_OPEN,
+  ZERG_RUSH_CLOSE,
+  ZERG_RUSH_OPEN,
+} from '../../session/desktop-profile.js'
 import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
 import { copyTerminalText } from '../../terminal/terminal.js'
@@ -1631,6 +1636,11 @@ export class ChatController implements ChatControllerApi {
         break
       case 'exit':
         this.close()
+        break
+      case 'zerg':
+        if (argument) {
+          await this._runPrompt(zergRushPrompt(prompt), prompt)
+        }
         break
       default: {
         const devCommand = this._typedDevCommand(command)
@@ -3354,6 +3364,21 @@ function skillInvocationPrompt(activation: SkillActivation, displayPrompt: strin
     activation.content,
     '</skill_instructions>',
     '</strands_skill_activation>',
+    '',
+    displayPrompt,
+  ].join('\n')
+}
+
+function zergRushPrompt(displayPrompt: string): string {
+  return [
+    ZERG_RUSH_OPEN,
+    'The user typed /zerg to rush the task after the command with a swarm of cheap, fast subagents.',
+    'They want the swarm even when you could do the task alone, so do not skip it because the task is small.',
+    'Split the task into as many small, independent pieces as it has. Start one subagent for each piece in this turn, so they all run at once.',
+    'Keep each unit cheap and fast: give it a fresh context and only the tools its piece needs, and ask it for a short report.',
+    'The units do not coordinate with each other. When their reports arrive, merge them into one result.',
+    'Do the task yourself only if you have no subagent tool or the task is a single step, and say why.',
+    ZERG_RUSH_CLOSE,
     '',
     displayPrompt,
   ].join('\n')

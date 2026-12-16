@@ -69,7 +69,7 @@ export function commandAssistance(
   const commands = [...leadingCommands.filter(notLocal), ...LOCAL_COMMANDS, ...additionalCommands.filter(notLocal)]
   const name = (match[1] ?? '').toLowerCase()
   const argument = match[2]
-  if (name === 'frog' || name === 'strands' || name === 'party') {
+  if (name === 'frog' || name === 'strands' || name === 'party' || name === 'zerg') {
     return { message: "hmm... you've discovered an ancient secret...", completions: [] }
   }
   const unknownCommand = actionableCommandToken ? undefined : { message: 'not found', completions: [] }

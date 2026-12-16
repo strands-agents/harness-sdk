@@ -226,7 +226,17 @@ export function frogStartupHitbox(width: number, height = lockupLayout(width).he
   }
 }
 
-export type FrogAnimationVariant = 'hop' | 'fly' | 'peek' | 'firefly'
+export type FrogAnimationVariant = 'hop' | 'fly' | 'peek' | 'firefly' | 'rush'
+
+type OverlayAnimation = (canvas: Canvas, progress: number, elapsedMs: number) => void
+
+const OVERLAY_ANIMATIONS: Record<FrogAnimationVariant, OverlayAnimation> = {
+  hop: drawFrogHop,
+  fly: drawFrogFly,
+  peek: drawFrogPeek,
+  firefly: drawFrogFireflies,
+  rush: drawFrogRush,
+}
 
 export function renderFrogAnimationRuns(
   width: number,
@@ -239,16 +249,7 @@ export function renderFrogAnimationRuns(
   options: FrogRenderOptions = {}
 ): FrogAnimationRun[] {
   const canvas = new Canvas(Math.max(1, width), Math.max(1, height), theme, false, 0, options)
-  const value = clamp(progress)
-  if (variant === 'hop') {
-    drawFrogHop(canvas, value, elapsedMs)
-  } else if (variant === 'fly') {
-    drawFrogFly(canvas, value, elapsedMs)
-  } else if (variant === 'peek') {
-    drawFrogPeek(canvas, value, elapsedMs)
-  } else {
-    drawFrogFireflies(canvas, value, elapsedMs)
-  }
+  OVERLAY_ANIMATIONS[variant](canvas, clamp(progress), elapsedMs)
   return canvas.runs(color)
 }
 
@@ -411,6 +412,44 @@ function drawFirefly(canvas: Canvas, point: Point, elapsedMs: number, glow = 1):
   fillCircle(canvas, point.x, point.y, 1.6 * pulse, 'green', 86)
   fillCircle(canvas, point.x, point.y, 0.8 * glow, 'lime', 88)
   fillCircle(canvas, point.x, point.y, 0.35 * glow, 'white', 90)
+}
+
+const RUSH_FROG_SCALE = 0.45
+const RUSH_HOP_LENGTH = 7
+const RUSH_HOP_LIFT = 0.45
+const RUSH_COLUMNS_PER_FROG = 3
+
+function drawFrogRush(canvas: Canvas, progress: number, elapsedMs: number): void {
+  const start = canvas.width + 6
+  const distance = start + 6
+  for (const frog of rushFrogs(canvas)) {
+    const travel = (progress - frog.enter) / frog.span
+    if (travel <= 0 || travel >= 1) {
+      continue
+    }
+    const hops = (travel * distance) / RUSH_HOP_LENGTH + frog.phase
+    const hop = Math.floor(hops)
+    const fromX = start - (hop - frog.phase) * RUSH_HOP_LENGTH
+    const { pose, transform } = hopState(
+      { x: fromX, y: frog.lane },
+      { x: fromX - RUSH_HOP_LENGTH, y: frog.lane },
+      hops - hop
+    )
+    const lifted = { ...transform, y: frog.lane - (frog.lane - transform.y) * RUSH_HOP_LIFT, scale: RUSH_FROG_SCALE }
+    drawFrog(canvas, lifted, pose, elapsedMs)
+  }
+}
+
+function rushFrogs(canvas: Canvas): { enter: number; span: number; lane: number; phase: number }[] {
+  const laneTop = 9
+  const laneSpan = Math.max(0, canvas.height * 2 - 5 - laneTop)
+  const count = Math.max(4, Math.round(canvas.width / RUSH_COLUMNS_PER_FROG))
+  return Array.from({ length: count }, (_, index) => ({
+    enter: hash01(index + 0.13) * 0.5,
+    span: 0.38 + hash01(index + 0.37) * 0.12,
+    lane: laneTop + hash01(index + 0.71) * laneSpan,
+    phase: hash01(index + 0.93),
+  })).sort((back, front) => back.lane - front.lane)
 }
 
 function createScene(width: number, height: number, wordY: number): Scene {

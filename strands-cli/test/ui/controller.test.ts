@@ -3570,6 +3570,42 @@ describe('ChatController', () => {
     expect(list).toHaveBeenCalledOnce()
   })
 
+  it('should send the task inside hidden rush instructions when /zerg has a task', async () => {
+    const prompts: string[] = []
+    const controller = new ChatController(
+      backend(async function* (prompt) {
+        prompts.push(prompt)
+        yield { type: 'textDelta', text: 'done' }
+        return { stopReason: 'endTurn' }
+      })
+    )
+
+    await controller.submit('/zerg map every module')
+
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toMatch(/^<strands_zerg_rush>\n/u)
+    expect(prompts[0]).toContain('Start one subagent for each piece in this turn, so they all run at once.')
+    expect(prompts[0]).toContain('</strands_zerg_rush>\n\n/zerg map every module')
+    expect(controller.getSnapshot().completedTurns.map((turn) => turn.prompt)).toEqual(['/zerg map every module'])
+  })
+
+  it('should start no turn and open no panel when /zerg has no task', async () => {
+    const prompts: string[] = []
+    const controller = new ChatController(
+      backend(async function* (prompt) {
+        prompts.push(prompt)
+        yield* []
+        return { stopReason: 'endTurn' }
+      })
+    )
+
+    await controller.submit('/zerg')
+
+    expect(prompts).toEqual([])
+    expect(controller.getSnapshot().completedTurns).toEqual([])
+    expect(controller.getSnapshot().panel).toBeUndefined()
+  })
+
   describe('skills without commands', () => {
     const tune = { name: 'optimize-harness', description: 'Tune this agent', instructions: 'Tune.', active: false }
     const review = { name: 'review', description: 'Review code', instructions: 'Inspect carefully.', active: false }

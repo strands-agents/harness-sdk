@@ -444,6 +444,33 @@ describe('TurnProjector', () => {
     ])
   })
 
+  it('should restore only the typed command when a /zerg turn is reloaded', () => {
+    const turns = projectMessages([
+      new Message({
+        role: 'user',
+        content: [
+          new TextBlock(
+            [
+              '<strands_zerg_rush>',
+              'Internal rush instructions.',
+              '</strands_zerg_rush>',
+              '',
+              '/zerg map every module',
+            ].join('\n')
+          ),
+        ],
+      }),
+      new Message({ role: 'assistant', content: [new TextBlock('Done.')] }),
+    ])
+
+    expect(turns).toMatchObject([
+      {
+        prompt: '/zerg map every module',
+        entries: [{ type: 'assistant', text: 'Done.' }],
+      },
+    ])
+  })
+
   it('restores the message that was typed beside an open panel without what the panel showed', () => {
     const turns = projectMessages([
       new Message({

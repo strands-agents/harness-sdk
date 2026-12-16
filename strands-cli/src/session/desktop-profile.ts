@@ -10,6 +10,8 @@ const PROFILE_GUARD =
 /** Around what an open panel showed when a message was typed beside it: for the agent, not for the transcript. */
 export const SCREEN_CONTEXT_OPEN = '<strands_dev_screen>'
 export const SCREEN_CONTEXT_CLOSE = '</strands_dev_screen>'
+export const ZERG_RUSH_OPEN = '<strands_zerg_rush>'
+export const ZERG_RUSH_CLOSE = '</strands_zerg_rush>'
 const HIDDEN_DESKTOP_ENVELOPES = [
   [AGENT_PROFILE_OPEN, AGENT_PROFILE_CLOSE],
   ['<strands_session_recovery>', '</strands_session_recovery>'],
@@ -17,6 +19,7 @@ const HIDDEN_DESKTOP_ENVELOPES = [
   ['<strands_reply_context>', '</strands_reply_context>'],
   ['<strands_skill_activation>', '</strands_skill_activation>'],
   [SCREEN_CONTEXT_OPEN, SCREEN_CONTEXT_CLOSE],
+  [ZERG_RUSH_OPEN, ZERG_RUSH_CLOSE],
 ] as const
 
 export function upgradeDesktopAgentProfileMessages(messages: Message[]): Message[] {
