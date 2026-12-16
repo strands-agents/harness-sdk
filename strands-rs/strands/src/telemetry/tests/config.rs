@@ -275,6 +275,57 @@ fn recording_meter_provider(resource: Option<Resource>) -> (SdkMeterProvider, In
     (builder.build(), exporter)
 }
 
+/// The view reaches the built provider: with a reader present, the SDK consults every view when
+/// an instrument is created.
+#[test]
+fn applies_views_to_the_sdk_built_meter_provider() {
+    use opentelemetry::metrics::MeterProvider as _;
+    let consulted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let view_consulted = consulted.clone();
+    let InstalledMeter { provider, .. } = install_meter(
+        &Mutex::new(None),
+        MeterConfig {
+            exporters: exporters(false, true),
+            views: vec![std::sync::Arc::new(move |_instrument| {
+                view_consulted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                None
+            })],
+            ..MeterConfig::default()
+        },
+        &env(&[]),
+    )
+    .unwrap();
+    let _counter = provider.meter("views-test").u64_counter("probe").build();
+    assert!(consulted.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    provider.shutdown().unwrap();
+}
+
+/// A caller-built provider is registered as is; the SDK builds nothing, so `views` has nothing to
+/// apply to.
+#[test]
+fn ignores_views_with_a_custom_meter_provider() {
+    use opentelemetry::metrics::MeterProvider as _;
+    let consulted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let view_consulted = consulted.clone();
+    let (custom, _exporter) = recording_meter_provider(None);
+    let InstalledMeter { provider, .. } = install_meter(
+        &Mutex::new(None),
+        MeterConfig {
+            provider: Some(custom),
+            views: vec![std::sync::Arc::new(move |_instrument| {
+                view_consulted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                None
+            })],
+            ..MeterConfig::default()
+        },
+        &env(&[]),
+    )
+    .unwrap();
+    let _counter = provider.meter("views-test").u64_counter("probe").build();
+    assert_eq!(consulted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    provider.shutdown().unwrap();
+}
+
 #[test]
 fn accepts_a_custom_meter_provider() {
     let (custom, exporter) = recording_meter_provider(None);
