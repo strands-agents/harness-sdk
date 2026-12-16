@@ -66,6 +66,7 @@ from .base import (
     NodeResult,
     Status,
     _accumulate_cache_usage,
+    _is_interrupt_resume,
     _parse_metrics,
     _parse_usage,
 )
@@ -749,6 +750,10 @@ class Graph(MultiAgentBase):
         await self.hooks.invoke_callbacks_async(
             BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
         )
+        if self._interrupt_state.activated and not _is_interrupt_resume(task):
+            # Only a resume continues the pause; a new task starts clean.
+            self._clear_interrupts()
+            self._resume_from_session = False
         self._interrupt_state.resume(task)
 
         logger.debug("task=<%s> | starting graph execution", task)
