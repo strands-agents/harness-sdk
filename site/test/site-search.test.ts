@@ -57,6 +57,12 @@ describe('searchSummary', () => {
     )
     expect(searchSummary({ term: 'zzz', count: 0, unfilteredCount: 0 })).toBe('No results for zzz')
   })
+
+  it("doesn't blame the language when nothing matches anywhere", () => {
+    expect(searchSummary({ term: 'zzz', count: 0, unfilteredCount: 0, language: 'TypeScript' })).toBe(
+      'No results for zzz'
+    )
+  })
 })
 
 describe('resultSections', () => {

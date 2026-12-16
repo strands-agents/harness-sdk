@@ -313,13 +313,17 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
         const filters = searchFilters({ products: this.#selected.products, language: this.#language }, this.#languageProducts)
         const search = await pagefind.debouncedSearch(term, { filters }, DEBOUNCE_MS)
         if (!search || !isCurrent()) return
-        const [page, counts] = await Promise.all([loadPage(search, 0), this.#counts(pagefind, term, search, this.#language)])
+        const page = await loadPage(search, 0)
         if (!isCurrent()) return
 
         this.#search = search
         this.#shown = 0
         this.#render(page)
-        this.#options.forEach((option, index) => this.#setCount(option.button, counts[index]))
+        // Counts that need searches of their own fill in after the results; their width is reserved.
+        this.#counts(pagefind, term, search, this.#language).then(
+          (counts) => isCurrent() && this.#options.forEach((option, index) => this.#setCount(option.button, counts[index])),
+          () => {}
+        )
         this.#status.textContent = searchSummary({
           term,
           count: search.results.length,

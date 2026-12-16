@@ -61,6 +61,7 @@ export function searchSummary(summary: {
 }): string {
   const { term, count, unfilteredCount, language } = summary
   if (count > 0) return `${count} ${count === 1 ? 'result' : 'results'} for ${term}`
+  if (unfilteredCount === 0) return `No results for ${term}`
   if (language) return `No ${language} results for ${term}. Choose All languages to search every language.`
   if (unfilteredCount > 0) return `No results in the selected filters. Choose All to see ${unfilteredCount}.`
   return `No results for ${term}`
