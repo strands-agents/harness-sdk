@@ -1,0 +1,8 @@
+name: Little Canary
+description: Screen a selected tool's final text result with Little Canary before the next Strands model request.
+integrationType: integration
+languages:
+  python: {}
+github: https://github.com/hermes-labs-ai/little-canary
+docsUrl: https://github.com/hermes-labs-ai/little-canary/blob/main/examples/strands_agents/README.md
+addedDate: 2026-12-16
