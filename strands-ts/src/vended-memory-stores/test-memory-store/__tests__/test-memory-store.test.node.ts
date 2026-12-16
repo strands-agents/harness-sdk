@@ -82,10 +82,13 @@ describe('TestMemoryStore', () => {
       'does not report the permissions of the explicit path directory',
       async () => {
         const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-        await fs.chmod(dir, 0o755)
-        await new TestMemoryStore({ name: 'notes', path: filePath() }).add('remember this')
-        expect(warn).not.toHaveBeenCalled()
-        warn.mockRestore()
+        try {
+          await fs.chmod(dir, 0o755)
+          await new TestMemoryStore({ name: 'notes', path: filePath() }).add('remember this')
+          expect(warn).not.toHaveBeenCalled()
+        } finally {
+          warn.mockRestore()
+        }
       }
     )
 

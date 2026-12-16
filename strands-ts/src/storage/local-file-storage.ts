@@ -135,7 +135,8 @@ export class LocalFileStorage implements Storage {
   private readonly _baseDir: string
   /** Base directory of the storage this instance was namespaced from, or its own. */
   private _rootDir: string
-  private _rootChecked = false
+  /** Whether a host write has checked the root's permissions; shared with namespaced views. */
+  private _rootCheck = { done: false }
   private readonly _sandbox: Sandbox | undefined
   private readonly _searchStrategy: SearchStrategy<LocalFileStorage> | undefined
 
@@ -372,13 +373,13 @@ export class LocalFileStorage implements Storage {
    */
   private async _warnIfRootIsOpen(): Promise<void> {
     // Windows does not report POSIX permission bits.
-    if (this._rootChecked || process.platform === 'win32') return
+    if (this._rootCheck.done || process.platform === 'win32') return
     const { resolve } = await import('node:path')
     const { stat } = await import('node:fs/promises')
     const root = resolve(this._rootDir)
     try {
       const stats = await stat(root)
-      this._rootChecked = true
+      this._rootCheck.done = true
       const mode = stats.mode & 0o777
       if (stats.isDirectory() && mode & 0o077) {
         warnOnce(
@@ -478,7 +479,7 @@ export class LocalFileStorage implements Storage {
       : new LocalFileStorage(subDir, undefined, this._searchStrategy)
     Object.defineProperty(scoped, NAMESPACED, { value: true })
     scoped._rootDir = this._rootDir
-    scoped._rootChecked = this._rootChecked
+    scoped._rootCheck = this._rootCheck
     return scoped
   }
 }
@@ -486,9 +487,11 @@ export class LocalFileStorage implements Storage {
 /**
  * Skips the open-root warning for a storage rooted at a directory the caller chose for one file.
  *
+ * @param storage - Storage whose root permissions are not reported
+ * @returns The same storage
  * @internal
  */
 export function skipRootPermissionCheck(storage: LocalFileStorage): LocalFileStorage {
-  storage['_rootChecked'] = true
+  storage['_rootCheck'].done = true
   return storage
 }

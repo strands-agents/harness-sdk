@@ -18,6 +18,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     lstat: vi.fn(actual.lstat),
     mkdir: vi.fn(actual.mkdir),
+    stat: vi.fn(actual.stat),
     writeFile: vi.fn(actual.writeFile),
   }
 })
@@ -157,15 +158,18 @@ describe('LocalFileStorage', () => {
       const views = [storage.namespace('a'), storage.namespace('b')]
 
       await storage.read('missing.txt')
-      for (const target of [...views, storage, new LocalFileStorage(rootDir)]) {
+      for (const target of [...views, storage]) {
         await target.write('key.txt', data)
       }
+      const rootStats = vi.mocked(stat).mock.calls.filter(([path]) => path === rootDir)
+      await new LocalFileStorage(rootDir).write('key.txt', data)
 
       expect(warn.mock.calls).toEqual([
         [
           `path=<${rootDir}>, mode=<${rootMode.toString(8)}> | storage directory is accessible by group or others | restrict it with chmod 700`,
         ],
       ])
+      expect(rootStats).toHaveLength(1)
       expect(await mode(rootDir)).toBe(rootMode)
     })
 
