@@ -192,10 +192,9 @@ const staticSlug = isLearning
     z-index: var(--sl-z-index-menu);
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
     min-width: 12rem;
     margin: 0.25rem 0 0;
-    padding: 1rem 1.25rem;
+    padding: 0.75rem 0;
     list-style: none;
     background: var(--bg);
     border: 1px solid var(--accent-green);
@@ -205,8 +204,11 @@ const staticSlug = isLearning
     margin: 0;
   }
 
+  /* Spacing lives in the link's padding, not a list gap, so the pointer never
+     falls between items. */
   .product-switcher__item {
     display: block;
+    padding: 0.25rem 1.25rem;
     font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 1rem;
     font-weight: 500;
@@ -237,13 +239,15 @@ const staticSlug = isLearning
   .product-switcher__btn {
     display: flex;
     align-items: center;
-    /* Horizontal padding aligns the slug with the search box's inner edge. */
-    padding: 0 12px;
+    /* Left padding aligns the slug with the search box's inner edge; no right
+       padding, so /harness-sdk and the caret fit on one line beside a classic scrollbar. */
+    padding: 0 0 0 12px;
     text-decoration: none;
     font-family: 'JetBrains Mono', ui-monospace, monospace;
   }
 
   .product-switcher__slug {
+    white-space: nowrap;
     font-size: 1.75rem;
     font-weight: 600;
     color: var(--accent-green);
