@@ -139,10 +139,11 @@ fn search_by_line_range(lines: &[&str], start: usize, end: usize, max_chars: usi
 /// The note appended when the text ends with a window notice: the reference holds only part of
 /// the original output.
 fn window_note(lines: &[&str]) -> String {
-    let Some(last_line) = lines.iter().rev().find(|line| !line.is_empty()).or(lines.first()) else {
+    if lines.len() <= 1 {
         return String::new();
-    };
-    if lines.len() <= 1 || js_len(last_line) > MAX_WINDOW_NOTICE_LENGTH {
+    }
+    let last_line = lines.iter().rev().find(|line| !line.is_empty()).unwrap_or(&lines[0]);
+    if js_len(last_line) > MAX_WINDOW_NOTICE_LENGTH {
         return String::new();
     }
     WINDOW_NOTICE
@@ -409,7 +410,11 @@ mod tests {
 
     #[test]
     fn measures_the_window_notice_cap_in_utf16_units() {
-        // 200 chars but 201 UTF-16 units: the emoji takes two.
+        // The emoji takes two UTF-16 units and four bytes: at_cap is 200 units, over_cap 201.
+        let at_cap = format!("{:x<198}]", "[Showing lines 1-20 of 4001. \u{1f600}");
+        assert!(
+            search(&format!("a\n{at_cap}"), "nonexistent", 5, 10_000).contains("only a window of the original output")
+        );
         let over_cap = format!("{:x<199}]", "[Showing lines 1-20 of 4001. \u{1f600}");
         assert_eq!(
             search(&format!("a\n{over_cap}"), "nonexistent", 5, 10_000),
