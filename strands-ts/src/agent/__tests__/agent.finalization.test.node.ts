@@ -46,6 +46,22 @@ async function initializeAndDrop(tools: ToolList): Promise<WeakRef<Agent>> {
   return new WeakRef(agent)
 }
 
+/**
+ * Serves one request with its own client and agent, cleaning up with `client.disconnect()` only. The
+ * abort listener shares the transport factory's closure scope, so the client reaches the agent.
+ */
+async function serveRequest(collected: FinalizationRegistry<undefined>): Promise<void> {
+  const client = new McpClient({
+    transport: () => ({ start: vi.fn(), send: vi.fn(), close: vi.fn() }) as never,
+  })
+  const agent = new Agent({ model: new MockMessageModel(), tools: [client], printer: false })
+  const request = new AbortController()
+  request.signal.addEventListener('abort', () => agent.cancel())
+  await agent.initialize()
+  await client.disconnect()
+  collected.register(agent, undefined)
+}
+
 describe('Agent garbage collection without shutdown', () => {
   let warn: ReturnType<typeof vi.spyOn>
 
@@ -57,16 +73,37 @@ describe('Agent garbage collection without shutdown', () => {
     vi.restoreAllMocks()
   })
 
-  it('releases its tool providers and warns', async () => {
+  it('releases the tool providers of each collected agent and warns once', async () => {
     const provider = new CountingProvider()
 
-    const agentRef = await initializeAndDrop([provider])
-    await collectUntil(() => provider.removed.length > 0)
+    const agentRefs = [
+      await initializeAndDrop([provider]),
+      await initializeAndDrop([provider]),
+      await initializeAndDrop([provider]),
+    ]
+    await collectUntil(() => provider.removed.length === 3)
 
-    expect(agentRef.deref()).toBeUndefined()
-    expect(provider.removed).toHaveLength(1)
+    expect(agentRefs.map((ref) => ref.deref())).toStrictEqual([undefined, undefined, undefined])
+    expect(provider.removed).toHaveLength(3)
     expect(provider.consumers.size).toBe(0)
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(GC_WARNING))
+    const gcWarnings = warn.mock.calls.filter((call: unknown[]) => String(call[0]).includes(GC_WARNING))
+    expect(gcWarnings).toHaveLength(1)
+  })
+
+  it('is collected when a provider reaches it through a closure', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined)
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined)
+    vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({ tools: [] })
+    // A registry rather than a WeakRef, which keeps its target alive for the rest of the current job.
+    let collectedCount = 0
+    const collected = new FinalizationRegistry<undefined>(() => collectedCount++)
+
+    for (let index = 0; index < 5; index++) await serveRequest(collected)
+    // Mocks record each call's receiver, which would keep the clients reachable.
+    vi.clearAllMocks()
+    await collectUntil(() => collectedCount === 5)
+
+    expect(collectedCount).toBe(5)
   })
 
   it('releases nothing more for an agent that was shut down', async () => {

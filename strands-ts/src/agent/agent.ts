@@ -415,17 +415,20 @@ function resolveToolExecutor(
   }
 }
 
-/** Default name assigned to agents when none is provided. */
 /**
  * Releases the tool providers of an agent garbage-collected without {@link Agent.shutdown}, as Python's
- * `Agent.__del__` does. The held value must never reference the agent, or the agent is never collected.
+ * `Agent.__del__` does. The held value must never reference the agent, and holds the providers weakly
+ * because a provider can reach the agent through a user closure such as a transport factory.
  */
-const unreleasedConsumers = new FinalizationRegistry<{ consumerId: string; providers: ToolProvider[] }>(
+const unreleasedConsumers = new FinalizationRegistry<{ consumerId: string; providers: WeakRef<ToolProvider>[] }>(
   ({ consumerId, providers }) => {
-    logger.warn(
-      `consumer_id=<${consumerId}> | agent was garbage collected without shutdown, releasing its tool providers | call shutdown() or use await using`
+    warnOnce(
+      logger,
+      'agent was garbage collected without shutdown, releasing its tool providers | call shutdown() or use await using'
     )
-    for (const provider of providers) {
+    for (const ref of providers) {
+      const provider = ref.deref()
+      if (!provider) continue
       void Promise.resolve()
         .then(() => provider.removeConsumer(consumerId))
         .catch((error: unknown) => {
@@ -445,6 +448,7 @@ interface McpInitialization {
   committed: boolean
 }
 
+/** Default name assigned to agents when none is provided. */
 const DEFAULT_AGENT_NAME = 'Strands Agent'
 
 /** Default identifier assigned to agents when none is provided. */
@@ -614,7 +618,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private readonly _consumerId = globalThis.crypto.randomUUID()
   private readonly _consumedProviders = new Set<ToolProvider>()
   /** The providers released if this agent is garbage-collected without shutdown; shared with the finalizer. */
-  private _releaseOnCollect: ToolProvider[] | undefined
+  private _releaseOnCollect: WeakRef<ToolProvider>[] | undefined
   private _initialized: boolean
   private _isInvoking: boolean = false
   private _abortController = new AbortController()
@@ -1113,7 +1117,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       this._releaseOnCollect = []
       unreleasedConsumers.register(this, { consumerId: this._consumerId, providers: this._releaseOnCollect }, this)
     }
-    this._releaseOnCollect.push(provider)
+    this._releaseOnCollect.push(new WeakRef(provider))
   }
 
   /**

@@ -749,14 +749,37 @@ export class McpClient extends ToolProvider {
     if (!this._buildTransport && this._state === 'disconnected' && !this._currentAttempt()) {
       this._warnUnmanagedInstance()
     }
-    this._claimIdleConnection()
-    return await this.listTools()
+    const claimed = this._claimIdleConnection()
+    try {
+      return await this.listTools()
+    } finally {
+      if (claimed) this._dropUnopenedClaim()
+    }
   }
 
-  /** Marks a connection about to open for a consumer as agent-owned, so the last consumer to leave closes it. */
-  private _claimIdleConnection(): void {
-    if (this._buildTransport && this._state === 'disconnected' && !this._currentAttempt()) {
-      this._providerConnected = true
+  /**
+   * Marks a connection about to open for a consumer as agent-owned, so the last consumer to leave closes it.
+   *
+   * @returns Whether this call made the claim.
+   */
+  private _claimIdleConnection(): boolean {
+    if (!this._buildTransport || this._state !== 'disconnected' || this._currentAttempt()) return false
+    this._providerConnected = true
+    return true
+  }
+
+  /** Drops a claim whose connection did not open, so a connection the user opens later stays theirs. */
+  private _dropUnopenedClaim(): void {
+    if (this._state !== 'connected' && !this._currentAttempt()) this._providerConnected = false
+  }
+
+  /** Connects for a consumer's tool call, claiming an idle connection the call opens. */
+  private async _connectForConsumer(signal: AbortSignal | undefined): Promise<void> {
+    const claimed = this._consumers.size > 0 && this._claimIdleConnection()
+    try {
+      await this.connect(false, signal ? { signal } : undefined)
+    } finally {
+      if (claimed) this._dropUnopenedClaim()
     }
   }
 
@@ -1177,9 +1200,7 @@ export class McpClient extends ToolProvider {
     operation?: TaskOperation,
     completeLegacyTask = false
   ): Promise<McpToolCallOutcome> {
-    const connectSignal = operation?.signal ?? options.signal
-    if (this._consumers.size > 0) this._claimIdleConnection()
-    await this.connect(false, connectSignal ? { signal: connectSignal } : undefined)
+    await this._connectForConsumer(operation?.signal ?? options.signal)
     if (this._state === 'failed') throw new Error('MCP server failed to connect. Call connect(true) to retry.')
 
     const params = this._prepareToolCall(tool, args)

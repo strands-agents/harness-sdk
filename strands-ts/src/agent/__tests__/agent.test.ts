@@ -3215,6 +3215,32 @@ describe('normalizeToolUseNames', () => {
         expect(transports[1]!.close).toHaveBeenCalledTimes(1)
       })
 
+      it('leaves a connection the user opened after a failed tool-call reconnect', async () => {
+        const { client } = createFactoryClient()
+        const agent = createAgent(client)
+        await agent.initialize()
+        await client.disconnect()
+        vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+
+        await expect(client.callTool(agent.tools[0] as McpTool, {})).rejects.toThrow('connection refused')
+        await client.connect(true)
+        await agent.shutdown()
+
+        expect(client.connectionState).toBe('connected')
+      })
+
+      it('leaves a connection the user opened after a failed tool load', async () => {
+        const { client } = createFactoryClient()
+        vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+        const agent = createAgent(client)
+
+        await expect(agent.initialize()).rejects.toThrow('connection refused')
+        await client.connect(true)
+        await agent.shutdown()
+
+        expect(client.connectionState).toBe('connected')
+      })
+
       describe('with a transport instance', () => {
         it('is not disconnected by an agent, so a second agent initializes with the same tools', async () => {
           const transport = createTransport()
