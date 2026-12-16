@@ -1943,6 +1943,41 @@ async def test_bidi_agent_message_strategy_saves_before_default_order_user_hooks
 
 
 @pytest.mark.asyncio
+async def test_bidi_agent_message_strategy_keeps_a_message_added_during_a_replacement_save(storage):
+    """A replacement's save finishes before a later message is added, so the latest snapshot keeps both."""
+    agent = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
+    placeholder = {"role": "assistant", "content": [{"text": ""}]}
+    await agent._append_messages(placeholder)
+
+    original = storage.write
+    first_write_started = asyncio.Event()
+    release_first_write = asyncio.Event()
+
+    async def gated_write(key, data, **kwargs):
+        if not first_write_started.is_set():
+            first_write_started.set()
+            await release_first_write.wait()
+        await original(key, data, **kwargs)
+
+    storage.write = gated_write  # type: ignore[method-assign]
+    replacement = {
+        "role": "assistant",
+        "content": [{"text": "complete"}],
+        "tracking_id": placeholder["tracking_id"],
+    }
+    update = asyncio.create_task(agent._update_message(replacement))
+    await first_write_started.wait()
+    append = asyncio.create_task(agent._append_messages({"role": "user", "content": [{"text": "later"}]}))
+    await asyncio.wait([append], timeout=0.1)
+    assert not append.done()
+    release_first_write.set()
+    await asyncio.gather(update, append)
+
+    restored = _bidi_agent(SnapshotSessionManager("s1", storage=storage))
+    assert _texts(restored) == ["complete", "later"]
+
+
+@pytest.mark.asyncio
 async def test_bidi_agent_trigger_strategy_skips_latest_without_trigger(temp_dir, bidi_save_event):
     storage = LocalFileStorage(temp_dir)
     save_keys = _spy_writes(storage)
