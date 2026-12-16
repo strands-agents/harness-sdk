@@ -1196,7 +1196,8 @@ class Swarm(MultiAgentBase):
                 "handoff_message": self.state.handoff_message,
             },
             "_internal_state": {
-                "interrupt_state": self._interrupt_state.to_dict(),
+                # Interrupt context holds node messages, which can carry image or document bytes.
+                "interrupt_state": encode_bytes_values(self._interrupt_state.to_dict()),
             },
         }
 
@@ -1220,7 +1221,7 @@ class Swarm(MultiAgentBase):
         """
         if "_internal_state" in payload:
             internal_state = payload["_internal_state"]
-            self._interrupt_state = _InterruptState.from_dict(internal_state["interrupt_state"])
+            self._interrupt_state = _InterruptState.from_dict(decode_bytes_values(internal_state["interrupt_state"]))
 
         # Restored state describes work no in-memory turn ran, so any turn from this process does not apply.
         self._turn = None

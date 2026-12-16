@@ -2404,6 +2404,39 @@ def test_graph_serialize_deserialize_serialize_preserves_cumulative_state():
     assert serialize2["execution_time"] == serialize1["execution_time"]
 
 
+def test_graph_interrupt_with_image_bytes_resumes_through_file_session(tmp_path):
+    @tool(context=True)
+    def approve(tool_context) -> str:
+        """Ask for approval."""
+        return tool_context.interrupt("approval", reason="approve?")
+
+    task = [{"text": "look"}, {"image": {"format": "png", "source": {"bytes": b"\x89PNG"}}}]
+
+    def build(responses):
+        agent = Agent(name="a", tools=[approve], callback_handler=None, model=MockedModelProvider(responses))
+        builder = GraphBuilder()
+        builder.add_node(agent, "a")
+        builder.set_max_node_executions(5)
+        builder.set_session_manager(FileSessionManager(session_id="image-interrupt", storage_dir=str(tmp_path)))
+        return builder.build(), agent
+
+    graph, _ = build(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "unused"}]},
+        ]
+    )
+    result = graph(task)
+    assert result.status == Status.INTERRUPTED
+
+    resumed_graph, resumed_agent = build([{"role": "assistant", "content": [{"text": "approved"}]}])
+    responses = [{"interruptResponse": {"interruptId": result.interrupts[0].id, "response": "yes"}}]
+    resumed_result = resumed_graph(responses)
+
+    assert resumed_result.status == Status.COMPLETED
+    assert resumed_agent.messages[0]["content"][-1]["image"]["source"]["bytes"] == b"\x89PNG"
+
+
 @pytest.mark.asyncio
 async def test_graph_execution_time_reflects_active_invocation(mock_strands_tracer, mock_use_span):
     """The final GraphResult includes the current invocation's interval on top of restored prior time.
