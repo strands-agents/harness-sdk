@@ -10,7 +10,7 @@ import {
 import { isNode } from '../../__fixtures__/environment.js'
 import { Agent } from '../../agent/agent.js'
 import { BedrockModel } from '../bedrock.js'
-import type { BedrockModelOptions } from '../bedrock.js'
+import type { BedrockClient, BedrockModelOptions } from '../bedrock.js'
 import { ContextWindowOverflowError, ModelNetworkError, ModelThrottledError } from '../../errors.js'
 import {
   Message,
@@ -352,7 +352,7 @@ describe('BedrockModel', () => {
 
     it('adds api key middleware when apiKey is provided', () => {
       const provider = new BedrockModel({ region: 'us-east-1', apiKey: 'br-test-key' })
-      const mockAdd = provider['_client'].middlewareStack.add as ReturnType<typeof vi.fn>
+      const mockAdd = (provider['_client'] as BedrockRuntimeClient).middlewareStack.add as ReturnType<typeof vi.fn>
       expect(mockAdd).toHaveBeenCalledWith(expect.any(Function), {
         step: 'finalizeRequest',
         priority: 'low',
@@ -362,13 +362,13 @@ describe('BedrockModel', () => {
 
     it('does not add api key middleware when apiKey is not provided', () => {
       const provider = new BedrockModel({ region: 'us-east-1' })
-      const mockAdd = provider['_client'].middlewareStack.add as ReturnType<typeof vi.fn>
+      const mockAdd = (provider['_client'] as BedrockRuntimeClient).middlewareStack.add as ReturnType<typeof vi.fn>
       expect(mockAdd).not.toHaveBeenCalled()
     })
 
     it('api key middleware sets authorization header', async () => {
       const provider = new BedrockModel({ region: 'us-east-1', apiKey: 'br-test-key' })
-      const mockAdd = provider['_client'].middlewareStack.add as ReturnType<typeof vi.fn>
+      const mockAdd = (provider['_client'] as BedrockRuntimeClient).middlewareStack.add as ReturnType<typeof vi.fn>
       const middlewareFn = mockAdd.mock.calls[0]![0] as (
         next: (args: unknown) => Promise<unknown>
       ) => (args: unknown) => Promise<unknown>
@@ -391,6 +391,47 @@ describe('BedrockModel', () => {
         maxTokens: 128_000,
         contextWindowLimit: 1_000_000,
       })
+    })
+
+    it('uses a pre-built client without constructing BedrockRuntimeClient or exposing client in getConfig', () => {
+      const customClient: BedrockClient = { send: vi.fn() }
+      const provider = new BedrockModel({
+        modelId: 'global.anthropic.claude-sonnet-4-6',
+        client: customClient,
+        temperature: 0.4,
+      })
+
+      expect(BedrockRuntimeClient).not.toHaveBeenCalled()
+      expect(provider['_client']).toBe(customClient)
+      expect(provider.getConfig()).toStrictEqual({
+        modelId: 'global.anthropic.claude-sonnet-4-6',
+        temperature: 0.4,
+        maxTokens: 128_000,
+        contextWindowLimit: 1_000_000,
+      })
+    })
+
+    it.each([
+      { name: 'region', options: { region: 'us-west-2' } },
+      {
+        name: 'clientConfig',
+        options: { clientConfig: { endpoint: 'https://bedrock-runtime.us-west-2.amazonaws.com' } },
+      },
+      { name: 'requestTimeout', options: { requestTimeout: 30_000 } },
+      { name: 'zero requestTimeout', options: { requestTimeout: 0 } },
+      { name: 'apiKey', options: { apiKey: 'br-test-key' } },
+    ])('throws when a pre-built client is combined with $name', ({ options }) => {
+      const customClient: BedrockClient = { send: vi.fn() }
+      expect(() => new BedrockModel({ client: customClient, ...options })).toThrow(
+        "'region', 'clientConfig', 'requestTimeout', and 'apiKey' cannot be combined with a pre-built 'client'."
+      )
+      expect(BedrockRuntimeClient).not.toHaveBeenCalled()
+    })
+
+    it('accepts a pre-built client with an empty clientConfig', () => {
+      const customClient: BedrockClient = { send: vi.fn() }
+      expect(() => new BedrockModel({ client: customClient, clientConfig: {} })).not.toThrow()
+      expect(BedrockRuntimeClient).not.toHaveBeenCalled()
     })
 
     it('includes contextWindowLimit in config when provided', () => {
@@ -5257,6 +5298,27 @@ describe('BedrockModel', () => {
         expect(fallbackWarnings(modelId)).toStrictEqual([fallbackWarning(modelId, 'us-west-2')])
       })
 
+      it('resends and latches cache point refusal on a custom client without config.region', async () => {
+        const modelId = 'us.openai.gpt-5.6-custom-gateway'
+        const modelInfo = { capabilities: { promptCaching: 'cachePoints' as const } }
+        const customSend = vi
+          .fn()
+          .mockRejectedValueOnce(unsupportedModel)
+          .mockImplementation(async () => streamResponse())
+        const customClient: BedrockClient = { send: customSend }
+
+        await collectIterator(
+          new BedrockModel({ modelId, modelInfo, client: customClient, cacheConfig: {} }).stream(messages, options)
+        )
+        await collectIterator(
+          new BedrockModel({ modelId, modelInfo, client: customClient, cacheConfig: {} }).stream(messages, options)
+        )
+
+        expect(customSend).toHaveBeenCalledTimes(3)
+        expect(sentRequests().map(cachePointCount)).toStrictEqual([2, 0, 0])
+        expect(fallbackWarnings(modelId)).toStrictEqual([fallbackWarning(modelId, 'unknown')])
+      })
+
       /** Spies on the requests a provider formats, before the fallback strips any cache point. */
       const spyOnFormatted = (provider: BedrockModel): ReturnType<typeof vi.fn> =>
         vi.spyOn(
@@ -6940,9 +7002,10 @@ describe('BedrockModel', () => {
       mockBedrockClientImplementation()
 
       const provider = new BedrockModel({ region: 'eu-west-1' })
+      const runtimeClient = provider['_client'] as BedrockRuntimeClient
 
       // After applyDefaultRegion wraps the config functions, verify they still return the correct value
-      const regionResult = await provider['_client'].config.region()
+      const regionResult = await runtimeClient.config.region()
       expect(regionResult).toBe('eu-west-1')
     })
 
@@ -6957,12 +7020,13 @@ describe('BedrockModel', () => {
       })
 
       const provider = new BedrockModel()
+      const runtimeClient = provider['_client'] as BedrockRuntimeClient
 
       // After applyDefaultRegion wraps the config functions
-      const regionResult = await provider['_client'].config.region()
+      const regionResult = await runtimeClient.config.region()
       expect(regionResult).toBe('us-west-2')
 
-      const fipsResult = await provider['_client'].config.useFipsEndpoint()
+      const fipsResult = await runtimeClient.config.useFipsEndpoint()
       expect(fipsResult).toBe(false)
     })
 
@@ -6974,9 +7038,10 @@ describe('BedrockModel', () => {
       })
 
       const provider = new BedrockModel()
+      const runtimeClient = provider['_client'] as BedrockRuntimeClient
 
       // Should rethrow the error
-      await expect(provider['_client'].config.region()).rejects.toThrow('Network error')
+      await expect(runtimeClient.config.region()).rejects.toThrow('Network error')
     })
   })
 
