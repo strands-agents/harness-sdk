@@ -322,6 +322,11 @@ impl ContextManager {
     /// refresh, which costs the truncation one protected message and never the current request,
     /// since it removes from the oldest end.
     ///
+    /// Two overflows it cannot recover, both because the emergency truncation it ends in removes
+    /// whole messages: a text message over the window on its own, which survives as message 0 or
+    /// inside a history of three or fewer, and a history far enough over that three passes of 20%
+    /// cannot get it under. An agent whose prompts can be that large configures a strategy.
+    ///
     /// # Errors
     ///
     /// The truncation's configuration, which is fixed here, so in practice never.
