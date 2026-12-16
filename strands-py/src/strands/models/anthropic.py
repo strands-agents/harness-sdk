@@ -775,7 +775,6 @@ class AnthropicModel(Model):
         if not cache_config:
             return messages, None
 
-        # Widened to str so mypy keeps the runtime check for values outside the Literal.
         strategy: str = cache_config.strategy
         if strategy not in ("auto", "anthropic"):
             # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct strategy value).
