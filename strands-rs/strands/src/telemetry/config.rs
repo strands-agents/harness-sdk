@@ -507,7 +507,12 @@ pub(crate) fn install_meter(
         });
     }
     let provider = match config.provider {
-        Some(provider) => provider,
+        Some(provider) => {
+            if !config.views.is_empty() {
+                tracing::warn!("views=<ignored> | custom provider is owned by the caller, pass views to its builder");
+            }
+            provider
+        }
         None => build_meter_provider(config.exporters, config.views, env)?,
     };
     let registration = register(&mut slot, &provider);
