@@ -18,7 +18,7 @@ export const MODEL_DEFAULTS = {
     modelId: 'gpt-5.4',
   },
   gemini: {
-    modelId: 'gemini-2.5-flash',
+    modelId: 'gemini-3.8-flash',
   },
 } as const
 

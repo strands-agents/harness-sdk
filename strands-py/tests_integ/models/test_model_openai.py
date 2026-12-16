@@ -12,6 +12,7 @@ import strands
 from strands import Agent, tool
 from strands.models.openai import OpenAIModel
 from strands.types.exceptions import ContextWindowOverflowException
+from tests_integ.conftest import retry_on_flaky
 from tests_integ.models import providers
 from tests_integ.models.providers import _openai_responses_available
 
@@ -102,6 +103,8 @@ def openai_vector_store():
             if client.vector_stores.retrieve(vector_store.id).file_counts.completed > 0:
                 break
             time.sleep(1)
+        else:
+            pytest.fail("vector store file did not finish indexing within 30s")
 
         yield vector_store.id
     finally:
@@ -338,6 +341,11 @@ def test_responses_caches_the_system_prompt_on_gpt_6_2():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+@retry_on_flaky(
+    "OpenAI web_search occasionally leaks raw internal citation markers in text without emitting "
+    "url_citation annotations.",
+    retry_on=["citationsContent"],
+)
 def test_responses_builtin_tool_web_search():
     """Test that web_search produces text with citation content."""
     model = OpenAIResponsesModel(
@@ -350,7 +358,7 @@ def test_responses_builtin_tool_web_search():
     result = agent("Search https://strandsagents.com/ and tell me what Strands Agents is.")
     content = result.message["content"][0]
 
-    assert "citationsContent" in content
+    assert "citationsContent" in content, f"expected citationsContent in response block, got keys {list(content)}"
     citations = content["citationsContent"]["citations"]
 
     def _is_strands_host(url: str) -> bool:
@@ -365,7 +373,11 @@ def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
     model = OpenAIResponsesModel(
         model_id="gpt-4o",
-        params={"tools": [{"type": "file_search", "vector_store_ids": [openai_vector_store]}]},
+        # tool_choice makes the model search instead of answering from memory.
+        params={
+            "tools": [{"type": "file_search", "vector_store_ids": [openai_vector_store]}],
+            "tool_choice": "required",
+        },
         client_args={"api_key": os.getenv("OPENAI_API_KEY")},
     )
     agent = Agent(model=model, system_prompt="Answer based on the files.", callback_handler=None)

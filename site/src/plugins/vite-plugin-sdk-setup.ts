@@ -1,26 +1,45 @@
 /**
- * Vite plugin that automatically runs `npm run sdk:generate`
- * if the SDK API docs are not present, simplifying the getting-started experience.
+ * Vite plugin that generates each missing SDK API reference independently.
+ *
+ * Rustdoc is optional for a normal local build so contributors who are not
+ * changing Rust documentation do not need a Rust toolchain. CI and full builds
+ * run `sdk:generate` explicitly and still require every reference.
  */
-import { execSync } from 'node:child_process'
+import { execSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import type { Plugin } from 'vite'
 
-function areApiDocsPresent(): boolean {
-  return existsSync('.build/api-docs')
-}
+const SDK_GENERATORS = [
+  { directory: '.build/api-docs/python', script: 'sdk:generate:py' },
+  { directory: '.build/api-docs/typescript', script: 'sdk:generate:ts' },
+] as const
 
 function run(command: string): void {
   console.log(`[sdk-setup] Running: ${command}`)
   execSync(command, { stdio: 'inherit' })
 }
 
-function setupSdks(): void {
-  if (areApiDocsPresent()) return
+function hasCargo(): boolean {
+  return spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0
+}
 
-  console.log('[sdk-setup] API docs not found — running sdk:generate...')
-  run('npm run sdk:generate')
-  console.log('[sdk-setup] SDK setup complete.')
+function setupSdks(): void {
+  for (const generator of SDK_GENERATORS) {
+    if (!existsSync(generator.directory)) {
+      run(`npm run ${generator.script}`)
+    }
+  }
+
+  const rustdocDirectory = 'public/docs/api/rust/reference'
+  if (!existsSync(rustdocDirectory)) {
+    if (hasCargo()) {
+      run('npm run sdk:generate:rs')
+    } else {
+      console.warn(
+        '[sdk-setup] Rust API docs are missing and cargo is unavailable; continuing without the embedded Rust reference'
+      )
+    }
+  }
 }
 
 export default function sdkSetupPlugin(): Plugin {

@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from strands._async import run_async
 from strands.agent.invocation_context import _create_invocation_context, _reached_limit
 from strands.hooks.events import AfterInvocationEvent, MessageAddedEvent
 from strands.hooks.registry import HookOrder
@@ -1023,7 +1024,7 @@ async def test_add_tool_wait_for_writes_false_returns_accepted_count():
     result = await _tool_named(mm, "add_memory")(entries=["a", "b"])
 
     assert result == {"accepted": 2}
-    await asyncio.sleep(0.05)  # let fire-and-forget writes drain
+    await mm.flush()
 
 
 @pytest.mark.asyncio
@@ -1034,7 +1035,25 @@ async def test_add_tool_wait_for_writes_false_returns_accepted_even_when_a_write
     result = await _tool_named(mm, "add_memory")(entries=["a", "b"])
 
     assert result == {"accepted": 2}
-    await asyncio.sleep(0.05)  # let the (swallowed) failing writes drain
+    await mm.flush()
+
+
+def test_add_tool_wait_for_writes_false_write_finishes_before_a_sync_entry_point_returns():
+    completed = {"v": False}
+
+    async def add_impl(content: str, _metadata: Any = None) -> None:
+        await asyncio.sleep(0.01)
+        completed["v"] = True
+
+    store = _store("notes", writable=True)
+    store.add.side_effect = add_impl
+    mm = MemoryManager(stores=[store], add_tool_config=MemoryAddToolConfig(wait_for_writes=False))
+
+    # ``run_async`` is the temporary loop behind ``Agent(...)``, direct tool calls, and sync multi-agent calls.
+    result = run_async(lambda: _tool_named(mm, "add_memory")(entries=["fact"]))
+
+    assert result == {"accepted": 1}
+    assert completed["v"] is True
 
 
 # --------------------------------------------------------------------------- #
@@ -1238,6 +1257,30 @@ async def test_init_agent_background_save_does_not_block_hook_and_flush_awaits_i
     await _add_messages(agent, _user_msg("hello"))
     # Fire the hook directly: it must return while the store write hangs.
     await _invoke_all(agent, AfterInvocationEvent(agent=agent))
+
+    flushed = asyncio.ensure_future(mm.flush())
+    await asyncio.sleep(0)
+    assert completed["v"] is False
+
+    release.set()
+    await flushed
+    assert completed["v"] is True
+
+
+@pytest.mark.asyncio
+async def test_flush_awaits_fire_and_forget_add_tool_writes():
+    release = asyncio.Event()
+    completed = {"v": False}
+
+    async def add_impl(content: str, _metadata: Any = None) -> None:
+        await release.wait()
+        completed["v"] = True
+
+    store = _store("notes", writable=True)
+    store.add.side_effect = add_impl
+    mm = MemoryManager(stores=[store], add_tool_config=MemoryAddToolConfig(wait_for_writes=False))
+
+    await _tool_named(mm, "add_memory")(entries=["fact"])
 
     flushed = asyncio.ensure_future(mm.flush())
     await asyncio.sleep(0)

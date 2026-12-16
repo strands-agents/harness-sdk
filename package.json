@@ -10,6 +10,7 @@
   ],
   "devDependencies": {
     "husky": "^9.1.7",
+    "markdownlint-cli2": "^0.22.1",
     "prettier": "^3.9.10"
   },
   "scripts": {
@@ -27,6 +28,8 @@
     "test:package": "npm run test:package -w strands-ts",
     "lint": "npm run lint -w strands-ts",
     "lint:py": "sh .husky/lint-python.sh",
+    "lint:md": "markdownlint-cli2",
+    "format:md": "markdownlint-cli2 2>&1 | grep -oE \"^[^:]+\\\\.md\" | sort -u | xargs -r prettier --prose-wrap always --print-width 120 --embedded-language-formatting off --write",
     "format": "npm run format -w strands-ts",
     "format:check": "npm run format:check -w strands-ts",
     "type-check": "npm run type-check -w strands-ts",

@@ -1,4 +1,5 @@
 ---
+unsupportedLanguages: Rust
 title: Strands Shell quickstart
 description: Install Strands Shell and run your first sandboxed command through the MCP server, the Python API, or the Node.js API in just a few minutes.
 sidebar:
@@ -8,11 +9,10 @@ tags: [quickstart]
 
 This guide gets you from zero to a running sandboxed command. You'll install Strands Shell, create a shell with a single bound directory, and run a command against it. By the end you'll have a working sandbox you can hand to an agent.
 
-Strands Shell offers three surfaces. Pick the one that matches how you build:
+Strands Shell offers two integration paths. Pick the one that matches how you build:
 
 - **MCP server** works with any agent framework that speaks the Model Context Protocol. Nothing to write in your own language.
-- **Python API** embeds the shell directly in a Python program.
-- **Node.js API** embeds the shell directly in a JavaScript or TypeScript program.
+- **Programmatic API** embeds the shell directly in your application.
 
 ## MCP server
 
@@ -49,119 +49,131 @@ before the `--mcp` flag:
 
 The [MCP Server](mcp-server.md) page documents the four tools, their parameters, and how to expose other MCP servers as Lua modules inside the shell.
 
-## Python
+## Programmatic API
 
-Install the shell, using Python 3.10 or later:
+<Tabs>
+  <Tab label="Python">
+    Install the package, using Python 3.10 or later:
 
-```bash
-pip install strands-shell
-```
+    ```bash
+    pip install strands-shell
+    ```
 
-Create a shell, bind a directory into it, and run a command. Only bound directories are visible inside the sandbox, so `/my/project` on your host appears as `/workspace` and the agent can't see anything else.
+    Create a shell, bind a directory into it, and run a command. Only bound directories
+    are visible inside the sandbox, so `/my/project` on your host appears as
+    `/workspace` and the agent can't see anything else.
 
-```python
-import strands_shell
+    ```python
+    import strands_shell
 
-shell = strands_shell.Shell(
-    binds=[strands_shell.Bind("/my/project", "/workspace", mode="copy")],
-)
+    shell = strands_shell.Shell(
+        binds=[strands_shell.Bind("/my/project", "/workspace", mode="copy")],
+    )
 
-result = shell.run("grep -rn TODO /workspace")
-print(result.stdout)
-```
+    result = shell.run("grep -rn TODO /workspace")
+    print(result.stdout)
+    ```
 
-`run` returns an `Output` with three fields: `stdout`, `stderr`, and `status` (the exit code). It doesn't raise when a command fails, so check `status` to branch on success.
+    `run` returns an `Output` with three fields: `stdout`, `stderr`, and `status` (the
+    exit code). It doesn't raise when a command fails, so check `status` to branch on
+    success.
 
-```python
-result = shell.run("test -f /workspace/pyproject.toml")
-if result.status == 0:
-    print("found pyproject.toml")
-```
+    ```python
+    import strands_shell
 
-State carries across calls. Export a variable or change directory in one `run`, and the next `run` sees it.
+    shell = strands_shell.Shell(
+        binds=[strands_shell.Bind("/my/project", "/workspace", mode="copy")],
+    )
 
-```python
-shell.run("cd /workspace && export PROJECT=demo")
-result = shell.run("echo $PROJECT in $(pwd)")
-print(result.stdout)
+    result = shell.run("test -f /workspace/pyproject.toml")
+    if result.status == 0:
+        print("found pyproject.toml")
+    ```
 
-# Typical output:
-# demo in /workspace
-```
+    State carries across calls. Export a variable or change directory in one `run`, and
+    the next `run` sees it.
 
-### Reading and writing files
+    ```python
+    import strands_shell
 
-You can touch the sandbox filesystem directly, without going through a shell command. This is the path to use when your own code needs to seed an input file or collect a result.
+    shell = strands_shell.Shell(
+        binds=[strands_shell.Bind("/my/project", "/workspace", mode="copy")],
+    )
 
-```python
-shell.write_file("/workspace/note.txt", b"hello")
-data = shell.read_file("/workspace/note.txt")
-print(data.decode())
+    shell.run("cd /workspace && export PROJECT=demo")
+    result = shell.run("echo $PROJECT in $(pwd)")
+    print(result.stdout)
 
-entries = shell.list_files("/workspace")
-for entry in entries:
-    print(entry.name)
+    # Typical output:
+    # demo in /workspace
+    ```
 
-shell.remove_file("/workspace/note.txt")
-```
+    To seed an input file or collect a result, access the sandbox filesystem directly
+    instead of running a shell command.
 
-`read_file` and `write_file` work in bytes; `remove_file` deletes a file from the
-sandbox. A missing path raises `strands_shell.FileNotFoundError`, which also subclasses
-the built-in `FileNotFoundError`, so existing error-handling code catches it without a
-translation shim.
+    ```python
+    import strands_shell
 
-## Node.js
+    shell = strands_shell.Shell(
+        binds=[strands_shell.Bind("/my/project", "/workspace", mode="copy")],
+    )
 
-Install the shell using Node.js 18 or later.
+    shell.write_file("/workspace/note.txt", b"hello")
+    data = shell.read_file("/workspace/note.txt")
+    print(data.decode())
 
-```bash
-npm install @strands-agents/shell
-```
+    entries = shell.list_files("/workspace")
+    for entry in entries:
+        print(entry.name)
 
-Create a shell with `Shell.create`, which returns a promise. Then bind a directory, then run a command.
+    shell.remove_file("/workspace/note.txt")
+    ```
 
-```javascript
-import { Shell } from '@strands-agents/shell'
+    `read_file` and `write_file` work in bytes; `remove_file` deletes a file from the
+    sandbox. A missing path raises `strands_shell.FileNotFoundError`, which also
+    subclasses the built-in `FileNotFoundError`, so existing error-handling code catches
+    it without a translation shim.
+  </Tab>
+  <Tab label="TypeScript">
+    Install the package. The binding requires Node.js 18 or later.
 
-const shell = await Shell.create({
-  binds: [{ source: '/my/project', destination: '/workspace', mode: 'copy' }],
-})
+    ```bash
+    npm install @strands-agents/shell
+    ```
 
-const result = await shell.run('grep -rn TODO /workspace')
-console.log(result.stdout)
-```
+    Create a shell with `Shell.create`, which returns a promise. Bind a directory, then
+    run a command.
 
-Every method returns a promise. `run` resolves to an `Output` with `stdout`, `stderr`, and `status`, and it resolves even when the command exits non-zero, so check `status` rather than catching an error.
+    ```typescript
+    --8<-- "user-guide/shell/quickstart_imports.ts:shell_imports"
 
-```javascript
-const result = await shell.run('test -f /workspace/package.json')
-if (result.status === 0) {
-  console.log('found package.json')
-}
-```
+    --8<-- "user-guide/shell/quickstart.ts:run_command"
+    ```
 
-### Reading and writing files
+    Every method returns a promise. `run` resolves to an `Output` with `stdout`,
+    `stderr`, and `status`, and it resolves even when the command exits non-zero. Check
+    `status` rather than catching an error.
 
-File operations take and return `Uint8Array`. A missing path rejects with `NotFoundError`, which carries a `.code` of `'ENOENT'` and the offending `.path`.
+    ```typescript
+    --8<-- "user-guide/shell/quickstart_imports.ts:shell_imports"
 
-```javascript
-const enc = new TextEncoder()
-const dec = new TextDecoder()
+    --8<-- "user-guide/shell/quickstart.ts:check_status"
+    ```
 
-await shell.writeFile('/workspace/note.txt', enc.encode('hello'))
-const data = await shell.readFile('/workspace/note.txt')
-console.log(dec.decode(data))
+    To seed an input file or collect a result, use the file methods directly. They take
+    and return `Uint8Array`. A missing path rejects with `NotFoundError`, which carries
+    a `.code` of `'ENOENT'` and the offending `.path`.
 
-const entries = await shell.listFiles('/workspace')
-for (const entry of entries) {
-  console.log(entry.name)
-}
+    ```typescript
+    --8<-- "user-guide/shell/quickstart_imports.ts:shell_imports"
 
-await shell.removeFile('/workspace/note.txt')
-```
+    --8<-- "user-guide/shell/quickstart.ts:file_operations"
+    ```
 
-`removeFile` deletes a file from the sandbox and rejects with `NotFoundError` when the
-path is missing, the same as `readFile`.
+    `removeFile` deletes a file from the sandbox and rejects with `NotFoundError` when
+    the path is missing, the same as `readFile`.
+  </Tab>
+</Tabs>
 
 ## What you built
 

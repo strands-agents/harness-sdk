@@ -62,6 +62,51 @@ describe('DefaultModelRetryStrategy', () => {
     expect(event.retry).toBe(true)
   })
 
+  it('waits the full delay when it exceeds the setTimeout limit', async () => {
+    const strategy = new DefaultModelRetryStrategy({
+      maxAttempts: 3,
+      backoff: new ConstantBackoff({ delayMs: 3_000_000_000 }),
+    })
+    const agent = createMockAgent()
+    strategy.initAgent(agent)
+
+    const event = makeErrorEvent(agent, new ModelThrottledError('rate limited'), 1)
+    const pending = invokeTrackedHook(agent, event)
+
+    // setTimeout resets a delay above 2^31 - 1 ms to 1 ms, which would retry at once.
+    await vi.advanceTimersByTimeAsync(2 ** 31 - 1)
+    expect(event.retry).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(3_000_000_000 - 2 ** 31)
+    expect(event.retry).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(event.retry).toBe(true)
+  })
+
+  it.each([Number.NaN, -1, Number.POSITIVE_INFINITY])(
+    'throws without retrying when computeRetryDecision returns waitMs %s',
+    async (waitMs) => {
+      class BadWaitStrategy extends DefaultModelRetryStrategy {
+        override readonly name = 'test:bad-wait'
+        protected override computeRetryDecision(): RetryDecision {
+          return { retry: true, waitMs }
+        }
+      }
+
+      const strategy = new BadWaitStrategy()
+      const agent = createMockAgent()
+      strategy.initAgent(agent)
+
+      const event = makeErrorEvent(agent, new ModelThrottledError('rate limited'), 1)
+      await expect(invokeTrackedHook(agent, event)).rejects.toThrow(
+        `RetryDecision: waitMs must be a non-negative finite number (got ${waitMs})`
+      )
+      expect(event.retry).toBeUndefined()
+    }
+  )
+
   it('sets retry=true on ModelNetworkError', async () => {
     const strategy = new DefaultModelRetryStrategy({
       maxAttempts: 3,

@@ -2,9 +2,11 @@
 
 ## Overview
 
-The Strands Agents style guide aims to establish consistent formatting, naming conventions, and structure across all code in the repository. We strive to make our code clean, readable, and maintainable.
+The Strands Agents style guide aims to establish consistent formatting, naming conventions, and structure across all
+code in the repository. We strive to make our code clean, readable, and maintainable.
 
-Where possible, we will codify these style guidelines into our linting rules and pre-commit hooks to automate enforcement and reduce the manual review burden.
+Where possible, we will codify these style guidelines into our linting rules and pre-commit hooks to automate
+enforcement and reduce the manual review burden.
 
 ## Log Formatting
 
@@ -56,13 +58,15 @@ logger.info("Request completed in %d ms.", duration)
 logger.warning("Retry limit approaching! attempt=%d max_attempts=%d", attempt, max_attempts)
 ```
 
-By following these log formatting guidelines, we ensure that logs are both human-readable and machine-parseable, making debugging and monitoring more efficient.
+By following these log formatting guidelines, we ensure that logs are both human-readable and machine-parseable, making
+debugging and monitoring more efficient.
 
 ## Type Annotations
 
 ### Avoid `Callable` for Extensible Interfaces
 
-Do not use `Callable` for function type annotations that may need additional parameters in the future. `Callable` signatures are fixed and cannot be expanded without breaking existing implementations.
+Do not use `Callable` for function type annotations that may need additional parameters in the future. `Callable`
+signatures are fixed and cannot be expanded without breaking existing implementations.
 
 ```python
 # Bad: Cannot add parameters later without breaking all existing implementations
@@ -73,11 +77,14 @@ class EdgeCondition(Protocol):
     def __call__(self, state: GraphState, **kwargs: Any) -> bool: ...
 ```
 
-Using `Protocol` with `**kwargs` allows the interface to evolve by adding new keyword arguments without breaking existing implementations that don't use them.
+Using `Protocol` with `**kwargs` allows the interface to evolve by adding new keyword arguments without breaking
+existing implementations that don't use them.
 
 ### Tool Name References
 
-When comparing against tool names in hooks or plugins, use the tool instance's `tool_name` property instead of hardcoding strings. Tool specs can be modified at runtime via the `AgentTool.tool_spec` setter, so hardcoded names may not match the actual registered name.
+When comparing against tool names in hooks or plugins, use the tool instance's `tool_name` property instead of
+hardcoding strings. Tool specs can be modified at runtime via the `AgentTool.tool_spec` setter, so hardcoded names may
+not match the actual registered name.
 
 ```python
 # Good
@@ -87,3 +94,4 @@ if event.tool_use.get("name") == self.my_tool.tool_name:
 # Bad — fragile if tool name is changed at runtime
 if event.tool_use.get("name") == "my_tool":
     ...
+```
