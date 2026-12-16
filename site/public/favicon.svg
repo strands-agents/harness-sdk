@@ -1,5 +1,8 @@
 <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-<rect width="40" height="40" fill="#000000"/>
+<style>
+path{fill:#006e34}
+@media (prefers-color-scheme: dark){path{fill:#00cc60}}
+</style>
 <g transform="translate(4 4)">
 <path d="M32 15.2402H30.48V25.9102H32V15.2402Z" fill="#00cc60"/>
 <path d="M30.4802 25.9102H28.9502V27.4302H30.4802V25.9102Z" fill="#00cc60"/>
