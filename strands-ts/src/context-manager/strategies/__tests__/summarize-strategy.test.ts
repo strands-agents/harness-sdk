@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Offload } from '../offload/index.js'
-import { BLOCK_SUMMARY_INSTRUCTIONS } from '../offload/summarize.js'
+import { BLOCK_SUMMARY_INSTRUCTIONS, SummarizeStrategy } from '../offload/summarize.js'
 import { formatOffloaded, formatSummarized, offloadPlaceholder, REMOVED_MESSAGES } from '../../placeholder.js'
 import { InvocationContextImpl } from '../../../agent/invocation-context.js'
 import {
@@ -798,6 +798,29 @@ describe('server-side summary', () => {
 
     expect(turns(summarize.mock.calls[0]![0])).toEqual(original.slice(0, -1))
     expect(turns(messages)).toEqual([original[0], { role: 'assistant', content: [summary] }, original.at(-1)])
+  })
+
+  it('warns when the server-side summary replaces an ineligible message before the pending prompt', async () => {
+    const messages = serverSideMessages()
+    const original = turns(messages)
+    const { agent, summarize } = mockAgent(messages, { serverSideSummary: true })
+    summarize.mockResolvedValue(summaryResult('compacted', 'anthropic'))
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    try {
+      class FilteredSummarizeStrategy extends SummarizeStrategy {
+        protected override async _removableMessages(context: ContextState): Promise<Message[]> {
+          return context.messages.slice(2)
+        }
+      }
+      const strategy = new FilteredSummarizeStrategy('*', undefined, { contextUtilization: '70%' })
+      expect(await strategy.apply({ messages, agent, utilization: 0.9 })).toBe(true)
+      expect(turns(summarize.mock.calls[0]![0])).toEqual(original.slice(0, -1))
+      expect(turns(messages).at(-1)).toEqual(original.at(-1))
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('covered=<3>, eligible=<2>'))
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 
   // A pending tool result and its call stay together outside the summary (#6196).

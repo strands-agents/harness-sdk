@@ -94,8 +94,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const removable = await this._removableMessages(context)
     if (removable.length === 0) return false
 
-    const end = this._serverSideEnd(context, model, removable)
-    if (end !== undefined) return this._summarizeServerSide(context, model, removable, end)
+    const serverSide = this._serverSideSelection(context, model, removable)
+    if (serverSide) return this._summarizeServerSide(context, model, serverSide.removable, serverSide.end)
 
     const summarize = (run: Message[]): Promise<{ text: string; tokens: number } | null> =>
       this._summarizeRun(context, model, run)
@@ -121,20 +121,27 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
   }
 
   /**
-   * The end of the opening messages a server-side summary replaces, or undefined when this pass summarizes
-   * client-side instead.
+   * The removable messages and end of the opening run a server-side summary replaces.
+   * Returns undefined when this pass summarizes client-side.
    *
    * A `blockThreshold` selects messages by size, which a block covering the conversation's start can't honour. The
    * mismatch is in the configuration rather than the history, so it reads the same on every pass and is warned
    * about once.
    */
-  private _serverSideEnd(context: ContextState, model: Model, removable: Message[]): number | undefined {
+  private _serverSideSelection(
+    context: ContextState,
+    model: Model,
+    removable: Message[]
+  ): { removable: Message[]; end: number } | undefined {
     if (!this._canReplayServerSide(model, context.agent.model)) return undefined
     if (this._conditions.blockThreshold !== undefined) {
       this._warnServerSideSkip(context, model)
       return undefined
     }
-    return serverSideEnd(context.messages, model, removable)
+    const eligible = withPairs(context.messages, removable)
+    const end = serverSideEnd(context.messages, model, eligible)
+    if (end !== undefined) return { removable: eligible, end }
+    return undefined
   }
 
   private _warnServerSideSkip(context: ContextState, model: Model): void {
@@ -384,7 +391,7 @@ function withoutReasoning(messages: Message[]): Message[] {
  * A tool use in message 0 or a pin among the summarized messages hands the pass to the client-side summary.
  */
 function serverSideEnd(messages: Message[], model: Model, removable: Message[]): number | undefined {
-  const end = endOf(messages, withPairs(messages, removable))
+  const end = endOf(messages, removable)
   if (end <= 1) return undefined
   // The summary replaces message 0's tool results, which would orphan a tool use kept there.
   if (messages[0]!.content.some((block) => block.type === 'toolUseBlock')) return undefined
