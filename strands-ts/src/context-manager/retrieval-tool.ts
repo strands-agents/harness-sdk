@@ -8,7 +8,7 @@
 
 import { z } from 'zod'
 import { tool } from '../tools/tool-factory.js'
-import { patternRegex, safeLabel, searchContent } from '../vended-plugins/context-offloader/search.js'
+import { patternRegex, resolveScope, safeLabel, searchContent } from '../vended-plugins/context-offloader/search.js'
 import { matchingSections, queryTokensOf, tokenOverlapScore } from '../storage/search/keyword.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
 import { CitationsBlock } from '../types/citations.js'
@@ -55,6 +55,13 @@ const CONTEXT_LINES = 5
 /** Bounds a query's cost, which scores a window of this many lines around every matching line. */
 const MAX_QUERY_CONTEXT_LINES = 20
 
+/**
+ * Room reserved for a query result's header, which is sized before it can be written. Covers its widest
+ * form: fixed text, both counts, a 50-character query label, a 50-character pattern label, a line-range
+ * label, and the longest withheld note.
+ */
+const MAX_HEADER_ROOM = 320
+
 const retrievalInputSchema = z.object({
   reference: z
     .string()
@@ -66,8 +73,17 @@ const retrievalInputSchema = z.object({
   query: z
     .string()
     .optional()
-    .describe('Question to answer from the content. Returns the sections most relevant to it, ranked.'),
-  pattern: z.string().optional().describe('Regex or keyword to grep for. Returns matching lines with context.'),
+    .describe(
+      'Question to answer from the content. Returns the sections most relevant to it, ranked. Pass a pattern ' +
+        'too to keep only the ranked sections that also match it.'
+    ),
+  pattern: z
+    .string()
+    .optional()
+    .describe(
+      'Regex or keyword to grep for. Returns matching lines with context; passed with a query, narrows that ' +
+        'query to the sections matching it.'
+    ),
   line_range: z
     .object({
       start: z.number().int().min(1).describe('First line to return (1-indexed).'),
@@ -118,12 +134,14 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
       '  - query: a question, to get the sections that answer it. Prefer this when you do not ' +
       'already know a string that appears in the content.\n' +
       '  - pattern: regex/keyword to find matching lines with context\n' +
+      '  - query and pattern together: the sections answering the query that also match the pattern\n' +
       '  - line_range: { start, end } to read a specific span\n' +
       '  - Without query/pattern/line_range: returns the full original content\n\n' +
       'Omit the reference to search every offloaded entry at once, with either query or pattern. The ' +
       'result names the references that matched, so you can then pass one to search it on its own.\n\n' +
       'Examples:\n' +
       '  { reference: "toolu_abc", query: "why did the checkout requests fail" }\n' +
+      '  { reference: "toolu_abc", query: "why did checkout fail", pattern: "ECONNREFUSED" }\n' +
       '  { reference: "toolu_abc", pattern: "error" }\n' +
       '  { reference: "toolu_abc", line_range: { start: 10, end: 25 } }\n' +
       '  { reference: "toolu_abc" }\n' +
@@ -143,7 +161,11 @@ async function retrieve(
   input: z.infer<typeof retrievalInputSchema>,
   maxChars: number
 ): Promise<JSONValue> {
-  rejectConflictingArguments(input)
+  if (input.query && (input.context_lines ?? 0) > MAX_QUERY_CONTEXT_LINES) {
+    throw new Error(
+      `context_lines is at most ${MAX_QUERY_CONTEXT_LINES} with query. Use pattern or line_range for wider context.`
+    )
+  }
 
   const reference = input.reference?.trim()
   if (!reference) return searchArchive(archive, input, maxChars)
@@ -155,22 +177,6 @@ async function retrieve(
   const budget = input.max_tokens ? Math.min(input.max_tokens * CHARS_PER_TOKEN, maxChars) : fallback
   if (!input.query && !input.pattern && !input.line_range) return fullContent(entries, budget)
   return searchEntries(entries, input, budget, budget >= maxChars)
-}
-
-/**
- * Rejects argument combinations no content can be sliced by, before any of it is read.
- *
- * Actionable rather than terminal: the content is there, the search arguments are what cannot apply.
- */
-function rejectConflictingArguments(input: z.infer<typeof retrievalInputSchema>): void {
-  if (input.query && input.pattern) {
-    throw new Error('pass either query or pattern, not both. Use query for a question, pattern for a literal string.')
-  }
-  if (input.query && (input.context_lines ?? 0) > MAX_QUERY_CONTEXT_LINES) {
-    throw new Error(
-      `context_lines is at most ${MAX_QUERY_CONTEXT_LINES} with query. Use pattern or line_range for wider context.`
-    )
-  }
 }
 
 /**
@@ -255,7 +261,7 @@ function searchEntries(
   if (!text) throw new Error('cannot search non-text content. Omit query/pattern/line_range to retrieve full content.')
   if (input.query) {
     const contextLines = input.context_lines ?? CONTEXT_LINES
-    return searchByQuery(text, input.query, input.line_range, contextLines, maxChars, atCeiling)
+    return searchByQuery(text, input.query, input.pattern, input.line_range, contextLines, maxChars, atCeiling)
   }
   return searchContent(
     text,
@@ -284,6 +290,7 @@ interface LineWindow {
 function searchByQuery(
   text: string,
   query: string,
+  pattern: string | undefined,
   lineRange: { start: number; end: number } | undefined,
   contextLines: number,
   maxChars: number,
@@ -295,29 +302,38 @@ function searchByQuery(
   const scope = resolveScope(lines.length, lineRange)
   const scopeLabel = lineRange ? ` in lines ${lineRange.start}-${scope.end + 1}` : ''
   const label = safeLabel(query)
+  const filterLabel = pattern ? ` matching /${safeLabel(pattern)}/` : ''
 
-  const ranked = rankSections(lines, query, scope, contextLines)
-  if (ranked.length === 0) return `No relevant content found for query '${label}'${scopeLabel}.`
+  const ranked = rankSections(lines, query, scope, contextLines, pattern ? patternRegex(pattern) : undefined)
+  if (ranked.length === 0) return noQueryMatch(label, pattern, scopeLabel)
 
-  const header = (shown: number): string => {
-    const withheld = ranked.length - shown
-    const reason = atCeiling
-      ? 'by the size limit — narrow the query or line_range'
-      : 'by max_tokens — raise max_tokens to see them'
-    const note = withheld > 0 ? `, ${withheld} withheld ${reason}` : ''
-    return `[showing ${shown} of ${ranked.length} relevant section${ranked.length > 1 ? 's' : ''} for '${label}'${scopeLabel}${note}]`
-  }
-
-  // How many sections fit depends on the header's width, which depends on how many fit. Broken by sizing
-  // against the header's widest form: `header(1)` withholds the most, so it carries the longest note, plus
-  // room for its `shown` to reach the digits of `ranked.length`, plus the blank line before the body.
-  const headerRoom = header(1).length + String(ranked.length).length + 2
-  const taken = fitWindows(lines, ranked, maxChars - headerRoom)
+  // Held back before fitting, because the header's width depends on how many sections fit and fitting
+  // depends on the room left over. A flat reservation breaks that circle; every part of the header is
+  // bounded (`safeLabel` caps the query and the pattern at 50 each), so it cannot be exceeded.
+  const taken = fitWindows(lines, ranked, maxChars - MAX_HEADER_ROOM)
 
   // A single window wider than the whole budget is still returned, cut by render rather than dropped.
   const shown = taken.length > 0 ? taken : [ranked[0]!]
+  const withheld = ranked.length - shown.length
+  const reason = atCeiling
+    ? 'by the size limit — narrow the query or line_range'
+    : 'by max_tokens — raise max_tokens to see them'
+  const note = withheld > 0 ? `, ${withheld} withheld ${reason}` : ''
+  const header = `[showing ${shown.length} of ${ranked.length} relevant section${ranked.length > 1 ? 's' : ''} for '${label}'${filterLabel}${scopeLabel}${note}]`
   const truncated = atCeiling ? 'output truncated at the size limit' : 'output truncated, raise max_tokens'
-  return render(header(shown.length), formatWindows(lines, shown), maxChars, truncated)
+  return render(header, formatWindows(lines, shown), maxChars, truncated)
+}
+
+/**
+ * Why a query found nothing, naming which of the two excluded everything so a too-narrow pattern does
+ * not read as content that holds no answer.
+ */
+function noQueryMatch(label: string, pattern: string | undefined, scopeLabel: string): string {
+  if (!pattern) return `No relevant content found for query '${label}'${scopeLabel}.`
+  return (
+    `No content answering query '${label}' also matches /${safeLabel(pattern)}/${scopeLabel}. ` +
+    'Drop the pattern to see what the query alone finds.'
+  )
 }
 
 /**
@@ -349,9 +365,6 @@ const MAX_SEARCH_REFERENCES = 5
 /** Room held back per reference still to be listed, so a long first match cannot crowd the rest out. */
 const REFERENCE_TITLE_ROOM = 80
 
-/** What an archive-wide search looks for. */
-type ArchiveSelector = { query: string } | { pattern: string }
-
 /** A reference an archive-wide search matched: its text, and the sections of it to show, best-first. */
 interface ReferenceMatch {
   id: string
@@ -370,10 +383,19 @@ interface ArchiveMatches {
   order: string
 }
 
-/** The selector an archive-wide search runs, or an error naming what the input is missing. */
-function archiveSelector(input: z.infer<typeof retrievalInputSchema>): ArchiveSelector {
-  if (input.query) return { query: input.query }
-  if (input.pattern) return { pattern: input.pattern }
+/**
+ * The references the input matches, or an error naming what the input is missing.
+ *
+ * A `query` decides the path even when a `pattern` comes with it: the pattern narrows which of the query's
+ * sections count, where grepping alone would rank references by how many lines match.
+ */
+function archiveMatches(
+  archive: Archive,
+  input: z.infer<typeof retrievalInputSchema>,
+  contextLines: number
+): Promise<ArchiveMatches> {
+  if (input.query) return queryMatches(archive, input.query, input.pattern, contextLines)
+  if (input.pattern) return patternMatches(archive, input.pattern, contextLines)
   throw new Error('pass a reference, or a query or pattern to search all offloaded content.')
 }
 
@@ -391,14 +413,10 @@ async function searchArchive(
   maxChars: number
 ): Promise<string> {
   if (input.line_range) throw new Error('line_range needs a reference. Pass the reference of the content to read.')
-  const selector = archiveSelector(input)
   const contextLines = input.context_lines ?? CONTEXT_LINES
   const budget = Math.min((input.max_tokens ?? DEFAULT_SEARCH_TOKENS) * CHARS_PER_TOKEN, maxChars)
 
-  const found =
-    'query' in selector
-      ? await queryMatches(archive, selector.query, contextLines)
-      : await patternMatches(archive, selector.pattern, contextLines)
+  const found = await archiveMatches(archive, input, contextLines)
   if (found.matches.length === 0) return `No offloaded content matches ${found.label}.`
 
   const header = (shown: number): string => {
@@ -428,12 +446,19 @@ async function searchArchive(
 
 /**
  * The references the storage's search strategy ranks highest for `query`, with the best sections of each.
- * A strategy ranks whole entries, so which lines to show is still decided by the local scan.
+ * A strategy ranks whole entries, so which lines to show is still decided by the local scan — and so is
+ * whether `pattern` keeps the entry at all, since a regex cannot be pushed down to a strategy.
  *
  * A result's own `data` is not what gets scanned: a reference covers every key stored under its id, so one
  * matched key holds only part of it, and a strategy backed by an index need not return bytes at all.
  */
-async function queryMatches(archive: Archive, query: string, contextLines: number): Promise<ArchiveMatches> {
+async function queryMatches(
+  archive: Archive,
+  query: string,
+  pattern: string | undefined,
+  contextLines: number
+): Promise<ArchiveMatches> {
+  const filter = pattern ? patternRegex(pattern) : undefined
   const ids = distinctIds((await archive.search(query)).map((result) => result.key))
 
   const matches: ReferenceMatch[] = []
@@ -442,9 +467,17 @@ async function queryMatches(archive: Archive, query: string, contextLines: numbe
     const lines = await referenceLines(archive, id)
     if (!lines) continue
     const scope = { start: 0, end: lines.length - 1 }
-    matches.push({ id, lines, sections: rankSections(lines, query, scope, contextLines) })
+    const sections = rankSections(lines, query, scope, contextLines, filter)
+    // A reference the pattern leaves nothing of is a non-match, not an empty match: the strategy ranked it,
+    // the pattern ruled it out.
+    if (filter && sections.length === 0) continue
+    matches.push({ id, lines, sections })
   }
-  return { matches, total: ids.length, label: `query '${safeLabel(query)}'`, order: 'best first' }
+
+  const label = `query '${safeLabel(query)}'${pattern ? ` matching /${safeLabel(pattern)}/` : ''}`
+  // Filtering makes the ranked ids an upper bound rather than a count, and the cheapness of this path is
+  // that it stops at the first few. The total is then only what is listed, so the header claims no more.
+  return { matches, total: filter ? matches.length : ids.length, label, order: 'best first' }
 }
 
 /**
@@ -488,35 +521,32 @@ async function referenceLines(archive: Archive, id: string): Promise<string[] | 
   return text ? text.split('\n') : null
 }
 
-/** The 0-indexed inclusive bounds a query ranks within. */
-function resolveScope(
-  totalLines: number,
-  lineRange: { start: number; end: number } | undefined
-): { start: number; end: number } {
-  if (!lineRange) return { start: 0, end: totalLines - 1 }
-  if (lineRange.start > lineRange.end) {
-    throw new Error(`line_range.start (${lineRange.start}) must be <= line_range.end (${lineRange.end}).`)
-  }
-  if (lineRange.start > totalLines) {
-    throw new Error(`line_range.start (${lineRange.start}) is beyond content length (${totalLines} lines).`)
-  }
-  return { start: lineRange.start - 1, end: Math.min(lineRange.end - 1, totalLines - 1) }
-}
-
 /**
- * The scope's matching sections, best-first.
+ * The scope's matching sections, best-first, keeping only those `filter` also matches.
  *
  * Only the scope is this module's: the lines outside it are not handed over, so a section can
  * neither be found in nor reach past them.
+ *
+ * `filter` is applied to the whole section rather than the matching line, because the term a caller
+ * greps for and the words that answer their question are rarely on the same line — a log puts the error
+ * code on one and the cause on the next.
  */
-function rankSections(lines: string[], query: string, scope: LineWindow, contextLines: number): LineWindow[] {
+function rankSections(
+  lines: string[],
+  query: string,
+  scope: LineWindow,
+  contextLines: number,
+  filter?: RegExp
+): LineWindow[] {
   const queryTokens = queryTokensOf(query)
   const sections = matchingSections(
     lines.slice(scope.start, scope.end + 1),
     (text) => tokenOverlapScore(queryTokens, text),
     contextLines
   )
-  return sections.map((section) => ({ start: scope.start + section.start, end: scope.start + section.end }))
+  const windows = sections.map((section) => ({ start: scope.start + section.start, end: scope.start + section.end }))
+  if (!filter) return windows
+  return windows.filter((window) => lines.slice(window.start, window.end + 1).some((line) => filter.test(line)))
 }
 
 /**

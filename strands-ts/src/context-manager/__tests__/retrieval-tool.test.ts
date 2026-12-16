@@ -457,13 +457,36 @@ describe('retrieval tool', () => {
       expect(await backing.list('')).toEqual([`context/test-session/scopes/agent/test-agent/${ref}`])
     })
 
-    it('rejects a query and a pattern together', async () => {
-      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
-      const ref = await refPromise
+    it('keeps only the ranked sections a pattern also matches', async () => {
+      const lines = buriedAnswerLines()
+      lines[20] = 'line 21: the payment database connection pool was exhausted on db-replica-07'
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
       const retrievalTool = createRetrievalTool(archive)
 
-      await expect(invoke(retrievalTool, { reference: ref, query: 'pool', pattern: 'pool' })).rejects.toThrow(
-        'pass either query or pattern, not both. Use query for a question, pattern for a literal string.'
+      const result = (await invoke(retrievalTool, {
+        reference: await refPromise,
+        query: 'why was the database connection pool exhausted',
+        pattern: 'db-replica-\\d+',
+      })) as string
+
+      expect(result).toContain('matching /db-replica-\\d+/')
+      expect(result).toContain('db-replica-07')
+      expect(result).not.toContain('at peak traffic')
+    })
+
+    it('names the pattern as what excluded everything when it leaves no ranked section', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = await invoke(retrievalTool, {
+        reference: await refPromise,
+        query: 'why was the database connection pool exhausted',
+        pattern: 'ECONNREFUSED',
+      })
+
+      expect(result).toBe(
+        "No content answering query 'why was the database connection pool exhausted' also matches " +
+          '/ECONNREFUSED/. Drop the pattern to see what the query alone finds.'
       )
     })
 
@@ -749,6 +772,34 @@ describe('retrieval tool', () => {
         })) as string
 
         expect(result.length).toBeLessThanOrEqual(400)
+      })
+
+      it('drops the references whose ranked sections no pattern match survives', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), {
+          query: 'connection pool exhausted',
+          pattern: 'db-replica-\\d+',
+        })) as string
+
+        expect(
+          result.startsWith(
+            "[references matching query 'connection pool exhausted' matching /db-replica-\\d+/, best first"
+          )
+        ).toBe(true)
+        expect(result).toContain('41| db-replica-04 connection pool exhausted')
+        expect(result).not.toContain('tool-c')
+      })
+
+      it('says so when the pattern excludes every reference the query found', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = await invoke(createRetrievalTool(archive), {
+          query: 'connection pool exhausted',
+          pattern: 'ECONNREFUSED',
+        })
+
+        expect(result).toBe("No offloaded content matches query 'connection pool exhausted' matching /ECONNREFUSED/.")
       })
     })
 

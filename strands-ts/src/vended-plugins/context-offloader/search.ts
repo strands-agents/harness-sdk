@@ -68,6 +68,34 @@ export function safeLabel(text: string): string {
   return text.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
 }
 
+/**
+ * The 0-indexed inclusive bounds a `line_range` names, defaulting to the whole content.
+ *
+ * @param totalLines - Number of lines in the content
+ * @param lineRange - Caller-supplied 1-indexed inclusive range, if any
+ * @param note - Appended to the out-of-range message, for content that holds only a window of the original
+ * @returns The bounds to search within, with `end` clamped to the last line
+ * @throws If `lineRange` is inverted or starts past the end of the content. Callers are tools, and the
+ *   tool factory turns a throw into an error-status result; returning the message would report the
+ *   failure as a success.
+ *
+ * @internal
+ */
+export function resolveScope(
+  totalLines: number,
+  lineRange: { start: number; end: number } | undefined,
+  note = ''
+): { start: number; end: number } {
+  if (!lineRange) return { start: 0, end: totalLines - 1 }
+  if (lineRange.start > lineRange.end) {
+    throw new Error(`line_range.start (${lineRange.start}) must be <= line_range.end (${lineRange.end}).`)
+  }
+  if (lineRange.start > totalLines) {
+    throw new Error(`line_range.start (${lineRange.start}) is beyond content length (${totalLines} lines).${note}`)
+  }
+  return { start: lineRange.start - 1, end: Math.min(lineRange.end - 1, totalLines - 1) }
+}
+
 /** Finds lines matching a pattern, expands with context, and formats with truncation. */
 function searchByPattern(
   lines: string[],
@@ -176,22 +204,7 @@ export function searchContent(
       'The rest is not stored here; call the original tool again with an offset to get it.]'
     : ''
 
-  let scopeStart = 0
-  let scopeEnd = totalLines - 1
-  if (input.line_range) {
-    if (input.line_range.start > input.line_range.end) {
-      throw new Error(
-        `line_range.start (${input.line_range.start}) must be <= line_range.end (${input.line_range.end}).`
-      )
-    }
-    if (input.line_range.start > totalLines) {
-      throw new Error(
-        `line_range.start (${input.line_range.start}) is beyond content length (${totalLines} lines).${note}`
-      )
-    }
-    scopeStart = input.line_range.start - 1
-    scopeEnd = Math.min(input.line_range.end - 1, totalLines - 1)
-  }
+  const { start: scopeStart, end: scopeEnd } = resolveScope(totalLines, input.line_range, note)
 
   let result: string
   if (input.pattern) {
