@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 import warnings
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
@@ -4282,17 +4283,28 @@ def create_slow_mock_agent(name, response_text="Default response"):
     return agent
 
 
-@pytest.mark.parametrize("max_concurrency", [0, -1])
+@pytest.mark.parametrize("max_concurrency", [0, -1, 1.5, float("inf"), True, "2"])
 def test_graph_max_concurrency_must_be_at_least_1(max_concurrency):
     builder = GraphBuilder()
     builder.add_node(create_mock_agent("a"), "a")
-    builder.set_max_concurrency(max_concurrency)
+    exp_message = rf"max_concurrency=<{re.escape(repr(max_concurrency))}> \| must be at least 1"
 
-    with pytest.raises(ValueError, match=rf"max_concurrency=<{max_concurrency}> \| must be at least 1"):
-        builder.build()
+    with pytest.raises(ValueError, match=exp_message):
+        builder.set_max_concurrency(max_concurrency)
 
-    with pytest.raises(ValueError, match=rf"max_concurrency=<{max_concurrency}> \| must be at least 1"):
+    with pytest.raises(ValueError, match=exp_message):
         Graph(nodes=builder.nodes, edges=set(), entry_points=builder.entry_points, max_concurrency=max_concurrency)
+
+
+@pytest.mark.asyncio
+async def test_graph_max_concurrency_revalidated_after_assignment(mock_strands_tracer, mock_use_span):
+    builder = GraphBuilder()
+    builder.add_node(create_mock_agent("a"), "a")
+    graph = builder.build()
+    graph.max_concurrency = 0
+
+    with pytest.raises(ValueError, match=r"max_concurrency=<0> \| must be at least 1"):
+        await graph.invoke_async("go")
 
 
 def test_graph_max_concurrency_defaults_to_none():
@@ -4301,6 +4313,7 @@ def test_graph_max_concurrency_defaults_to_none():
 
     assert builder.build().max_concurrency is None
     assert builder.set_max_concurrency(2).build().max_concurrency == 2
+    assert builder.set_max_concurrency(None).build().max_concurrency is None
 
 
 @pytest.mark.parametrize(("max_concurrency", "exp_peak"), [(1, 1), (2, 2), (None, 3)])

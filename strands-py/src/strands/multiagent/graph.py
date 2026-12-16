@@ -321,6 +321,11 @@ def _validate_node_executor(
             raise ValueError("Session persistence is not supported for Graph agents yet.")
 
 
+def _validate_max_concurrency(value: int | None) -> None:
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+        raise ValueError(f"max_concurrency=<{value!r}> | must be at least 1")
+
+
 class GraphBuilder:
     """Builder pattern for constructing graphs."""
 
@@ -417,12 +422,18 @@ class GraphBuilder:
         self._max_node_executions = max_executions
         return self
 
-    def set_max_concurrency(self, max_concurrency: int) -> "GraphBuilder":
+    def set_max_concurrency(self, max_concurrency: int | None) -> "GraphBuilder":
         """Set maximum number of nodes executing concurrently within a batch.
 
+        Time spent waiting for a slot is not charged to the node timeout. The cap does not apply to nested graphs.
+
         Args:
-            max_concurrency: Maximum concurrent node executions, at least 1 (None for no limit)
+            max_concurrency: Maximum concurrent node executions, an integer of at least 1 (None for no limit)
+
+        Raises:
+            ValueError: If max_concurrency is not an integer of at least 1.
         """
+        _validate_max_concurrency(max_concurrency)
         self._max_concurrency = max_concurrency
         return self
 
@@ -565,12 +576,11 @@ class Graph(MultiAgentBase):
             max_concurrency: Maximum nodes executing concurrently within a batch (default: None - no limit)
 
         Raises:
-            ValueError: If max_concurrency is less than 1.
+            ValueError: If max_concurrency is not an integer of at least 1.
         """
         super().__init__()
 
-        if max_concurrency is not None and max_concurrency < 1:
-            raise ValueError(f"max_concurrency=<{max_concurrency}> | must be at least 1")
+        _validate_max_concurrency(max_concurrency)
 
         # Validate nodes for duplicate instances
         self._validate_graph(nodes)
@@ -957,6 +967,7 @@ class Graph(MultiAgentBase):
         for node in nodes:
             node.execution_status = Status.DISPATCHED
 
+        _validate_max_concurrency(self.max_concurrency)
         slots: contextlib.AbstractAsyncContextManager[Any] = (
             asyncio.Semaphore(self.max_concurrency) if self.max_concurrency is not None else contextlib.nullcontext()
         )
