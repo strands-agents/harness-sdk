@@ -775,11 +775,12 @@ class AnthropicModel(Model):
         if not cache_config:
             return messages, None
 
-        if cache_config.strategy not in ("auto", "anthropic"):
+        # Widened to str so mypy keeps the runtime check for values outside the Literal.
+        strategy: str = cache_config.strategy
+        if strategy not in ("auto", "anthropic"):
             # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct strategy value).
             warnings.warn(
-                f"cache_config.strategy={cache_config.strategy!r} is an unknown cache strategy;"
-                " prompt caching is disabled",
+                f"cache_config.strategy={strategy!r} is an unknown cache strategy; prompt caching is disabled",
                 stacklevel=1,
             )
             return messages, None
