@@ -609,6 +609,7 @@ class Graph(MultiAgentBase):
                 self._plugin_registry.add_and_init(plugin)
 
         self._resume_next_nodes: list[GraphNode] = []
+        self._batch_failed = False
         self._resume_from_session = False
         self._current_invocation_state: dict[str, Any] = {}
         self._current_invocation_context = _create_invocation_context()
@@ -967,6 +968,7 @@ class Graph(MultiAgentBase):
         for node in nodes:
             node.execution_status = Status.DISPATCHED
 
+        self._batch_failed = False
         slots: contextlib.AbstractAsyncContextManager[Any] = (
             asyncio.Semaphore(self.max_concurrency) if self.max_concurrency is not None else contextlib.nullcontext()
         )
@@ -1050,28 +1052,37 @@ class Graph(MultiAgentBase):
                     if not should_continue:
                         self.state.status = Status.FAILED
                         logger.debug("reason=<%s> | stopping execution", reason)
-                if queued and self.state.status != Status.EXECUTING:
+                if queued and (self._batch_failed or self.state.status != Status.EXECUTING):
                     node.execution_status = Status.PENDING
                     return
 
-                # Apply timeout to the entire streaming process if configured
-                if self.node_timeout is not None:
+                # Mark the batch failed before this node's slot is released, so no queued sibling starts.
+                try:
+                    # Apply timeout to the entire streaming process if configured
+                    if self.node_timeout is not None:
 
-                    async def stream_node() -> None:
+                        async def stream_node() -> None:
+                            async for event in self._execute_node(node, invocation_state):
+                                await event_queue.put(event)
+
+                        try:
+                            await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
+                        except asyncio.TimeoutError:
+                            self._batch_failed = True
+                            # Handle timeout and send exception through queue
+                            timeout_exc = await self._handle_node_timeout(node, event_queue)
+                            await event_queue.put(timeout_exc)
+                    else:
+                        # No timeout - stream normally
                         async for event in self._execute_node(node, invocation_state):
                             await event_queue.put(event)
-
-                    try:
-                        await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
-                    except asyncio.TimeoutError:
-                        # Handle timeout and send exception through queue
-                        timeout_exc = await self._handle_node_timeout(node, event_queue)
-                        await event_queue.put(timeout_exc)
-                else:
-                    # No timeout - stream normally
-                    async for event in self._execute_node(node, invocation_state):
-                        await event_queue.put(event)
+                except Exception:
+                    self._batch_failed = True
+                    raise
         except asyncio.CancelledError as error:
+            if queued and node.execution_status == Status.DISPATCHED:
+                # Cancelled while waiting for a slot, so it never started.
+                node.execution_status = Status.PENDING
             await event_queue.put(error)
             raise
         except Exception as error:

@@ -4446,6 +4446,33 @@ async def test_graph_max_concurrency_node_timeout_cancels_queued_sibling(mock_st
 
 
 @pytest.mark.asyncio
+async def test_graph_max_concurrency_node_failure_does_not_start_queued_sibling(mock_strands_tracer, mock_use_span):
+    failing = create_mock_agent("a")
+
+    async def failing_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        await asyncio.sleep(0.01)
+        raise RuntimeError("a boom")
+
+    failing.stream_async = Mock(side_effect=failing_stream)
+    agent_b = create_slow_mock_agent("b")
+
+    builder = GraphBuilder()
+    builder.add_node(failing, "a")
+    builder.add_node(agent_b, "b")
+    graph = builder.set_max_concurrency(1).build()
+    before_calls = []
+    graph.add_hook(lambda event: before_calls.append(event.node_id), BeforeNodeCallEvent)
+
+    with pytest.raises(RuntimeError, match="a boom"):
+        await graph.invoke_async("go")
+
+    assert before_calls == ["a"]
+    assert graph.nodes["b"].execution_status == Status.PENDING
+    assert agent_b.stream_async.call_count == 0
+
+
+@pytest.mark.asyncio
 async def test_graph_max_concurrency_slot_wait_not_charged_to_node_timeout(mock_strands_tracer, mock_use_span):
     def agent_sleeping(name, seconds):
         agent = create_mock_agent(name)
