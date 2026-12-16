@@ -534,7 +534,8 @@ Sometimes more than one request targets the same agent instance at once: a retri
 
   By default (`concurrentInvocationMode: 'throw'`), any other overlapping call throws `ConcurrentInvocationError`.
   To allow calls to run at the same time, construct the agent with `new Agent({ concurrentInvocationMode: 'unsafeReentrant' })`.
-  This mode ignores tokens. Overlapping calls share conversation history and cancellation state.
+  This mode ignores tokens. Overlapping calls share conversation history and cancellation state,
+  so a call that starts while a cancelled call is still running starts cancelled.
   Use separate agent instances for independent conversations.
   </Tab>
   <Tab label="Rust">

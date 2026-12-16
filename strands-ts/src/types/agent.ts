@@ -94,7 +94,7 @@ export type InvocationState = Record<string, unknown>
  * Options for a single agent invocation.
  */
 export interface InvokeOptions {
-  /** In the default mode, matching in-flight requests share the original result or error. A duplicate stream yields only the result. */
+  /** In the default mode, matching in-flight requests share the original result or error, and a waiting duplicate ignores its own cancelSignal. A duplicate stream yields only the result. */
   idempotencyToken?: string
 
   /**

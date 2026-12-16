@@ -1198,6 +1198,15 @@ describe('Agent', () => {
       await expect(agent.invoke('Retry', options)).resolves.toBeDefined()
     })
 
+    it('validates and exposes the concurrent invocation mode', () => {
+      const model = new MockMessageModel()
+      expect(new Agent({ model }).concurrentInvocationMode).toBe('throw')
+      expect(new Agent({ model, concurrentInvocationMode: 'unsafeReentrant' }).concurrentInvocationMode).toBe(
+        'unsafeReentrant'
+      )
+      expect(() => new Agent({ model, concurrentInvocationMode: 'unsafe_reentrant' as never })).toThrow(TypeError)
+    })
+
     it('shares the result of an invocation a hook denies', async () => {
       const agent = new Agent({ model: new MockMessageModel() })
       agent.addHook(BeforeInvocationEvent, (event) => {

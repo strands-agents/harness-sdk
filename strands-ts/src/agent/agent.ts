@@ -186,7 +186,7 @@ class InflightInvocation {
  * Configuration object for creating a new Agent.
  */
 export type AgentConfig = {
-  /** Defaults to 'throw'. 'unsafeReentrant' allows calls to overlap on shared agent state and ignores idempotency tokens. */
+  /** Defaults to 'throw'. 'unsafeReentrant' allows calls to overlap on shared agent state and ignores idempotency tokens. Overlapping calls share cancellation, so a call that starts while a cancelled call is still running starts cancelled. */
   concurrentInvocationMode?: ConcurrentInvocationMode
   /**
    * The model instance or router that the agent will use to make decisions.
