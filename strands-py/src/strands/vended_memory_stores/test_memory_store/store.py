@@ -10,7 +10,6 @@ import asyncio
 import json
 import re
 import uuid
-import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -127,16 +126,17 @@ class TestMemoryStore(MemoryStore):
         #   persist=False       -> ephemeral in-memory store
         #   persist=True + path  -> the file at `path` (backend rooted at its parent dir)
         #   persist=True default -> ~/.strands/memory/<sanitized-name>.json
-        # Building the store reads no files; LocalFileStorage only stats an existing base directory.
+        # LocalFileStorage/InMemoryStorage construction touches no filesystem, so building the store
+        # never does I/O.
         if not persist:
             self._storage: Storage = InMemoryStorage()
             self._key = f"{_sanitize_name(self.name)}.json"
         elif path is not None:
             file = Path(path)
+            storage = LocalFileStorage(str(file.parent))
             # The parent is the caller's directory, not one this store owns, so its permissions aren't reported.
-            with warnings.catch_warnings():
-                warnings.filterwarnings("ignore", message="Storage directory .* is accessible", category=UserWarning)
-                self._storage = LocalFileStorage(str(file.parent))
+            storage._root_checked = True
+            self._storage = storage
             self._key = file.name
         else:
             self._storage = LocalFileStorage(str(Path.home() / ".strands" / "memory"))

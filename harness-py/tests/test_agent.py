@@ -833,8 +833,11 @@ def test_default_session_and_memory_dirs_warn_when_open(monkeypatch, tmp_path):
         (tmp_path / root).mkdir(parents=True)
         (tmp_path / root).chmod(0o755)
 
+    storages = _harness_storages(_default_dir_harness())
+
     with pytest.warns(UserWarning, match="accessible by group or others") as caught:
-        _default_dir_harness()
+        for storage in storages.values():
+            asyncio.run(storage.write("key.md", b"stored"))
 
     assert {str(w.message).split()[2] for w in caught if "accessible by group" in str(w.message)} == {
         ".agent/sessions",

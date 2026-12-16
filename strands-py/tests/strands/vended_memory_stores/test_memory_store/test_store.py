@@ -126,11 +126,14 @@ class TestConstructor:
         with pytest.raises(ValueError, match="path must not be empty"):
             TestMemoryStore(name="notes", path="   ")
 
-    def test_does_not_report_permissions_of_the_explicit_path_directory(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_does_not_report_permissions_of_the_explicit_path_directory(self, tmp_path):
         tmp_path.chmod(0o755)
+        store = TestMemoryStore(name="notes", path=str(tmp_path / "notes.json"))
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            TestMemoryStore(name="notes", path=str(tmp_path / "notes.json"))
+            await store.add("remember this")
+        assert (tmp_path / "notes.json").is_file()
 
     def test_does_no_filesystem_io_on_construction(self, make_store, store_path):
         make_store()

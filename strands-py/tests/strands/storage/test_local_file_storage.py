@@ -432,23 +432,26 @@ async def test_write_keeps_existing_root_mode_and_makes_rewritten_file_private(r
     os.chmod(f"{root_dir}/key.txt", 0o644)
 
     with pytest.warns(UserWarning, match="accessible by group or others"):
-        storage = LocalFileStorage(root_dir)
-    await storage.write("key.txt", b"new")
+        await LocalFileStorage(root_dir).write("key.txt", b"new")
 
     assert _mode(root_dir) == 0o755
     assert _mode(f"{root_dir}/key.txt") == 0o600
 
 
 @posix_only
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [0o750, 0o705], ids=["group", "others"])
-def test_warns_once_when_existing_root_is_open_to_group_or_others(root_dir, mode):
+async def test_first_write_warns_once_when_existing_root_is_open_to_group_or_others(root_dir, mode):
     os.makedirs(root_dir)
     os.chmod(root_dir, mode)
+    storage = LocalFileStorage(root_dir)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        storage = LocalFileStorage(root_dir)
-        storage.namespace("a").namespace("b")
+        await storage.read("missing.txt")
+        await storage.write("a.txt", b"stored")
+        await storage.write("b.txt", b"stored")
+        await storage.namespace("ns").write("c.txt", b"stored")
 
     assert [str(w.message) for w in caught] == [
         f"Storage directory {root_dir} is accessible by group or others (mode {mode:o}); restrict it with chmod 700"
@@ -456,24 +459,38 @@ def test_warns_once_when_existing_root_is_open_to_group_or_others(root_dir, mode
 
 
 @posix_only
-@pytest.mark.parametrize(
-    ("root_mode", "sandbox"),
-    [(0o700, None), (None, None), (0o755, MagicMock()), ("file", None)],
-    ids=["private root", "missing root", "sandbox-bound", "root is a file"],
-)
-def test_no_root_permission_warning(root_dir, root_mode, sandbox):
-    if root_mode == "file":
+@pytest.mark.asyncio
+async def test_namespaced_first_write_checks_the_original_root(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+
+    with pytest.warns(UserWarning, match=f"Storage directory {root_dir} is accessible"):
+        await LocalFileStorage(root_dir).namespace("a").write("key.txt", b"stored")
+
+
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["private", "missing", "sandbox-bound", "file"])
+async def test_no_root_permission_warning(root_dir, root):
+    sandbox = None
+    if root == "file":
         os.makedirs(os.path.dirname(root_dir))
         with open(root_dir, "w") as f:
             f.write("not a directory")
         os.chmod(root_dir, 0o644)
-    elif root_mode is not None:
+    elif root != "missing":
         os.makedirs(root_dir)
-        os.chmod(root_dir, root_mode)
+        os.chmod(root_dir, 0o700 if root == "private" else 0o755)
+    if root == "sandbox-bound":
+        sandbox = MagicMock(write_file=AsyncMock())
+    storage = LocalFileStorage(root_dir, sandbox=sandbox)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        LocalFileStorage(root_dir, sandbox=sandbox)
+        try:
+            await storage.write("key.txt", b"stored")
+        except StorageError:
+            assert root == "file"
 
 
 def _link_at_key(root_dir, outside_dir):

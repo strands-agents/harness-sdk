@@ -214,8 +214,8 @@ A key that is not a regular file, such as a named pipe, is not read. The directo
 checks run before the file is opened, so they do not stop a process that can write
 inside the base directory and swaps in a link at that moment. An existing directory
 keeps its permissions, and an existing file becomes `0o600` when it is next written. In
-Python, constructing a `LocalFileStorage` over an existing base directory that group or
-others can access emits a `UserWarning`. When bound to a sandbox, permissions and
+Python, the first write to an existing base directory that group or others can access
+emits a `UserWarning`. When bound to a sandbox, permissions and
 symbolic links are handled by the sandbox.
 
 | Parameter | Default | Description |

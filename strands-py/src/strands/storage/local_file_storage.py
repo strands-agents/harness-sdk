@@ -120,8 +120,8 @@ class LocalFileStorage:
 
         Args:
             base_dir: Root directory under which all keys are stored. On the host filesystem it is
-                created with mode ``0o700`` on first write; an existing directory keeps its permissions,
-                and on POSIX a ``UserWarning`` is emitted if it is accessible by group or others.
+                created with mode ``0o700`` on first write. An existing directory keeps its permissions;
+                on POSIX the first write emits a ``UserWarning`` if it is accessible by group or others.
             sandbox: Optional sandbox to route I/O through. Sandboxed writes
                 skip indexing to preserve isolation. Only sandbox-safe strategies
                 (those with ``requires_host_fs = False``) are accepted.
@@ -139,19 +139,7 @@ class LocalFileStorage:
         self._sandbox = sandbox
         self._search_strategy = search_strategy
 
-        # Windows reports 0o777 for every directory, so the check is POSIX-only.
-        if sandbox is None and os.name == "posix":
-            try:
-                root_stat = os.stat(self._base_dir)
-            except OSError:
-                return
-            root_mode = stat.S_IMODE(root_stat.st_mode)
-            if stat.S_ISDIR(root_stat.st_mode) and root_mode & 0o077:
-                warnings.warn(
-                    f"Storage directory {self._base_dir} is accessible by group or others"
-                    f" (mode {root_mode:o}); restrict it with chmod 700",
-                    stacklevel=2,
-                )
+        self._root_checked = False
 
     @property
     def base_dir(self) -> str:
@@ -205,6 +193,9 @@ class LocalFileStorage:
                 await self._sandbox.write_file(path, data)
                 return
 
+            if not self._root_checked:
+                self._root_checked = True
+                self._warn_if_root_open()
             if _has_link_below(self._root_dir, path):
                 raise StorageError(f"Refusing to write '{key}' through a symbolic link in local storage")
             parent = os.path.dirname(path)
@@ -364,7 +355,7 @@ class LocalFileStorage:
         """
         normalized = _normalize_prefix(prefix).rstrip("/")
         sub_dir = os.path.join(self._base_dir, *normalized.split("/")) if normalized else self._base_dir
-        # A copy keeps the root, so the root-permission check does not run again for the subdirectory.
+        # A copy keeps the root, so link checks and the root-permission check still start there.
         scoped = copy.copy(self)
         scoped._base_dir = sub_dir
         scoped._namespaced = _NAMESPACED  # type: ignore[attr-defined]
@@ -373,6 +364,23 @@ class LocalFileStorage:
     def _path_for(self, key: str) -> str:
         """Map a normalized key to a filesystem path."""
         return os.path.join(self._base_dir, key)
+
+    def _warn_if_root_open(self) -> None:
+        """Warn if the existing storage root is accessible by group or others."""
+        # Windows reports 0o777 for every directory, so the check is POSIX-only.
+        if os.name != "posix":
+            return
+        try:
+            root_stat = os.stat(self._root_dir)
+        except OSError:
+            return
+        root_mode = stat.S_IMODE(root_stat.st_mode)
+        if stat.S_ISDIR(root_stat.st_mode) and root_mode & 0o077:
+            warnings.warn(
+                f"Storage directory {self._root_dir} is accessible by group or others"
+                f" (mode {root_mode:o}); restrict it with chmod 700",
+                stacklevel=3,
+            )
 
     @staticmethod
     def _refuse_link_read(key: str, path: str) -> StorageError:
