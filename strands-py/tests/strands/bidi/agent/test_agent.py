@@ -2,8 +2,10 @@
 
 import asyncio
 import dataclasses
+import gc
 import sys
 import unittest.mock
+import weakref
 from contextlib import nullcontext
 from uuid import uuid4
 
@@ -993,3 +995,18 @@ async def test_bidi_agent_holds_mcp_refreshes_for_the_live_session(mock_model):
 
     await agent.stop()
     assert agent.tool_names == ["mcp_b"]
+
+
+def test_a_discarded_bidi_agent_does_not_stay_alive_through_a_shared_mcp_client(mock_model):
+    """A long-lived client doesn't keep the tool registry of a BidiAgent nobody cleaned up."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry_id = agent.tool_registry._registry_id
+    registry = weakref.ref(agent.tool_registry)
+
+    del agent
+    gc.collect()
+
+    assert registry() is None
+    assert registry_id not in client._tools_changed_listeners

@@ -728,6 +728,9 @@ class MCPClient(ToolProvider):
         """
         self._tools_changed_listeners[consumer_id] = listener
 
+    def _remove_tools_changed_listener(self, consumer_id: Any) -> None:
+        self._tools_changed_listeners.pop(consumer_id, None)
+
     def _refresh_enabled(self) -> bool:
         return self._on_tools_changed is not None or bool(self._tools_changed_listeners)
 
@@ -740,7 +743,7 @@ class MCPClient(ToolProvider):
         Synchronous to prevent GC deadlocks when called from Agent finalizers.
         Uses existing synchronous stop() method for safe cleanup.
         """
-        self._tools_changed_listeners.pop(consumer_id, None)
+        self._remove_tools_changed_listener(consumer_id)
         self._consumers.discard(consumer_id)
         logger.debug("removed provider consumer, count=%d", len(self._consumers))
 

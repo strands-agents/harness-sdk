@@ -10,6 +10,7 @@ import os
 import threading
 import uuid
 import warnings
+import weakref
 from collections.abc import Iterable, Sequence
 from os.path import expanduser
 from pathlib import Path
@@ -341,11 +342,16 @@ class ToolRegistry:
         provider_key = id(provider)
         self._names_before_provider.setdefault(provider_key, set(self.registry))
         if isinstance(provider, MCPClient):
+            # Weak, so a registry nobody cleans up (a discarded BidiAgent's) isn't kept alive by a shared client.
+            registry_ref = weakref.ref(self)
+
+            def queue_refresh(_previous: list[str], refreshed: Sequence[AgentTool]) -> None:
+                if (registry := registry_ref()) is not None:
+                    registry._queue_provider_refresh(provider_key, refreshed)
+
             # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
-            provider._add_tools_changed_listener(
-                self._registry_id,
-                lambda _previous, refreshed: self._queue_provider_refresh(provider_key, refreshed),
-            )
+            provider._add_tools_changed_listener(self._registry_id, queue_refresh)
+            weakref.finalize(self, provider._remove_tools_changed_listener, self._registry_id)
 
         async def get_tools() -> Sequence[AgentTool]:
             return await provider.load_tools()
@@ -385,8 +391,11 @@ class ToolRegistry:
             self._pending_provider_tools[provider_key] = list(tools)
 
     def _hold_provider_refreshes(self) -> None:
-        """Hold refreshes while an invocation runs, so each model call and its tool calls see one tool list."""
+        """Hold refreshes while an invocation or direct tool call runs, so it sees one tool list throughout."""
         with self._lock:
+            if self._refresh_holds == 0 and self._pending_provider_tools:
+                # Readers already see what arrived while idle, so the hold starts from that list.
+                self._apply_provider_refreshes()
             self._refresh_holds += 1
 
     def _release_provider_refreshes(self) -> None:

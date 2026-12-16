@@ -473,6 +473,30 @@ def test_a_write_from_another_thread_waits_for_a_refresh_being_applied():
     assert registry.registry["local"] is reloaded
 
 
+def test_direct_tool_call_keeps_the_tool_it_resolved_when_a_refresh_lands_mid_call():
+    """Test that a refresh arriving after a direct call resolves its tool doesn't make the call lose it."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a-ran"
+
+    client = _mcp_client_with_tools([mcp_a])
+    agent = Agent(model=MockedModelProvider([]), tools=[client], callback_handler=None)
+    resolve = agent.tool._find_normalized_tool_name
+
+    def resolve_then_refresh(name):
+        resolved = resolve(name)
+        client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [])
+        return resolved
+
+    agent.tool._find_normalized_tool_name = resolve_then_refresh
+    result = agent.tool.mcp_a(record_direct_tool_call=False)
+
+    assert result == {"toolUseId": ANY, "status": "success", "content": [{"text": "a-ran"}]}
+    assert agent.tool_names == []
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])
