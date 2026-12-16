@@ -487,10 +487,66 @@ async def test_no_root_permission_warning(root_dir, root):
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        try:
+        if root == "file":
+            with pytest.raises(StorageError):
+                await storage.write("key.txt", b"stored")
+        else:
             await storage.write("key.txt", b"stored")
-        except StorageError:
-            assert root == "file"
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_open_root_warning_raised_as_error_does_not_fail_a_write(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+    storage = LocalFileStorage(root_dir)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning, match="accessible by group or others"):
+            await storage.write("first.txt", b"stored")
+        await storage.write("second.txt", b"stored")
+
+    assert os.listdir(root_dir) == ["second.txt"]
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_views_created_before_the_first_write_share_one_root_check(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+    storage = LocalFileStorage(root_dir)
+    views = [storage.namespace("a"), storage.namespace("b")]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for view in views:
+            await view.write("key.txt", b"stored")
+        await storage.write("key.txt", b"stored")
+
+    assert len(caught) == 1
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_read_refuses_directory_key_and_closes_it(root_dir):
+    storage = LocalFileStorage(root_dir)
+    await storage.write("d/x.txt", b"stored")
+    open_fds = len(os.listdir("/dev/fd"))
+
+    for _ in range(20):
+        with pytest.raises(StorageError, match="not a regular file"):
+            await storage.read("d")
+
+    assert len(os.listdir("/dev/fd")) == open_fds
+
+
+@pytest.mark.parametrize(
+    ("base_dir", "prefix", "expected"),
+    [(".", "a", "a"), ("r", "./a", os.path.join("r", "a")), ("r/", "a/b/", os.path.join("r", "a", "b"))],
+)
+def test_namespace_base_dir_is_normalized(base_dir, prefix, expected):
+    assert LocalFileStorage(base_dir).namespace(prefix).base_dir == expected
 
 
 def _link_at_key(root_dir, outside_dir):
@@ -538,22 +594,6 @@ async def test_write_refuses_symbolic_link(root_dir, outside_dir, plant):
     assert os.listdir(outside_dir) == ["secret.txt"]
     with open(f"{outside_dir}/secret.txt") as f:
         assert f.read() == "outside"
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_read_refusal_is_logged_once_per_path(root_dir, outside_dir, caplog):
-    os.makedirs(f"{root_dir}/ns", mode=0o700)
-    os.chmod(root_dir, 0o700)
-    key = _link_at_key(root_dir, outside_dir)
-    storage = LocalFileStorage(root_dir)
-
-    with caplog.at_level("WARNING", logger="strands.storage.local_file_storage"):
-        for _ in range(3):
-            with pytest.raises(StorageError):
-                await storage.read(key)
-
-    assert len(caplog.messages) == 1
 
 
 @posix_only

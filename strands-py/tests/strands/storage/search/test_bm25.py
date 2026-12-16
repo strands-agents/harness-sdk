@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sqlite3
+import stat
 import tempfile
 
 import pytest
@@ -301,3 +302,21 @@ class TestBm25SearchStrategy:
 
         assert len(results) > 0
         assert results[0].key == "special.md"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.asyncio
+async def test_search_before_first_write_creates_private_directories_and_index(tmp_path):
+    previous = os.umask(0o022)
+    try:
+        root = tmp_path / "root"
+        strategy = Bm25SearchStrategy()
+        await strategy.search(LocalFileStorage(str(root)).namespace("ns"), "anything")
+        await strategy.close()
+    finally:
+        os.umask(previous)
+
+    modes = {
+        path.name: stat.S_IMODE(path.stat().st_mode) for path in (root, root / "ns", root / ".__strands_ns-fts5.sqlite")
+    }
+    assert modes == {"root": 0o700, "ns": 0o700, ".__strands_ns-fts5.sqlite": 0o600}

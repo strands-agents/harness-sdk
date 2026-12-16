@@ -28,14 +28,12 @@ _INTERNAL_PREFIX = ".__strands_"
 _BINARY = getattr(os, "O_BINARY", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
-_warned_messages: set[str] = set()
 
 
-def _warn_once(message: str) -> None:
-    """Log a warning once per process; keyword search retries a refused key on every search."""
-    if message not in _warned_messages:
-        _warned_messages.add(message)
-        logger.warning(message)
+class _RootCheck:
+    """Whether the root's permissions were checked, shared by a storage and its namespace views."""
+
+    done = False
 
 
 def _has_link_below(root: str, path: str) -> bool:
@@ -139,7 +137,7 @@ class LocalFileStorage:
         self._sandbox = sandbox
         self._search_strategy = search_strategy
 
-        self._root_checked = False
+        self._root_check = _RootCheck()
 
     @property
     def base_dir(self) -> str:
@@ -187,15 +185,16 @@ class LocalFileStorage:
         """
         normalized = _normalize_key(key)
         path = self._path_for(normalized)
+        # Outside the try, so a warning raised as an error does not turn into a failed write.
+        if self._sandbox is None and not self._root_check.done:
+            self._root_check.done = True
+            self._warn_if_root_open()
 
         try:
             if self._sandbox is not None:
                 await self._sandbox.write_file(path, data)
                 return
 
-            if not self._root_checked:
-                self._root_checked = True
-                self._warn_if_root_open()
             if _has_link_below(self._root_dir, path):
                 raise StorageError(f"Refusing to write '{key}' through a symbolic link in local storage")
             parent = os.path.dirname(path)
@@ -249,10 +248,17 @@ class LocalFileStorage:
                 raise self._refuse_link_read(key, path)
             # O_NOFOLLOW (not on Windows) also refuses a link swapped in at the key after the check above, and
             # O_NONBLOCK keeps a named pipe at the key from blocking the open.
-            with os.fdopen(os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK | _BINARY), "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    _warn_once(f"path=<{path}> | refusing to read a path that is not a regular file in local storage")
-                    raise StorageError(f"Refusing to read '{key}': not a regular file in local storage")
+            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK | _BINARY)
+            try:
+                is_regular = stat.S_ISREG(os.fstat(fd).st_mode)
+            except BaseException:
+                os.close(fd)
+                raise
+            if not is_regular:
+                os.close(fd)
+                logger.warning("path=<%s> | refusing to read a path that is not a regular file in local storage", path)
+                raise StorageError(f"Refusing to read '{key}': not a regular file in local storage")
+            with os.fdopen(fd, "rb") as f:
                 return f.read()
         except (FileNotFoundError, NotADirectoryError):
             return None
@@ -357,7 +363,7 @@ class LocalFileStorage:
         sub_dir = os.path.join(self._base_dir, *normalized.split("/")) if normalized else self._base_dir
         # A copy keeps the root, so link checks and the root-permission check still start there.
         scoped = copy.copy(self)
-        scoped._base_dir = sub_dir
+        scoped._base_dir = os.path.normpath(sub_dir)
         scoped._namespaced = _NAMESPACED  # type: ignore[attr-defined]
         return scoped
 
@@ -388,7 +394,7 @@ class LocalFileStorage:
 
         Callers such as keyword search skip a key that fails to read, so the refusal is also logged.
         """
-        _warn_once(f"path=<{path}> | refusing to read symbolic link in local storage")
+        logger.warning("path=<%s> | refusing to read symbolic link in local storage", path)
         return StorageError(f"Refusing to read '{key}' through a symbolic link in local storage")
 
     def _list_keys_host(self, prefix: str) -> builtins.list[str]:

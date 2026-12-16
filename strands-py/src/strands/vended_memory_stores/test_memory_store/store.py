@@ -135,7 +135,7 @@ class TestMemoryStore(MemoryStore):
             file = Path(path)
             storage = LocalFileStorage(str(file.parent))
             # The parent is the caller's directory, not one this store owns, so its permissions aren't reported.
-            storage._root_checked = True
+            storage._root_check.done = True
             self._storage = storage
             self._key = file.name
         else:
