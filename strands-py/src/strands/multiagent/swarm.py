@@ -553,6 +553,7 @@ class Swarm(MultiAgentBase):
 
             # Yield final result after execution_time is set
             result = self._build_result(interrupts)
+            self.tracer.end_swarm_span(span, str(result))
             yield MultiAgentResultEvent(result=result).as_dict()
 
     async def _stream_with_timeout(

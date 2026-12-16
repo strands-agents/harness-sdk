@@ -264,6 +264,9 @@ async def test_swarm_execution_async(mock_strands_tracer, mock_use_span, mock_sw
 
     mock_strands_tracer.start_multiagent_span.assert_called()
     mock_use_span.assert_called_once()
+    mock_strands_tracer.end_swarm_span.assert_called_once_with(
+        mock_strands_tracer.start_multiagent_span.return_value, str(result)
+    )
 
 
 def test_swarm_synchronous_execution(mock_strands_tracer, mock_use_span, mock_agents):
