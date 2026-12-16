@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TestMemoryStore } from '../store.js'
+import { logger } from '../../../logging/logger.js'
 import { MemoryManager } from '../../../memory/index.js'
 import { InvocationTrigger } from '../../../memory/extraction/triggers.js'
 import type { Extractor } from '../../../memory/extraction/types.js'
@@ -76,6 +77,17 @@ describe('TestMemoryStore', () => {
       const store = new TestMemoryStore({ name: 'notes', path: filePath() })
       await expect(store.add('   ')).rejects.toThrow('content must not be empty')
     })
+
+    it.skipIf(process.platform === 'win32')(
+      'does not report the permissions of the explicit path directory',
+      async () => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await fs.chmod(dir, 0o755)
+        await new TestMemoryStore({ name: 'notes', path: filePath() }).add('remember this')
+        expect(warn).not.toHaveBeenCalled()
+        warn.mockRestore()
+      }
+    )
 
     it('returns an id for stored content', async () => {
       const store = new TestMemoryStore({ name: 'notes', path: filePath() })

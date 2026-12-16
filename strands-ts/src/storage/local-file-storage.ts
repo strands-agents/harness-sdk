@@ -113,7 +113,8 @@ async function hasLinkBelow(root: string, path: string): Promise<boolean> {
  * onto directory segments. On the host filesystem, writes are atomic (write to a
  * scratch sibling, then rename) so a crash mid-write never leaves a partially written
  * file. Directories it creates from the base directory down, and the files it writes,
- * are accessible to the owner only. A key whose file, or a directory below the base directory
+ * are accessible to the owner only; on POSIX, the first write logs a warning if an existing base directory is
+ * accessible by group or others. A key whose file, or a directory below the base directory
  * on the way to it, is a symbolic link is refused, and a key that is not a regular file is not read.
  * When bound to a {@link Sandbox} via {@link forSandbox}, all I/O is routed
  * through that sandbox instead of the host's `node:fs` (atomicity, permissions and
@@ -134,6 +135,7 @@ export class LocalFileStorage implements Storage {
   private readonly _baseDir: string
   /** Base directory of the storage this instance was namespaced from, or its own. */
   private _rootDir: string
+  private _rootChecked = false
   private readonly _sandbox: Sandbox | undefined
   private readonly _searchStrategy: SearchStrategy<LocalFileStorage> | undefined
 
@@ -231,6 +233,7 @@ export class LocalFileStorage implements Storage {
     }
     let tmpPath: string | undefined
     try {
+      await this._warnIfRootIsOpen()
       const { mkdir, writeFile, rename } = await import('node:fs/promises')
       const { dirname, resolve } = await import('node:path')
       if (await hasLinkBelow(this._rootDir, path)) {
@@ -363,6 +366,31 @@ export class LocalFileStorage implements Storage {
     return keys.filter((key) => key.startsWith(normalized)).sort()
   }
 
+  /**
+   * Warns once if the storage root is accessible by group or others; an existing root keeps its mode.
+   * The check is advisory, so it never fails a write. A check that fails is tried again on the next write.
+   */
+  private async _warnIfRootIsOpen(): Promise<void> {
+    // Windows does not report POSIX permission bits.
+    if (this._rootChecked || process.platform === 'win32') return
+    const { resolve } = await import('node:path')
+    const { stat } = await import('node:fs/promises')
+    const root = resolve(this._rootDir)
+    try {
+      const stats = await stat(root)
+      this._rootChecked = true
+      const mode = stats.mode & 0o777
+      if (stats.isDirectory() && mode & 0o077) {
+        warnOnce(
+          logger,
+          `path=<${root}>, mode=<${mode.toString(8)}> | storage directory is accessible by group or others | restrict it with chmod 700`
+        )
+      }
+    } catch (error: unknown) {
+      logger.debug(`path=<${root}>, error=<${error}> | could not check storage directory permissions`)
+    }
+  }
+
   private _pathFor(key: string): string {
     const base = this._baseDir.replace(/\/$/, '')
     return `${base}/${key}`
@@ -450,6 +478,17 @@ export class LocalFileStorage implements Storage {
       : new LocalFileStorage(subDir, undefined, this._searchStrategy)
     Object.defineProperty(scoped, NAMESPACED, { value: true })
     scoped._rootDir = this._rootDir
+    scoped._rootChecked = this._rootChecked
     return scoped
   }
+}
+
+/**
+ * Skips the open-root warning for a storage rooted at a directory the caller chose for one file.
+ *
+ * @internal
+ */
+export function skipRootPermissionCheck(storage: LocalFileStorage): LocalFileStorage {
+  storage['_rootChecked'] = true
+  return storage
 }

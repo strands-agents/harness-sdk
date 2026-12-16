@@ -785,10 +785,6 @@ def test_session_true_and_empty_config_use_the_default_dir(monkeypatch, tmp_path
         assert Path(base_dir).resolve() == (tmp_path / ".agent" / "sessions").resolve()
 
 
-# TODO(#6294): tests for the private default session and memory directories land in #7300, which raises the
-# strands-agents floor to the release that includes #7288.
-
-
 def test_default_agents_mint_distinct_ids(tmp_path):
     first = create_harness(session={"dir": str(tmp_path)})
     second = create_harness(session={"dir": str(tmp_path)})
