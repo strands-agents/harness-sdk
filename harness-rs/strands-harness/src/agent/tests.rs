@@ -880,7 +880,7 @@ async fn persists_messages_before_the_invocation_finishes() {
 
 #[tokio::test]
 async fn rejects_an_empty_session_id() {
-    for id in ["", "   "] {
+    for id in ["", "   ", "\u{feff}"] {
         let message = rejection(with_session(SessionConfig::builder().id(id).build())).await;
         assert_eq!(message, "session.id must be a non-empty string.");
     }
@@ -1761,6 +1761,22 @@ mod subagent_memory_and_plugin_forwarding {
 fn sanitize_session_id_falls_back_to_default() {
     assert_eq!(sanitize_session_id("  "), "default");
     assert_eq!(sanitize_session_id("A b"), "a-b");
+}
+
+// https://github.com/strands-agents/harness-sdk/issues/7321
+// Trimming must match JS String.prototype.trim(): strip U+FEFF, keep U+0085 as '-'.
+#[test]
+fn sanitize_session_id_matches_js_trim_for_nel_and_bom() {
+    assert_eq!(sanitize_session_id("\u{0085}ABC\u{0085}"), "-abc-");
+    assert_eq!(sanitize_session_id("\u{feff}ABC\u{feff}"), "abc");
+    assert_eq!(sanitize_session_id("\u{0085}"), "-");
+}
+
+#[tokio::test]
+async fn accepts_nel_only_session_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = with_session(SessionConfig::builder().id("\u{0085}").dir(dir.path()).build());
+    assert_eq!(session_id(&assembled(options).await.config), "-");
 }
 
 /// A factory that records what each configurable built-in is built with, then builds it for real.

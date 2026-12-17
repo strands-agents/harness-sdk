@@ -434,10 +434,16 @@ impl ParentConfig {
     }
 }
 
+/// Whitespace matched by JavaScript's `String.prototype.trim()`: Unicode `White_Space` excluding
+/// U+0085 (next line), plus U+FEFF (byte order mark).
+fn is_js_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
 /// Sanitizes a session id to `[a-z0-9_-]`.
 pub(crate) fn sanitize_session_id(session_id: &str) -> String {
     let sanitized: String = session_id
-        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .trim_matches(is_js_whitespace)
         .to_lowercase()
         .chars()
         .map(|c| {
@@ -713,7 +719,11 @@ fn session_parts(session: Option<SessionOption>) -> strands::Result<Option<Sessi
         SessionOption::Manager(manager) => return Ok(Some((manager, None))),
         SessionOption::On(config) => config,
     };
-    if config.id.as_deref().is_some_and(|id| id.trim().is_empty()) {
+    if config
+        .id
+        .as_deref()
+        .is_some_and(|id| id.trim_matches(is_js_whitespace).is_empty())
+    {
         return Err(strands::Error::other("session.id must be a non-empty string."));
     }
     let dir = config.dir.unwrap_or_else(|| PathBuf::from(DEFAULT_SESSION_DIR));
