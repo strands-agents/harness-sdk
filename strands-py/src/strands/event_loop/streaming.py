@@ -493,6 +493,9 @@ async def process_stream(
                 logger.debug("cancellation detected during stream processing")
                 _record_usage(invocation_context, usage, model_key)
                 usage_unrecorded = False
+                # Close before yielding: a consumer that stops on the cancelled event never resumes this
+                # generator, and `async for` does not close `chunks` on its own.
+                await _close_chunks(chunks)
                 # Return cancelled stop reason with cancellation message
                 # The incomplete message in state["message"] is discarded and never added to agent.messages
                 yield ModelStopReason(
@@ -535,13 +538,8 @@ async def process_stream(
             _record_usage(invocation_context, usage, model_key)
         raise
     finally:
-        # chunks may be a plain AsyncIterable without aclose(); close only real generators. A failure in the
-        # provider's own cleanup is logged: raising it would replace the call's result or the caller's close.
-        if isinstance(chunks, AsyncGenerator):
-            try:
-                await chunks.aclose()
-            except Exception:
-                logger.exception("error closing model stream")
+        # A consumer that stops early arrives as aclose(); closing here ends the provider stream with it.
+        await _close_chunks(chunks)
 
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
@@ -557,6 +555,21 @@ async def process_stream(
 
     _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
+
+
+async def _close_chunks(chunks: object) -> None:
+    """Close a model stream so its response ends when processing stops early.
+
+    Args:
+        chunks: The provider stream being read. Left as it is when it cannot be closed.
+    """
+    aclose = getattr(chunks, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception as error:
+        logger.debug("error=<%s> | failed to close the model stream", error)
 
 
 def _record_usage(

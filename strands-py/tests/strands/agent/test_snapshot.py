@@ -135,7 +135,9 @@ def test_snapshot_structural_invariants(messages, state_dict, system_prompt):
     assert isinstance(snapshot.app_data, dict)
     for field in ("messages", "state", "conversation_manager_state", "interrupt_state", "model_state"):
         assert field in snapshot.data
-    assert "system_prompt" not in snapshot.data
+    assert "system_prompt" not in snapshot.data, (
+        "session preset leaves out system_prompt on purpose (docs/DIVERGENCES.md)"
+    )
 
 
 _APP_DATA_CASES = [

@@ -1161,7 +1161,7 @@ async def _wait_for_task_statuses(agent: Agent, statuses: list[str]) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("cancel_background_tasks", "exp_statuses", "exp_stop_reason"),
-    [(False, ["completed", "completed"], "cancelled"), (True, ["cancelled", "cancelled"], "end_turn")],
+    [(False, ["completed", "completed"], "end_turn"), (True, ["cancelled", "cancelled"], "end_turn")],
 )
 async def test_cancel_background_tasks_on_an_idle_agent_cancels_only_the_tasks(
     cancel_background_tasks: bool, exp_statuses: list[str], exp_stop_reason: str

@@ -57,6 +57,8 @@ import {
   type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
+  limitCachePoints,
+  MAX_CACHE_POINTS,
   Model,
   type StreamOptions,
   resolveCacheSections,
@@ -91,7 +93,7 @@ import { ensureDefined } from '../types/validation.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { NOOP_TOOL_SPEC } from '../tools/noop-tool.js'
-import { ensureStrictJsonSchema, findUnsupportedStrictKeywords } from './strict-schema.js'
+import { ensureStrictJsonSchema, findUnsupportedStrictKeywords, isRecord } from './strict-schema.js'
 import {
   handleRejectedMechanism,
   structuredOutputMechanisms,
@@ -163,6 +165,11 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   'too many images and documents',
   'image inputs but this model supports at most',
 ]
+
+/**
+ * Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
+ */
+const BEDROCK_CONTENT_FILTER_STREAM_ERROR_MESSAGE = 'Output blocked by content filtering policy'
 
 /**
  * AWS SDK error names that indicate Bedrock throttling.
@@ -353,6 +360,35 @@ function stripBlankJsonKeys(value: JSONValue): JSONValue {
 }
 
 /**
+ * Drops cache point blocks over the request's limit, the earliest first. Each point is a block of its own, so a
+ * dropped point removes its block. The lists are replaced, never changed.
+ *
+ * @param request - The formatted request, modified in place.
+ * @param defaultToolsPoint - Whether the tools cache point is one the caller never configured.
+ */
+function limitBedrockCachePoints(request: ConverseStreamCommandInput, defaultToolsPoint: boolean): void {
+  type Block = Tool | SystemContentBlock | BedrockContentBlock
+  const tools = request.toolConfig?.tools ?? []
+  const system = request.system ?? []
+  const messages = request.messages ?? []
+  const limited = limitCachePoints<Block>(
+    [tools, system, ...messages.map((message) => message.content ?? [])],
+    2,
+    (block) => 'cachePoint' in block && block.cachePoint !== undefined,
+    (block) => (block as { cachePoint: BedrockCachePointBlock }).cachePoint.ttl,
+    () => undefined,
+    defaultToolsPoint
+  )
+  if (!limited) return
+  if (request.toolConfig?.tools) request.toolConfig = { ...request.toolConfig, tools: limited[0] as Tool[] }
+  if (request.system) request.system = limited[1] as SystemContentBlock[]
+  request.messages = messages.map((message, index) => ({
+    ...message,
+    content: limited[index + 2] as BedrockContentBlock[],
+  }))
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -446,6 +482,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
   guardrailConfig?: BedrockGuardrailConfig
 
   /**
+   * Key-value metadata to attach to the request for cost tracking and attribution.
+   *
+   * Appears in model invocation logs when invocation logging is enabled.
+   *
+   * @see https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
+   */
+  requestMetadata?: Record<string, string>
+
+  /**
    * Whether to use the native Bedrock CountTokens API.
    *
    * When `true`, `countTokens()` calls the Bedrock CountTokens API for
@@ -461,10 +506,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
    *
    * When `true`, every tool is sent with `strict: true` and a copy of its `inputSchema` with
    * `additionalProperties: false` added to each object type, so a free-form `{ type: 'object' }`
-   * parameter becomes one the model can only fill with `{}`. Bedrock rejects schemas that use
-   * features outside its strict subset (recursive or external `$ref`, `minimum`/`maximum`/
-   * `multipleOf`, `minLength`/`maxLength`, `additionalProperties` other than `false`) with a 400
-   * at request time, and compiles each new schema on first use, which can take minutes.
+   * parameter becomes one the model can only fill with `{}`. Numeric, length and array size bounds
+   * (`minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/
+   * `maxLength`, `maxItems`, `minItems` above 1) are moved into the field's description in that
+   * copy. A tool with a zod schema still enforces them when it validates its input. A tool defined
+   * with a JSON schema, including an MCP tool, gets no input validation from the SDK, so for it the
+   * bounds become a hint to the model. Bedrock rejects other features outside its strict subset
+   * (tuples via `prefixItems`, recursive or external `$ref`, `additionalProperties` other than
+   * `false`) with a 400 at request time, and compiles each new schema on first use, which can take
+   * minutes.
    * Incompatible with citations for Anthropic models. Turns deferred tool loading off, so `Offload.defer` and the
    * `deferredToolLoading` preset send every full spec: strict mode needs each tool's full input schema. A `modelInfo`
    * override of `deferredToolLoading` still wins.
@@ -546,9 +596,6 @@ function stepBackToText(content: BedrockContentBlock[], idx: number): number {
   }
   return 0
 }
-
-/** Converse rejects a request with more cache points than this. */
-const MAX_CACHE_POINTS = 4
 
 /** With one point on the system prompt, that is the four Converse accepts. */
 const NOVA_CONVERSATION_CACHE_POINTS = 3
@@ -1076,29 +1123,45 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           let redactionEmitted = false
           let sawGuardrailTrace = false
           const toolUseState: StreamedToolUseState = { open: false, completed: false }
-          for await (const chunk of response.stream) {
-            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
-            lastStopReason = result.stopReason
-            // The guardrail trace arrives with the metadata event and is authoritative for
-            // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
-            // but only BLOCKED content warrants SDK redaction. Wait for the metadata chunk to
-            // decide, and fall back to the stop reason only when no trace was carried.
-            if (!redactionEmitted && this._config.guardrailConfig && 'metadata' in chunk) {
-              const guardrailData = chunk.metadata?.trace?.guardrail
-              if (guardrailData !== undefined) {
-                sawGuardrailTrace = true
-                if (this._hasBlockedGuardrailPolicy(guardrailData)) {
+          let textBlockOpen = false
+          try {
+            for await (const chunk of response.stream) {
+              const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
+              lastStopReason = result.stopReason
+              // The guardrail trace arrives with the metadata event and is authoritative for
+              // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
+              // but only BLOCKED content warrants SDK redaction. Wait for the metadata chunk to
+              // decide, and fall back to the stop reason only when no trace was carried.
+              if (!redactionEmitted && this._config.guardrailConfig && 'metadata' in chunk) {
+                const guardrailData = chunk.metadata?.trace?.guardrail
+                if (guardrailData !== undefined) {
+                  sawGuardrailTrace = true
+                  if (this._hasBlockedGuardrailPolicy(guardrailData)) {
+                    redactionEmitted = true
+                    yield* this._generateRedactionEvents(guardrailData)
+                  }
+                } else if (lastStopReason === 'guardrail_intervened') {
                   redactionEmitted = true
-                  yield* this._generateRedactionEvents(guardrailData)
+                  yield* this._generateRedactionEvents({})
                 }
-              } else if (lastStopReason === 'guardrail_intervened') {
-                redactionEmitted = true
-                yield* this._generateRedactionEvents({})
+              }
+              textBlockOpen = isTextBlockOpen(chunk, textBlockOpen)
+              for (const event of result.events) {
+                yield event
               }
             }
-            for (const event of result.events) {
-              yield event
+          } catch (error) {
+            if (!isContentFilterStreamError(error)) {
+              throw error
             }
+            // Bedrock reports an output content-filter block as a stream error, not a messageStop.
+            // Keep streamed text; drop an unfinished tool use or reasoning block.
+            logger.info(`text_block_open=<${textBlockOpen}> | output blocked by content filter, ending stream`)
+            if (textBlockOpen) {
+              yield { type: 'modelContentBlockStopEvent' }
+            }
+            lastStopReason = 'content_filtered'
+            yield { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' }
           }
 
           // Safety net: guardrail_intervened but no metadata event ever arrived.
@@ -1352,6 +1415,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
     }
 
+    // Whether the tools cache point below is one the caller never configured.
+    let defaultToolsPoint = false
     if (toolSpecs.length > 0) {
       const strictTools = this._config.strictTools === true
       const tools: Tool[] = toolSpecs.map(
@@ -1371,6 +1436,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       const toolsCache = this._toolsCacheSection()
       if (toolsCache.enabled) {
+        defaultToolsPoint = this._config.cacheConfig?.toolsTTL === undefined
         const cachePoint: BedrockCachePointBlock = { type: 'default' }
         if (toolsCache.ttl) {
           // Bedrock validates TTL values server-side, so accept any string here.
@@ -1391,6 +1457,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     this._applySystemCacheTTL(request)
+    // Runs before additionalArgs, whose objects belong to the caller and are sent as written.
+    limitBedrockCachePoints(request, defaultToolsPoint)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
     const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined
@@ -1415,6 +1483,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     // Add additional response field paths
     if (this._config.additionalResponseFieldPaths) {
       request.additionalModelResponseFieldPaths = this._config.additionalResponseFieldPaths
+    }
+
+    // Add request metadata
+    if (this._config.requestMetadata && Object.keys(this._config.requestMetadata).length > 0) {
+      request.requestMetadata = this._config.requestMetadata
     }
 
     // Add additional args (spread them into the request for forward compatibility)
@@ -1975,12 +2048,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
               return [{ text: `Loaded ${content.name}.` }]
             case 'textBlock':
               return [{ text: content.text }]
-            case 'jsonBlock':
-              return [
-                this._shouldConvertJsonToText()
-                  ? { text: JSON.stringify(content.json) }
-                  : { json: stripBlankJsonKeys(content.json) },
-              ]
+            case 'jsonBlock': {
+              if (this._shouldConvertJsonToText()) {
+                return [{ text: JSON.stringify(content.json) }]
+              }
+              // Converse requires tool-result json to be an object; wrap anything else under the
+              // same "$value" key FunctionTool uses for array results.
+              const json = stripBlankJsonKeys(content.json)
+              return [{ json: isRecord(json) ? json : { $value: json } }]
+            }
             case 'imageBlock':
               return [
                 {
@@ -2109,6 +2185,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         return undefined
       case 'summaryBlock':
         throw new Error(`content_type=<${block.type}> | unsupported type`)
+      case 'serverToolBlock':
       case 'unknownBlock':
         return undefined
     }
@@ -3042,6 +3119,40 @@ function isBedrockThrottlingError(error: unknown): boolean {
     $metadata?.httpStatusCode === 429 ||
     $retryable?.throttling === true
   )
+}
+
+/**
+ * Whether a ConverseStream error is Bedrock's content filter blocking the model's output.
+ *
+ * @param error - Error thrown while reading the stream
+ * @returns True for a validationException carrying the content-filter message
+ */
+function isContentFilterStreamError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, message } = error as { name?: unknown; message?: unknown }
+  return (
+    typeof name === 'string' &&
+    name.toLowerCase() === 'validationexception' &&
+    typeof message === 'string' &&
+    message.includes(BEDROCK_CONTENT_FILTER_STREAM_ERROR_MESSAGE)
+  )
+}
+
+/**
+ * Whether a text block is still open after this ConverseStream chunk.
+ * Citations arrive as deltas inside a text block. Tool use and reasoning blocks never count as open text.
+ *
+ * @param chunk - Bedrock stream chunk
+ * @param wasOpen - Whether a text block was open before this chunk
+ * @returns Whether a text block is open after this chunk
+ */
+function isTextBlockOpen(chunk: ConverseStreamOutput, wasOpen: boolean): boolean {
+  if (chunk.contentBlockDelta) {
+    const delta = chunk.contentBlockDelta.delta ?? {}
+    return 'text' in delta || 'citation' in delta
+  }
+  if (chunk.contentBlockStart || chunk.contentBlockStop) return false
+  return wasOpen
 }
 
 /**

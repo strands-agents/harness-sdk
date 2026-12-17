@@ -8,7 +8,13 @@ import httpx
 import openai
 import pydantic
 import pytest
-from openai.types.responses import Response, ResponseErrorEvent, ResponseFailedEvent, ResponseReasoningItem
+from openai.types.responses import (
+    Response,
+    ResponseErrorEvent,
+    ResponseFailedEvent,
+    ResponseOutputTextAnnotationAddedEvent,
+    ResponseReasoningItem,
+)
 from openai.types.responses.response_error import ResponseError
 
 import strands
@@ -35,11 +41,6 @@ def model_id():
 def model(openai_client, model_id):
     _ = openai_client
     return OpenAIResponsesModel(model_id=model_id, params={"max_output_tokens": 100})
-
-
-@pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
 
 
 @pytest.fixture
@@ -1375,13 +1376,20 @@ async def test_stream_citation_annotations(openai_client, model, agenerator, ali
     """Test that web search citation annotations are streamed as CitationsDelta events."""
     mock_text_event1 = unittest.mock.Mock(type="response.output_text.delta", delta="The answer is here. ")
     mock_text_event2 = unittest.mock.Mock(type="response.output_text.delta", delta="(example.com)")
-    mock_annotation_event = unittest.mock.Mock(
+    mock_annotation_event = ResponseOutputTextAnnotationAddedEvent(
         type="response.output_text.annotation.added",
         annotation={
             "type": "url_citation",
             "title": "Example Source",
             "url": "https://example.com/article",
+            "start_index": 20,
+            "end_index": 33,
         },
+        annotation_index=0,
+        content_index=0,
+        item_id="msg_1",
+        output_index=0,
+        sequence_number=3,
     )
     mock_complete_event = unittest.mock.Mock(
         type="response.completed",
@@ -1417,9 +1425,14 @@ async def test_stream_citation_annotations(openai_client, model, agenerator, ali
 async def test_stream_unsupported_annotation_type(openai_client, model, agenerator, alist, caplog):
     """Test that unsupported annotation types log a warning and are not emitted."""
     mock_text_event = unittest.mock.Mock(type="response.output_text.delta", delta="Some text")
-    mock_annotation_event = unittest.mock.Mock(
+    mock_annotation_event = ResponseOutputTextAnnotationAddedEvent(
         type="response.output_text.annotation.added",
-        annotation={"type": "file_citation", "file_id": "file-123", "filename": "doc.pdf"},
+        annotation={"type": "file_citation", "file_id": "file-123", "filename": "doc.pdf", "index": 9},
+        annotation_index=0,
+        content_index=0,
+        item_id="msg_1",
+        output_index=0,
+        sequence_number=2,
     )
     mock_complete_event = unittest.mock.Mock(
         type="response.completed",
@@ -3536,6 +3549,32 @@ async def test_stream_retries_once_without_reasoning_the_endpoint_rejects(openai
     first, second, third = (call.kwargs["input"] for call in openai_client.responses.create.call_args_list)
     assert [item.get("type") for item in first].count("reasoning") == 1
     assert all(item.get("type") != "reasoning" for item in second + third)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "expected_include"),
+    [
+        ({}, None),
+        ({"include": ["web_search_call.results"]}, ["web_search_call.results"]),
+        ({"include": ["reasoning.encrypted_content"]}, None),
+    ],
+)
+async def test_stream_retries_once_without_the_encrypted_reasoning_include_the_endpoint_rejects(
+    openai_client, agenerator, alist, params, expected_include
+):
+    rejection = _bad_request("Encrypted content is not supported with this model.")
+    openai_client.responses.create = unittest.mock.AsyncMock(
+        side_effect=[rejection, agenerator([_completed()]), agenerator([_completed()])]
+    )
+    model = OpenAIResponsesModel(model_id="gpt-4o-mini", params=params)
+
+    await alist(model.stream(_REPLAY_HISTORY[2:]))
+    await alist(model.stream(_REPLAY_HISTORY[2:]))
+
+    first, second, third = (call.kwargs.get("include") for call in openai_client.responses.create.call_args_list)
+    assert "reasoning.encrypted_content" in first
+    assert second == third == expected_include
 
 
 @pytest.mark.asyncio

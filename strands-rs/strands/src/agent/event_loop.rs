@@ -40,7 +40,7 @@ use crate::models::{
 };
 use crate::state_store::StateStore;
 use crate::telemetry::{
-    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, StartAgentSpanOptions,
+    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, SpanError, StartAgentSpanOptions,
     StartModelInvokeSpanOptions, Tracer,
 };
 use crate::tools::executors::{ExecutorItem, ToolBatch, ToolPipelineFn};
@@ -76,7 +76,11 @@ type Flow<T> = std::result::Result<T, Halt>;
 /// The internal error a cancelled model call reports to `AfterModelCallEvent` (`CancelledError`).
 #[derive(Debug, thiserror::Error)]
 #[error("Agent invocation cancelled")]
-struct CancelledError;
+pub(crate) struct CancelledError;
+
+impl CancelledError {
+    pub(crate) const NAME: &'static str = "CancelledError";
+}
 
 /// Whether `error` is the cancellation a cancelled model call reports.
 pub(crate) fn is_cancelled_error(error: &Error) -> bool {
@@ -136,6 +140,7 @@ impl Drop for InvocationGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.agent.abandon_invocation();
+            self.agent.mcp.apply_changes(self.agent.local.tool_registry_mut());
         }
     }
 }
@@ -156,6 +161,7 @@ impl Agent {
         guard.armed = false;
         guard.agent.in_flight = None;
         guard.agent.end_cancel_scope();
+        guard.agent.mcp.apply_changes(guard.agent.local.tool_registry_mut());
         result
     }
 
@@ -354,6 +360,13 @@ impl Agent {
         loop {
             self.begin_cancel_scope(options.cancel_signal.as_ref());
             if let InvokeArgs::InterruptResponses(responses) = &current {
+                // Mirror of stream_core's guard: responses to an answered or cleared interrupt must not be
+                // silently dropped.
+                if !responses.is_empty() && !self.local.interrupt_state().activated() {
+                    return Err(Error::other(
+                        "Received interrupt responses but agent is not in interrupt state. Ensure the agent instance is preserved between calls, or use session management to persist interrupt state across requests.",
+                    ));
+                }
                 self.local.interrupt_state().resume(responses)?;
             }
             let input_messages = normalize_input(&current)?;
@@ -527,12 +540,12 @@ impl Agent {
         };
 
         let result = self.finish_pass(run, outcome).await;
-        let error = result.as_ref().err().map(ToString::to_string);
         let ok = result.as_ref().ok();
         agent_span.end(EndAgentSpanOptions {
             response: ok.map(AgentResult::last_message),
-            error,
+            error: result.as_ref().err().map(SpanError::from),
             accumulated_usage: None,
+            latest_invocation_usage: None,
             stop_reason: ok.map(|result| result.stop_reason()).as_ref().map(StopReason::as_str),
         });
         result
@@ -648,7 +661,7 @@ impl Agent {
                     &mut cycle,
                 )
                 .await;
-            cycle.close(step.as_ref().err().map(halt_message).as_deref());
+            cycle.close(step.as_ref().err().map(halt_error));
             match step? {
                 Step::Continue => {}
                 Step::Done(result) => return Ok(*result),
@@ -1420,7 +1433,7 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                     biased;
                     item = stream.next() => item,
                     () = signal.cancelled() => {
-                        end_model_span_with_error(span.take(), &CancelledError);
+                        end_model_span_with_error(span.take(), halt_error(&Halt::Cancelled));
                         yield StageItem::Done(Err(MiddlewareError::Cancelled));
                         return;
                     }
@@ -1428,12 +1441,12 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                 match item {
                     None => {
                         let error = Error::other("model stream ended without a result");
-                        end_model_span_with_error(span.take(), &error);
+                        end_model_span_with_error(span.take(), SpanError::from(&error));
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
                     Some(Err(error)) => {
-                        end_model_span_with_error(span.take(), &error);
+                        end_model_span_with_error(span.take(), SpanError::from(&error));
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
@@ -1467,22 +1480,24 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
     })
 }
 
-fn end_model_span_with_error(span: Option<ModelSpan>, error: &dyn std::error::Error) {
+fn end_model_span_with_error(span: Option<ModelSpan>, error: SpanError) {
     if let Some(span) = span {
-        let message = error.to_string();
         span.end(EndModelSpanOptions {
-            error: Some(&message),
+            error: Some(error),
             ..EndModelSpanOptions::default()
         });
     }
 }
 
-/// The error text a cycle span records for a halted cycle.
-fn halt_message(halt: &Halt) -> String {
+/// The error a span records for a halted cycle or a cancelled model call.
+fn halt_error(halt: &Halt) -> SpanError {
     match halt {
-        Halt::Cancelled => CancelledError.to_string(),
-        Halt::Interrupt(interrupts) => InterruptError::new(interrupts.clone()).to_string(),
-        Halt::Error(error) => error.to_string(),
+        Halt::Cancelled => SpanError {
+            name: CancelledError::NAME,
+            message: CancelledError.to_string(),
+        },
+        Halt::Interrupt(interrupts) => SpanError::from(&Error::Interrupt(InterruptError::new(interrupts.clone()))),
+        Halt::Error(error) => SpanError::from(error),
     }
 }
 
@@ -1511,6 +1526,16 @@ pub(crate) fn normalize_input(args: &InvokeArgs) -> Result<Vec<Message>> {
         return Err(Error::other(
             "Input prompt is blank. Provide non-blank text or at least one non-text content block.",
         ));
+    }
+    let user_tool_use = messages.iter().any(|message| {
+        message.role == Role::User
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse(_)))
+    });
+    if user_tool_use {
+        return Err(Error::other("User messages cannot contain 'toolUse' content blocks."));
     }
     Ok(messages)
 }

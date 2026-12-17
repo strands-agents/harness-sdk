@@ -317,6 +317,12 @@ impl ToolAgent {
         self.cancel_signal.clone()
     }
 
+    /// Whether an agent invocation is running (`isInvoking`); `false` for a direct tool call.
+    #[must_use]
+    pub fn is_invoking(&self) -> bool {
+        self.cancel_handle.is_invoking()
+    }
+
     /// Cancels the agent's current invocation (`cancel`). With
     /// [`CancelOptions::after_current_tools`] the agent stops once the running tool batch ends.
     pub fn cancel(&self, options: CancelOptions) {

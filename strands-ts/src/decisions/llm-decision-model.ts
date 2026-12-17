@@ -7,6 +7,7 @@
 
 import { z } from 'zod'
 
+import { StructuredOutputError } from '../errors.js'
 import { BedrockModel } from '../models/bedrock.js'
 import { Model } from '../models/model.js'
 import { ModelProxy } from '../models/model-proxy.js'
@@ -124,7 +125,7 @@ export class LLMDecisionModel extends DecisionModel {
       )
     }
     if (toolUse === undefined) {
-      throw new Error('decision model returned no structured answers')
+      throw new StructuredOutputError('decision model returned no structured answers')
     }
 
     const answers = parseAnswers(toolUse.input, answerSchemas, questions)
@@ -179,15 +180,17 @@ function parseAnswers<const Q extends Record<string, Question>>(
   questions: Q
 ): { [K in keyof Q]: AnswerOf<Q[K]> } {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw new Error('decision model returned an invalid answer set: expected an object')
+    throw new StructuredOutputError('decision model returned an invalid answer set: expected an object')
   }
   const raw = input as Record<string, unknown>
   return Object.fromEntries(
     Object.keys(questions).map((id) => {
-      if (!Object.hasOwn(raw, id)) throw new Error(`decision model omitted answer for question id=<${id}>`)
+      if (!Object.hasOwn(raw, id)) {
+        throw new StructuredOutputError(`decision model omitted answer for question id=<${id}>`)
+      }
       const parsed = answerSchemas[id]!.safeParse(raw[id])
       if (!parsed.success) {
-        throw new Error(
+        throw new StructuredOutputError(
           `decision model returned an invalid answer set: question id=<${id}> | ${parsed.error.message}`,
           { cause: parsed.error }
         )

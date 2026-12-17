@@ -30,6 +30,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -43,8 +44,12 @@ use self::transport::{BedrockError, BedrockTransport, ChunkStream, SdkTransport}
 use super::bedrock_cache::bedrock_cache_model_info;
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
 use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountTokensOptions, Model, ModelRequest};
-use super::model::{base_model_info, estimate_tokens, resolve_config_metadata, resolve_max_tokens};
-use super::model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, server_side_summary_off};
+use super::model::{
+    base_model_info, estimate_tokens, resolve_cache_sections, resolve_config_metadata, resolve_max_tokens,
+};
+use super::model_info::{
+    DeferredToolLoading, ModelCapabilities, ModelInfo, accepts_mime_type, server_side_summary_off,
+};
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
 use super::streaming::{ANTHROPIC_REASONING_PROVIDER, ModelStreamEvent, tag_signed_reasoning};
 use crate::error::{ContextWindowOverflowError, Error, ModelError, Result};
@@ -76,7 +81,8 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// TTL of a Bedrock prompt-cache checkpoint (`BedrockCacheTTL`), such as `"5m"` or `"1h"`.
 ///
 /// Bedrock validates the value server-side and requires checkpoint TTLs to be non-increasing
-/// across tools, system and messages.
+/// across tools, system and messages. See [`CacheConfig::ttl`] for how the cache sections are
+/// kept in that order.
 pub type BedrockCacheTtl = CacheTtl;
 
 /// Prompt-caching configuration for the Bedrock provider (`BedrockCacheConfig`).
@@ -219,8 +225,13 @@ pub struct BedrockModelConfig {
     pub additional_request_fields: Option<JsonValue>,
     /// Paths of extra response fields to return (`additionalModelResponseFieldPaths`).
     pub additional_response_field_paths: Option<Vec<String>>,
+    /// Key-value metadata attached to the request (`requestMetadata`) for cost tracking and
+    /// attribution. It appears in model invocation logs when invocation logging is on. Not sent
+    /// when empty. A `requestMetadata` key in [`additional_args`](Self::additional_args) replaces
+    /// this value.
+    pub request_metadata: Option<BTreeMap<String, String>>,
     /// Extra top-level Converse request fields, merged over the formatted request (for example
-    /// `requestMetadata`, `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
+    /// `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
     /// Converse API does not define are ignored with a warning.
     pub additional_args: Option<JsonValue>,
     /// Use ConverseStream (`true`, the default) or Converse (`false`).
@@ -234,10 +245,17 @@ pub struct BedrockModelConfig {
     /// `false`.
     pub use_native_token_count: Option<bool>,
     /// Send every tool with `strict: true` and a closed copy of its input schema, constraining the
-    /// model to schema-valid tool calls. Bedrock rejects schemas outside its strict subset. Turns
-    /// deferred tool loading off, so `Offload::defer` and the `deferredToolLoading` preset send
-    /// every full spec; a `model_info` override of `deferred_tool_loading` still wins. Default
-    /// `false`.
+    /// model to schema-valid tool calls. Numeric, length and array size bounds (`minimum`/`maximum`,
+    /// `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/`maxLength`, `maxItems`,
+    /// `minItems` above 1) are moved into the field's description in that copy. A `#[tool]` function
+    /// or a `FunctionTool` built with `input_schema_for` still enforces them when it validates its
+    /// input. A `FunctionTool` given a JSON schema with `input_schema`, or an MCP tool, gets no input
+    /// validation from the SDK, so for it the bounds become a hint to the model. Bedrock rejects
+    /// other features outside its strict subset (tuples via `prefixItems`, recursive or external
+    /// `$ref`, `additionalProperties` other than `false`) with a 400 at request time, and compiles
+    /// each new schema on first use, which can take minutes. Turns deferred tool loading off, so
+    /// `Offload::defer` and the `deferredToolLoading` preset send every full spec; a `model_info`
+    /// override of `deferred_tool_loading` still wins. Default `false`.
     pub strict_tools: Option<bool>,
 }
 
@@ -255,6 +273,7 @@ impl BedrockModelConfig {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -275,6 +294,7 @@ impl BedrockModelConfig {
             &mut self.additional_response_field_paths,
             additional_response_field_paths,
         );
+        replace(&mut self.request_metadata, request_metadata);
         replace(&mut self.additional_args, additional_args);
         replace(&mut self.stream, stream);
         replace(&mut self.include_tool_result_status, include_tool_result_status);
@@ -383,6 +403,8 @@ pub struct BedrockModelOptions {
     pub additional_request_fields: Option<JsonValue>,
     /// [`BedrockModelConfig::additional_response_field_paths`].
     pub additional_response_field_paths: Option<Vec<String>>,
+    /// [`BedrockModelConfig::request_metadata`].
+    pub request_metadata: Option<BTreeMap<String, String>>,
     /// [`BedrockModelConfig::additional_args`].
     pub additional_args: Option<JsonValue>,
     /// [`BedrockModelConfig::stream`].
@@ -441,6 +463,7 @@ impl BedrockModelOptions {
             cache_config: self.cache_config.clone(),
             additional_request_fields: self.additional_request_fields.clone(),
             additional_response_field_paths: self.additional_response_field_paths.clone(),
+            request_metadata: self.request_metadata.clone(),
             additional_args: self.additional_args.clone(),
             stream: self.stream,
             include_tool_result_status: self.include_tool_result_status,
@@ -464,6 +487,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -482,6 +506,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -514,7 +539,8 @@ impl fmt::Debug for BedrockModelOptions {
 ///
 /// Supports streaming and non-streaming responses, tool use, reasoning, citations, documents and
 /// media, prompt caching ([`BedrockCacheConfig`]), guardrails ([`BedrockGuardrailConfig`]),
-/// native token counting and structured output.
+/// native token counting and structured output. JSON and XML document attachments are sent with
+/// the Converse `txt` format.
 ///
 /// Cheap to clone and to share as `Arc<dyn Model>`: clones share one configuration and one AWS
 /// client, so [`update_config`](Self::update_config) on any clone changes them all.
@@ -575,6 +601,9 @@ impl From<BedrockModelOptions> for BedrockModel {
 impl BedrockModel {
     /// Creates the provider from options or a bare [`BedrockModelConfig`]. The AWS client is built
     /// on first use.
+    ///
+    /// A `cache_config` that sets a longer TTL on a section after a shorter one is logged as an
+    /// error here, and every request fails with that error before anything is sent.
     #[must_use]
     pub fn new(options: impl Into<BedrockModelOptions>) -> Self {
         let options = options.into();
@@ -591,6 +620,10 @@ impl BedrockModel {
     pub(crate) fn with_transport(config: BedrockModelConfig, transport: Arc<dyn BedrockTransport>) -> Self {
         for warning in construction_warnings(&config) {
             warn_once(&warning);
+        }
+        // `new` cannot fail, so a misordered cache config is reported here and fails every request.
+        if let Some(Err(error)) = config.cache_config.as_ref().map(resolve_cache_sections) {
+            tracing::error!("{error}");
         }
         let mut stored = config;
         stored
@@ -618,13 +651,18 @@ impl BedrockModel {
     ///
     /// # Errors
     ///
-    /// None today; the `Result` matches the other providers' `update_config`, which validate.
+    /// Fails, leaving the configuration unchanged, when `cache_config` sets a longer TTL on a
+    /// section after a shorter one.
     pub fn update_config(&self, config: impl Into<BedrockModelConfig>) -> Result<()> {
+        let config = config.into();
+        if let Some(cache_config) = &config.cache_config {
+            resolve_cache_sections(cache_config)?;
+        }
         self.inner
             .config
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .merge(config.into());
+            .merge(config);
         Ok(())
     }
 
@@ -700,12 +738,34 @@ fn resolve_config(raw: &BedrockModelConfig) -> BedrockModelConfig {
     config
 }
 
-/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model
-/// where that differs from the shared info, and the user's override on top.
+/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model,
+/// the document MIME types it sends as text, and the user's override on top.
 fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
     let mut base = config.to_base();
     base.model_id
         .get_or_insert_with(|| MODEL_DEFAULTS.bedrock.model_id.to_owned());
+    let info = base_model_info(&base);
+    let accepted_mime_types_with_text_aliases = info
+        .capabilities
+        .accepted_mime_types
+        .as_ref()
+        .filter(|_| accepts_mime_type(&info, "text/plain"))
+        .map(|accepted| {
+            let mut accepted = accepted.clone();
+            for alias in ["application/json", "application/xml"] {
+                if !accepted.iter().any(|mime_type| mime_type.as_str() == alias) {
+                    accepted.push(alias.to_owned());
+                }
+            }
+            accepted
+        });
+    let text_aliases = accepted_mime_types_with_text_aliases.map(|accepted_mime_types| ModelInfo {
+        capabilities: ModelCapabilities {
+            accepted_mime_types: Some(accepted_mime_types),
+            ..ModelCapabilities::default()
+        },
+        ..ModelInfo::default()
+    });
     let caching = bedrock_cache_model_info(config.model_id_or_default());
     // Claude-signed reasoning is taken back on a Claude model id, and on one that names no vendor
     // (an application inference profile ARN); reasoning produced through the latter is not tagged,
@@ -726,10 +786,11 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
         ..ModelInfo::default()
     });
     ModelInfo::merge([
-        Some(&base_model_info(&base)),
+        Some(&info),
         Some(&server_side_summary_off()),
         caching.as_ref(),
         reasoning.as_ref(),
+        text_aliases.as_ref(),
         strict.as_ref(),
         config.model_info.as_ref(),
     ])
