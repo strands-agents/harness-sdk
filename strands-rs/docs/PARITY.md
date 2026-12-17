@@ -402,6 +402,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Cycle durations use tokio's paused clock.
   - The memory flush case observes the flush through a store that saves raw messages on a 5-turn trigger, so only the
     flush writes.
+  - The three user-role `toolUse` cases added after the pin
+    ([#6844](https://github.com/strands-agents/harness-sdk/pull/6844)) are ported
+    (`rejects_a_tool_use_block_in_a_user_prompt_without_breaking_later_calls`,
+    `does_not_run_or_repair_a_preseeded_user_tool_use`,
+    `accepts_assistant_tool_use_paired_with_a_user_tool_result_in_prompt_history`) and not counted until the pin moves;
+    its graph and swarm cases wait for multi-agent orchestration.
   - The invalid-limit table ports its zero rows; negative, NaN and Infinity are unrepresentable in `u64`.
   - Not ported: "prevents parallel invocations" and the unrecognized limit keys (compile errors: `&mut self` and a
     closed `InvokeLimits` struct), the checkpoint case (checkpointing comes later,
