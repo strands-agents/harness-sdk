@@ -13,28 +13,28 @@ fn agent() -> Agent {
 mod redact_last_user_message {
     use super::*;
 
-    #[test]
-    fn redacts_last_user_message_with_only_text_blocks() {
+    #[tokio::test]
+    async fn redacts_last_user_message_with_only_text_blocks() {
         let mut agent = agent();
         agent.messages_mut().push(Message::user("sensitive content"));
-        agent.redact_last_user_message(REDACT_MESSAGE);
+        agent.redact_last_user_message(REDACT_MESSAGE).await;
         let last = agent.messages().last().unwrap();
         assert_eq!(last.role, Role::User);
         assert_eq!(last.content, vec![ContentBlock::text(REDACT_MESSAGE)]);
     }
 
-    #[test]
-    fn preserves_the_durable_tracking_id_when_redacting() {
+    #[tokio::test]
+    async fn preserves_the_durable_tracking_id_when_redacting() {
         let mut agent = agent();
         agent
             .messages_mut()
             .push(Message::user("sensitive content").with_tracking_id("durable-1"));
-        agent.redact_last_user_message(REDACT_MESSAGE);
+        agent.redact_last_user_message(REDACT_MESSAGE).await;
         assert_eq!(agent.messages().last().unwrap().tracking_id(), "durable-1");
     }
 
-    #[test]
-    fn preserves_tool_result_blocks_with_redacted_content() {
+    #[tokio::test]
+    async fn preserves_tool_result_blocks_with_redacted_content() {
         let mut agent = agent();
         agent.messages_mut().push(Message::new(
             Role::User,
@@ -45,7 +45,7 @@ mod redact_last_user_message {
                 ToolResultBlock::error("tool-2", vec![ToolResultContent::text("error content")]).into(),
             ],
         ));
-        agent.redact_last_user_message(REDACT_MESSAGE);
+        agent.redact_last_user_message(REDACT_MESSAGE).await;
         let last = agent.messages().last().unwrap();
         assert_eq!(last.role, Role::User);
         assert_eq!(
@@ -57,13 +57,13 @@ mod redact_last_user_message {
         );
     }
 
-    #[test]
-    fn does_not_redact_when_there_is_no_user_message() {
+    #[tokio::test]
+    async fn does_not_redact_when_there_is_no_user_message() {
         let (logs, _guard) = crate::test_support::record_logs();
         let mut agent = agent();
         let assistant = Message::assistant("assistant response");
         agent.messages_mut().push(assistant.clone());
-        agent.redact_last_user_message(REDACT_MESSAGE);
+        agent.redact_last_user_message(REDACT_MESSAGE).await;
         assert_eq!(agent.messages(), &[assistant]);
         assert!(
             logs.text()
@@ -71,11 +71,11 @@ mod redact_last_user_message {
         );
     }
 
-    #[test]
-    fn handles_empty_messages_array_gracefully() {
+    #[tokio::test]
+    async fn handles_empty_messages_array_gracefully() {
         let (logs, _guard) = crate::test_support::record_logs();
         let mut agent = agent();
-        agent.redact_last_user_message(REDACT_MESSAGE);
+        agent.redact_last_user_message(REDACT_MESSAGE).await;
         assert!(agent.messages().is_empty());
         assert!(
             logs.text()

@@ -571,8 +571,8 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 - Difference:
   - One `ContextManager` instance given to several agents makes an archive per agent, and each agent's hooks,
-    strategies, `retrieve_context` tool and session manager use that agent's archive; `ContextManager::archive()`
-    returns the archive of the agent attached last, as the TS getter does.
+    strategies, `retrieve_context` tool, session manager and guardrail redaction use that agent's archive;
+    `ContextManager::archive()` returns the archive of the agent attached last, as the TS getter does.
   - TS strategies read the instance's latest archive and the retrieval tool is built once, from the first agent's
     archive, so the first agent offloads into the last agent's archive and the later agents' `retrieve_context` reads
     the first one's

@@ -793,3 +793,168 @@ async fn a_restored_history_keeps_the_entries_its_placeholders_reference() {
         [ToolResultContent::text("x".repeat(20000))]
     );
 }
+
+// --- guardrail redaction of archived content ------------------------------------------------------
+
+mod guardrail_redaction {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::Agent;
+    use crate::context_manager::{ArchiveConfig, ContextManagerConfig, ContextManagerStrategy};
+    use crate::session::{SessionManager, SessionManagerConfig};
+    use crate::storage::LocalFileStorage;
+    use crate::testing::{MockModel, MockTurn};
+    use crate::tools::ToolSource;
+    use crate::types::ToolUseBlock;
+
+    fn redaction_turn() -> MockTurn {
+        let events = [
+            json!({"type": "modelMessageStartEvent", "role": "assistant"}),
+            json!({"type": "modelContentBlockStartEvent"}),
+            json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "textDelta", "text": "Blocked."}}),
+            json!({"type": "modelContentBlockStopEvent"}),
+            json!({"type": "modelMessageStopEvent", "stopReason": "guardrailIntervened"}),
+            json!({"type": "modelRedactionEvent", "inputRedaction": {"replaceContent": "REDACTED"}}),
+        ];
+        let events: Vec<crate::models::streaming::ModelStreamEvent> = events
+            .into_iter()
+            .map(|event| serde_json::from_value(event).unwrap())
+            .collect();
+        MockTurn::events(events)
+    }
+
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    fn read_json(path: &Path) -> JsonValue {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn durable_archive(root: &Path) -> ContextManagerStrategy {
+        ContextManagerStrategy::Config(ContextManagerConfig {
+            archive: Some(
+                ArchiveConfig {
+                    storage: Some(Arc::new(LocalFileStorage::new(root))),
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..ContextManagerConfig::default()
+        })
+    }
+
+    fn assert_no_file_contains(root: &Path, text: &str) {
+        for path in files_under(root) {
+            assert!(
+                !std::fs::read_to_string(&path).unwrap().contains(text),
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn redacts_the_archived_prompt_before_the_snapshot() {
+        for durable in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let session_root = root.path().join("sessions");
+            let archive_root = root.path().join("archive");
+            let session_manager = SessionManager::new(SessionManagerConfig {
+                storage: Some(Arc::new(LocalFileStorage::new(&session_root))),
+                session_id: Some("s1".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut agent = Agent::builder()
+                .model(MockModel::new().with_turn(redaction_turn()))
+                .session_manager(session_manager)
+                .context_manager(if durable {
+                    durable_archive(&archive_root)
+                } else {
+                    ContextManagerStrategy::Auto
+                })
+                .id("a1")
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let prompt = "sensitive test prompt";
+            agent.invoke(prompt).await.unwrap();
+
+            assert_no_file_contains(root.path(), prompt);
+            let latest = files_under(&session_root)
+                .into_iter()
+                .find(|path| path.ends_with("snapshot_latest.json"))
+                .unwrap();
+            let data = read_json(&latest)["data"].clone();
+            let message = &data["messages"][0];
+            assert_eq!(message["content"], json!([{"text": "REDACTED"}]), "durable={durable}");
+            let key = format!("{}_0", message["trackingId"].as_str().unwrap());
+            if durable {
+                assert_eq!(data["archive"]["location"], "external");
+                let entry = files_under(&archive_root)
+                    .into_iter()
+                    .find(|path| path.to_string_lossy().ends_with(&key))
+                    .unwrap();
+                assert_eq!(read_json(&entry), json!({"text": "REDACTED"}));
+            } else {
+                assert_eq!(data["archive"]["entries"][&key], json!({"text": "REDACTED"}));
+            }
+        }
+    }
+
+    // A tool result is archived under its tool use id, so redacting its turn clears that key too.
+    #[tokio::test]
+    async fn redacts_archived_tool_results() {
+        let root = tempfile::tempdir().unwrap();
+        let tool_output = "sensitive tool output";
+        let echo = crate::test_support::MockTool::new("echo")
+            .with_description("Echo the value")
+            .with_result(|context| {
+                let value = context.tool_use().input["value"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                ToolResultBlock::success(
+                    context.tool_use().tool_use_id.clone(),
+                    vec![ToolResultContent::text(value)],
+                )
+                .into()
+            });
+        let model = MockModel::new()
+            .with_turn(MockTurn::content([ToolUseBlock::new(
+                "echo",
+                "tu-1",
+                json!({"value": tool_output}),
+            )]))
+            .with_turn(redaction_turn());
+        let mut agent = Agent::builder()
+            .model(model)
+            .tools([ToolSource::from(echo)])
+            .context_manager(durable_archive(root.path()))
+            .id("a1")
+            .printer(false)
+            .build()
+            .unwrap();
+
+        agent.invoke("hello").await.unwrap();
+
+        assert_no_file_contains(root.path(), tool_output);
+        let entry = files_under(root.path())
+            .into_iter()
+            .find(|path| path.to_string_lossy().ends_with("tu-1_0"))
+            .unwrap();
+        assert_eq!(read_json(&entry), json!({"text": "REDACTED"}));
+    }
+}

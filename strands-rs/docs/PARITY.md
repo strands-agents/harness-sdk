@@ -778,7 +778,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Ported / total: 16 / 16
 - Gaps: Rust adds `clear_session` across agents and a `load_snapshot` round trip. The fresh-reference-per-removal case
   TS added after the pin ([#7009](https://github.com/strands-agents/harness-sdk/pull/7009)) is ported
-  (`gives_every_removal_its_own_reference`) and not counted until the pin moves
+  (`gives_every_removal_its_own_reference`) and not counted until the pin moves. The four `redactMessage` cases TS
+  added after the pin ([#6843](https://github.com/strands-agents/harness-sdk/pull/6843)) are ported
+  (`redact_message_*`) and not counted until the pin moves
 
 ### `src/context-manager/__tests__/archive-integration.test.ts`
 
@@ -786,7 +788,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   `context_manager/tests.rs` (tool registration)
 - Ported / total: 28 / 28
 - Gaps: The document-restore case's stored data carries a `name`, which the Rust `DocumentBlock` requires; data that
-  does not parse as a block is returned as stored
+  does not parse as a block is returned as stored. The three guardrail-redaction cases of
+  `archive-integration.test.node.ts`, a spec TS added after the pin
+  ([#6843](https://github.com/strands-agents/harness-sdk/pull/6843)), are ported in the same file
+  (`guardrail_redaction::*`; the inline and durable rows are one loop test) and not counted until the pin moves
 
 ### `src/background-tasks/in-process/__tests__/engine-transitions.test.ts`
 
