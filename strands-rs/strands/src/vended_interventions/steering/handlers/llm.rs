@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::agent::{Agent, InvocationContext, InvokeOptions};
 use crate::error::BoxError;
 use crate::hooks::BeforeToolCallEvent;
+use crate::injection::xml::untrusted_json_value_block;
 use crate::models::Model;
 use crate::types::{CachePointBlock, ContentBlock, JsonValue, SystemPrompt, ToolUse};
 
@@ -255,7 +256,7 @@ fn default_prompt(context: &[SteeringContextData], tool_use: Option<&ToolUse>) -
                 .collect::<Vec<_>>(),
         )
         .unwrap_or(JsonValue::Null);
-        untrusted_json_block("context", &value)
+        untrusted_json_value_block("context", &value)
     };
 
     let (action_type, action_type_title) = if tool_use.is_some() {
@@ -265,7 +266,7 @@ fn default_prompt(context: &[SteeringContextData], tool_use: Option<&ToolUse>) -
     };
     let event_description = if let Some(tool_use) = tool_use {
         let payload = json!({ "name": tool_use.name, "input": tool_use.input });
-        untrusted_json_block("tool_call_data", &payload)
+        untrusted_json_value_block("tool_call_data", &payload)
     } else {
         "General evaluation".to_owned()
     };
@@ -337,8 +338,3 @@ The tool has NOT started executing yet.\n\
 - **\"error\"**: The tool failed or was cancelled in a previous turn\n\n\
 **IMPORTANT**: When you see a tool with status=\"pending\" that matches the tool you're evaluating,\n\
 that IS the current tool being evaluated. It is NOT already executing or a duplicate.";
-
-fn untrusted_json_block(tag: &str, value: &JsonValue) -> String {
-    let json = serde_json::to_string(value).unwrap_or_default();
-    format!("<{tag}>{json}</{tag}>")
-}
