@@ -160,7 +160,7 @@ describe('harness subagent tool', () => {
     const interrupted = await parent.invoke('go')
     const [interrupt] = interrupted.interrupts ?? []
     expect(interrupted.stopReason).toBe('interrupt')
-    expect(interrupt!.id).toMatch(/^subagent:subagent:/)
+    expect(interrupt!.id).toMatch(/^(v1:)?subagent:subagent:/)
 
     const resumed = await parent.invoke([new InterruptResponseContent({ interruptId: interrupt!.id, response: 'yes' })])
 

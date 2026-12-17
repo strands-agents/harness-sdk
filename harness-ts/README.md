@@ -270,7 +270,7 @@ const agent = await createHarness({ tools: [reviewer], builtinTools: NO_SUBAGENT
 > `inheritedMcpServers` options, and `AgentSpec.task` / `context` / `lastMessages`. `Option` is now
 > `new Option(name, value, description)` (was `new Option(name, { value, description })`), the depth budget
 > lives at `appState` key `strands.subagent_depth` (was `subagentDepth`), child interrupt ids are namespaced as
-> `subagent:<toolUseId>:<id>`, and `maxDepth: 0` removes the tool.
+> `v1:subagent:<toolUseId>:<id>` (`subagent:<toolUseId>:<id>` with earlier SDK releases), and `maxDepth: 0` removes the tool.
 
 For focused expertise, wrap your own `Agent` instances with `Agent.asTool()` and pass them in
 `tools`; each becomes a tool the main agent can call, named after the agent's `name`. Every call
