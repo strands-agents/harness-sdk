@@ -80,6 +80,14 @@ itself doesn't:
   old path in the same change. The site build only fails on a malformed path or an unmapped file extension, **not** on a
   path that still resolves to the wrong (or now-nonexistent) file, so a stale reference rots silently. Find affected
   pages with `grep -rn "<old/path>" site/src/content/docs`.
+- **Don't reach into another package's private state**: code in one package must not read, set or patch a private
+  member of another package, such as the CLI or a harness reaching into the SDK, or our code into a third-party
+  library. Packages ship on their own schedules, and the CLI and harnesses resolve a newer SDK than they were tested
+  with, so one private rename in the SDK breaks every released CLI. When you need something one of our packages doesn't
+  expose, add public API or an option to that package first, then use it. For a third-party library, use its public
+  API; if it has none, keep the access in one helper with a test that fails when the member changes. Private access
+  between modules of the same package, an `/internal` entry point a package exports for our own tooling
+  (`@strands-agents/harness/internal`), tests and existing usages are excluded.
 
 ### Cross-SDK Conventions
 
@@ -204,6 +212,30 @@ Flag the change at the level that fits, whatever the PR's title or "Type of Chan
 
 Matching another SDK is not a reason on its own; parity rules are under Cross-SDK Conventions above and in
 `team/DECISIONS.md`.
+
+### Private access across packages
+
+Check the diff for new code in one package that reaches into another package's private state (see
+"Don't reach into another package's private state" under Writing Code):
+
+- TypeScript: any access to a `_`-prefixed member of another package's object, however it is written (`obj._x`,
+  `obj['_x']`, `Reflect.get/set/defineProperty`, `as unknown as { _x }`, `as any`), `'_x' in obj`, and assignments to
+  another package's prototype;
+- Python: `getattr`, `setattr` or `hasattr` with a `"_…"` name, or `obj._x`, on another package's object, and imports
+  from another package's `_`-prefixed module (`strands._…` outside `strands-py`);
+- Rust: a `#[doc(hidden)]` item used from another crate.
+
+Not findings: private access between modules of the same package, `this._x` or `self._x` on the package's own
+classes, protocol wire fields that start with `_` (ACP `_meta`), imports from an exported `/internal` entry point,
+tests, and existing usages.
+
+A new caller of an existing helper that does this counts too. Flag it as:
+
+- **Critical** when the CLI or a harness reads or patches SDK internals, because they ship separately and a fresh
+  install resolves a newer SDK. Ask the author to add public SDK API first (with `api/needs-review`) and use it
+  instead, and name the API that would replace the access.
+- **Important** when our code reaches into a third-party library's internals. Ask for that library's public API, or for
+  the access in one helper with a test that fails when the member changes.
 
 ### Documentation changes
 
