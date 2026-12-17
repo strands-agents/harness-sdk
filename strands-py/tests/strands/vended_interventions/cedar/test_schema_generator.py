@@ -84,5 +84,8 @@ class TestSchemaGeneration:
             }
         ]
         schema = generate_cedar_schema(tools, namespace="MyApp")
-        assert "namespace MyApp" in schema
-        assert "search" in schema
+        assert schema.lstrip().startswith("namespace MyApp {")
+        assert schema.rstrip().endswith("}")
+        assert "entity Resource" in schema
+        assert "entity User" in schema
+        assert 'action "search"' in schema or "action search" in schema
