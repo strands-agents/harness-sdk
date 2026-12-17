@@ -2,7 +2,7 @@ import { Sha256 } from '@smithy/core/checksum'
 import { SignatureV4 } from '@smithy/signature-v4'
 import { expect, vi } from 'vitest'
 
-import { ModelError } from '../../errors.js'
+import { DecisionProviderResponseError, ModelError } from '../../errors.js'
 import { HttpDecisionModel, type HttpDecisionModelOptions } from '../http-decision-model.js'
 
 export const LOCAL_ENDPOINT = 'http://localhost:8000/v1/systemone'
@@ -75,6 +75,16 @@ export async function expectModelError(pending: Promise<unknown>, message: strin
     (caught: unknown) => caught
   )
   expect(error).toBeInstanceOf(ModelError)
+  expect((error as Error).message).toBe(message)
+}
+
+/** Asserts that `pending` rejects with a DecisionProviderResponseError that has exactly `message`. */
+export async function expectDecisionProviderResponseError(pending: Promise<unknown>, message: string): Promise<void> {
+  const error = await pending.then(
+    () => undefined,
+    (caught: unknown) => caught
+  )
+  expect(error).toBeInstanceOf(DecisionProviderResponseError)
   expect((error as Error).message).toBe(message)
 }
 

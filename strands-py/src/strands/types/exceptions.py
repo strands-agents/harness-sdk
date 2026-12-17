@@ -132,6 +132,18 @@ class StructuredOutputException(Exception):
         super().__init__(message)
 
 
+class DecisionProviderResponseException(Exception):
+    """Exception raised when a decision provider returns a response the SDK cannot parse.
+
+    Signals a provider-contract violation at the HTTP layer -- a malformed 2xx payload, an
+    unexpected envelope, or an answer that does not match the requested question shape. Distinct
+    from caller-input errors (``ValueError`` from the base ``DecisionModel.ask``) and from LLM
+    structured-output failures (``StructuredOutputException``).
+    """
+
+    pass
+
+
 class ConcurrencyException(Exception):
     """Exception raised when concurrent invocations are attempted on an agent instance.
 

@@ -289,18 +289,34 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `src/retry/__tests__/backoff-strategy.test.ts`
 
-- Rust tests: `strands/src/retry/backoff_strategy.rs`
+- Rust tests: `strands/src/retry/backoff_strategy/tests.rs`
 - Ported / total: 15 / 19
-- Gaps: The three "rejects attempts below 1" cases and "rejects non-integer attempts" are compile-time:
-  `BackoffContext::attempt` is a `NonZeroU32`. `Math.random` is replaced through `with_random`. Rust adds overflow
-  saturation
+- Gaps:
+  - The three "rejects attempts below 1" cases and "rejects non-integer attempts" are compile-time:
+    `BackoffContext::attempt` is a `NonZeroU32`.
+  - `Math.random` is replaced through `with_random`.
+  - Rust adds overflow saturation.
+  - The constructor validation and overflow cases TS added after the pin
+    ([#6937](https://github.com/strands-agents/harness-sdk/pull/6937)) are not counted until the pin moves.
+  - Ported from #6937: "ExponentialBackoff multiplier rejects" for `-1`, `Infinity` and `NaN`
+    (`exponential_backoff_multiplier_rejects`), "accepts Infinity as no cap" with `Duration::MAX`
+    (`accepts_infinity_as_no_cap`), "returns maxMs for multiplier" (`returns_max_ms_for_multiplier`), "stays finite for
+    multiplier" as a nonzero delay without a panic (`stays_finite_for_multiplier_with_uncapped_max_ms`; a `Duration` is
+    always finite and non-negative) and "keeps a zero baseMs at zero" (`keeps_a_zero_base_ms_at_zero`).
+  - Not ported from #6937: the `delayMs`, `baseMs` and `maxMs` rejections (a `Duration` cannot be negative, NaN or
+    infinite), "rejects an unknown jitter" (`JitterKind` is an enum) and the non-number `'1'` rows (typed input)
 
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
-- Rust tests: `strands/src/retry/default_model_retry_strategy.rs`, `strands/src/retry/plugin.rs`
+- Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
 - Ported / total: 15 / 15
-- Gaps: "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
-  duplicate-strategy warning (by strategy `name()`)
+- Gaps:
+  - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
+    duplicate-strategy warning (by strategy `name()`).
+  - "keeps waiting when the delay exceeds the setTimeout limit", added after the pin by
+    [#6937](https://github.com/strands-agents/harness-sdk/pull/6937), is ported on the paused tokio timer
+    (`keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit`) and not counted until the pin moves.
+  - Rust waits the full delay (DIVERGENCES.md)
 
 ### `src/hooks/__tests__/registry.test.ts`
 
@@ -402,6 +418,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Cycle durations use tokio's paused clock.
   - The memory flush case observes the flush through a store that saves raw messages on a 5-turn trigger, so only the
     flush writes.
+  - The three user-role `toolUse` cases added after the pin
+    ([#6844](https://github.com/strands-agents/harness-sdk/pull/6844)) are ported
+    (`rejects_a_tool_use_block_in_a_user_prompt_without_breaking_later_calls`,
+    `does_not_run_or_repair_a_preseeded_user_tool_use`,
+    `accepts_assistant_tool_use_paired_with_a_user_tool_result_in_prompt_history`) and not counted until the pin moves;
+    its graph and swarm cases wait for multi-agent orchestration.
   - The invalid-limit table ports its zero rows; negative, NaN and Infinity are unrepresentable in `u64`.
   - Not ported: "prevents parallel invocations" and the unrecognized limit keys (compile errors: `&mut self` and a
     closed `InvokeLimits` struct), the checkpoint case (checkpointing comes later,
@@ -576,14 +598,18 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests: `strands/src/conversation_manager/tests.rs`
 - Ported / total: 65 / 65
 - Gaps: Private helpers are crate-internal functions. Lengths count `char`s, not UTF-16 units. Cases that compare a TS
-  array with itself by reference compare roles and texts
+  array with itself by reference compare roles and texts. The pin-until-full case TS added after the pin
+  ([#6874](https://github.com/strands-agents/harness-sdk/pull/6874)) is ported
+  (`keeps_pinning_until_the_history_holds_pin_first_messages`) and not counted until the pin moves
 
 ### `src/conversation-manager/__tests__/summarizing-conversation-manager.test.ts`
 
 - Rust tests: `strands/src/conversation_manager/tests.rs`
 - Ported / total: 19 / 20
 - Gaps: "wraps non-Error throw values" is JS-only (Rust errors are values). Rust adds a failed summary replacing the
-  loop error during overflow recovery
+  loop error during overflow recovery. The pin-until-full case TS added after the pin
+  ([#6874](https://github.com/strands-agents/harness-sdk/pull/6874)) is ported
+  (`keeps_pinning_until_the_summarizing_history_holds_pin_first_messages`) and not counted until the pin moves
 
 ### `src/conversation-manager/__tests__/context-compression.test.ts`
 
@@ -668,7 +694,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The callback's return value is checked as JSON, media as the tool result content it becomes.
   - Rust adds the full-retrieval cap and input validation through the tool.
   - The two stored-audio cases TS added after the pin ([#6873](https://github.com/strands-agents/harness-sdk/pull/6873))
-    are ported (`refuses_stored_audio_a_tool_result_cannot_carry`) and not counted until the pin moves
+    are ported (`refuses_stored_audio_a_tool_result_cannot_carry`), as are the two window-note cases from
+    [#5694](https://github.com/strands-agents/harness-sdk/pull/5694)
+    (`adds_the_window_note_when_a_tool_result_ends_with_a_window_notice`,
+    `adds_no_window_note_to_a_span_ending_in_a_window_notice`); none are counted until the pin moves
 
 ### `src/context-manager/strategies/__tests__/offload-strategy.test.ts`
 
@@ -727,15 +756,20 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   `strands/src/context_manager/context_manager/tests.rs` (the `load_tools` registration cases)
 - Ported / total: 19 / 19
 - Gaps: The resolved conversation manager is checked by name, plugin registration through the registry's names. Rust
-  adds that `Disabled` is accepted with a stateful model, as TS `false` is
+  adds that `Disabled` is accepted with a stateful model, as TS `false` is. The two eager-media cases TS added after the
+  pin ([#6206](https://github.com/strands-agents/harness-sdk/pull/6206)) are one looped test
+  (`sends_the_model_a_new_tool_image_when_targeting_all_tools_or_a_named_tool`), not counted until the pin moves
 
 ### `src/vended-plugins/context-offloader/**`
 
 - Rust tests: none
 - Ported / total: out of scope
-- Gaps: `ContextOffloader` comes later
-  ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)). Its `search.ts`, which
-  `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust tests
+- Gaps:
+  - `ContextOffloader` comes later
+    ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)).
+  - Its `search.ts`, which `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust
+    tests, including the `window notice` cases of `search.test.ts` TS added after the pin
+    ([#5694](https://github.com/strands-agents/harness-sdk/pull/5694))
 
 ### `src/background-tasks/__tests__/background-tasks.test.ts`
 
@@ -749,7 +783,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     result counts as cancelled only after the task's own signal fired (DIVERGENCES).
   - `expect.poll` waits by yielding to the runtime.
   - Rust adds a delegation tool staying in the foreground with the selector stripped (the TS delegation routing case
-    runs with background tasks on)
+    runs with background tasks on).
+  - "rejects the management tool name $toolName when another tool has it", added after the pin
+    ([#6385](https://github.com/strands-agents/harness-sdk/pull/6385)), is ported (one loop test over both rows; the
+    message names `manage_tool_name`, DIVERGENCES.md) and not counted until the pin moves
 
 ### `src/context-manager/__tests__/archive.test.ts`
 
@@ -1554,7 +1591,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/vended_tools/edit.rs`
 - Ported / total: 13 / 13
-- Gaps: The exploding agent sandbox is a recording sandbox that fails every read
+- Gaps: The exploding agent sandbox is a recording sandbox that fails every read. The 14 `line endings` cases TS added after the pin
+  ([#5915](https://github.com/strands-agents/harness-sdk/pull/5915)) are ported (`host::line_endings`) and not counted until the pin
+  moves; Rust adds `steps_over_multibyte_characters_before_a_crlf_match` (the scan steps by character, not UTF-16 unit)
 
 ### `src/vended-tools/file-editor/__tests__/file-editor.test.node.ts`
 
@@ -1753,6 +1792,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     test), and `telemetry-disabled.test.node.ts` in `strands/src/telemetry/tests/telemetry_disabled.rs` (4 / 5; the env
     comes through an injected lookup and the meter cases pass the provider in place of the global one).
   - Not ported: "exports no decision span when STRANDS_OTEL_DISABLED is set" (decision models come later)
+  - The usage cases TS added after the pin ([#6539](https://github.com/strands-agents/harness-sdk/pull/6539),
+    [#6564](https://github.com/strands-agents/harness-sdk/pull/6564)) are ported (`usage_on_model_spans_only`,
+    `latest_invocation_tokens`; their warnings are read from `SpanCapture::warnings`) and not counted until the pin
+    moves, except "leaves usage off the multi-agent and node spans" (Graph and Swarm come later); Rust adds the opt-in
+    on an agent stream dropped after its model call
 
 ### `src/telemetry/__tests__/local-trace.test.ts`
 
@@ -1857,7 +1901,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-interventions/cedar/__tests__/cedar.test.node.ts`
 
 - Rust tests: `strands/src/vended_interventions/cedar/tests.rs`
-- Ported / total: 42 / 42
+- Ported / total: 44 / 44
 - Gaps:
   - Invocation-state values are typed extensions (`UserId`, `Environment`).
   - Reload tests use a temp dir instead of the fixtures dir.
