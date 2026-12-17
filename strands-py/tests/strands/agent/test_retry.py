@@ -16,7 +16,7 @@ from strands.types.exceptions import (
     EmptyToolUseException,
     ModelNetworkException,
     ModelThrottledException,
-    RetriableModelException,
+    RetryableModelException,
 )
 
 # ModelRetryStrategy Tests
@@ -109,18 +109,18 @@ async def test_model_retry_strategy_retry_on_network_exception(mock_sleep):
     assert mock_sleep.sleep_calls == [0.5]
 
 
-class _GatewayBusyException(RetriableModelException):
+class _GatewayBusyException(RetryableModelException):
     pass
 
 
-class _ImmediateGatewayBusyException(RetriableModelException):
+class _ImmediateGatewayBusyException(RetryableModelException):
     @property
     def should_backoff(self) -> bool:
         return False
 
 
 @pytest.mark.asyncio
-async def test_model_retry_strategy_retries_user_retriable_exception_with_backoff(mock_sleep):
+async def test_model_retry_strategy_retries_user_retryable_exception_with_backoff(mock_sleep):
     strategy = ModelRetryStrategy(max_attempts=3, initial_delay=2, max_delay=60)
     events = [AfterModelCallEvent(agent=Mock(), exception=_GatewayBusyException()) for _ in range(3)]
 
@@ -149,8 +149,26 @@ async def test_model_retry_strategy_retries_without_backoff_when_should_backoff_
 
     assert [event.retry for event in events] == [True, True, False]
     assert mock_sleep.sleep_calls == [0, 0]
-    assert strategy._last_delay == 0
+    assert strategy._last_delay is None
     assert strategy._backwards_compatible_event_to_yield is None
+
+
+@pytest.mark.asyncio
+async def test_model_retry_strategy_no_backoff_retry_leaves_backoff_state_alone(mock_sleep):
+    strategy = ModelRetryStrategy(max_attempts=6, initial_delay=2, max_delay=60)
+    exceptions = [
+        ModelThrottledException("throttled"),
+        EmptyToolUseException(reply={"role": "assistant", "content": []}),
+        ModelThrottledException("throttled"),
+    ]
+    throttle_events = []
+
+    for exception in exceptions:
+        await strategy._handle_after_model_call(AfterModelCallEvent(agent=Mock(), exception=exception))
+        throttle_events.append(strategy._backwards_compatible_event_to_yield)
+
+    assert mock_sleep.sleep_calls == [2, 0, 4]
+    assert [event is not None for event in throttle_events] == [True, False, True]
 
 
 @pytest.mark.asyncio

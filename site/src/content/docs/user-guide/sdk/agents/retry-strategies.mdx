@@ -144,7 +144,7 @@ agent = Agent(
 )
 ```
 
-For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. Unlike TypeScript, `attempt` counts only the failures the strategy itself retries, so retries requested by other hooks do not advance it:
+For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. Unlike TypeScript, `attempt` counts only the failures the strategy itself retries with backoff, so retries requested by other hooks and retries of an exception whose `should_backoff` is `False` do not advance it:
 
 ```python
 from strands.retry import BackoffContext
@@ -230,7 +230,7 @@ The default strategy retries errors that may succeed on another attempt:
 <Tabs>
 <Tab label="Python">
 
-The default strategy retries any `RetriableModelException`: `ModelThrottledException`, `ModelNetworkException`, and
+The default strategy retries any `RetryableModelException`: `ModelThrottledException`, `ModelNetworkException`, and
 `EmptyToolUseException`, which the agent raises when a reply stops for tool use but contains no tool use block.
 `EmptyToolUseException` is retried at once, because its `should_backoff` is `False`. Other errors propagate
 immediately unless you expand the retryable set.
@@ -238,10 +238,10 @@ immediately unless you expand the retryable set.
 </Tab>
 <Tab label="TypeScript">
 
-The default strategy retries any `RetriableModelError`: `ModelThrottledError`, `ModelNetworkError`, and
+The default strategy retries any `RetryableModelError`: `ModelThrottledError`, `ModelNetworkError`, and
 `EmptyToolUseError`, which the agent throws when a reply stops for tool use but contains no tool use block.
 `EmptyToolUseError` is retried at once, because its `shouldBackoff` is `false`. To make your own error
-retryable, extend `RetriableModelError`. Other errors propagate immediately unless you expand the retryable set.
+retryable, extend `RetryableModelError`. Other errors propagate immediately unless you expand the retryable set.
 
 </Tab>
 <Tab label="Rust">
@@ -268,7 +268,7 @@ For more control over retry decisions, such as validating model responses or han
 <Tabs>
 <Tab label="Python">
 
-To extend or narrow which errors are retryable, subclass `ModelRetryStrategy` and override `is_retryable`. The default implementation retries any `RetriableModelException`; `super().is_retryable(exception)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
+To extend or narrow which errors are retryable, subclass `ModelRetryStrategy` and override `is_retryable`. The default implementation retries any `RetryableModelException`; `super().is_retryable(exception)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
 
 ```python
 from strands import Agent, ModelRetryStrategy
@@ -308,7 +308,7 @@ A retry-strategy instance carries per-turn state and must not be shared across a
 
 To extend or narrow which errors are retryable, subclass
 `DefaultModelRetryStrategy` and override `isRetryable`. The default
-implementation retries any `RetriableModelError`;
+implementation retries any `RetryableModelError`;
 `super.isRetryable(error)` preserves that behavior while you add or remove
 specific error types.
 

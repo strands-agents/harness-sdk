@@ -57,7 +57,7 @@ class MCPClientInitializationError(Exception):
     pass
 
 
-class RetriableModelException(Exception):
+class RetryableModelException(Exception):
     """Base class for model call errors that the default model retry strategy retries.
 
     ``should_backoff`` says whether a retry waits for the backoff delay first.
@@ -69,7 +69,7 @@ class RetriableModelException(Exception):
         return True
 
 
-class ModelThrottledException(RetriableModelException):
+class ModelThrottledException(RetryableModelException):
     """Exception raised when the model is throttled.
 
     This exception is raised when the model is throttled by the service. This typically occurs when the service is
@@ -88,7 +88,7 @@ class ModelThrottledException(RetriableModelException):
     pass
 
 
-class ModelNetworkException(RetriableModelException):
+class ModelNetworkException(RetryableModelException):
     """Exception raised when the connection to the model provider fails, before or while the response is received.
 
     Covers refused, reset and dropped connections and connect timeouts, but not read timeouts. Retrying the same
@@ -105,7 +105,7 @@ class ModelNetworkException(RetriableModelException):
         super().__init__(message)
 
 
-class EmptyToolUseException(RetriableModelException, ValueError):
+class EmptyToolUseException(RetryableModelException, ValueError):
     """Exception raised when the model stops with ``tool_use`` but its reply contains no toolUse block.
 
     The reply is discarded and kept on ``reply``. A retry re-asks the model without waiting for the backoff.
