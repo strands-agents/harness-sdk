@@ -82,20 +82,36 @@ move from the harness.
 
 ## environment
 
-The `environment` plugin injects a small block of working-environment context before each
-user turn:
+The `environment` plugin surfaces working-environment and project context to the model:
 
-- The platform and the current date.
-- The working directory.
+- The platform, working directory, and current date.
 - The project's `AGENTS.md`, included in full up to a cap (about 16 KB); a longer file is
   truncated with a marker, and the agent can read the rest on demand.
 - Links (not contents) to other `AGENTS.md` and `README.md` files found a couple of levels
   down, so the block stays small and the agent reads them only as needed.
 
 Everything is read through the agent's [sandbox](../../../sdk/sandbox/), so
-the platform, directory, and files describe where the agent actually runs. The date is
-injected each turn (rather than baked into the system prompt) precisely so it does not
-change the cached prompt prefix; the rest is discovered once and reused.
+the platform, directory, and files describe where the agent actually runs.
+
+<Tabs>
+  <Tab label="Python">
+    Static context (platform, working directory, `AGENTS.md`, and nearby links) is gathered
+    once and placed in the system prompt ahead of the system cache point so prompt caching
+    reuses it across turns and tool calls. Only the current date is injected before each
+    user turn.
+  </Tab>
+  <Tab label="TypeScript">
+    Static context (platform, working directory, `AGENTS.md`, and nearby links) is gathered
+    once and placed in the system prompt ahead of the system cache point so prompt caching
+    reuses it across turns and tool calls. Only the current date is injected before each
+    user turn.
+  </Tab>
+  <Tab label="Rust">
+    Discovery runs once per agent; the full block (including the current date) is injected
+    before each user turn so the system prompt prefix does not change when the date rolls
+    over.
+  </Tab>
+</Tabs>
 
 ## Disable environment context
 

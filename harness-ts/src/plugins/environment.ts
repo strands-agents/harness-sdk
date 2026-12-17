@@ -1,23 +1,31 @@
 /**
  * EnvironmentContext: surface the working environment and project docs to the model.
  *
- * Before each user turn an internal `ContextInjector` re-surfaces a small block: the platform and
- * current date (the date is why this is injected rather than baked into the system prompt — a value
- * that changes each turn would bust the cached system-prompt prefix, whereas an injection lands
- * after it and leaves the cache warm), the working directory, the contents of the project's
+ * Static context — the platform, sandbox shell (when PowerShell), working directory, the project's
  * `AGENTS.md`, and links to other `AGENTS.md` / `README.md` files found a couple of levels down
- * (links, not contents, so the block stays small — the agent reads them on demand).
+ * (links, not contents, so the block stays small — the agent reads them on demand) — is gathered
+ * once per agent and placed in the system prompt before any system cache point. That keeps it
+ * inside the cached prefix across turns and present on every model call of a tool loop.
+ *
+ * Only the current date changes across turns, so an internal `ContextInjector` injects just the
+ * `Date:` reminder before each user turn, leaving the cached system-prompt prefix intact.
  *
  * Everything is read through the agent's `sandbox` seam (the same one the file tools use), so it
- * works against a local, Docker, or SSH sandbox. Discovery (the directory walk and cwd) is done once
- * and memoized per agent; only the date is recomputed each turn, so the per-turn cost is negligible.
+ * works against a local, Docker, or SSH sandbox.
  *
- * `AGENTS.md` contents are injected verbatim — a prompt-injection surface, but repo docs are treated
- * as trusted, the same files the agent's `read` tool already surfaces. Only `<system-reminder>` tags
- * in them are escaped, so the file cannot end the injected block early.
+ * `AGENTS.md` contents are included verbatim — a prompt-injection surface, but repo docs are
+ * treated as trusted, the same files the agent's `read` tool already surfaces. `<system-reminder>`
+ * tags in them are escaped the way the subagent tool escapes `<parent_context>`.
  */
 
-import { type LocalAgent, type Plugin, type Sandbox } from '@strands-agents/sdk'
+import {
+  BeforeInvocationEvent,
+  TextBlock,
+  type LocalAgent,
+  type Plugin,
+  type Sandbox,
+  type SystemContentBlock,
+} from '@strands-agents/sdk'
 import { ContextInjector } from '@strands-agents/sdk/vended-plugins/context-injector'
 
 import { type SandboxShell, shellOf } from '../sandbox.js'
@@ -27,8 +35,8 @@ const DEFAULT_NAME = 'strands:environment'
 // How many directory levels below the working directory to scan for nearby AGENTS.md / README.md.
 const DISCOVERY_DEPTH = 2
 
-// AGENTS.md is injected in full up to this size; longer files are truncated with a marker so a large
-// doc can't dominate every turn's context (the agent can still `read` the whole file).
+// AGENTS.md is included in full up to this size; longer files are truncated with a marker so a large
+// doc can't dominate the system prompt (the agent can still `read` the whole file).
 export const AGENTS_MD_CAP = 16_000
 
 // Directories skipped during discovery: dependency/build/VCS trees that hold no project AGENTS.md and
@@ -53,7 +61,7 @@ interface Gathered {
   readmes: string[]
 }
 
-/** Per-agent memo: the one-time discovery is cached here so only the date recomputes each turn. */
+/** Per-agent memo: the one-time discovery is cached here for the life of the agent. */
 export interface EnvironmentMemo {
   gathered?: Gathered
 }
@@ -65,11 +73,11 @@ export interface EnvironmentContextConfig {
 }
 
 /**
- * Injects working-environment and project-doc context before each user turn.
+ * Adds static working-environment and project-doc context to the system prompt, and injects the date per user turn.
  *
  * Reads through the agent's `sandbox`, so it honors whatever sandbox the agent runs against. Sharing
  * one instance across agents is safe: the captured agent and memoized discovery are scoped per
- * `initAgent` call, not stored on the plugin.
+ * `initAgent` call, and injected system-prompt tracking lives in `agent.appState`.
  */
 export class EnvironmentContext implements Plugin {
   readonly name: string
@@ -80,18 +88,27 @@ export class EnvironmentContext implements Plugin {
 
   initAgent(agent: LocalAgent): void {
     const memo: EnvironmentMemo = {}
+    const stateKey = `${this.name}:static`
+    agent.addHook(BeforeInvocationEvent, async (event) => {
+      await injectStaticEnvironment(event.agent, memo, stateKey)
+    })
     new ContextInjector({
       name: `${this.name}:injector`,
       trigger: 'userTurn',
-      renderContent: async (): Promise<string> => renderEnvironment(agent, memo),
+      renderContent: async (): Promise<string> => renderDateReminder(),
     }).initAgent(agent)
   }
 }
 
-/** Render the injected block, gathering (and memoizing) the static parts on first call. */
-export async function renderEnvironment(agent: LocalAgent, memo: EnvironmentMemo): Promise<string> {
+/** Render the per-user-turn date reminder. */
+export function renderDateReminder(): string {
+  return `<system-reminder>\n<environment>\nDate: ${todayIso()}\n</environment>\n</system-reminder>`
+}
+
+/** Render the static system-prompt block, gathering (and memoizing) discovery on first call. */
+export async function renderStaticEnvironment(agent: LocalAgent, memo: EnvironmentMemo): Promise<string | undefined> {
   memo.gathered ??= await gather(agent)
-  return render(memo.gathered)
+  return renderStatic(memo.gathered)
 }
 
 function todayIso(): string {
@@ -102,7 +119,7 @@ function todayIso(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
-function render(g: Gathered): string {
+function renderStatic(g: Gathered): string | undefined {
   const env: string[] = []
   if (g.platform) {
     env.push(`Platform: ${g.platform}`)
@@ -110,11 +127,13 @@ function render(g: Gathered): string {
   if (g.shell === 'powershell') {
     env.push('Shell: PowerShell (the shell tool runs commands in it, not sh)')
   }
-  env.push(`Date: ${todayIso()}`)
   if (g.cwd) {
     env.push(`Working directory: ${g.cwd}`)
   }
-  const sections = [`<environment>\n${env.join('\n')}\n</environment>`]
+  const sections: string[] = []
+  if (env.length > 0) {
+    sections.push(`<environment>\n${env.join('\n')}\n</environment>`)
+  }
   if (g.agentsMd) {
     sections.push(`<AGENTS.md>\n${g.agentsMd.replace(REMINDER_TAG, '<\\$1system-reminder>')}\n</AGENTS.md>`)
   }
@@ -124,7 +143,53 @@ function render(g: Gathered): string {
   if (g.readmes.length > 0) {
     sections.push('README files nearby (read as needed): ' + g.readmes.join(', '))
   }
-  return `<system-reminder>\n${sections.join('\n\n')}\n</system-reminder>`
+  return sections.length > 0 ? sections.join('\n\n') : undefined
+}
+
+async function injectStaticEnvironment(agent: LocalAgent, memo: EnvironmentMemo, stateKey: string): Promise<void> {
+  const staticBlock = await renderStaticEnvironment(agent, memo)
+  if (!staticBlock) {
+    return
+  }
+  const systemPrompt = agent.systemPrompt
+  const rawPrevious = agent.appState.get(stateKey)
+  const previous = typeof rawPrevious === 'string' ? rawPrevious : undefined
+
+  if (systemPrompt == null || typeof systemPrompt === 'string') {
+    let current = systemPrompt ?? ''
+    if (previous && current.includes(previous)) {
+      current = current.replace(previous, '')
+    } else if (current === staticBlock || current.endsWith(`\n\n${staticBlock}`)) {
+      agent.appState.set(stateKey, current === staticBlock ? staticBlock : `\n\n${staticBlock}`)
+      return
+    }
+    const injected = current ? `\n\n${staticBlock}` : staticBlock
+    agent.systemPrompt = `${current}${injected}`
+    agent.appState.set(stateKey, injected)
+    return
+  }
+
+  agent.systemPrompt = insertBeforeLastCachePoint(systemPrompt, staticBlock, previous)
+  agent.appState.set(stateKey, staticBlock)
+}
+
+function insertBeforeLastCachePoint(
+  content: readonly SystemContentBlock[],
+  staticBlock: string,
+  previous: string | undefined
+): SystemContentBlock[] {
+  const blocks = content.filter(
+    (block) => !(block.type === 'textBlock' && (block.text === previous || block.text === staticBlock))
+  )
+  let insertAt = blocks.length
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    if (blocks[index]?.type === 'cachePointBlock') {
+      insertAt = index
+      break
+    }
+  }
+  blocks.splice(insertAt, 0, new TextBlock(staticBlock))
+  return blocks
 }
 
 async function gather(agent: LocalAgent): Promise<Gathered> {

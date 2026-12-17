@@ -382,10 +382,12 @@ def create_harness(
             run its shutdown on exit, or call ``agent.shutdown()`` (``await agent.shutdown_async()``
             from async code) at your shutdown boundary, to persist what's pending.
         builtin_plugins: Names of the built-in feature plugins to enable. Defaults to
-            ``["environment"]``, which injects the platform, date, working directory, and the
-            project's ``AGENTS.md`` (plus links to nearby ``AGENTS.md``/``README.md`` files) before
-            each user turn. ``todos`` is opt-in: it adds a ``todo_write`` tool that tracks multi-step
-            work and re-surfaces the list before each step. Pass ``[]`` to disable them all.
+            ``["environment"]``, which adds static environment and project context (platform,
+            working directory, the project's ``AGENTS.md``, and links to nearby
+            ``AGENTS.md``/``README.md`` files) to the system prompt and injects the current date
+            before each user turn. ``todos`` is opt-in: it adds a ``todo_write`` tool that tracks
+            multi-step work and re-surfaces the list before each step. Pass ``[]`` to disable them
+            all.
         interventions: Gate tool calls behind approval or a policy; defaults to ``None`` (off —
             every call runs). Accepts a preset (``"ask"`` approves every call, ``"smart"`` lets the
             SDK's LLM risk classifier flag risky ones), a natural-language policy used as that
