@@ -1887,11 +1887,13 @@ async def test_structured_output_repeated_document_too_deep_to_compare_raises(
         def __eq__(self, other):
             raise RecursionError
 
+        __ne__ = __eq__
+
     content = '{"name":"John","age":30}\n{"name":"John","age":30}'
     error = _validation_error(test_output_model_cls, content)
     openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
 
-    with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 24)]):
+    with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 49)]):
         with pytest.raises(pydantic.ValidationError) as raised:
             await anext(model.structured_output(test_output_model_cls, messages))
 

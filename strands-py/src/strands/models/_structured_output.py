@@ -5,6 +5,7 @@ one copy and report how many there were so the caller can log it.
 """
 
 import json
+import re
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -12,28 +13,30 @@ from pydantic import BaseModel, ValidationError
 T = TypeVar("T", bound=BaseModel)
 
 _JSON_WHITESPACE = " \t\n\r"
+_JSON_WHITESPACE_RE = re.compile(f"[{_JSON_WHITESPACE}]*")
 
 
 def _repeated_json_document(content: str) -> tuple[str, int] | None:
     """Return the first document and the count if content is one JSON document repeated, else None."""
     decoder = json.JSONDecoder()
-    documents: list[Any] = []
+    content = content.strip(_JSON_WHITESPACE)
+    first_document: Any = None
     first = ""
-    remaining = content.strip(_JSON_WHITESPACE)
-    while remaining:
+    count = 0
+    index = 0
+    while index < len(content):
         try:
-            document, end = decoder.raw_decode(remaining)
+            document, end = decoder.raw_decode(content, index)
+            if count and document != first_document:
+                return None
         except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
             return None
-        first = first or remaining[:end]
-        documents.append(document)
-        remaining = remaining[end:].lstrip(_JSON_WHITESPACE)
+        if not count:
+            first_document, first = document, content[:end]
+        count += 1
+        index = _JSON_WHITESPACE_RE.match(content, end).end()  # type: ignore[union-attr]
 
-    try:
-        repeated = len(documents) > 1 and all(document == documents[0] for document in documents)
-    except RecursionError:
-        return None
-    return (first, len(documents)) if repeated else None
+    return (first, count) if count > 1 else None
 
 
 def _load_json_allowing_repeats(content: str) -> tuple[Any, int]:
@@ -74,5 +77,9 @@ def _validate_json_allowing_repeats(output_model: type[T], content: str) -> tupl
     """
     try:
         return output_model.model_validate_json(content), 1
-    except ValidationError as error:
-        return _parse_repeated_json(output_model, error)
+    except ValidationError:
+        repeated = _repeated_json_document(content)
+        if repeated is None:
+            raise
+        document, document_count = repeated
+        return output_model.model_validate_json(document), document_count

@@ -823,6 +823,47 @@ def _ollama_response(content):
     return response
 
 
+class _PersonWithNestedPayload(pydantic.BaseModel):
+    name: str = ""
+    age: int = 0
+    payload: dict | None = None
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def _parse_payload(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("payload"), str):
+            data = {**data, "payload": cls.model_validate_json(data["payload"]).model_dump()}
+        return data
+
+
+@pytest.mark.asyncio
+async def test_structured_output_single_document_logs_nothing(
+    ollama_client, model, test_output_model_cls, alist, caplog
+):
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=_ollama_response('{"name":"John","age":30}'))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.ollama"):
+        events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_structured_output_nested_validator_error_raises(ollama_client, model, caplog):
+    # the validator's ValidationError carries the nested string as its input, which is itself a repeated document
+    content = json.dumps({"payload": '{"name":"Jane","age":31}{"name":"Jane","age":31}', "name": 5})
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=_ollama_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.ollama"):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model"):
+            await anext(model.structured_output(_PersonWithNestedPayload, messages))
+
+    assert caplog.records == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content", "document_count"),

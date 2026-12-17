@@ -999,7 +999,7 @@ async def test_structured_output_invalid_json_error() -> None:
     with patch.object(model, "stream", side_effect=mock_stream):
         messages = [{"role": "user", "content": [{"text": "Give me a number"}]}]
 
-        with pytest.raises(json.JSONDecodeError):
+        with pytest.raises(json.JSONDecodeError, match=r"^Expecting value: line 1 column 1 \(char 0\)$"):
             async for _ in model.structured_output(TestOutput, messages):
                 pass
 

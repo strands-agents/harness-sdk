@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import unittest.mock
 from typing import Any
@@ -727,6 +728,45 @@ def _writer_response(content):
     choice = unittest.mock.Mock()
     choice.message.content = content
     return unittest.mock.Mock(choices=[choice])
+
+
+class _PersonWithNestedPayload(pydantic.BaseModel):
+    name: str = ""
+    age: int = 0
+    payload: dict | None = None
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def _parse_payload(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("payload"), str):
+            data = {**data, "payload": cls.model_validate_json(data["payload"]).model_dump()}
+        return data
+
+
+@pytest.mark.asyncio
+async def test_structured_output_single_document_logs_nothing(writer_client, model, alist, caplog):
+    writer_client.chat.chat = unittest.mock.AsyncMock(return_value=_writer_response('{"name":"John","age":30}'))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.writer"):
+        events = await alist(model.structured_output(_Person, messages))
+
+    assert events[-1] == {"output": _Person(name="John", age=30)}
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_structured_output_nested_validator_error_raises(writer_client, model, caplog):
+    # the validator's ValidationError carries the nested string as its input, which is itself a repeated document
+    content = json.dumps({"payload": '{"name":"Jane","age":31}{"name":"Jane","age":31}', "name": 5})
+    writer_client.chat.chat = unittest.mock.AsyncMock(return_value=_writer_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.writer"):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model"):
+            await anext(model.structured_output(_PersonWithNestedPayload, messages))
+
+    assert caplog.records == []
 
 
 @pytest.mark.asyncio

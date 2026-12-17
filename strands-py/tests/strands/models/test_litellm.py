@@ -667,12 +667,16 @@ async def test_structured_output_repeated_document_too_deep_to_compare_raises(
         def __eq__(self, other):
             raise RecursionError
 
+        __ne__ = __eq__
+
     messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
     litellm_acompletion.return_value = _response_schema_response('{"name":"John","age":30}\n{"name":"John","age":30}')
 
     with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
         # json.loads calls raw_decode once, then the helper decodes each of the two copies
-        with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24)] * 3):
+        with unittest.mock.patch.object(
+            json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 24), (TooDeep(), 49)]
+        ):
             with pytest.raises(ValueError, match="Failed to parse or load content into model: Extra data") as raised:
                 await anext(model.structured_output(test_output_model_cls, messages))
 
