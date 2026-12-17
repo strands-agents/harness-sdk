@@ -26,6 +26,7 @@ bullets; a long `Gaps` value is nested bullets, one per sentence.
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -35,7 +36,7 @@ BEGIN = "<!-- parity-sweep:begin -->"
 END = "<!-- parity-sweep:end -->"
 SPEC_RE = re.compile(r"\.(test|test\.node|test\.browser|test-d)\.ts$")
 CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(<.*>)?(\([^)]*\))?)*\s*[(`]")
-COUNT_RE = re.compile(r"^(\d+) / (\d+)")
+COUNT_RE = re.compile(r"(\d+) / (\d+)( \(\+\d+ / \d+ `it\.each`\))?")
 ITEM_RE = re.compile(r"^( *)- (.*)$")
 FIELDS = ("Rust tests", "Ported / total", "Gaps")
 TOKEN_RE = re.compile(r"`([^`]+)`")
@@ -148,10 +149,12 @@ def sweep(ts_root, parity_text):
         resolved, unknown = resolve(paths, spec_set)
         for path in unknown:
             warnings.append(f"line {number}: `{path}` is not a spec file")
+        if not resolved:
+            continue
         for spec in resolved:
             owners.setdefault(spec, []).append(number)
         status = cells[2]
-        count = COUNT_RE.match(status)
+        count = COUNT_RE.fullmatch(status)
         if count:
             if int(count.group(1)) > int(count.group(2)):
                 problems.append(f"line {number}: ported is above total: {status}")
@@ -216,8 +219,9 @@ def main():
     parser.add_argument("--write", action="store_true", help="update the summary block in PARITY.md")
     args = parser.parse_args()
     ts_root = Path(args.ts_root)
-    if not (ts_root / "src").is_dir():
-        parser.error(f"{ts_root} is not a strands-ts tree (no src/)")
+    package = ts_root / "package.json"
+    if not package.is_file() or json.loads(package.read_text(encoding="utf-8")).get("name") != "@strands-agents/sdk":
+        parser.error(f"{ts_root} is not a strands-ts tree (no package.json named @strands-agents/sdk)")
     parity_path = Path(args.parity)
     parity_text = parity_path.read_text(encoding="utf-8")
     summary, problems, warnings = sweep(ts_root, parity_text)
