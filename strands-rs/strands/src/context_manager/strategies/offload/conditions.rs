@@ -6,6 +6,7 @@ use std::fmt;
 use crate::agent::LocalAgent;
 use crate::context_manager::types::ContextState;
 use crate::error::{Error, Result};
+use crate::js::js_number;
 use crate::models::model_info::default_context_window_limit;
 
 /// One condition value: a whole number, a fraction such as `0.7` where the condition takes one, or
@@ -55,17 +56,6 @@ impl fmt::Display for ConditionValue {
             Self::Number(number) => f.write_str(&js_number(*number)),
         }
     }
-}
-
-/// A number as JavaScript prints it, for the values a condition error quotes.
-fn js_number(number: f64) -> String {
-    if number.is_nan() {
-        return "NaN".to_owned();
-    }
-    if number.is_infinite() {
-        return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
-    }
-    number.to_string()
 }
 
 /// Conditions that decide when and how an offload strategy fires (`OffloadConditions`).
