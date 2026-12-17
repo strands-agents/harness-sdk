@@ -105,6 +105,15 @@ fn does_not_include_api_key_in_model_config() {
 }
 
 #[test]
+fn takes_request_metadata_from_the_model_builder() {
+    let request_metadata = std::collections::BTreeMap::from([("team".to_owned(), "a".to_owned())]);
+    let options = BedrockModel::builder()
+        .request_metadata(request_metadata.clone())
+        .build_options();
+    assert_eq!(options.to_config().request_metadata, Some(request_metadata));
+}
+
+#[test]
 fn includes_context_window_limit_in_config_when_provided() {
     let (model, _) = provider(config("anthropic.claude-sonnet-4-6", None, Some(200_000)));
     assert_eq!(

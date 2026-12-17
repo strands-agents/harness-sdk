@@ -146,6 +146,14 @@ impl<'a> Formatter<'a> {
         if let Some(paths) = &self.config.additional_response_field_paths {
             request.insert("additionalModelResponseFieldPaths".to_owned(), json!(paths));
         }
+        if let Some(metadata) = self
+            .config
+            .request_metadata
+            .as_ref()
+            .filter(|metadata| !metadata.is_empty())
+        {
+            request.insert("requestMetadata".to_owned(), json!(metadata));
+        }
         if let Some(JsonValue::Object(args)) = &self.config.additional_args {
             request.extend(args.iter().map(|(key, value)| (key.clone(), value.clone())));
         }
