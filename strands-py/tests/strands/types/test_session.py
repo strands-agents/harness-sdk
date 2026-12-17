@@ -76,6 +76,28 @@ def test_bytes_encoding_decoding():
     assert decoded["nested"]["list_with_binary"][2] == test_data["nested"]["list_with_binary"][2]
 
 
+def test_bytes_encoding_decoding_preserves_marker_dicts():
+    extra_keys = {"__bytes_encoded__": True, "data": "aGVsbG8=", "note": "keep me"}
+    exact_collision = {"__bytes_encoded__": True, "data": "aGVsbG8="}
+    nested_bytes_collision = {"__bytes_encoded__": True, "data": b"nested"}
+    escape_key_collision = {"__bytes_encoded_escaped__": {"a": 1}}
+    payload = {
+        "extra_keys": extra_keys,
+        "exact_collision": exact_collision,
+        "nested_bytes_collision": nested_bytes_collision,
+        "escape_key_collision": escape_key_collision,
+        "real_bytes": b"hello",
+    }
+
+    round_tripped = decode_bytes_values(json.loads(json.dumps(encode_bytes_values(payload))))
+    assert round_tripped == payload
+    assert isinstance(round_tripped["exact_collision"], dict)
+    assert isinstance(round_tripped["real_bytes"], bytes)
+
+    # Legacy encoded bytes without escaping still decode to bytes
+    assert decode_bytes_values({"__bytes_encoded__": True, "data": "aGVsbG8="}) == b"hello"
+
+
 def test_session_message_with_bytes():
     # Create a message with bytes content
     message = {

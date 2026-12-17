@@ -32,6 +32,10 @@ def encode_bytes_values(obj: Any) -> Any:
     if isinstance(obj, bytes):
         return {"__bytes_encoded__": True, "data": base64.b64encode(obj).decode()}
     elif isinstance(obj, dict):
+        if (
+            obj.get("__bytes_encoded__") is True and set(obj.keys()) == {"__bytes_encoded__", "data"}
+        ) or "__bytes_encoded_escaped__" in obj:
+            return {"__bytes_encoded_escaped__": {k: encode_bytes_values(v) for k, v in obj.items()}}
         return {k: encode_bytes_values(v) for k, v in obj.items()}
     elif isinstance(obj, list):
         return [encode_bytes_values(item) for item in obj]
@@ -45,7 +49,13 @@ def decode_bytes_values(obj: Any) -> Any:
     Handles dictionaries, lists, and nested structures.
     """
     if isinstance(obj, dict):
-        if obj.get("__bytes_encoded__") is True and "data" in obj:
+        if set(obj.keys()) == {"__bytes_encoded_escaped__"} and isinstance(obj["__bytes_encoded_escaped__"], dict):
+            return {k: decode_bytes_values(v) for k, v in obj["__bytes_encoded_escaped__"].items()}
+        if (
+            obj.get("__bytes_encoded__") is True
+            and set(obj.keys()) == {"__bytes_encoded__", "data"}
+            and isinstance(obj["data"], str)
+        ):
             return base64.b64decode(obj["data"])
         return {k: decode_bytes_values(v) for k, v in obj.items()}
     elif isinstance(obj, list):
