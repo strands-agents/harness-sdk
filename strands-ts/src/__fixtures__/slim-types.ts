@@ -18,7 +18,7 @@ import type {
   UnknownBlock,
 } from '../types/messages.js'
 import type { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../types/media.js'
-import type { CitationsBlock } from '../types/citations.js'
+import type { CitationsBlock, SearchResultBlock } from '../types/citations.js'
 
 /**
  * Strips the toJSON method from a type, allowing plain objects to be used in tests.
@@ -52,6 +52,7 @@ export type PlainContentBlock =
   | NoJSON<InjectedBlock>
   | NoJSON<SummaryBlock>
   | NoJSON<ServerToolBlock>
+  | NoJSON<SearchResultBlock>
   | NoJSON<UnknownBlock>
 
 /**

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CitationsBlock, type CitationsBlockData } from '../citations.js'
+import { CitationsBlock, SearchResultBlock, type CitationsBlockData, type SearchResultBlockData } from '../citations.js'
+import { contentBlockFromData, Message, ToolResultBlock, toolResultContentFromData } from '../messages.js'
 
 describe('CitationsBlock', () => {
   const singleCitationData: CitationsBlockData = {
@@ -111,5 +112,47 @@ describe('CitationsBlock', () => {
     const jsonString = JSON.stringify(original)
     const restored = CitationsBlock.fromJSON(JSON.parse(jsonString))
     expect(restored).toEqual(original)
+  })
+})
+
+describe('SearchResultBlock', () => {
+  const searchResultData: SearchResultBlockData = {
+    source: 'https://example.com/returns',
+    title: 'Returns',
+    content: [{ text: 'Opened items: 14 days.' }],
+    citations: { enabled: true },
+  }
+
+  it('serializes to the searchResult wire shape', () => {
+    expect(new SearchResultBlock(searchResultData).toJSON()).toEqual({ searchResult: searchResultData })
+  })
+
+  it('omits citations when they are not set', () => {
+    const { citations: _citations, ...withoutCitations } = searchResultData
+
+    expect(new SearchResultBlock(withoutCitations).toJSON()).toEqual({ searchResult: withoutCitations })
+  })
+
+  it('is converted by contentBlockFromData and toolResultContentFromData', () => {
+    const expected = new SearchResultBlock(searchResultData)
+
+    expect(contentBlockFromData({ searchResult: searchResultData })).toEqual(expected)
+    expect(toolResultContentFromData({ searchResult: searchResultData })).toEqual(expected)
+  })
+
+  describe.each([
+    ['a user message', (block: SearchResultBlock) => [block]],
+    [
+      'a tool result',
+      (block: SearchResultBlock) => [new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [block] })],
+    ],
+  ])('in %s', (_name, userContent) => {
+    it('comes back as a SearchResultBlock from saved data', () => {
+      const message = new Message({ role: 'user', content: userContent(new SearchResultBlock(searchResultData)) })
+
+      const restored = Message.fromJSON(JSON.parse(JSON.stringify(message)))
+
+      expect(restored).toEqual(message)
+    })
   })
 })

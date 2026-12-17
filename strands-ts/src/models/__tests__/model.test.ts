@@ -13,7 +13,7 @@ import {
   type ContentBlock,
   type StopReason,
 } from '../../types/messages.js'
-import { CitationsBlock } from '../../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../../types/citations.js'
 import { TestModelProvider, collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { MaxTokensError, ModelError } from '../../errors.js'
 import { limitCachePoints, Model, resolveCacheSections } from '../model.js'
@@ -1736,6 +1736,41 @@ describe('summarize', () => {
 })
 
 describe('countTokens', () => {
+  describe.each([
+    ['a user message', (blocks: (TextBlock | SearchResultBlock)[]) => blocks],
+    [
+      'a tool result',
+      (blocks: (TextBlock | SearchResultBlock)[]) => [
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: blocks }),
+      ],
+    ],
+  ])('when a search result is in %s', (_name, userContent) => {
+    const searchResultData = { source: 's'.repeat(40), title: 't'.repeat(40), content: [{ text: 'x'.repeat(400) }] }
+    const textEquivalent = [
+      new TextBlock('s'.repeat(40)),
+      new TextBlock('t'.repeat(40)),
+      new TextBlock('x'.repeat(400)),
+    ]
+
+    it.each([
+      ['built in code', () => new SearchResultBlock(searchResultData)],
+      [
+        'restored from saved data',
+        () =>
+          Message.fromJSON({ role: 'user', content: [{ searchResult: searchResultData }] })
+            .content[0] as SearchResultBlock,
+      ],
+    ])('counts its source, title, and text when %s', async (_how, createBlock) => {
+      const provider = new TestModelProvider()
+
+      const result = await provider.countTokens([new Message({ role: 'user', content: userContent([createBlock()]) })])
+
+      expect(result).toBe(
+        await provider.countTokens([new Message({ role: 'user', content: userContent(textEquivalent) })])
+      )
+    })
+  })
+
   it('counts summary text like a text block', async () => {
     const provider = new TestModelProvider()
     const text = 'x'.repeat(400)

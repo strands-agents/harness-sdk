@@ -18,6 +18,7 @@ import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import { logger } from '../../logging/logger.js'
 import { InterruptState, type InterruptStateData } from '../../interrupt.js'
 import { deepCopy } from '../../types/json.js'
+import { SearchResultBlock } from '../../types/citations.js'
 
 // Fixed timestamp for testing
 const MOCK_TIMESTAMP = '2026-01-15T12:00:00.000Z'
@@ -455,6 +456,29 @@ describe('Snapshot API', () => {
 
       expect(newAgent.messages).toHaveLength(1)
       expect(newAgent.appState.getAll()).toEqual({ key: 'value' })
+    })
+
+    it('restores search results in a user message and a tool result as search result blocks', () => {
+      const searchResult = new SearchResultBlock({
+        source: 'https://example.com/returns',
+        title: 'Returns',
+        content: [{ text: 'Opened items: 14 days.' }],
+        citations: { enabled: true },
+      })
+      const agent = createTestAgent()
+      agent.messages.push(
+        new Message({ role: 'user', content: [new TextBlock('Can I return it?'), searchResult] }),
+        new Message({ role: 'assistant', content: [new ToolUseBlock({ name: 'search', toolUseId: 't1', input: {} })] }),
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [searchResult] })],
+        })
+      )
+
+      const newAgent = createTestAgent()
+      loadSnapshot(newAgent, JSON.parse(JSON.stringify(takeSnapshot(agent, { preset: 'session' }))))
+
+      expect(newAgent.messages).toEqual(agent.messages)
     })
   })
 

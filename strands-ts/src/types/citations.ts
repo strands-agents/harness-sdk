@@ -1,4 +1,6 @@
 import type { JSONSerializable, Serialized } from './json.js'
+import { omitUndefined } from './json.js'
+import { TextBlock, type TextBlockData } from './messages.js'
 
 /**
  * Citation types for document citation content blocks.
@@ -214,5 +216,107 @@ export class CitationsBlock
    */
   static fromJSON(data: { citations: Serialized<CitationsBlockData> }): CitationsBlock {
     return new CitationsBlock(data.citations)
+  }
+}
+
+/**
+ * Data for a search result block.
+ */
+export interface SearchResultBlockData {
+  /**
+   * The source URL or identifier of the content.
+   */
+  source: string
+
+  /**
+   * A descriptive title for the search result.
+   */
+  title: string
+
+  /**
+   * The text blocks of the search result.
+   */
+  content: TextBlockData[]
+
+  /**
+   * Citation configuration.
+   */
+  citations?: { enabled: boolean }
+}
+
+/**
+ * A search result, such as a retrieved passage, that the model can cite. A tool result or a user message can hold it.
+ *
+ * Only `BedrockModel` sends search results. Bedrock rejects a tool result that mixes them with other block types, and a
+ * conversation that enables citations on some search results but not on others.
+ *
+ * @example
+ * ```typescript
+ * new SearchResultBlock({
+ *   source: 'https://example.com/kb/returns',
+ *   title: 'Return policy',
+ *   content: [{ text: 'Opened items can be returned within 14 days.' }],
+ *   citations: { enabled: true },
+ * })
+ * ```
+ */
+export class SearchResultBlock implements JSONSerializable<{ searchResult: SearchResultBlockData }> {
+  /**
+   * Discriminator for search result content.
+   */
+  readonly type = 'searchResultBlock' as const
+
+  /**
+   * The source URL or identifier of the content.
+   */
+  readonly source: string
+
+  /**
+   * A descriptive title for the search result.
+   */
+  readonly title: string
+
+  /**
+   * The text blocks of the search result.
+   */
+  readonly content: TextBlock[]
+
+  /**
+   * Citation configuration.
+   */
+  readonly citations?: { enabled: boolean }
+
+  constructor(data: SearchResultBlockData) {
+    this.source = data.source
+    this.title = data.title
+    this.content = data.content.map((block) => new TextBlock(block.text))
+    if (data.citations !== undefined) {
+      this.citations = data.citations
+    }
+  }
+
+  /**
+   * Serializes the SearchResultBlock to a JSON-compatible ContentBlockData object.
+   * Called automatically by JSON.stringify().
+   */
+  toJSON(): { searchResult: SearchResultBlockData } {
+    return {
+      searchResult: omitUndefined({
+        source: this.source,
+        title: this.title,
+        content: this.content.map((block) => block.toJSON()),
+        citations: this.citations,
+      }),
+    }
+  }
+
+  /**
+   * Creates a SearchResultBlock instance from its wrapped data format.
+   *
+   * @param data - Wrapped SearchResultBlockData to deserialize
+   * @returns SearchResultBlock instance
+   */
+  static fromJSON(data: { searchResult: SearchResultBlockData }): SearchResultBlock {
+    return new SearchResultBlock(data.searchResult)
   }
 }
