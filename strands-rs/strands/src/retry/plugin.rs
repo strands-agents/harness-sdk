@@ -1,6 +1,5 @@
 //! A model retry strategy attached to an agent.
 
-use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak};
 
 use async_trait::async_trait;
@@ -61,17 +60,12 @@ pub(crate) fn warn_on_duplicate_retry_strategy_types(strategies: &[RetryStrategy
 pub(crate) struct ModelRetryPlugin {
     strategy: Arc<dyn ModelRetryStrategy>,
     sleeper: SleeperSlot,
-    refusals_retried: Arc<AtomicU32>,
 }
 
 impl ModelRetryPlugin {
     pub(crate) fn new(strategy: RetryStrategy, sleeper: SleeperSlot) -> Self {
         let RetryStrategy::Model(strategy) = strategy;
-        Self {
-            strategy,
-            sleeper,
-            refusals_retried: Arc::default(),
-        }
+        Self { strategy, sleeper }
     }
 }
 
@@ -85,21 +79,18 @@ impl Plugin for ModelRetryPlugin {
         attach(&self.strategy, agent.hooks())?;
         let strategy = self.strategy.clone();
         let sleeper = self.sleeper.clone();
-        let refusals_retried = self.refusals_retried.clone();
         agent.add_async_hook::<AfterModelCallEvent<'_>>(move |event| {
             let strategy = strategy.clone();
             let sleeper = sleeper.read().unwrap_or_else(PoisonError::into_inner).clone();
-            let refusals_retried = refusals_retried.clone();
             Box::pin(async move {
                 let cancel_signal = event.agent().cancel_signal();
                 let attempt = ModelAttempt {
                     error: event.error(),
-                    stop_reason: event.stop_data().map(|stop| &stop.stop_reason),
                     attempt_count: event.attempt_count(),
                     retry: event.retry(),
                     cancel_signal: Some(&cancel_signal),
                 };
-                let retry = retry_model(strategy.as_ref(), attempt, &refusals_retried, sleeper.as_ref()).await?;
+                let retry = retry_model(strategy.as_ref(), attempt, sleeper.as_ref()).await?;
                 event.set_retry(retry);
                 Ok::<(), crate::Error>(())
             })

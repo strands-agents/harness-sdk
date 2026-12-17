@@ -21,7 +21,7 @@ export interface RoutingContext {
   readonly systemPrompt?: SystemPrompt
   /** Fresh copy of tool specifications for this strategy ask. */
   readonly toolSpecs: ToolSpec[]
-  /** Stable configured candidate instances. */
+  /** Stable configured candidate instances, minus any that refused this agent under `switchOnRefusal`. */
   readonly candidates: readonly RoutingCandidate[]
   /** Live invocation state, exposed as read-only. */
   readonly invocationState: Readonly<InvocationState>

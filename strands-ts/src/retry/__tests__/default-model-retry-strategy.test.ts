@@ -8,29 +8,10 @@ import type { RetryDecision } from '../retry-strategy.js'
 import { ConstantBackoff, type BackoffStrategy } from '../backoff-strategy.js'
 import { AfterModelCallEvent } from '../../hooks/events.js'
 import { ModelThrottledError, ModelNetworkError } from '../../errors.js'
-import { Message, TextBlock, type StopReason } from '../../types/messages.js'
 import { createMockAgent, invokeTrackedHook, type MockAgent } from '../../__fixtures__/agent-helpers.js'
 
 function makeErrorEvent(agent: MockAgent, error: Error, attemptCount: number): AfterModelCallEvent {
   return new AfterModelCallEvent({ agent, model: {} as never, attemptCount, error, invocationState: {} })
-}
-
-function makeStopEvent(agent: MockAgent, stopReason: StopReason, attemptCount: number): AfterModelCallEvent {
-  const message = new Message({ role: 'assistant', content: [new TextBlock('partial')] })
-  return new AfterModelCallEvent({
-    agent,
-    model: {} as never,
-    attemptCount,
-    stopData: { message, stopReason },
-    invocationState: {},
-  })
-}
-
-async function retriesOf(agent: MockAgent, events: AfterModelCallEvent[]): Promise<(boolean | undefined)[]> {
-  for (const event of events) {
-    await invokeTrackedHook(agent, event)
-  }
-  return events.map((event) => event.retry)
 }
 
 describe('DefaultModelRetryStrategy', () => {
@@ -308,80 +289,6 @@ describe('DefaultModelRetryStrategy', () => {
     expect(nextDelay.mock.calls[1]![0]).toEqual({
       attempt: 2,
       elapsedMs: expect.any(Number),
-    })
-  })
-
-  describe('when a safety filter stops the response', () => {
-    it.each(['refusal', 'contentFiltered'] as const)(
-      'should retry a %s stop at once until refusalRetries is used up',
-      async (stopReason) => {
-        const strategy = new DefaultModelRetryStrategy({ refusalRetries: 2 })
-        const agent = createMockAgent()
-        strategy.initAgent(agent)
-
-        const retries = await retriesOf(agent, [
-          makeStopEvent(agent, stopReason, 1),
-          makeStopEvent(agent, stopReason, 2),
-          makeStopEvent(agent, stopReason, 3),
-        ])
-
-        expect(retries).toStrictEqual([true, true, undefined])
-      }
-    )
-
-    it('should not retry the stop when refusalRetries is not set', async () => {
-      const strategy = new DefaultModelRetryStrategy()
-      const agent = createMockAgent()
-      strategy.initAgent(agent)
-
-      const retries = await retriesOf(agent, [makeStopEvent(agent, 'refusal', 1)])
-
-      expect(retries).toStrictEqual([undefined])
-    })
-
-    it('should start a fresh refusal budget when a new model call begins', async () => {
-      const strategy = new DefaultModelRetryStrategy({ refusalRetries: 1 })
-      const agent = createMockAgent()
-      strategy.initAgent(agent)
-
-      const retries = await retriesOf(agent, [
-        makeStopEvent(agent, 'refusal', 1),
-        makeStopEvent(agent, 'refusal', 2),
-        makeStopEvent(agent, 'refusal', 1),
-      ])
-
-      expect(retries).toStrictEqual([true, undefined, true])
-    })
-
-    it('should not use the refusal budget when another hook already asked for a retry', async () => {
-      const strategy = new DefaultModelRetryStrategy({ refusalRetries: 1 })
-      const agent = createMockAgent()
-      strategy.initAgent(agent)
-      const retriedElsewhere = makeStopEvent(agent, 'refusal', 1)
-      retriedElsewhere.retry = true
-
-      const retries = await retriesOf(agent, [retriedElsewhere, makeStopEvent(agent, 'refusal', 2)])
-
-      expect(retries).toStrictEqual([true, true])
-    })
-
-    it.each(['endTurn', 'maxTokens', 'guardrailIntervened'] as const)(
-      'should leave a %s stop alone',
-      async (stopReason) => {
-        const strategy = new DefaultModelRetryStrategy({ refusalRetries: 3 })
-        const agent = createMockAgent()
-        strategy.initAgent(agent)
-
-        const retries = await retriesOf(agent, [makeStopEvent(agent, stopReason, 1)])
-
-        expect(retries).toStrictEqual([undefined])
-      }
-    )
-
-    it.each([-1, 1.5, Number.NaN])('should reject refusalRetries of %s', (refusalRetries) => {
-      expect(() => new DefaultModelRetryStrategy({ refusalRetries })).toThrow(
-        'DefaultModelRetryStrategy: refusalRetries must be an integer >= 0'
-      )
     })
   })
 

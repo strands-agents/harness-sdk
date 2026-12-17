@@ -32,6 +32,38 @@ mod fallback {
     // --8<-- [end:fallback]
 }
 
+mod refusal {
+    // --8<-- [start:refusal]
+    use strands::models::bedrock::BedrockModel;
+    use strands::models::routing::{
+        ModelRouter,
+        ModelRouterOptions,
+    };
+    use strands::Agent;
+
+    fn main() -> strands::Result<()> {
+        let primary = BedrockModel::builder()
+            .model_id("global.anthropic.claude-opus-5-5")
+            .build();
+        let fallback = BedrockModel::builder()
+            .model_id("global.anthropic.claude-opus-4-8")
+            .build();
+        let router = ModelRouter::new(
+            [primary, fallback],
+            ModelRouterOptions {
+                switch_on_refusal: true,
+                ..ModelRouterOptions::default()
+            },
+        )?;
+        let agent = Agent::builder()
+            .model(router)
+            .build()?;
+        let _ = agent;
+        Ok(())
+    }
+    // --8<-- [end:refusal]
+}
+
 mod classify {
     // --8<-- [start:classify]
     use std::sync::Arc;

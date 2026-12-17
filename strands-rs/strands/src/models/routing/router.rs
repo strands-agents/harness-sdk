@@ -14,7 +14,7 @@ use crate::hooks::{AfterInvocationEvent, AfterModelCallEvent, BeforeInvocationEv
 use crate::middleware::{InvokeModelContext, InvokeModelStage, StageResult};
 use crate::models::Model;
 use crate::plugins::Plugin;
-use crate::types::{JsonObject, Message, SystemPrompt, ToolSpec};
+use crate::types::{JsonObject, Message, StopReason, SystemPrompt, ToolSpec};
 
 /// What a candidate routes to: a concrete model, or a nested router used as one opaque candidate.
 #[derive(Clone)]
@@ -248,6 +248,11 @@ pub struct ModelRouterOptions {
     pub strategy: Option<Arc<dyn RoutingStrategy>>,
     /// The most successful candidate switches per invocation.
     pub max_switches: Option<u32>,
+    /// Treat a response a safety filter stopped (`refusal` or `contentFiltered`) as a failed call,
+    /// and leave the refusing candidate out of the agent's later routing until every candidate has
+    /// refused.
+    #[builder(default)]
+    pub switch_on_refusal: bool,
 }
 
 impl fmt::Debug for ModelRouterOptions {
@@ -255,6 +260,7 @@ impl fmt::Debug for ModelRouterOptions {
         f.debug_struct("ModelRouterOptions")
             .field("strategy", &self.strategy.as_ref().map(|strategy| strategy.name()))
             .field("max_switches", &self.max_switches)
+            .field("switch_on_refusal", &self.switch_on_refusal)
             .finish()
     }
 }
@@ -264,6 +270,7 @@ struct RouterInner {
     default_model: Arc<dyn Model>,
     strategy: Arc<dyn RoutingStrategy>,
     max_switches: Option<u32>,
+    switch_on_refusal: bool,
 }
 
 /// Routes each invocation among a fixed set of candidate models (`ModelRouter`).
@@ -297,6 +304,7 @@ impl fmt::Debug for ModelRouter {
             .field("candidates", &self.0.candidates.len())
             .field("strategy", &self.0.strategy.name())
             .field("max_switches", &self.0.max_switches)
+            .field("switch_on_refusal", &self.0.switch_on_refusal)
             .finish()
     }
 }
@@ -388,15 +396,13 @@ impl ModelRouter {
         }
         reject_stateful(&candidates)?;
         reject_duplicates(&candidates)?;
-        let default_model = match candidates[0].model() {
-            CandidateModel::Model(model) => model.clone(),
-            CandidateModel::Router(router) => router.default_model(),
-        };
+        let default_model = concrete_model(&candidates[0]);
         Ok(Self(Arc::new(RouterInner {
             candidates,
             default_model,
             strategy: options.strategy.unwrap_or_else(|| Arc::new(FallbackStrategy)),
             max_switches: options.max_switches,
+            switch_on_refusal: options.switch_on_refusal,
         })))
     }
 
@@ -451,9 +457,9 @@ impl ModelRouter {
         }
     }
 
-    fn validated(&self, candidate: Option<RoutingCandidate>) -> Result<Option<RoutingCandidate>> {
+    fn validated(candidate: Option<RoutingCandidate>, context: &RoutingContext) -> Result<Option<RoutingCandidate>> {
         match candidate {
-            Some(candidate) if !self.0.candidates.contains(&candidate) => Err(Error::other(
+            Some(candidate) if !context.candidates.contains(&candidate) => Err(Error::other(
                 "strategy.select must return a candidate from context.candidates",
             )),
             candidate => Ok(candidate),
@@ -462,7 +468,7 @@ impl ModelRouter {
 
     async fn ask(&self, context: &RoutingContext) -> Result<Option<RoutingCandidate>> {
         let candidate = self.0.strategy.select(context).await.map_err(Error::from_boxed)?;
-        self.validated(candidate)
+        Self::validated(candidate, context)
     }
 
     /// Resolves a candidate to a model; a nested router selects once with no attempts.
@@ -490,8 +496,8 @@ impl ModelRouter {
     async fn open(&self, context: &RoutingContext) -> Result<(RoutingCandidate, Arc<dyn Model>)> {
         let strategy = self.strategy_name();
         let Some(candidate) = self.ask(context).await? else {
-            let fallback = self.0.candidates[0].clone();
-            let model = self.default_model();
+            let fallback = context.candidates[0].clone();
+            let model = concrete_model(&fallback);
             tracing::info!(
                 "strategy=<{strategy}>, candidate=<{}>, model=<{}> | strategy declined the opening choice, using the default model",
                 fallback.label(),
@@ -508,6 +514,25 @@ impl ModelRouter {
         Ok((candidate, model))
     }
 }
+
+fn concrete_model(candidate: &RoutingCandidate) -> Arc<dyn Model> {
+    match candidate.model() {
+        CandidateModel::Model(model) => model.clone(),
+        CandidateModel::Router(router) => router.default_model(),
+    }
+}
+
+fn refusal_failure(stop_reason: &StopReason) -> RoutingFailure {
+    RoutingFailure::new(
+        MODEL_REFUSAL_ERROR,
+        format!(
+            "a safety filter stopped the model response (stop reason: {})",
+            stop_reason.as_str()
+        ),
+    )
+}
+
+const MODEL_REFUSAL_ERROR: &str = "ModelRefusalError";
 
 /// The name of the router's plugin slot.
 pub(crate) const MODEL_ROUTER_NAME: &str = "strands:model-router";
@@ -555,6 +580,7 @@ impl RoutingState {
 pub(crate) struct RouterAttachment {
     router: ModelRouter,
     state: Arc<Mutex<Option<RoutingState>>>,
+    refused: Arc<Mutex<Vec<RoutingCandidate>>>,
 }
 
 impl RouterAttachment {
@@ -563,6 +589,7 @@ impl RouterAttachment {
         let attachment = Self {
             router,
             state: Arc::default(),
+            refused: Arc::default(),
         };
         let selection = attachment.clone();
         agent.add_middleware(InvokeModelStage::input(move |context| {
@@ -615,14 +642,14 @@ impl RouterAttachment {
             context.model = model;
             return Ok(context);
         }
-        let routing = self.router.routing_context(
+        let routing = self.without_refused(self.router.routing_context(
             context.messages.clone(),
             context.system_prompt.clone(),
             context.tool_specs.clone(),
             context.invocation_state.clone(),
             context.invocation_context.as_ref(),
             Vec::new(),
-        );
+        ));
         let (candidate, model) = self.router.open(&routing).await?;
         *self.lock() = Some(RoutingState::new(candidate, model.clone()));
         context.model = model;
@@ -637,31 +664,75 @@ impl RouterAttachment {
         if event.error().is_some_and(crate::agent::is_cancelled_error) {
             return;
         }
-        if event.stop_data().is_some() {
+        let refusal = self.refusal(event);
+        if event.stop_data().is_some() && refusal.is_none() {
             if let Some(state) = self.lock().as_mut() {
                 state.attempts.push(RoutingAttempt::success(candidate.clone()));
                 state.switched_to = vec![candidate];
             }
             return;
         }
-        let Some(failure) = event.error().filter(|_| !event.retry()).map(RoutingFailure::from) else {
-            return;
+        let failure = match (event.error(), &refusal) {
+            (Some(error), _) => RoutingFailure::from(error),
+            (None, Some(stop_reason)) => refusal_failure(stop_reason),
+            (None, None) => return,
         };
+        if event.retry() {
+            return;
+        }
         let capped = {
             let mut guard = self.lock();
             let Some(state) = guard.as_mut() else {
                 return;
             };
-            state.attempts.push(RoutingAttempt::failure(candidate, failure));
+            state
+                .attempts
+                .push(RoutingAttempt::failure(candidate.clone(), failure.clone()));
             self.router.0.max_switches.filter(|cap| state.switches >= *cap)
         };
+        if refusal.is_some() {
+            self.exclude_refused(&candidate);
+        }
         if let Some(cap) = capped {
             tracing::warn!("maxSwitches=<{cap}> | switch cap reached, leaving the error to surface");
             return;
         }
-        if self.advance(event).await {
+        if self.advance(event, &failure).await {
             event.set_retry(true);
         }
+    }
+
+    fn refusal(&self, event: &AfterModelCallEvent<'_>) -> Option<StopReason> {
+        event
+            .stop_data()
+            .map(|stop| stop.stop_reason.clone())
+            .filter(|stop_reason| self.router.0.switch_on_refusal && stop_reason.is_refusal())
+    }
+
+    fn refused(&self) -> MutexGuard<'_, Vec<RoutingCandidate>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn exclude_refused(&self, candidate: &RoutingCandidate) {
+        let mut refused = self.refused();
+        if !refused.contains(candidate) {
+            refused.push(candidate.clone());
+        }
+        if refused.len() < self.router.0.candidates.len() {
+            tracing::info!(
+                "candidate=<{}> | safety filter stopped the response, leaving the candidate out of this agent's later routing",
+                candidate.label()
+            );
+            return;
+        }
+        tracing::info!("every candidate was refused, routing among all candidates again");
+        refused.clear();
+    }
+
+    fn without_refused(&self, mut context: RoutingContext) -> RoutingContext {
+        let refused = self.refused();
+        context.candidates.retain(|candidate| !refused.contains(candidate));
+        context
     }
 
     fn attempts(&self) -> Vec<RoutingAttempt> {
@@ -681,18 +752,18 @@ impl RouterAttachment {
     ///
     /// Every pass either switches or uses up a slot of the round, so a round is bounded by the
     /// candidate count.
-    async fn advance(&self, event: &AfterModelCallEvent<'_>) -> bool {
+    async fn advance(&self, event: &AfterModelCallEvent<'_>, failure: &RoutingFailure) -> bool {
         let strategy = self.router.strategy_name();
         loop {
             let agent = event.agent();
-            let context = self.router.routing_context(
+            let context = self.without_refused(self.router.routing_context(
                 agent.messages().to_vec(),
                 agent.system_prompt().cloned(),
                 agent.tool_registry().tool_specs(),
                 event.invocation_state().clone(),
                 event.invocation_context(),
                 self.attempts(),
-            );
+            ));
             // The model error is pending, so a failing or broken strategy must not replace it.
             let candidate = match self.router.ask(&context).await {
                 Ok(candidate) => candidate,
@@ -737,7 +808,7 @@ impl RouterAttachment {
                 "from_candidate=<{}>, to_candidate=<{}>, error=<{}> | model call failed, switching candidate",
                 state.candidate.label(),
                 candidate.label(),
-                event.error().map_or("undefined", Error::name)
+                failure.name
             );
             state.switched_to.push(candidate.clone());
             state.candidate = candidate;

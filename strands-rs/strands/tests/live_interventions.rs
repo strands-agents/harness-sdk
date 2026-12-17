@@ -166,6 +166,7 @@ async fn routed_model_id(prompt: &str) -> Option<String> {
         ModelRouterOptions {
             strategy: Some(Arc::new(strategy)),
             max_switches: None,
+            switch_on_refusal: false,
         },
     )
     .unwrap();

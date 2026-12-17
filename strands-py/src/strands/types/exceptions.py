@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from .event_loop import StopReason
+
 
 class EventLoopException(Exception):
     """Exception raised by the event loop."""
@@ -72,6 +74,19 @@ class ModelThrottledException(Exception):
         super().__init__(message)
 
     pass
+
+
+class ModelRefusalException(Exception):
+    """A safety filter stopped the model response, recorded by a router as a failed attempt."""
+
+    def __init__(self, stop_reason: StopReason) -> None:
+        """Initialize exception.
+
+        Args:
+            stop_reason: The stop reason the response ended with, ``refusal`` or ``content_filtered``.
+        """
+        self.stop_reason = stop_reason
+        super().__init__(f"a safety filter stopped the model response (stop reason: {stop_reason})")
 
 
 class ModelNetworkException(Exception):

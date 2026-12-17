@@ -74,7 +74,8 @@ pub struct RoutingContext {
     pub system_prompt: Option<SystemPrompt>,
     /// A copy of the tool specs.
     pub tool_specs: Vec<ToolSpec>,
-    /// The configured candidates; a strategy returns one of these.
+    /// The configured candidates, minus those that refused this agent under `switch_on_refusal`;
+    /// a strategy returns one of these.
     pub candidates: Vec<RoutingCandidate>,
     /// The caller's invocation state.
     pub invocation_state: InvocationState,

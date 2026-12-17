@@ -241,6 +241,28 @@ describe('Agent model routing', () => {
     )
   })
 
+  it('should answer a refused turn with the next model and open later turns on it', async () => {
+    const primary = new RecordingModel().addTurn({ type: 'textBlock', text: 'partial' }, { stopReason: 'refusal' })
+    const fallback = new RecordingModel()
+      .addTurn({ type: 'textBlock', text: 'first answer' })
+      .addTurn({ type: 'textBlock', text: 'second answer' })
+    const agent = new Agent({ model: new ModelRouter([primary, fallback], { switchOnRefusal: true }), printer: false })
+
+    const answers = [await agent.invoke('hello'), await agent.invoke('again')].map(
+      (result) => result.lastMessage.content
+    )
+
+    expect(answers).toEqual([
+      [{ type: 'textBlock', text: 'first answer' }],
+      [{ type: 'textBlock', text: 'second answer' }],
+    ])
+    expect({ primaryCalls: primary.calls, fallbackCalls: fallback.calls }).toEqual({
+      primaryCalls: 1,
+      fallbackCalls: 2,
+    })
+    expect(agent.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+  })
+
   it('forwards the agent metadata to the routed alternate', async () => {
     // Request-time context reaches every candidate, not just the default model.
     const primary = responseModel('primary')
