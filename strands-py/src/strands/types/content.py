@@ -12,9 +12,10 @@ from typing import Any, Literal
 
 from typing_extensions import NotRequired, TypedDict
 
-from .citations import CitationsContentBlock
+from .citations import CitationsContentBlock, SearchResultBlock
 from .event_loop import Metrics, Usage
 from .media import AudioContent, DocumentContent, ImageContent, VideoContent
+from .offload import OffloadedBlock
 from .tools import ToolResult, ToolUse
 
 
@@ -52,16 +53,37 @@ class ReasoningTextBlock(TypedDict, total=False):
     text: str
 
 
+class ReasoningProviderData(TypedDict):
+    """Provider-native reasoning that only a model whose model info names its ``provider`` tag can replay.
+
+    Written by an SDK model provider; every other model receives only the block's text. For a signature that is
+    every model of the signing vendor.
+
+    Attributes:
+        provider: The format tag of the provider that wrote it: ``"openai_responses"``, or the vendor that signed it
+            (``"anthropic"``, ``"google"``).
+        modelId: The model that produced the reasoning.
+        data: The provider's own JSON payload; private to that provider and not a stable shape. Empty when the
+            block's own fields already hold everything, as for a signature.
+    """
+
+    provider: str
+    modelId: str
+    data: dict[str, Any]
+
+
 class ReasoningContentBlock(TypedDict, total=False):
     """Contains content regarding the reasoning that is carried out by the model.
 
     Attributes:
         reasoningText: The reasoning that the model used to return the output.
         redactedContent: The content in the reasoning that was encrypted by the model provider for safety reasons.
+        providerData: Provider-native reasoning, sent only to models that take it back.
     """
 
     reasoningText: ReasoningTextBlock
     redactedContent: bytes
+    providerData: ReasoningProviderData
 
 
 class CachePoint(TypedDict):
@@ -121,7 +143,9 @@ class ContentBlock(TypedDict, total=False):
         guardContent: Contains the content to assess with the guardrail.
         image: Image to include in the message.
         injected: Text the app adds to a user turn, kept apart from the user's own words.
+        offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
         reasoningContent: Contains content regarding the reasoning that is carried out by the model.
+        searchResult: A search result that the model can cite. Only ``BedrockModel`` sends it.
         summary: A summary of earlier conversation history.
         text: Text to include in the message.
         toolResult: The result for a tool request that a model makes.
@@ -136,7 +160,9 @@ class ContentBlock(TypedDict, total=False):
     guardContent: GuardContent
     image: ImageContent
     injected: InjectedBlock
+    offloaded: OffloadedBlock
     reasoningContent: ReasoningContentBlock
+    searchResult: SearchResultBlock
     summary: SummaryBlock
     text: str
     toolResult: ToolResult

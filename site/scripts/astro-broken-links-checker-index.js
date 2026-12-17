@@ -44,7 +44,10 @@ export default function astroBrokenLinksChecker(options = {}) {
         const astroConfigRedirects = options.astroConfigRedirects;
         //console.log('astroConfigRedirects', astroConfigRedirects);
         const distPath = fileURLToPath(dir);
-        const htmlFiles = await fastGlob('**/*.html', {cwd: distPath});
+        const htmlFiles = await fastGlob('**/*.html', {
+          cwd: distPath,
+          ignore: options.exclude || [],
+        });
         logger.info(`Checking ${htmlFiles.length} html pages for broken links`);
         // start time
         const startTime = Date.now();

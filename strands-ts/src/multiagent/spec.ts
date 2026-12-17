@@ -453,6 +453,9 @@ export function _resolveSpecs(modelInputs: unknown, axes: ResolveSpecAxes, label
  * the parent's intervention handler instances, so tool calls made by a child are subject to
  * the same approval and authorization checks as the parent's.
  *
+ * The parent's hooks and plugins are not passed to children; a child that needs them
+ * requires a custom builder.
+ *
  * @param parent - The parent agent whose resources child agents inherit.
  * @returns An {@link AgentBuilder} that creates configured child agents from a spec.
  * @internal Not part of the public API.
@@ -461,7 +464,7 @@ export function _defaultBuilder(parent: Agent): (spec: AgentSpec) => Agent {
   return (spec: AgentSpec): Agent => {
     const parentTools: Map<string, Tool> = new Map()
     // The child's own context manager registers its tools (e.g. retrieve_context); skip the parent's.
-    const managedTools = new Set(parent.contextManager?.getTools() ?? [])
+    const managedTools = new Set(parent.contextManager?._toolsFor(parent) ?? [])
     for (const tool of parent.toolRegistry.list()) {
       if (!managedTools.has(tool)) {
         parentTools.set(tool.name, tool)

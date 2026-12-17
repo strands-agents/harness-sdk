@@ -275,6 +275,17 @@ export interface CancelOptions {
    * returns its natural `stopReason`.
    */
   afterCurrentTools?: boolean
+
+  /**
+   * Also cancel every queued, working, or input-required background task of
+   * this agent immediately, even with `afterCurrentTools` and whether or not an
+   * invocation is running. Background tasks keep running by default, and a
+   * `cancelSignal` passed into an invocation never cancels them. Their cancelled
+   * results are delivered like a cancel requested by the model. If the invocation
+   * was only waiting for its background tasks, it resolves with its natural
+   * `stopReason` and the results are delivered on the next invocation.
+   */
+  cancelBackgroundTasks?: boolean
 }
 
 /**
@@ -504,7 +515,8 @@ export class AgentResult {
   readonly stopReason: StopReason
 
   /**
-   * The last message added to the messages array.
+   * The last message added to the messages array. After a `contentFiltered` or `refusal` stop, it is
+   * the model's partial output, and the messages array holds a placeholder instead.
    */
   readonly lastMessage: Message
 

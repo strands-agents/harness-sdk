@@ -11,6 +11,8 @@ import {
   InjectedBlock,
   SummaryBlock,
   type SummaryBlockData,
+  ServerToolBlock,
+  ToolReferenceBlock,
   UnknownBlock,
   contentBlockFromData,
   toolResultContentFromData,
@@ -414,6 +416,34 @@ describe('SummaryBlock', () => {
   })
 })
 
+describe('ServerToolBlock', () => {
+  test('roundtrips through toJSON and contentBlockFromData', () => {
+    const providerData = {
+      provider: 'anthropic',
+      modelId: 'claude-haiku-4-5',
+      data: { type: 'tool_search_tool_result', tool_use_id: 'srvtoolu_1' },
+    }
+    const block = new ServerToolBlock({ loadedTools: ['get_weather'], providerData })
+
+    expect(block.toJSON()).toEqual({ serverTool: { loadedTools: ['get_weather'], providerData } })
+    expect(contentBlockFromData(block.toJSON())).toEqual(block)
+  })
+
+  test('keeps an empty loadedTools in toJSON', () => {
+    expect(
+      new ServerToolBlock({
+        loadedTools: [],
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { type: 'tool_search_call' } },
+      }).toJSON()
+    ).toEqual({
+      serverTool: {
+        loadedTools: [],
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { type: 'tool_search_call' } },
+      },
+    })
+  })
+})
+
 describe('JsonBlock', () => {
   test('creates json block', () => {
     const block = new JsonBlock({ json: { key: 'value' } })
@@ -433,6 +463,38 @@ describe('InjectedBlock', () => {
       type: 'injectedBlock',
       injected: { text: 'reminder', source: 'test' },
     })
+  })
+})
+
+describe('ToolReferenceBlock', () => {
+  test('roundtrips inside a tool result through toJSON and Message.fromJSON', () => {
+    const message = new Message({
+      role: 'user',
+      content: [
+        new ToolResultBlock({
+          toolUseId: 'tool-1',
+          status: 'success',
+          content: [new ToolReferenceBlock({ name: 'shell' })],
+        }),
+      ],
+    })
+
+    const restored = Message.fromJSON(JSON.parse(JSON.stringify(message)))
+
+    expect(message.toJSON().content[0]).toEqual({
+      toolResult: {
+        toolUseId: 'tool-1',
+        status: 'success',
+        content: [{ toolReference: { name: 'shell' } }],
+      },
+    })
+    expect(restored).toEqual(message)
+  })
+
+  test('is converted by toolResultContentFromData', () => {
+    expect(toolResultContentFromData({ toolReference: { name: 'shell' } })).toEqual(
+      new ToolReferenceBlock({ name: 'shell' })
+    )
   })
 })
 
@@ -743,7 +805,7 @@ describe('restoring saved data with an unknown content block type', () => {
       toolResult: {
         toolUseId: 'tool-1',
         status: 'success',
-        content: [{ text: 'loaded' }, { toolReference: { name: 'shell' } }],
+        content: [{ text: 'loaded' }, { futureBlock: { name: 'shell' } }],
       },
     }
 
@@ -753,23 +815,23 @@ describe('restoring saved data with an unknown content block type', () => {
       new ToolResultBlock({
         toolUseId: 'tool-1',
         status: 'success',
-        content: [new TextBlock('loaded'), new UnknownBlock({ toolReference: { name: 'shell' } })],
+        content: [new TextBlock('loaded'), new UnknownBlock({ futureBlock: { name: 'shell' } })],
       })
     )
     expect(block.toJSON()).toStrictEqual(saved)
   })
 
   it('contentBlockFromData still throws on unknown content inside a tool result', () => {
-    const data = { toolResult: { toolUseId: 'tool-1', status: 'success', content: [{ toolReference: {} }] } }
+    const data = { toolResult: { toolUseId: 'tool-1', status: 'success', content: [{ futureBlock: {} }] } }
 
     expect(() => contentBlockFromData(data as never)).toThrow('Unknown ToolResultContentData type')
   })
 
   it('ToolResultBlock.fromJSON keeps unknown content', () => {
     using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-    const data = { toolResult: { toolUseId: 'tool-1', status: 'success', content: [{ toolReference: {} }] } }
+    const data = { toolResult: { toolUseId: 'tool-1', status: 'success', content: [{ futureBlock: {} }] } }
 
-    expect(ToolResultBlock.fromJSON(data as never).content).toEqual([new UnknownBlock({ toolReference: {} })])
+    expect(ToolResultBlock.fromJSON(data as never).content).toEqual([new UnknownBlock({ futureBlock: {} })])
   })
 
   it('contentBlockFromSavedData converts known types as usual, without a warning', () => {
@@ -1018,6 +1080,7 @@ describe('toJSON/fromJSON round-trips', () => {
     ['TextBlock',                              () => new TextBlock('Hello world')],
     ['ToolUseBlock without reasoningSignature',() => new ToolUseBlock({ name: 'test-tool', toolUseId: '123', input: { param: 'value' } })],
     ['ToolUseBlock with reasoningSignature',   () => new ToolUseBlock({ name: 'test-tool', toolUseId: '123', input: { param: 'value' }, reasoningSignature: 'sig123' })],
+    ['ToolUseBlock with providerData',         () => new ToolUseBlock({ name: 'test-tool', toolUseId: '123', input: { param: 'value' }, providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'test-tool' } } })],
     ['ToolResultBlock with text content',      () => new ToolResultBlock({ toolUseId: '123', status: 'success', content: [new TextBlock('Result text')] })],
     ['ToolResultBlock with json content',      () => new ToolResultBlock({ toolUseId: '456', status: 'success', content: [new JsonBlock({ json: { result: 'data' } })] })],
     ['ToolResultBlock with error status',      () => new ToolResultBlock({ toolUseId: '789', status: 'error', content: [new TextBlock('Error message')] })],

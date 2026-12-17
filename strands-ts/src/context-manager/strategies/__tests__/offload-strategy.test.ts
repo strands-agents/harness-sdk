@@ -13,6 +13,7 @@ import {
   Message,
   SummaryBlock,
   TextBlock,
+  ToolReferenceBlock,
   ToolResultBlock,
   ToolUseBlock,
 } from '../../../types/messages.js'
@@ -236,6 +237,81 @@ describe('Offload builder', () => {
     expect((block.content[0] as TextBlock).text).toBe('[Dropped: ~25 tokens]')
   })
 
+  it('Offload.drop() keeps tool results made of tool references, which hold the loaded schemas', async () => {
+    const reference = new ToolReferenceBlock({ name: 'bash' })
+    const messages = [
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'load_tools', toolUseId: 'load-1', input: { names: ['bash'] } }),
+          new ToolUseBlock({ name: 'bash', toolUseId: 'bash-1', input: {} }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'load-1', status: 'success', content: [reference] }),
+          new ToolResultBlock({ toolUseId: 'bash-1', status: 'success', content: [new TextBlock('x'.repeat(100))] }),
+        ],
+      }),
+    ]
+
+    const result = await Offload.drop('toolResults').when({}).apply(makeContext(messages))
+
+    expect(result).toBe(true)
+    const [loadResult, bashResult] = messages[1]!.content as ToolResultBlock[]
+    expect(loadResult!.content).toEqual([reference])
+    expect(bashResult!.content).toEqual([offloadPlaceholder('drop', '[Dropped: ~25 tokens]', undefined, 25)])
+  })
+
+  it("Offload.drop('toolResultErrors') keeps the answer to an early call of a deferred tool, which holds its reference", async () => {
+    const answer = [
+      new TextBlock('Not run: bash was called before its parameters were loaded. They are loaded now; call it again.'),
+      new ToolReferenceBlock({ name: 'bash' }),
+    ]
+    const messages = [
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'bash', toolUseId: 'bash-1', input: {} }),
+          new ToolUseBlock({ name: 'read', toolUseId: 'read-1', input: {} }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'bash-1', status: 'error', content: answer }),
+          new ToolResultBlock({ toolUseId: 'read-1', status: 'error', content: [new TextBlock('x'.repeat(100))] }),
+        ],
+      }),
+    ]
+    const result = await Offload.drop('toolResultErrors').when({}).apply(makeContext(messages))
+    expect(result).toBe(true)
+    const [bashResult, readResult] = messages[1]!.content as ToolResultBlock[]
+    expect(bashResult!.content).toEqual(answer)
+    expect(readResult!.content).toEqual([offloadPlaceholder('drop', '[Dropped: ~25 tokens]', undefined, 25)])
+  })
+
+  it('Offload.drop() drops a load_tools result that holds text, like any other tool result', async () => {
+    const messages = [
+      new Message({
+        role: 'assistant',
+        content: [new ToolUseBlock({ name: 'load_tools', toolUseId: 'load-1', input: {} })],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'load-1', status: 'success', content: [new TextBlock('x'.repeat(100))] }),
+        ],
+      }),
+    ]
+    const result = await Offload.drop('toolResults').when({}).apply(makeContext(messages))
+
+    expect(result).toBe(true)
+    const [loadResult] = messages[1]!.content as ToolResultBlock[]
+    expect(loadResult!.content).toEqual([offloadPlaceholder('drop', '[Dropped: ~25 tokens]', undefined, 25)])
+  })
+
   it('Offload.truncate with string[] target matches tool by name from assistant message', async () => {
     const largeText = 'x'.repeat(2500 * 4 + 100)
     const assistantMsg = new Message({
@@ -334,6 +410,14 @@ function textsOf(messages: Message[]): string[][] {
   return messages.map((message) => message.content.map((block) => (block as TextBlock).text))
 }
 
+/** A tool use and the user message holding its result. */
+function toolCall(name: string, toolUseId: string, text: string): [Message, Message] {
+  return [
+    new Message({ role: 'assistant', content: [new ToolUseBlock({ name, toolUseId, input: {} })] }),
+    makeToolResultMessage(text, toolUseId),
+  ]
+}
+
 describe('Offload message-level with role alternation', () => {
   it.each([
     ['assistantText', 'assistant'],
@@ -415,9 +499,9 @@ describe('Offload message-level with role alternation', () => {
       role: 'user',
       content: [new ToolResultBlock({ toolUseId: 'tu-1', status: 'success', content: [new TextBlock('result')] })],
     })
+    // The earlier step is a tool call too, so message 0 is the request that opened the turn.
     const q1 = new Message({ role: 'user', content: [new TextBlock('q1')] })
-    const a1 = new Message({ role: 'assistant', content: [new TextBlock('a1')] })
-    const q2 = new Message({ role: 'user', content: [new TextBlock('q2')] })
+    const [a1, q2] = toolCall('bash', 'tu-0', 'q2')
     const a3 = new Message({ role: 'assistant', content: [new TextBlock('a3')] })
     const messages = [q1, a1, q2, toolUse, toolResult, a3]
     const context = makeContext(messages)
@@ -427,19 +511,23 @@ describe('Offload message-level with role alternation', () => {
     expect(await strategy.apply(context)).toBe(true)
 
     const marker = offloadPlaceholder('drop', formatDroppedMessages(removedTokens), undefined, removedTokens)
-    expect(messages).toEqual([q1, toolUse.with({ content: [...toolUse.content, marker] }), toolResult, a3])
+    expect(messages).toEqual([q1, toolUse.with({ content: [marker, ...toolUse.content] }), toolResult, a3])
     expect(messages[2]).toBe(toolResult)
   })
 
   it('drop("*") acts when only message 0 precedes the candidates', async () => {
-    const messages = conversation(2)
+    const messages = [
+      new Message({ role: 'user', content: [new TextBlock('q1')] }),
+      ...toolCall('bash', 'tu-1', 'r1'),
+      new Message({ role: 'assistant', content: [new TextBlock('a2')] }),
+    ]
     const strategy = Offload.drop('*').when({ contextUtilization: '50%' })
     const context = makeContext(messages, 0.9)
 
     const result = await strategy.apply(context)
 
     expect(result).toBe(true)
-    expect(textsOf(messages)).toEqual([['q1'], ['a2', '[Dropped: earlier messages, ~2 tokens]']])
+    expect(textsOf(messages)).toEqual([['q1'], ['a2', '[Dropped: earlier messages, ~30 tokens]']])
   })
 
   it('message-level starts with user message after operation', async () => {
@@ -753,8 +841,7 @@ describe('overflow bypass', () => {
   it('message-level strategy fires on low utilization when overflow is set', async () => {
     const messages = [
       new Message({ role: 'user', content: [new TextBlock('q1')] }),
-      new Message({ role: 'assistant', content: [new TextBlock('a1')] }),
-      new Message({ role: 'user', content: [new TextBlock('q2')] }),
+      ...toolCall('bash', 'tu-1', 'r1'),
       new Message({ role: 'assistant', content: [new TextBlock('a2')] }),
     ]
     const strategy = Offload.drop('*').when({ contextUtilization: '85%' })
@@ -791,6 +878,7 @@ describe('ResolvedConditions.withoutPreserved', () => {
     ['99%', 10, 0],
     // A share that divides exactly keeps exactly that many, with no rounding up from float error.
     ['7%', 100, 93],
+    ['8.8%', 375, 342],
   ] as const)('preserveRecent=%j of %i matches leaves %i', (preserveRecent, count, left) => {
     expect(new ResolvedConditions({ preserveRecent }).withoutPreserved(matches(count))).toEqual(matches(left))
   })
@@ -855,6 +943,21 @@ describe('insertMarker', () => {
     expect(messages[1]!.content).toEqual([new TextBlock('a1'), new TextBlock('marker')])
   })
 
+  // A text block after a toolUse reads as assistant prefill to Anthropic models with thinking enabled.
+  it('places the marker before trailing tool use blocks', () => {
+    const toolUse = new ToolUseBlock({ toolUseId: 'tu-1', name: 'read', input: {} })
+    const tu2 = new ToolUseBlock({ toolUseId: 'tu-2', name: 'read', input: {} })
+    const carrier = new Message({ role: 'assistant', content: [new TextBlock('a1'), toolUse, tu2] })
+    const [task, u1] = [text('user', 'task'), text('user', 'u1')]
+    const messages = [task, carrier, u1]
+    insertMarker(messages, 1, new TextBlock('marker'))
+    expect(messages).toEqual([
+      task,
+      carrier.with({ content: [new TextBlock('a1'), new TextBlock('marker'), toolUse, tu2] }),
+      u1,
+    ])
+  })
+
   it.each([
     [0, ['task', 'marker', 'u1']],
     [5, ['task', 'u1', 'marker']],
@@ -866,6 +969,59 @@ describe('insertMarker', () => {
 })
 
 describe('EmergencyTruncateStrategy', () => {
+  // Proactive gate: unlike makeContext, the caller controls both counts and the utilization estimate.
+  function makeProactiveContext(
+    messages: Message[],
+    countTokens: (messages: Message[]) => number,
+    utilization = 1.1
+  ): ContextState {
+    const agent = createMockAgent({
+      messages,
+      extra: {
+        id: 'test-agent',
+        model: {
+          countTokens: async (counted: Message[]) => countTokens(counted),
+          estimateUtilization: (tokens: number) => tokens / 100_000,
+        },
+      } as Partial<Agent>,
+    })
+    return { messages, agent, utilization }
+  }
+
+  function fiveMessages(): Message[] {
+    return [
+      text('user', 'pin'),
+      text('assistant', 'a1'),
+      text('user', 'u2'),
+      text('assistant', 'a2'),
+      text('user', 'u3'),
+    ]
+  }
+
+  it('truncates when the messages alone fill the window', async () => {
+    // The messages are what this strategy removes, so they are what it measures.
+    const messages = fiveMessages()
+    const context = makeProactiveContext(messages, () => 110_000, 0.2)
+    expect(await new EmergencyTruncateStrategy().apply(context)).toBe(true)
+    expect(messages.length).toBeLessThan(5)
+  })
+
+  it('skips when the messages fit and the request does not', async () => {
+    // The pipeline's utilization carries the system prompt and tool specs, which dropping messages cannot shrink.
+    const messages = fiveMessages()
+    const context = makeProactiveContext(messages, () => 1_000)
+    expect(await new EmergencyTruncateStrategy().apply(context)).toBe(false)
+    expect(messages).toHaveLength(5)
+  })
+
+  it('truncates on overflow even when the messages fit', async () => {
+    // An overflow signal is the provider's verdict on a request it refused, so it outranks the estimate.
+    const messages = fiveMessages()
+    const context = { ...makeProactiveContext(messages, () => 1_000, 0.2), overflow: true }
+    expect(await new EmergencyTruncateStrategy().apply(context)).toBe(true)
+    expect(messages.length).toBeLessThan(5)
+  })
+
   it('leaves a marker on the assistant message after the cut', async () => {
     const messages = [
       text('user', 'pin'),
@@ -955,27 +1111,32 @@ function resultMethods(messages: Message[]): (string | undefined)[] {
 
 describe('parseCondition', () => {
   const EXPECTED_FORMS = {
-    contextUtilization: 'a "N%" string up to "100%" or a whole token count of at least 1000',
+    contextUtilization: 'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least 1000',
+    blockThreshold: 'a "N%" string below "100%" or a whole token count above 0',
     preserveRecent: 'a "N%" string below "100%" or a whole message count',
   }
 
   it.each([
-    ['contextUtilization', '70%', { value: 70, isShare: true }],
+    ['contextUtilization', '70%', { value: 0.7, isShare: true }],
+    ['contextUtilization', 0.7, { value: 0.7, isShare: true }],
+    ['contextUtilization', '100%', { value: 1, isShare: true }],
+    ['contextUtilization', 1, { value: 1, isShare: true }],
     ['contextUtilization', 50_000, { value: 50_000, isShare: false }],
     ['contextUtilization', 1000, { value: 1000, isShare: false }],
     ['blockThreshold', 2500, { value: 2500, isShare: false }],
-    ['blockThreshold', '5%', { value: 5, isShare: true }],
+    ['blockThreshold', '5%', { value: 0.05, isShare: true }],
     ['preserveRecent', 4, { value: 4, isShare: false }],
-    ['preserveRecent', '50%', { value: 50, isShare: true }],
+    ['preserveRecent', '50%', { value: 0.5, isShare: true }],
   ] as const)('accepts %s=%j', (name, raw, expected) => {
     expect(parseCondition(name, raw)).toEqual(expected)
   })
 
   it.each([
     ['contextUtilization', 0, '0'],
-    ['contextUtilization', 0.5, '0.5'],
-    ['contextUtilization', 1, '1'],
+    ['contextUtilization', NaN, 'NaN'],
+    ['contextUtilization', Infinity, 'Infinity'],
     ['contextUtilization', 1.5, '1.5'],
+    ['contextUtilization', 1000.5, '1000.5'],
     ['contextUtilization', '101%', '"101%"'],
     ['contextUtilization', '70', '"70"'],
     ['blockThreshold', -1, '-1'],
@@ -990,10 +1151,11 @@ describe('parseCondition', () => {
   })
 
   it.each([
-    ['contextUtilization', 80, '; for 80%, write "80%"'],
-    ['contextUtilization', 0.8, '; for 80%, write "80%"'],
-    ['contextUtilization', 1, '; for 100%, write "100%"'],
+    ['contextUtilization', 80, '; for 80%, write 0.8 or "80%"'],
+    ['contextUtilization', 100, '; for 100%, write 1 or "100%"'],
     ['contextUtilization', 999, ''],
+    ['contextUtilization', 1.5, ''],
+    ['blockThreshold', 0.5, '; for 50%, write "50%"'],
     ['preserveRecent', 0.07, '; for 7%, write "7%"'],
   ] as const)('rejects %s=%s and suggests a percent when it reads as one', (name, raw, hint) => {
     expect(() => parseCondition(name, raw)).toThrow(
@@ -1012,6 +1174,8 @@ describe('condition resolution', () => {
   it.each([
     [{ contextUtilization: '70%' }, undefined, 0.7, true],
     [{ contextUtilization: '70%' }, undefined, 0.69, false],
+    [{ contextUtilization: 0.7 }, undefined, 0.7, true],
+    [{ contextUtilization: 0.7 }, undefined, 0.69, false],
     [{ contextUtilization: 50_000 }, 100_000, 0.5, true],
     [{ contextUtilization: 50_000 }, 100_000, 0.49, false],
   ] as [OffloadConditions, number | undefined, number, boolean][])(
@@ -1045,6 +1209,7 @@ describe('condition resolution', () => {
     [100_000, 100_000],
     [100_000, '100%'],
     [undefined, '80%'],
+    [undefined, 0.8],
   ] as [number | undefined, number | Percent][])(
     'inits with a %s-token window and utilization %s',
     (contextWindowLimit, utilization) => {
@@ -1094,6 +1259,27 @@ describe('tool results that already hold a placeholder', () => {
     expect(await builder().when({ contextUtilization: '50%' }).apply(makeContext(messages, 0.9))).toBe(false)
 
     expect(resultMethods(messages)).toEqual(['drop', 'drop'])
+    expect(summarize).not.toHaveBeenCalled()
+  })
+})
+
+describe('empty tool results', () => {
+  it.each([
+    ['drop', () => Offload.drop('toolResults')],
+    ['truncate', () => Offload.truncate('toolResults', { previewTokens: 100 })],
+    ['summarize', () => Offload.summarize('toolResults')],
+  ] as const)('%s leaves an empty result alone', async (_method, builder) => {
+    const messages = [
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'tool-123', status: 'success', content: [] })],
+      }),
+    ]
+    summarize.mockClear()
+
+    expect(await builder().apply(makeContext(messages))).toBe(false)
+
+    expect((messages[0]!.content[0] as ToolResultBlock).content).toEqual([])
     expect(summarize).not.toHaveBeenCalled()
   })
 })
@@ -1446,5 +1632,40 @@ describe('truncate whole messages', () => {
     expect(await strategy.apply(makeContext(messages, 0.9))).toBe(false)
 
     expect(textsOf(messages)).toEqual(afterFirstPass)
+  })
+})
+
+describe('message-level offload alternation repair on error', () => {
+  it('repairs alternation when a multi-run pass throws after removing an earlier run', async () => {
+    const large = 'x'.repeat(2500 * 4 + 100)
+    const u0 = text('user', large)
+    const a0 = text('assistant', 'short-0')
+    const u1 = text('user', large)
+    const a1 = text('assistant', 'short-1')
+    const u2 = text('user', large)
+    const a2 = text('assistant', 'short-2')
+    const u3 = text('user', large)
+    const messages = [u0, a0, u1, a1, u2, a2, u3]
+
+    const context = makeContext(messages)
+    const originalCountTokens = context.agent.model.countTokens.bind(context.agent.model)
+    let u1CountCalls = 0
+    vi.spyOn(context.agent.model, 'countTokens').mockImplementation(async (batch) => {
+      if (batch.length === 1 && batch[0] === u1 && ++u1CountCalls === 2) {
+        throw new Error('CountTokens throttled')
+      }
+      return originalCountTokens(batch)
+    })
+
+    await expect(Offload.drop('*').when({ blockThreshold: 2500 }).apply(context)).rejects.toThrow(
+      'CountTokens throttled'
+    )
+
+    // u2 was removed and its marker appended to a1 before u1 threw, leaving a1 and a2 adjacent;
+    // repairAlternation in finally must merge them so no consecutive same-role messages remain.
+    for (let index = 0; index < messages.length - 1; index++) {
+      expect(messages[index]!.role).not.toBe(messages[index + 1]!.role)
+    }
+    expect(messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
   })
 })

@@ -3,8 +3,11 @@ import {
   Message,
   type MessageMetadata,
   ReasoningBlock,
+  type ProviderData,
+  type ReasoningProviderData,
   type Role,
   type StopReason,
+  ServerToolBlock,
   type SystemPrompt,
   TextBlock,
   ToolUseBlock,
@@ -24,12 +27,14 @@ import {
   ModelMetadataEvent,
   ModelRedactionEvent,
   type ModelStreamEvent,
+  type ServerToolDelta,
 } from './streaming.js'
 import { MaxTokensError, ModelError, normalizeError } from '../errors.js'
 import type { Redaction } from '../hooks/events.js'
 import { logger } from '../logging/logger.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from './defaults.js'
 import { lookupModelInfo, ModelInfo } from './model-info.js'
+import { ownsServerTool } from './tool-references.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { summarizeWithStream, type SummarizeResult } from './summarize.js'
 
@@ -106,12 +111,15 @@ export interface CacheConfig {
   /**
    * TTL for every cache point, overridden by a per-section TTL. Provider default when omitted.
    *
-   * Bedrock requires checkpoint TTLs to be non-increasing across `toolConfig`, system and messages, and
-   * rejects a longer TTL that follows a shorter one. This TTL therefore also fills in for a cache point
-   * placed by hand in the system prompt that carries none of its own, so one value keeps every
-   * checkpoint in step. A TTL written on such a point is left as written, and a `toolsTTL` that differs
-   * from this one leaves the point at the provider default rather than landing a longer TTL behind a
-   * shorter checkpoint - either way, two TTLs in tension are yours to reconcile.
+   * Anthropic and Bedrock read checkpoints in the order tools, system prompt, messages, and reject a
+   * longer TTL that follows a shorter one. A section that inherits this TTL (or the provider default)
+   * therefore bends to fit the TTLs set on other sections, with a warning: `{ messagesTTL: '1h' }` sends
+   * `'1h'` on the tools and system prompt checkpoints too, and `{ ttl: '1h', toolsTTL: '5m' }` sends `'5m'`
+   * on every checkpoint. TTLs set on two sections that put a longer one after a shorter one, such
+   * as `{ toolsTTL: '5m', messagesTTL: '1h' }`, throw when the model is configured.
+   *
+   * The system prompt section's TTL also fills in for a cache point placed by hand in the system prompt
+   * that carries none of its own. A TTL written on such a point is left as written.
    */
   ttl?: CacheTTL
 
@@ -188,6 +196,163 @@ export function resolveCacheSection(
   const ttl = [sectionTTL, ...ttlFallbacks].find(Boolean)
 
   return ttl ? { enabled, ttl } : { enabled }
+}
+
+/**
+ * The cache sections of a {@link CacheConfig}, in the order providers read their checkpoints.
+ */
+const CACHE_SECTIONS = ['toolsTTL', 'systemPromptTTL', 'messagesTTL'] as const
+
+/**
+ * A cache section of a {@link CacheConfig}, named by its field.
+ *
+ * @internal
+ */
+export type CacheSection = (typeof CACHE_SECTIONS)[number]
+
+/**
+ * The TTLs with a known duration, ranked shortest first. A point with no TTL takes the five-minute default.
+ */
+const CACHE_TTL_RANK: Record<string, number> = { '5m': 0, '1h': 1 }
+
+/**
+ * Resolves every cache section so that no checkpoint carries a longer TTL than one ahead of it.
+ *
+ * Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a
+ * longer TTL after a shorter one. A TTL set on a section itself is kept as written. A section that only
+ * inherits `ttl` or the provider default bends to fit: it is raised to a longer TTL set on a later
+ * section, or lowered to a shorter TTL set on an earlier one, with a warning either way; a tools section the
+ * caller never configured bends with a debug log instead. TTLs other than `'5m'` and `'1h'` take no part in the
+ * ordering.
+ *
+ * @param cacheConfig - The caller's cache configuration.
+ * @returns Each section's enabled state and TTL.
+ * @throws Error when TTLs set on two sections put a longer one after a shorter one.
+ *
+ * @internal
+ */
+export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSection, ResolvedCacheSection> {
+  const sections = CACHE_SECTIONS.map((name) => {
+    const value = cacheConfig[name]
+    const resolved = resolveCacheSection(value, cacheConfig.ttl)
+    const own = typeof value === 'string' && value !== ''
+    return { name, resolved, own, rank: resolved.enabled ? CACHE_TTL_RANK[resolved.ttl ?? '5m'] : undefined }
+  })
+  const ranked = sections.filter((section) => section.own && section.rank !== undefined)
+
+  for (const [index, later] of ranked.entries()) {
+    const earlier = ranked.slice(0, index).find((section) => section.rank! < later.rank!)
+    if (earlier) {
+      throw new Error(
+        `cacheConfig.${earlier.name}=<${earlier.resolved.ttl}> is shorter than cacheConfig.${later.name}=<${later.resolved.ttl}> | ` +
+          'cache checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one'
+      )
+    }
+  }
+
+  for (const [index, section] of sections.entries()) {
+    if (section.own || section.rank === undefined) continue
+    const floor = ranked.find((other) => sections.indexOf(other) > index && other.rank! > section.rank!)
+    const cap = ranked.filter((other) => sections.indexOf(other) < index && other.rank! < section.rank!).at(-1)
+    if (floor) {
+      const message = `section=<${section.name}>, ttl=<${section.resolved.ttl ?? 'default'}>, ${floor.name}=<${floor.resolved.ttl}> | raised the inherited cache ttl, a longer ttl may not follow a shorter one`
+      // A tools section the caller never configured is only logged: there is nothing for them to change.
+      if (section.name === 'toolsTTL' && cacheConfig.toolsTTL === undefined) {
+        logger.debug(message)
+      } else {
+        warnOnce(logger, message)
+      }
+      section.resolved = { enabled: true, ttl: floor.resolved.ttl! }
+    } else if (cap) {
+      warnOnce(
+        logger,
+        `section=<${section.name}>, ttl=<${section.resolved.ttl}>, ${cap.name}=<${cap.resolved.ttl}> | lowered the inherited cache ttl, a longer ttl may not follow a shorter one`
+      )
+      section.resolved = { enabled: true, ttl: cap.resolved.ttl! }
+    }
+  }
+
+  return Object.fromEntries(sections.map((section) => [section.name, section.resolved])) as Record<
+    CacheSection,
+    ResolvedCacheSection
+  >
+}
+
+/**
+ * The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+ *
+ * @internal
+ */
+export const MAX_CACHE_POINTS = 4
+
+/**
+ * Drops the cache points over {@link MAX_CACHE_POINTS}, the earliest first, with a one-time warning (a debug log for
+ * the provider's default tools point).
+ *
+ * A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
+ * The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
+ * in the conversation are always kept. So is the last `'1h'` point, which is often the earliest, so that a 1h TTL the
+ * caller set still caches its prefix for an hour. Dropping points keeps the TTLs of the rest in order. Parts are never
+ * changed.
+ *
+ * @param sections - The request's parts in request order: tools, then system, then each message.
+ * @param conversationStart - The index of the first section that belongs to the conversation.
+ * @param isPoint - Whether a part carries a cache point.
+ * @param pointTTL - The TTL of a part's cache point, or `undefined` when it has none.
+ * @param withoutPoint - The part without its cache point, or `undefined` to drop the whole part.
+ * @param defaultToolsPoint - Whether the provider placed the last point in the tools section for a caller who never
+ *   configured tool caching. Dropping it is logged at debug level, not warned. Points the caller placed on earlier
+ *   tools are still warned about.
+ * @returns The sections with the extra points dropped, or `undefined` when the request is within the limit.
+ *
+ * @internal
+ */
+export function limitCachePoints<T>(
+  sections: readonly (readonly T[])[],
+  conversationStart: number,
+  isPoint: (part: T) => boolean,
+  pointTTL: (part: T) => string | undefined,
+  withoutPoint: (part: T) => T | undefined,
+  defaultToolsPoint = false
+): T[][] | undefined {
+  const points = sections.flatMap((parts, index) =>
+    parts.flatMap((part, partIndex) => (isPoint(part) ? [[index, partIndex, pointTTL(part)] as const] : []))
+  )
+  const excess = points.length - MAX_CACHE_POINTS
+  if (excess <= 0) return undefined
+
+  const kept = [
+    points.filter(([index]) => index < conversationStart).at(-1),
+    points.filter(([index]) => index >= conversationStart).at(-1),
+    points.filter(([, , ttl]) => ttl === '1h').at(-1),
+  ]
+  const dropped = new Set(
+    points
+      .filter((point) => !kept.includes(point))
+      .slice(0, excess)
+      .map(([index, partIndex]) => `${index}:${partIndex}`)
+  )
+  // The provider places its default tools point after every tool the caller could mark, so it is the last one there.
+  const defaultPoint = defaultToolsPoint ? points.filter(([index]) => index === 0).at(-1) : undefined
+  const defaultDropped = defaultPoint !== undefined && dropped.has(`${defaultPoint[0]}:${defaultPoint[1]}`)
+  if (defaultDropped) {
+    logger.debug(`limit=<${MAX_CACHE_POINTS}> | dropped the default tools cache point over the limit`)
+  }
+  const reported = dropped.size - (defaultDropped ? 1 : 0)
+  if (reported > 0) {
+    warnOnce(
+      logger,
+      `count=<${reported}>, limit=<${MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content`
+    )
+  }
+
+  return sections.map((parts, index) =>
+    parts.flatMap((part, partIndex) => {
+      if (!dropped.has(`${index}:${partIndex}`)) return [part]
+      const stripped = withoutPoint(part)
+      return stripped === undefined ? [] : [stripped]
+    })
+  )
 }
 
 /**
@@ -290,6 +455,25 @@ export interface StreamOptions {
    * whose text is exactly one JSON object that validates against this schema.
    */
   structuredOutputSchema?: z.ZodSchema
+
+  /**
+   * Names of the tools in `toolSpecs` this call defers. A provider whose model defers tools natively
+   * (`modelInfo.capabilities.deferredToolLoading` is `'native'`) keeps their input schemas out of the model's context
+   * until the model loads them; every other provider ignores it.
+   *
+   * @internal
+   */
+  deferredTools?: ReadonlySet<string>
+
+  /**
+   * The `Offload.defer` config's `search`, on a call that defers tools. Unset, the call's loader in `toolSpecs` is
+   * `load_tools`; set, it is `search_tools`, and a provider whose model defers tools natively searches with its own
+   * tool search in its place under `'auto'` or `'server'`. A provider treats only the call's loader as the loader, so a
+   * tool with the other name is an ordinary tool.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -306,6 +490,21 @@ export interface CountTokensOptions {
    * Array of tool specifications to include in the count.
    */
   toolSpecs?: ToolSpec[]
+
+  /**
+   * Names of the tools in `toolSpecs` the request defers, as in {@link StreamOptions.deferredTools}, so the count
+   * measures them as the request sends them.
+   *
+   * @internal
+   */
+  deferredTools?: ReadonlySet<string>
+
+  /**
+   * How the request's deferred tools are searched, as in {@link StreamOptions.toolSearch}.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -338,6 +537,20 @@ export interface SummarizeOptions {
    * routing key, so a replay can share the agent's cache.
    */
   agentMetadata?: AgentMetadata
+
+  /**
+   * Names of the tools in `toolSpecs` the request defers, as in {@link StreamOptions.deferredTools}.
+   *
+   * @internal
+   */
+  deferredTools?: ReadonlySet<string>
+
+  /**
+   * How the request's deferred tools are searched, as in {@link StreamOptions.toolSearch}.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -416,9 +629,11 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
   }
 
   /**
-   * Everything the SDK knows about the configured model, resolved on each read. Layers, later
-   * ones winning: the shared model info for `modelId`, `temporaryMessages` off (a provider that supports
-   * them turns them back on), the `contextWindowLimit` config value, and the `modelInfo` config override. Each read returns a new record, so do not compare reads by reference.
+   * Everything the SDK knows about the configured model, resolved on each read. Layers, later ones winning: the shared
+   * model info for `modelId`, `temporaryMessages` off (a provider that sends them turns them back on),
+   * `deferredToolLoading` as `'stubs'` unless the shared info says `'unsupported'` (a provider that defers natively
+   * says `'native'`), the `contextWindowLimit` config value, and the `modelInfo` config override. Each read returns a
+   * new record, so do not compare reads by reference.
    *
    * A provider that knows better than the shared model info overrides this getter: put its facts over
    * `super.modelInfo`, then the user's `getConfig().modelInfo` over those so the override still wins:
@@ -427,10 +642,12 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    */
   get modelInfo(): ModelInfo {
     const config = this.getConfig()
+    const shared = lookupModelInfo(this.modelId ?? '')
+    const deferredToolLoading = shared.capabilities?.deferredToolLoading === 'unsupported' ? 'unsupported' : 'stubs'
     return ModelInfo.merge(
-      lookupModelInfo(this.modelId ?? ''),
+      shared,
       {
-        capabilities: { temporaryMessages: false },
+        capabilities: { temporaryMessages: false, deferredToolLoading },
         limits: { contextWindow: config.contextWindowLimit },
       },
       config.modelInfo
@@ -463,7 +680,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    * @returns Total input token count
    */
   async countTokens(messages: Message[], options?: CountTokensOptions): Promise<number> {
-    return estimateTokensHeuristic(messages, options)
+    return estimateTokensHeuristic(messages, options, this.modelInfo)
   }
 
   /**
@@ -473,8 +690,9 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    * prompt. The base implementation sends that request closed by an instruction not to act on it or call tools,
    * followed by `instructions` (or default ones), and otherwise as given, so a caller that replays its own
    * conversation can share its prompt cache. The summary is the reply's text, including a reply cut off at the
-   * output limit or a stop sequence. A reply that ends for another reason, such as a tool call, a cancellation or a
-   * guardrail, or that holds no text, gives an empty result.
+   * output limit or a stop sequence. A reply that ends for another reason, such as a cancellation or a guardrail, or
+   * that holds no text, gives an empty result. A reply that ends with `toolUse` is asked for once more without the
+   * tool specs, and its tool call is never run.
    *
    * Every summary is a `summaryBlock`. The base implementation leaves its `provider` unset. A provider that reports
    * `modelInfo.capabilities.serverSideSummary` as `true` overrides this method to summarize server-side and sets
@@ -581,10 +799,13 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let toolName = ''
       let toolUseId = ''
       let toolReasoningSignature = ''
+      let toolProviderData: ProviderData | undefined
+      let serverTool: ServerToolDelta | undefined
       let accumulatedReasoning: {
         text?: string
         signature?: string
         redactedContent?: Uint8Array
+        providerData?: ReasoningProviderData
       } = {}
       const accumulatedCitations = new CitationAccumulator()
       let stoppedMessage: Message | null = null
@@ -593,8 +814,34 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let redactionMessage: string | undefined = undefined
       let toolInputParseError: SyntaxError | undefined = undefined
 
+      const resetContentBlockState = (): void => {
+        accumulatedText = ''
+        accumulatedToolInput = ''
+        toolName = ''
+        toolUseId = ''
+        toolReasoningSignature = ''
+        toolProviderData = undefined
+        accumulatedReasoning = {}
+        accumulatedCitations.reset()
+        serverTool = undefined
+      }
+
       for await (const event_data of this.stream(messages, options)) {
         const event = this._convert_to_class_event(event_data)
+
+        // A new reasoning payload after a signature starts a block, even under the same index.
+        if (
+          event.type === 'modelContentBlockDeltaEvent' &&
+          event.delta.type === 'reasoningContentDelta' &&
+          accumulatedReasoning.signature !== undefined &&
+          (event.delta.text || event.delta.redactedContent)
+        ) {
+          const block = new ReasoningBlock({ ...accumulatedReasoning })
+          accumulatedReasoning = {}
+          contentBlocks.push(block)
+          yield block
+        }
+
         yield event // Pass through immediately
 
         // Aggregation logic based on event type
@@ -605,15 +852,13 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
             break
 
           case 'modelContentBlockStartEvent':
+            resetContentBlockState()
             if (event.start?.type === 'toolUseStart') {
               toolName = event.start.name
               toolUseId = event.start.toolUseId
               toolReasoningSignature = event.start.reasoningSignature ?? ''
+              toolProviderData = event.start.providerData
             }
-            accumulatedToolInput = ''
-            accumulatedText = ''
-            accumulatedReasoning = {}
-            accumulatedCitations.reset()
             break
 
           case 'modelContentBlockDeltaEvent': {
@@ -628,9 +873,13 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                 if (event.delta.text) accumulatedReasoning.text = (accumulatedReasoning.text ?? '') + event.delta.text
                 if (event.delta.signature) accumulatedReasoning.signature = event.delta.signature
                 if (event.delta.redactedContent) accumulatedReasoning.redactedContent = event.delta.redactedContent
+                if (event.delta.providerData) accumulatedReasoning.providerData = event.delta.providerData
                 break
               case 'citationsDelta':
                 accumulatedCitations.push(event.delta.citations, event.delta.content)
+                break
+              case 'serverToolDelta':
+                serverTool = event.delta
                 break
             }
             break
@@ -646,15 +895,14 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                   toolUseId: toolUseId,
                   input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
                   ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  ...(toolProviderData && { providerData: toolProviderData }),
                 })
-                toolUseId = '' // Reset
-                toolName = ''
-                toolReasoningSignature = ''
+              } else if (serverTool) {
+                block = new ServerToolBlock(serverTool)
               } else if (Object.keys(accumulatedReasoning).length > 0) {
                 block = new ReasoningBlock({
                   ...accumulatedReasoning,
                 })
-                accumulatedReasoning = {} // Reset after creating reasoning block
               } else if (accumulatedCitations.hasData()) {
                 block = new CitationsBlock({
                   citations: accumulatedCitations.citations,
@@ -666,11 +914,8 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                         ? [{ text: accumulatedText }]
                         : [],
                 })
-                accumulatedText = ''
-                accumulatedCitations.reset()
               } else {
                 block = new TextBlock(accumulatedText)
-                accumulatedText = ''
               }
               contentBlocks.push(block)
               yield block
@@ -678,7 +923,21 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               if (e instanceof SyntaxError) {
                 logger.error('unable to parse tool input JSON', e)
                 toolInputParseError = e
+                // Kept only for the maxTokens partial message; any other stop reason throws on toolInputParseError.
+                contentBlocks.push(
+                  new ToolUseBlock({
+                    name: toolName,
+                    toolUseId,
+                    input: {},
+                    ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  })
+                )
+                toolUseId = ''
+                toolName = ''
+                toolReasoningSignature = ''
               }
+            } finally {
+              resetContentBlockState()
             }
             break
           }
@@ -741,10 +1000,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
 
       // Handle stop reason
       if (finalStopReason === 'maxTokens') {
-        throw new MaxTokensError(
-          'Model reached maximum token limit. This is an unrecoverable state that requires intervention.',
-          stoppedMessage
-        )
+        throw new MaxTokensError('Model reached maximum token limit.', stoppedMessage)
       }
 
       if (toolInputParseError !== undefined) {
@@ -817,6 +1073,9 @@ function estimateContentBlockTokens(block: ContentBlock): number {
     case 'summaryBlock':
       total += heuristicText(block.text)
       break
+    case 'serverToolBlock':
+      total += heuristicJson(block.providerData.data)
+      break
     default:
       break
   }
@@ -828,7 +1087,11 @@ function estimateContentBlockTokens(block: ContentBlock): number {
  * Estimate token count using character-based heuristics (text: chars/4, JSON: chars/2).
  * Dependency-free fallback used by the base Model class.
  */
-function estimateTokensHeuristic(messages: Message[], options?: CountTokensOptions): number {
+function estimateTokensHeuristic(
+  messages: Message[],
+  options: CountTokensOptions | undefined,
+  modelInfo: ModelInfo
+): number {
   let total = 0
 
   if (options?.systemPrompt) {
@@ -844,13 +1107,32 @@ function estimateTokensHeuristic(messages: Message[], options?: CountTokensOptio
 
   total += estimateMessageTokens(messages)
 
-  if (options?.toolSpecs) {
-    for (const spec of options.toolSpecs) {
-      total += heuristicJson(spec)
-    }
-  }
+  return total + estimateToolTokens(messages, options, modelInfo)
+}
 
-  return total
+/** Counts the tool specs, each deferred one by its name and description until a block this model owns loads it. */
+function estimateToolTokens(
+  messages: Message[],
+  options: CountTokensOptions | undefined,
+  modelInfo: ModelInfo
+): number {
+  const deferred = options?.deferredTools
+  const loaded = deferred?.size ? searchedTools(messages, modelInfo) : new Set<string>()
+  return (options?.toolSpecs ?? []).reduce((total, spec) => {
+    const unloaded = deferred?.has(spec.name) && !loaded.has(spec.name)
+    return total + heuristicJson(unloaded ? { name: spec.name, description: spec.description } : spec)
+  }, 0)
+}
+
+/** The tools the provider's tool search loaded in blocks this model owns, which it has in full. */
+function searchedTools(messages: Message[], modelInfo: ModelInfo): Set<string> {
+  return new Set(
+    messages.flatMap((message) =>
+      message.content.flatMap((block) =>
+        block.type === 'serverToolBlock' && ownsServerTool(block, modelInfo) ? block.loadedTools : []
+      )
+    )
+  )
 }
 
 /** Counts the messages, with only the latest user message's injected blocks, the ones a model reads. */
@@ -879,7 +1161,14 @@ function heuristicText(text: string): number {
   return Math.ceil(text.length / 4)
 }
 
-function heuristicJson(obj: unknown): number {
+/**
+ * Estimates the tokens of a JSON value the way {@link Model.countTokens} does by default.
+ *
+ * @param obj - The value to estimate
+ * @returns The estimated token count, or 0 when the value can't be serialized
+ * @internal
+ */
+export function heuristicJson(obj: unknown): number {
   try {
     return Math.ceil(JSON.stringify(obj).length / 2)
   } catch {

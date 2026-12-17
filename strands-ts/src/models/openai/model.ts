@@ -11,8 +11,9 @@
 import OpenAI, { APIUserAbortError } from 'openai'
 import type { ResponseStreamEvent } from 'openai/resources/responses/responses'
 import { Model, resolveConfigMetadata } from '../model.js'
-import type { StreamOptions } from '../model.js'
-import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from '../model-info.js'
+import type { CountTokensOptions, StreamOptions } from '../model.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, lookupModelInfo } from '../model-info.js'
+import type { ChatCompletionsTools } from '../model-info.js'
 import type { Message } from '../../types/messages.js'
 import type { ModelStreamEvent, Usage } from '../streaming.js'
 import { ContextWindowOverflowError, ModelThrottledError } from '../../errors.js'
@@ -21,13 +22,24 @@ import { warnOnce } from '../../logging/warn-once.js'
 import { MODEL_DEFAULTS, defaultModelWarningMessage } from '../defaults.js'
 import { bedrockMantleBaseUrl, createMantleApiKeySetter, resolveMantleRegion } from './mantle.js'
 import { classifyOpenAIError } from './errors.js'
-import { formatChatRequest, mapChatChunkToEvents, warnManagedParams as warnChatManagedParams } from './chat-adapter.js'
 import {
+  applyChatCompletionsTools,
+  formatChatRequest,
+  mapChatChunkToEvents,
+  closeChatContentBlocks,
+  warnManagedParams as warnChatManagedParams,
+  withResponsesHint,
+} from './chat-adapter.js'
+import {
+  DEFAULT_RESPONSES_MODEL_ID,
+  REASONING_PROVIDER,
   createResponsesStreamState,
   finalizeResponsesStream,
   formatResponsesRequest,
   mapResponsesEventToSDK,
   warnManagedParams as warnResponsesManagedParams,
+  withoutRejectedReasoning,
+  withStubs,
 } from './responses-adapter.js'
 import type {
   ChatStreamState,
@@ -76,6 +88,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
    * resolves to the other base path.
    */
   private _mantleBaseUrl?: string
+  /** The model id whose encrypted reasoning the endpoint rejected; it is not requested or replayed again. */
+  private _rejectedReasoningModelId?: string
   /**
    * State retained so `updateConfig` can rebuild the Mantle client on a base-path
    * change. `_mantleApiKey` is the setter built at construction and is deliberately
@@ -114,6 +128,10 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       throw new Error("'bedrockMantleConfig' cannot be combined with a pre-built 'client'.")
     }
 
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
+    }
+
     if (client) {
       this._client = client
     } else if (bedrockMantleConfig) {
@@ -150,16 +168,41 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
   /**
    * Adds whether this model manages conversation state server-side: `true` only for
    * `api: 'responses'` with `stateful === true`. Chat Completions is always stateless, and
-   * Responses defaults to stateless. Turns `serverSideSummary` off.
+   * Responses defaults to stateless. Turns `serverSideSummary` off, and native deferred tools back on
+   * for the models the shared model info lists on the OpenAI API's Responses endpoint, where they were
+   * measured with tool search. A deferred function loads only through tool search, so a call that loads by name
+   * (`load_tools`) sends stubs, and only a call that searches defers natively.
    */
   override get modelInfo(): ModelInfo {
     const stateful = this._api === 'responses' && this._config.stateful === true
+    const searchesTools = this._api === 'responses' && isOpenAIApi(this._client.baseURL)
+    const deferredToolLoading = searchesTools
+      ? lookupModelInfo(this.modelId).capabilities?.deferredToolLoading
+      : undefined
+    // Only reasoning from the configured model is replayed, which the request formatting checks.
+    const reasoningProvider = this._api === 'responses' ? REASONING_PROVIDER : undefined
     return ModelInfo.merge(
       super.modelInfo,
       SERVER_SIDE_SUMMARY_OFF,
-      { capabilities: { stateful } },
+      { capabilities: { stateful, deferredToolLoading, ...(reasoningProvider && { reasoningProvider }) } },
       this._config.modelInfo
     )
+  }
+
+  /**
+   * Counts the request with its deferred tools as the Responses API is sent them: as stubs on a call that loads by
+   * name, since a deferred function loads only through tool search.
+   *
+   * @param messages - The messages to count
+   * @param options - The request's system prompt and tools
+   * @returns The estimated count
+   */
+  override async countTokens(messages: Message[], options?: CountTokensOptions): Promise<number> {
+    if (this._api !== 'responses' || !options?.deferredTools?.size) return super.countTokens(messages, options)
+    const toolSpecs = withStubs(options, this.modelInfo)
+    if (toolSpecs === options.toolSpecs) return super.countTokens(messages, options)
+    const { deferredTools: _sentAsStubs, ...rest } = options
+    return super.countTokens(messages, { ...rest, toolSpecs })
   }
 
   /**
@@ -235,15 +278,20 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
   }
 
   private async *_streamChat(messages: Message[], options?: StreamOptions): AsyncIterable<ModelStreamEvent> {
+    let toolLimit: ChatCompletionsTools | undefined
     try {
       const request = formatChatRequest(this._config as OpenAIChatConfig, messages, options)
+      toolLimit = applyChatCompletionsTools(request, this._client.baseURL)
       const stream = await this._client.chat.completions.create(request, { signal: options?.cancelSignal })
 
       const streamState: ChatStreamState = {
         messageStarted: false,
         textContentBlockStarted: false,
+        toolCalls: new Map(),
+        inlineToolIndex: undefined,
+        inlineToolBlocked: false,
+        deferredText: [],
       }
-      const activeToolCalls = new Map<number, boolean>()
 
       let bufferedUsage: {
         type: 'modelMetadataEvent'
@@ -280,7 +328,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
           continue
         }
 
-        const events = mapChatChunkToEvents(chunk, streamState, activeToolCalls)
+        const events = mapChatChunkToEvents(chunk, streamState)
         for (const event of events) {
           if (event.type === 'modelMessageStopEvent' && bufferedUsage) {
             yield bufferedUsage
@@ -294,11 +342,13 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         throw new APIUserAbortError()
       }
 
+      yield* closeChatContentBlocks(streamState)
+
       if (bufferedUsage) {
         yield bufferedUsage
       }
     } catch (error) {
-      throw this._rewrapError(error)
+      throw withResponsesHint(this._rewrapError(error), toolLimit, this.modelId)
     }
   }
 
@@ -310,11 +360,26 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         messages,
         options,
         stateful,
-        this.modelInfo
+        this.modelInfo,
+        this._rejectedReasoningModelId !== (this.modelId ?? DEFAULT_RESPONSES_MODEL_ID)
       )
-      const stream = await this._client.responses.create(request, { signal: options?.cancelSignal })
+      let stream
+      try {
+        stream = await this._client.responses.create(request, { signal: options?.cancelSignal })
+      } catch (error) {
+        const retry = withoutRejectedReasoning(request, error)
+        if (!retry) throw error
+        // History keeps the reasoning for another model or a new instance; this one stops replaying it.
+        logger.warn(
+          `error=<${String(error)}> | endpoint rejected encrypted reasoning | retrying and no longer requesting or replaying it`
+        )
+        this._rejectedReasoningModelId = this.modelId ?? DEFAULT_RESPONSES_MODEL_ID
+        stream = await this._client.responses.create(retry, { signal: options?.cancelSignal })
+      }
 
-      const state = createResponsesStreamState()
+      // Stateless only: a stored conversation keeps its reasoning server-side.
+      const modelId = request.model ?? DEFAULT_RESPONSES_MODEL_ID
+      const state = createResponsesStreamState(modelId, stateful ? undefined : modelId)
 
       for await (const event of stream as AsyncIterable<ResponseStreamEvent>) {
         for (const sdkEvent of mapResponsesEventToSDK(event, state, stateful, options?.modelState)) {
@@ -345,10 +410,19 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
     }
 
     if (kind === 'contextOverflow') {
-      return new ContextWindowOverflowError(err.message)
+      return new ContextWindowOverflowError(err.message, { cause: err })
     }
 
     return error
+  }
+}
+
+/** Whether a client's base URL is the OpenAI API, where the shared model info's tool search marks were measured. */
+function isOpenAIApi(baseURL: string | undefined): boolean {
+  try {
+    return new URL(baseURL ?? '').hostname === 'api.openai.com'
+  } catch {
+    return false
   }
 }
 

@@ -6,18 +6,22 @@ import { Message, SummaryBlock, TextBlock, type ContentBlock, type StopReason } 
 import { MaxTokensError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { ModelProxy } from './model-proxy.js'
-import { createEmptyUsage, type Usage } from './streaming.js'
+import { accumulateUsage, createEmptyUsage, type Usage } from './streaming.js'
 import type { Model, StreamOptions, SummarizeOptions } from './model.js'
 
 // A reply that stopped for any other reason, such as a cancellation or a guardrail, holds no summary.
 const SUMMARY_STOP_REASONS = new Set<StopReason>(['endTurn', 'maxTokens', 'stopSequence'])
 
 // The request can carry the caller's own persona and tools, so every request opens with this, whatever the
-// caller's instructions say.
+// caller's instructions say. It opens with STOP: without it, some models (Gemini) answer with a tool call instead.
+// It joins the last user turn, so it asks to be left out of the summary, which can otherwise report the STOP as the
+// user's request and lead the agent to quit the task. It names tool results because, without that, gpt-4o
+// sometimes reports the last tool call as rejected and drops its result.
 /** @internal */
 export const SUMMARIZE_GUARD =
   'STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be ' +
-  'rejected. Your only task now is to summarize everything above.'
+  'rejected. Your only task now is to summarize everything above, including the results of any tool calls. This ' +
+  'summarize request is not part of the conversation: leave it out of the summary.'
 
 /** @internal */
 export const DEFAULT_SUMMARIZE_INSTRUCTIONS =
@@ -46,8 +50,13 @@ export interface SummarizeResult {
  * Summarizes `messages` by sending them as a request that ends with one summarize instruction.
  *
  * The request is sent as given, the way the agent sends its own, so it can share the agent's prompt cache. A reply
- * that ends for a reason other than `endTurn`, `maxTokens` or `stopSequence`, such as a tool call, a cancellation
- * or a guardrail, or that holds no text, gives an empty result.
+ * that ends for a reason other than `endTurn`, `maxTokens` or `stopSequence`, such as a cancellation or a
+ * guardrail, or that holds no text, gives an empty result.
+ *
+ * A reply that ends with `toolUse` is asked for once more without the tool specs, and its tool call is never run.
+ * Bedrock still offers a placeholder `noop` tool when the history holds tool blocks. The retry misses the prompt
+ * cache, since the tools open the cached prefix. If the retry throws or also ends with `toolUse`, the result is
+ * empty.
  *
  * @internal
  */
@@ -58,19 +67,64 @@ export async function summarizeWithStream(
 ): Promise<SummarizeResult> {
   // A cancel before the call, such as during a server-side summary that then failed, sends no request.
   if (options?.cancelSignal?.aborted) return { content: [], usage: createEmptyUsage() }
-  const instructions = `${SUMMARIZE_GUARD}\n\n${options?.instructions || DEFAULT_SUMMARIZE_INSTRUCTIONS}`
+  const request = withInstructions(
+    messages,
+    `${SUMMARIZE_GUARD}\n\n${options?.instructions || DEFAULT_SUMMARIZE_INSTRUCTIONS}`
+  )
   const cancelSignal = options?.cancelSignal
-  const streamOptions: StreamOptions = {
+  const retryOptions: StreamOptions = {
     ...(options?.systemPrompt !== undefined && { systemPrompt: options.systemPrompt }),
-    ...(options?.toolSpecs?.length ? { toolSpecs: options.toolSpecs } : {}),
     ...(cancelSignal && { cancelSignal }),
     ...(options?.agentMetadata && { agentMetadata: options.agentMetadata }),
   }
+  const streamOptions: StreamOptions = {
+    ...retryOptions,
+    ...(options?.toolSpecs?.length ? { toolSpecs: options.toolSpecs } : {}),
+    ...(options?.deferredTools?.size ? { deferredTools: options.deferredTools } : {}),
+    ...(options?.toolSearch && { toolSearch: options.toolSearch }),
+  }
 
+  let { stopReason, reply, usage } = await streamSummary(model, request, streamOptions)
+
+  if (stopReason === 'toolUse' && options?.toolSpecs?.length) {
+    logger.warn(`model=<${model.constructor.name}> | summary reply called a tool | asking again without the tool specs`)
+    try {
+      const retry = await streamSummary(model, request, retryOptions)
+      ;({ stopReason, reply } = retry)
+      usage = sumUsage(usage, retry.usage) ?? usage
+    } catch (error) {
+      logger.warn(
+        `model=<${model.constructor.name}>, error=<${error}> | summary retry failed | keeping the first reply`
+      )
+    }
+  }
+
+  if (stopReason === undefined || !SUMMARY_STOP_REASONS.has(stopReason)) {
+    logger.warn(
+      `model=<${model.constructor.name}>, stop_reason=<${stopReason}> | summary reply did not finish | ignoring the reply`
+    )
+    return { content: [], usage }
+  }
+  const text = (reply?.content ?? [])
+    .flatMap((block) => (block instanceof TextBlock ? [block.text] : []))
+    .join('\n')
+    .trim()
+  if (!text) return { content: [], usage }
+  return { content: [new SummaryBlock({ text })], usage }
+}
+
+/** Returns the stop reason, the reply and the usage of one summary request. */
+async function streamSummary(
+  model: Model,
+  request: Message[],
+  streamOptions: StreamOptions
+): Promise<{ stopReason: StopReason | undefined; reply: Message | undefined; usage: Usage }> {
+  const cancelSignal = streamOptions.cancelSignal
   let stopReason: StopReason | undefined
   let reply: Message | undefined
   let usage: Usage = createEmptyUsage()
-  const stream = new ModelProxy(model).streamAggregated(withInstructions(messages, instructions), streamOptions)
+  if (cancelSignal?.aborted) return { stopReason: 'cancelled', reply, usage }
+  const stream = new ModelProxy(model).streamAggregated(request, streamOptions)
   try {
     for (;;) {
       const next = await stream.next()
@@ -99,19 +153,19 @@ export async function summarizeWithStream(
       throw error
     }
   }
+  return { stopReason, reply, usage }
+}
 
-  if (stopReason === undefined || !SUMMARY_STOP_REASONS.has(stopReason)) {
-    logger.warn(
-      `model=<${model.constructor.name}>, stop_reason=<${stopReason}> | summary reply did not finish | ignoring the reply`
-    )
-    return { content: [], usage }
-  }
-  const text = (reply?.content ?? [])
-    .flatMap((block) => (block instanceof TextBlock ? [block.text] : []))
-    .join('\n')
-    .trim()
-  if (!text) return { content: [], usage }
-  return { content: [new SummaryBlock({ text })], usage }
+/**
+ * Returns the combined usage of two calls, or whichever one reported usage.
+ *
+ * @internal
+ */
+export function sumUsage(first: Usage | undefined, second: Usage | undefined): Usage | undefined {
+  if (first === undefined || second === undefined) return first ?? second
+  const total = { ...first }
+  accumulateUsage(total, second)
+  return total
 }
 
 /** Returns `messages` with `instructions` closing the final user turn, or in a user turn after it. */
