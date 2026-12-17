@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 307 (242 unit, 65 integ) |
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5555 (5274 unit, 281 integ) |
-| Ported cases | 4555 (4508 unit, 47 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5528 |
+| TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
+| Ported cases | 4570 (4522 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -459,7 +459,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 151 / 165 (hand count, 164 call sites)
+- Ported / total: 154 / 168 (hand count, 167 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by
@@ -479,8 +479,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     [RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)), and the two `await using` disposal cases
     (Rust has no async drop; `shutdown().await` is explicit and a drop with pending work warns,
     [RFC: explicit shutdown](../../team/designs/0022-rust-sdk.md#decision-explicit-shutdown)).
-  - Not ported yet: "rejects a toolUse block in a user prompt (%s) without breaking later calls", "does not run or
-    repair a preseeded user toolUse (%s)", "accepts assistant toolUse paired with a user toolResult in prompt history",
+  - "applies a refresh at once while the agent is idle" is
+    `removes_old_tools_and_adds_new_tools_when_on_tools_changed_fires`.
+  - Not ported yet: "keeps the tool list a running tool batch started with", "sends the tool list the
+    BeforeModelCallEvent hooks saw", "applies each client's latest pending refresh in configured order",
     "adds the recovered partial message to history and continues on the next invocation", "replaces every tool use,
     keeps metadata, and leaves partialMessage unmodified", "does not add an empty partial message to history", "does
     not add the partial message when a hook retries the model call", "does not add a message for other model errors",
@@ -795,13 +797,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/context-manager/__tests__/retrieval-tool.test.ts`
 
 - Rust tests: `strands/src/context_manager/retrieval_tool/tests.rs`
-- Ported / total: 25 / 27
+- Ported / total: 27 / 27
 - Gaps:
   - The callback's return value is checked as JSON, media as the tool result content it becomes.
   - Rust adds the full-retrieval cap and input validation through the tool.
   - The stored-audio `it.each` is `refuses_stored_audio_a_tool_result_cannot_carry`.
-  - Not ported yet: "adds the window note when a tool result ends with a window notice", "adds no window note to a span
-    ending in a window notice"
 
 ### `src/context-manager/strategies/__tests__/offload-strategy.test.ts`
 
@@ -908,7 +908,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Ported / total: out of scope
 - Gaps: `ContextOffloader` comes later
   ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)). Its `search.ts`, which
-  `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust tests
+  `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust tests, including the
+  `window notice` cases of `search.test.ts`
 
 ### `src/background-tasks/__tests__/background-tasks.test.ts`
 
@@ -2038,7 +2039,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/telemetry/tracer/tests.rs`, `strands/src/telemetry/tracer/memory/tests.rs` (memory spans,
   their "span attributes only" cases and `currentSpanContext`)
-- Ported / total: 106 / 114 (+0 / 3 `it.each`) (hand count, 115 call sites)
+- Ported / total: 113 / 114 (+0 / 3 `it.each`) (hand count, 115 call sites)
 - Gaps:
   - Spans are checked as exported `SpanData` (SDK layer and in-memory exporter) instead of mock-span calls; the opt-in
     and Langfuse environment comes through an injected lookup.
@@ -2051,11 +2052,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported: the `it.each` "returns null when ... throws internally" (4 rows; starting a `tracing` span cannot fail).
   - Rust adds span parenting, tool definitions omitted without the opt-in, array trace attributes, block types in the
     latest parts, and local-trace nesting with concurrent tool traces and a stale handle after a new invocation.
-  - Not ported yet: "leaves usage off the agent span", "leaves usage off the multi-agent and node spans", "still sets
-    usage on the model span", "keeps langfuse.observation.type on the agent span", "reports the accumulated usage on
-    the agent span by default", "reports the latest invocation usage on the agent span when opted in", "warns and
-    reports zero usage when opted in without a latest invocation", "is ignored with a single warning when usage is
-    recorded on model spans only", and the `it.each` tables "skips serialization when not recording ($spanType,
+  - Not ported yet: "leaves usage off the multi-agent and node spans" (Graph and Swarm come later), and the `it.each`
+    tables "skips serialization when not recording ($spanType,
     semconv=$semconv)" and "serializes when recording ($spanType, semconv=$semconv)"
 
 ### `src/telemetry/__tests__/local-trace.test.ts`
@@ -2185,7 +2183,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-interventions/cedar/__tests__/cedar.test.node.ts`
 
 - Rust tests: `strands/src/vended_interventions/cedar/tests.rs`
-- Ported / total: 42 / 42
+- Ported / total: 44 / 44
 - Gaps:
   - Invocation-state values are typed extensions (`UserId`, `Environment`).
   - Reload tests use a temp dir instead of the fixtures dir.
@@ -2539,15 +2537,15 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/telemetry.test.node.ts`
 
-- Rust tests: none
-- Ported / total: 0 / 37
+- Rust tests: `strands/src/telemetry/tests/agent.rs` (the model-spans-only case)
+- Ported / total: 1 / 37
 - Gaps:
   - A local OpenTelemetry pipeline on `MockModel`: span hierarchy, attributes, stop reasons, errors, timing, events,
     usage and concurrent agents.
   - The same assertions run through the SDK's layer into an in-memory exporter in `agent.tracer.test.node.ts` and
     `tracer.test.node.ts` (ported above); a one-to-one port of this file is a follow-up.
-  - Not ported yet: "counts each model call once across the trace with gen_ai_usage_on_model_spans_only".
-  - Rust does not read the `gen_ai_usage_on_model_spans_only` opt-in yet
+  - "counts each model call once across the trace with gen_ai_usage_on_model_spans_only" is
+    `counts_each_model_call_once_across_the_trace_with_gen_ai_usage_on_model_spans_only`
 
 ### `test/integ/tools/{bash,file-editor}.test.node.ts`, `test/integ/tools/{http-request,notebook}.test.ts`
 

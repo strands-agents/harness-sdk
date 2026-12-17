@@ -120,11 +120,17 @@ with mcp_client:
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:direct_integration"
 ```
 
+When the server announces that its tool list changed, the agent swaps in the new tools at once, in the same position
+in its tool list. During an invocation it waits until just before the next model call, or until the invocation ends,
+so one model call's hooks, request and tool calls all see the same tools.
+
 Tools can also be listed explicitly if needed:
 
 ```typescript
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:explicit_tools"
 ```
+
+Tools listed this way are a fixed snapshot: the agent does not see later changes to the server's tool list.
 
 </Tab>
 <Tab label="Rust">
@@ -138,6 +144,12 @@ or list its tools first when you need to inspect them:
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:integration_approaches"
 ```
+
+When the server announces that its tool list changed, the agent picks up the new tools in the same position in its
+tool list: before its next model call, when an invocation ends, or at the next direct tool call or
+`tool_registry_mut()`. While the agent is idle, `tools()` shows the old list until one of those.
+Tools you list yourself and pass to the agent are a fixed snapshot: the agent does not see later changes to the
+server's tool list.
 
 </Tab>
 </Tabs>
