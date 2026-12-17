@@ -4034,11 +4034,15 @@ class TestResumeDispatchedSibling:
         # Capture the real implementation before patching so the wrapper can delegate to it.
         real_stream_node_to_queue = graph._stream_node_to_queue
 
-        async def blocking_right_dispatch(node, event_queue, invocation_state, slots, batch_failed, queued=False):
+        async def blocking_right_dispatch(
+            node, event_queue, invocation_state, concurrency_limit, batch_failed, exceeds_max_concurrency=False
+        ):
             # Hold right in the DISPATCHED window until left's AfterNodeCallEvent has captured the state.
             if node.node_id == "right":
                 await release_right.wait()
-            await real_stream_node_to_queue(node, event_queue, invocation_state, slots, batch_failed, queued)
+            await real_stream_node_to_queue(
+                node, event_queue, invocation_state, concurrency_limit, batch_failed, exceeds_max_concurrency
+            )
 
         graph._stream_node_to_queue = blocking_right_dispatch  # type: ignore[method-assign]
 
@@ -4354,9 +4358,7 @@ def test_graph_max_concurrency_defaults_to_none():
 
 @pytest.mark.parametrize(("max_concurrency", "exp_peak"), [(1, 1), (2, 2), (None, 3)])
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_limits_nodes_in_batch(
-    mock_strands_tracer, mock_use_span, max_concurrency, exp_peak
-):
+async def test_graph_max_concurrency_respects_limit(mock_strands_tracer, mock_use_span, max_concurrency, exp_peak):
     builder = GraphBuilder()
     builder.add_node(create_slow_mock_agent("a"), "a")
     for node_id in ("b", "c", "d"):
@@ -4389,8 +4391,8 @@ async def test_graph_max_concurrency_limits_nodes_in_batch(
 
 
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_fan_in_runs_join_once_on_resume(mock_strands_tracer, mock_use_span):
-    """A join fed by a sibling still waiting for a slot is not resumed early, so it runs once."""
+async def test_graph_max_concurrency_executes_join_once_on_resume(mock_strands_tracer, mock_use_span):
+    """A join fed by a node still waiting to launch is not resumed early, so it runs once."""
 
     def build(agents):
         builder = GraphBuilder()
@@ -4446,7 +4448,7 @@ async def test_graph_max_concurrency_node_timeout_cancels_queued_sibling(mock_st
 
 
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_node_failure_does_not_start_queued_sibling(mock_strands_tracer, mock_use_span):
+async def test_graph_max_concurrency_node_failure_stops_scheduling_nodes(mock_strands_tracer, mock_use_span):
     failing = create_mock_agent("a")
 
     async def failing_stream(*args, **kwargs):
@@ -4468,12 +4470,12 @@ async def test_graph_max_concurrency_node_failure_does_not_start_queued_sibling(
         await graph.invoke_async("go")
 
     assert before_calls == ["a"]
-    assert graph.nodes["b"].execution_status == Status.PENDING
+    assert graph.nodes["b"].execution_status == Status.DISPATCHED
     assert agent_b.stream_async.call_count == 0
 
 
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_slot_wait_not_charged_to_node_timeout(mock_strands_tracer, mock_use_span):
+async def test_graph_max_concurrency_launch_wait_not_charged_to_node_timeout(mock_strands_tracer, mock_use_span):
     def agent_sleeping(name, seconds):
         agent = create_mock_agent(name)
         mock_result = agent.return_value
@@ -4488,7 +4490,7 @@ async def test_graph_max_concurrency_slot_wait_not_charged_to_node_timeout(mock_
     builder = GraphBuilder()
     builder.add_node(agent_sleeping("a", 0.2), "a")
     builder.add_node(agent_sleeping("b", 0.2), "b")
-    # b waits ~0.2s for a's slot, then runs ~0.2s: over the timeout in total, under it per run.
+    # b waits ~0.2s to launch, then runs ~0.2s: over the timeout in total, under it per run.
     graph = builder.set_max_concurrency(1).set_node_timeout(0.3).build()
 
     result = await graph.invoke_async("go")
@@ -4498,8 +4500,8 @@ async def test_graph_max_concurrency_slot_wait_not_charged_to_node_timeout(mock_
 
 
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_resumes_queued_branch(mock_strands_tracer, mock_use_span):
-    """A node still waiting for a slot when state is persisted runs on resume; finished siblings don't."""
+async def test_graph_max_concurrency_resumes_parallel_branches(mock_strands_tracer, mock_use_span):
+    """A node still waiting to launch when state is persisted runs on resume; finished siblings don't."""
 
     def build(agents):
         builder = GraphBuilder()
@@ -4543,7 +4545,7 @@ async def _stream_events_and_before_calls(graph):
     return await asyncio.wait_for(collect(), timeout=5), before_calls
 
 
-def _build_capped_fan_out(agents, session_manager=None):
+def _build_max_concurrency_fan_out(agents, session_manager=None):
     builder = GraphBuilder()
     if session_manager is not None:
         builder.set_session_manager(session_manager)
@@ -4578,10 +4580,10 @@ def _create_slow_interrupting_agent(name):
 
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
+async def test_graph_max_concurrency_stops_scheduling_nodes_once_interrupted(
     mock_strands_tracer, mock_use_span, tmp_path, restored
 ):
-    """A sibling still waiting for a slot does not start once the batch is interrupted (TS parity)."""
+    """A node still waiting to launch does not start once the batch is interrupted (TS parity)."""
     agents = {
         "a": create_slow_mock_agent("a"),
         "b": _create_slow_interrupting_agent("b"),
@@ -4589,9 +4591,9 @@ async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
     }
     if restored:
         live_dir, restored_dir = tmp_path / "live", tmp_path / "restored"
-        source = _build_capped_fan_out(
+        source = _build_max_concurrency_fan_out(
             {node_id: create_slow_mock_agent(node_id) for node_id in ("a", "b", "c")},
-            FileSessionManager(session_id="capped-interrupt", storage_dir=str(live_dir)),
+            FileSessionManager(session_id="max-concurrency-interrupt", storage_dir=str(live_dir)),
         )
 
         def snapshot_after_a(event):
@@ -4601,12 +4603,12 @@ async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
 
         source.add_hook(snapshot_after_a, BeforeNodeCallEvent)
         await source.invoke_async("go")
-        graph = _build_capped_fan_out(
-            agents, FileSessionManager(session_id="capped-interrupt", storage_dir=str(restored_dir))
+        graph = _build_max_concurrency_fan_out(
+            agents, FileSessionManager(session_id="max-concurrency-interrupt", storage_dir=str(restored_dir))
         )
         assert graph._resume_next_nodes == [graph.nodes["b"], graph.nodes["c"]]
     else:
-        graph = _build_capped_fan_out(agents)
+        graph = _build_max_concurrency_fan_out(agents)
 
     events, before_calls = await _stream_events_and_before_calls(graph)
 
@@ -4620,8 +4622,10 @@ async def test_graph_max_concurrency_interrupt_stops_admitting_queued_sibling(
 
 
 @pytest.mark.asyncio
-async def test_graph_max_concurrency_execution_timeout_checked_on_slot_admission(mock_strands_tracer, mock_use_span):
-    """execution_timeout stops a capped batch when a waiting node would get its slot."""
+async def test_graph_max_concurrency_execution_timeout_checked_before_launching_node(
+    mock_strands_tracer, mock_use_span
+):
+    """execution_timeout stops a batch when a node waiting for max_concurrency would launch."""
     slow_agent = create_mock_agent("slow")
 
     async def slow_stream(*args, **kwargs):
@@ -4630,14 +4634,14 @@ async def test_graph_max_concurrency_execution_timeout_checked_on_slot_admission
         yield {"result": slow_agent.return_value}
 
     slow_agent.stream_async = Mock(side_effect=slow_stream)
-    queued_agent = create_mock_agent("queued")
+    waiting_agent = create_mock_agent("waiting")
     builder = GraphBuilder()
     builder.add_node(slow_agent, "slow")
-    builder.add_node(queued_agent, "queued")
+    builder.add_node(waiting_agent, "waiting")
     builder.add_node(create_mock_agent("down"), "down")
-    builder.add_edge("queued", "down")
+    builder.add_edge("waiting", "down")
     builder.set_entry_point("slow")
-    builder.set_entry_point("queued")
+    builder.set_entry_point("waiting")
     graph = builder.set_max_concurrency(1).set_execution_timeout(0.05).build()
 
     events, before_calls = await _stream_events_and_before_calls(graph)
@@ -4646,6 +4650,53 @@ async def test_graph_max_concurrency_execution_timeout_checked_on_slot_admission
     assert result.status == Status.FAILED
     assert [node.node_id for node in result.execution_order] == ["slow"]
     assert before_calls == ["slow"]
-    assert graph.nodes["queued"].execution_status == Status.PENDING
-    assert queued_agent.stream_async.call_count == 0
+    assert graph.nodes["waiting"].execution_status == Status.DISPATCHED
+    assert waiting_agent.stream_async.call_count == 0
     assert not [e for e in events if e.get("type") == "multiagent_handoff"]
+
+
+@pytest.mark.asyncio
+async def test_graph_max_concurrency_executes_join_once_on_resume_after_failure(mock_strands_tracer, mock_use_span):
+    """A node not launched because a sibling failed stays outstanding, so a join it feeds runs once on resume."""
+
+    def failing_agent(name):
+        agent = create_mock_agent(name)
+
+        async def failing_stream(*args, **kwargs):
+            yield {"agent_start": True}
+            await asyncio.sleep(0.01)
+            raise RuntimeError(f"{name} boom")
+
+        agent.stream_async = Mock(side_effect=failing_stream)
+        return agent
+
+    def build(agents):
+        builder = GraphBuilder()
+        for node_id, agent in agents.items():
+            builder.add_node(agent, node_id)
+        builder.add_edge("a", "c")
+        builder.add_edge("b", "c")
+        for node_id in ("a", "f", "b"):
+            builder.set_entry_point(node_id)
+        return builder.set_graph_id("g").set_max_concurrency(1).build()
+
+    graph1 = build(
+        {
+            "a": create_slow_mock_agent("a"),
+            "f": failing_agent("f"),
+            "b": create_slow_mock_agent("b"),
+            "c": create_slow_mock_agent("c"),
+        }
+    )
+    with pytest.raises(RuntimeError, match="f boom"):
+        await graph1.invoke_async("go")
+    payload = graph1.serialize_state()
+    assert graph1.nodes["b"].execution_status == Status.DISPATCHED
+    assert payload["next_nodes_to_execute"] == ["f", "b"]
+
+    agents2 = {node_id: create_slow_mock_agent(node_id) for node_id in ("a", "f", "b", "c")}
+    graph2 = build(agents2)
+    graph2.deserialize_state(payload)
+    await graph2.invoke_async("go")
+
+    assert agents2["c"].stream_async.call_count == 1

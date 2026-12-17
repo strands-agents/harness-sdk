@@ -421,7 +421,7 @@ class GraphBuilder:
     def set_max_concurrency(self, max_concurrency: int) -> "GraphBuilder":
         """Set maximum number of nodes executing concurrently within a batch.
 
-        Time spent waiting for a slot is not charged to the node timeout. The cap does not apply to nested graphs.
+        Time a node waits to launch is not charged to the node timeout. The limit does not apply to nested graphs.
 
         Args:
             max_concurrency: Maximum concurrent node executions
@@ -968,21 +968,21 @@ class Graph(MultiAgentBase):
             node.execution_status = Status.DISPATCHED
 
         batch_failed = asyncio.Event()
-        slots: contextlib.AbstractAsyncContextManager[Any] = (
+        concurrency_limit: contextlib.AbstractAsyncContextManager[Any] = (
             asyncio.Semaphore(self.max_concurrency) if self.max_concurrency is not None else contextlib.nullcontext()
         )
 
         # Start all node streams as independent tasks
-        # Tasks acquire slots in creation order, so nodes past the cap are the ones that wait for a slot.
+        # Tasks acquire the limit in creation order, so nodes past max_concurrency are the ones that wait to launch.
         tasks = [
             asyncio.create_task(
                 self._stream_node_to_queue(
                     node,
                     event_queue,
                     invocation_state,
-                    slots,
+                    concurrency_limit,
                     batch_failed,
-                    queued=self.max_concurrency is not None and index >= self.max_concurrency,
+                    exceeds_max_concurrency=self.max_concurrency is not None and index >= self.max_concurrency,
                 )
             )
             for index, node in enumerate(nodes)
@@ -1037,27 +1037,30 @@ class Graph(MultiAgentBase):
         node: GraphNode,
         event_queue: asyncio.Queue[Any | None | BaseException],
         invocation_state: dict[str, Any],
-        slots: contextlib.AbstractAsyncContextManager[Any],
+        concurrency_limit: contextlib.AbstractAsyncContextManager[Any],
         batch_failed: asyncio.Event,
-        queued: bool = False,
+        exceeds_max_concurrency: bool = False,
     ) -> None:
         """Stream events from a node to the shared queue with optional timeout."""
         try:
-            # Acquired outside node_timeout so time spent waiting for a slot is not charged to the node
-            async with slots:
-                # Like TS, a node that waited for a slot is not admitted once the run is interrupted or timed out.
-                if queued and self.state.status == Status.EXECUTING:
+            # Acquired outside node_timeout so time spent waiting to launch is not charged to the node
+            async with concurrency_limit:
+                # Like TS, stop scheduling new nodes once the run is interrupted, failed or timed out.
+                if exceeds_max_concurrency and self.state.status == Status.EXECUTING:
                     should_continue, reason = self.state.should_continue(
                         max_node_executions=None, execution_timeout=self.execution_timeout
                     )
                     if not should_continue:
                         self.state.status = Status.FAILED
                         logger.debug("reason=<%s> | stopping execution", reason)
-                if queued and (batch_failed.is_set() or self.state.status != Status.EXECUTING):
-                    node.execution_status = Status.PENDING
+                if exceeds_max_concurrency and (batch_failed.is_set() or self.state.status != Status.EXECUTING):
+                    # Interrupt resume of never-started nodes is #7234. After a failure the node stays DISPATCHED,
+                    # so resume counts it as outstanding and a join it feeds runs once.
+                    if self.state.status == Status.INTERRUPTED and not batch_failed.is_set():
+                        node.execution_status = Status.PENDING
                     return
 
-                # Mark the batch failed before this node's slot is released, so no queued sibling starts.
+                # Mark the batch failed before this node releases the limit, so no waiting node launches.
                 try:
                     # Apply timeout to the entire streaming process if configured
                     if self.node_timeout is not None:
@@ -1081,9 +1084,6 @@ class Graph(MultiAgentBase):
                     batch_failed.set()
                     raise
         except asyncio.CancelledError as error:
-            if queued and node.execution_status == Status.DISPATCHED:
-                # Cancelled while waiting for a slot, so it never started.
-                node.execution_status = Status.PENDING
             await event_queue.put(error)
             raise
         except Exception as error:
