@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { makeBash, makeShell, ShellTimeoutError, ShellExecutionError, type ShellOutput } from '../index.js'
 import { BashTimeoutError, BashSessionError } from '../../bash/types.js'
 import { Agent, TextBlock, ToolResultBlock, type ToolContext } from '../../../index.js'
@@ -13,8 +13,8 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 
 describe.skipIf(process.platform === 'win32')('makeShell', () => {
-  const createContext = (): ToolContext => {
-    const agent = createMockAgent()
+  const createContext = (sandbox?: TestSandbox): ToolContext => {
+    const agent = createMockAgent(sandbox ? { extra: { sandbox } } : undefined)
     return {
       toolUse: { name: 'shell', toolUseId: 'test-id', input: {} },
       agent,
@@ -26,9 +26,13 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
     }
   }
 
-  const createSandboxShell = (): { sandboxShell: ReturnType<typeof makeShell>; context: ToolContext } => {
-    const workDir = mkdtempSync(join(tmpdir(), 'shell-sandbox-test-'))
-    return { sandboxShell: makeShell(new TestSandbox(workDir)), context: createContext() }
+  const createSandboxShell = (): {
+    sandboxShell: ReturnType<typeof makeShell>
+    context: ToolContext
+    sandbox: TestSandbox
+  } => {
+    const sandbox = new TestSandbox(mkdtempSync(join(tmpdir(), 'shell-sandbox-test-')))
+    return { sandboxShell: makeShell(sandbox), context: createContext(sandbox), sandbox }
   }
 
   it('executes command via sandbox', async () => {
@@ -66,6 +70,62 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
   it('respects timeout', async () => {
     const { sandboxShell, context } = createSandboxShell()
     await expect(sandboxShell.invoke({ command: 'sleep 10', timeout: 0.1 }, context)).rejects.toThrow()
+  })
+
+  describe('cancellation', () => {
+    it.each([
+      ['bound', undefined],
+      ['bound', 7],
+      ['agent', undefined],
+      ['agent', 7],
+    ] as const)('forwards the execution-scoped signal to the %s sandbox with timeout %s', async (binding, timeout) => {
+      const { sandboxShell, context, sandbox } = createSandboxShell()
+      const shell = binding === 'bound' ? sandboxShell : makeShell()
+      const controller = new AbortController()
+      const execute = vi.spyOn(sandbox, 'execute').mockResolvedValue({
+        type: 'executionResult',
+        stdout: 'done',
+        stderr: '',
+        exitCode: 0,
+        outputFiles: [],
+      })
+      const result = await shell.invoke(
+        { command: 'test-command', timeout },
+        {
+          ...context,
+          cancelSignal: controller.signal,
+        }
+      )
+
+      expect(controller.signal).not.toBe(context.agent.cancelSignal)
+      expect(execute).toHaveBeenCalledExactlyOnceWith('test-command', {
+        timeout: timeout ?? 120,
+        signal: controller.signal,
+      })
+      expect(result).toEqual({ output: 'done', error: '', exit_code: 0 })
+    })
+
+    it('rejects pre-aborted work without executing a command', async () => {
+      const { sandboxShell, context, sandbox } = createSandboxShell()
+      const controller = new AbortController()
+      controller.abort(new Error('caller cancellation'))
+      const execute = vi.spyOn(sandbox, 'execute').mockResolvedValue({
+        type: 'executionResult',
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        outputFiles: [],
+      })
+
+      const error = await sandboxShell
+        .invoke({ command: 'must-not-run' }, { ...context, cancelSignal: controller.signal })
+        .catch((e) => e)
+      expect(error).toBeInstanceOf(SandboxAbortError)
+      // Same shape as a call aborted mid-run, so the model sees one result format for cancellation.
+      const partial = { output: '', error: '', exit_code: 130 }
+      expect(error.message).toBe(`Execution aborted\n${JSON.stringify(partial)}`)
+      expect(execute).not.toHaveBeenCalled()
+    })
   })
 
   it('throws ShellTimeoutError on timeout', async () => {

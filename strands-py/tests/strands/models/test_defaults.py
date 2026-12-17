@@ -86,6 +86,7 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("global.openai.gpt-6.1-sol") == 1_000_000
         assert get_context_window_limit("us.openai.gpt-6.1-terra") == 1_050_000
         assert get_context_window_limit("us.openai.gpt-6.2-astra") == 1_050_000
+        assert get_context_window_limit("global.openai.gpt-6.3-astra") == 1_050_000
         assert get_context_window_limit("global.openai.gpt-6.2-sol") == 1_050_000
         assert get_context_window_limit("in.openai.gpt-5.6-luna") == 1_050_000
 
@@ -119,6 +120,7 @@ class TestGetContextWindowLimit:
     def test_known_openai(self):
         assert get_context_window_limit("chat-latest") == 272_000
         assert get_context_window_limit("gpt-6.2-astra") == 1_050_000
+        assert get_context_window_limit("gpt-6.3-astra") == 1_050_000
         assert get_context_window_limit("gpt-6.2-sol") == 1_050_000
         assert get_context_window_limit("gpt-6-astra") == 1_050_000
         assert get_context_window_limit("gpt-6.1-sol") == 1_050_000

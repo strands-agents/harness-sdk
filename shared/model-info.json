@@ -245,7 +245,7 @@
         "promptCaching": "cachePoints",
         "forcedToolChoice": false,
         "serverSideSummary": true,
-        "temporaryMessages": true,
+        "temporaryMessages": false,
         "defaultEffort": "high",
         "deferredToolLoading": "native",
         "acceptedMimeTypes": [
@@ -798,10 +798,25 @@
         "chatCompletionsTools": "unsupported",
         "systemPromptPlacement": "message",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-6.2-sol": {
+      "limits": {
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "chatCompletionsTools": "unsupported",
+        "systemPromptPlacement": "message",
+        "defaultEffort": "low",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
+      }
+    },
+    "gpt-6.3-astra": {
       "limits": {
         "contextWindow": 1050000,
         "maxOutputTokens": 128000
@@ -822,7 +837,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-6.1-sol": {
@@ -833,7 +849,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "openai.gpt-6.1-sol": {
@@ -855,7 +872,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "openai.gpt-6.1-terra": {
@@ -876,7 +894,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-6-luna": {
@@ -887,7 +906,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-6-cyber": {
@@ -906,7 +926,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.6-sol": {
@@ -917,7 +938,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.6-terra": {
@@ -928,7 +950,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.6-luna": {
@@ -939,7 +962,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "openai.gpt-5.6-cyber": {
@@ -980,7 +1004,8 @@
       },
       "capabilities": {
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.5-pro": {
@@ -988,7 +1013,8 @@
         "contextWindow": 1050000
       },
       "capabilities": {
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.4": {
@@ -997,7 +1023,8 @@
       },
       "capabilities": {
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.4-pro": {
@@ -1005,7 +1032,8 @@
         "contextWindow": 1050000
       },
       "capabilities": {
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.4-mini": {
@@ -1014,7 +1042,8 @@
       },
       "capabilities": {
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
+        "deferredToolLoading": "native"
       }
     },
     "gpt-5.4-nano": {

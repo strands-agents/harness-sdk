@@ -8,6 +8,14 @@
 //! `gen_ai_span_attributes_only`), and a Langfuse endpoint records message content as span
 //! attributes. Any `tracing` subscriber sees the spans.
 //!
+//! `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED` set to `true` (case-insensitive) silences the
+//! Strands spans, for every `tracing` subscriber including `fmt` logs, and metrics; the agent's
+//! [`AgentMetrics`] and [`AgentTrace`] are still collected.
+//! `OTEL_SDK_DISABLED` is the OpenTelemetry-standard flag, but the Rust OpenTelemetry SDK does not
+//! read it, so in Rust both variables silence only Strands and the host's own pipeline keeps
+//! recording. Both are read when an agent or
+//! memory manager is built, so set them first.
+//!
 //! Span fields carry names, ids and token counts only, so a `fmt` subscriber's log lines stay
 //! small. Message content (prompts, messages, tool arguments and results, tool definitions) is
 //! recorded only on spans an OpenTelemetry layer exports.
@@ -88,7 +96,7 @@ pub use config::{
 };
 pub use meter::{AgentLoopMetricsData, AgentMetrics, InvocationMetricsData, ToolMetricsData, ToolUsage};
 pub(crate) use meter::{Cycle, Meter};
-pub(crate) use span::InSpan;
+pub(crate) use span::{InSpan, SpanError};
 pub use tracer::AgentTrace;
 pub(crate) use tracer::{
     AgentSpan, AgentSpanContext, EndAgentSpanOptions, EndMemoryAddSpanOptions, EndMemoryExtractSpanOptions,

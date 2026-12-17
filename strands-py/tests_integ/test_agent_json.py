@@ -10,4 +10,11 @@ def test_load_agent_from_config():
     assert "You use the say tool to communicate" == agent.system_prompt
     assert agent.tool_names[0] == "say"
     assert agent.model.get_config().get("model_id") == "global.anthropic.claude-sonnet-4-5-20250929-v1:0"
-    assert "hello" in str(result).lower()
+    # The agent may say hello only through the tool and end with an empty reply.
+    said = " ".join(
+        block["toolUse"]["input"].get("input", "")
+        for message in agent.messages
+        for block in message["content"]
+        if "toolUse" in block and block["toolUse"]["name"] == "say"
+    )
+    assert "hello" in f"{result} {said}".lower()

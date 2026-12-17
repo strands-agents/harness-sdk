@@ -104,6 +104,14 @@ describe('McpClient.loadServers', () => {
     expect(clients).toHaveLength(1)
   })
 
+  it('passes startupTimeout from config through to the client options', async () => {
+    const { resolveServerConfigs } = await import('../config.node.js')
+    const configs = await resolveServerConfigs({
+      server: { url: 'https://example.com/mcp', startupTimeout: 5000 },
+    })
+    expect(configs[0]!.startupTimeout).toBe(5000)
+  })
+
   describe('transport detection', () => {
     it('creates StdioClientTransport when command is present', async () => {
       const clients = await McpClient.loadServers({

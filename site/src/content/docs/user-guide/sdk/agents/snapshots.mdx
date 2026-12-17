@@ -190,7 +190,7 @@ Select fields through presets, includes, and excludes. The resolution order is *
 </Tabs>
 
 :::note
-The `"session"` preset is currently the only available preset. It includes the same fields that the [Session Manager](./session-management.mdx) persists by default.
+The `"session"` preset is currently the only available preset. In TypeScript and Rust it includes the same fields that the [Session Manager](./session-management.mdx) persists by default. In Python the Session Manager also persists `system_prompt`, which the preset leaves out.
 :::
 
 Use `include` to select specific fields without a preset, or to add fields on top of a preset. Use `exclude` to remove fields from a preset:

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { KeywordSearchStrategy } from '../keyword.js'
+import { KeywordSearchStrategy, stem, tokenize, tokenOverlapScore } from '../keyword.js'
 import { InMemoryStorage } from '../../in-memory-storage.js'
 
 describe('KeywordSearchStrategy', () => {
@@ -142,5 +142,42 @@ describe('KeywordSearchStrategy', () => {
 
     expect(results).toHaveLength(20)
     expect(maxInFlight).toBe(8)
+  })
+
+  it('matches inflected word forms in queries and entries', async () => {
+    const storage = new InMemoryStorage()
+    await storage.write('prefs.md', new TextEncoder().encode('User prefers Amazon Nova models.'))
+
+    const results = await KeywordSearchStrategy.search(storage, 'What model family do I prefer?')
+
+    expect(results.map(({ key, score }) => [key, score])).toStrictEqual([['prefs.md', 2]])
+    for (const query of ['model family prefer', 'preferred models', 'preferring model']) {
+      expect((await KeywordSearchStrategy.search(storage, query)).map(({ key }) => key)).toStrictEqual(['prefs.md'])
+    }
+  })
+})
+
+describe('stem', () => {
+  it.each([
+    ['models', 'model'],
+    ['prefers', 'prefer'],
+    ['preferred', 'prefer'],
+    ['preferring', 'prefer'],
+    ['cities', 'city'],
+    ['tried', 'try'],
+    ['processes', 'process'],
+    ['watches', 'watch'],
+    ['running', 'run'],
+    ['deployed', 'deploy'],
+  ])('stems %s to %s', (token, expected) => {
+    expect(stem(token)).toBe(expected)
+  })
+
+  it.each(['class', 'status', 'this', 'speed', 'string', 'world_1', 'café'])('leaves %s unchanged', (token) => {
+    expect(stem(token)).toBe(token)
+  })
+
+  it('counts singular and plural forms in content once', () => {
+    expect(tokenOverlapScore(tokenize('model'), 'model models')).toBe(1)
   })
 })

@@ -128,6 +128,8 @@ export interface McpListToolsOptions {
 
 const MINIMUM_POLL_INTERVAL_MS = 10
 const MAX_TIMER_DELAY_MS = 2_147_483_647
+/** Longest wait for an abandoned startup-timeout connect to finish unwinding before rethrowing. */
+const ABANDONED_CONNECT_SETTLE_MS = 1000
 const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks'
 const TASKS_PROTOCOL_VERSION = '2026-07-28'
 
@@ -235,6 +237,21 @@ export class McpTaskFailedError extends Error {
   }
 }
 
+/** Error thrown when the server does not finish starting within `startupTimeout`. */
+export class McpStartupTimeoutError extends Error {
+  /** The name of the client whose startup timed out, since an agent connects several concurrently. */
+  public readonly clientName: string
+  /** The startup budget in milliseconds that was exceeded. */
+  public readonly timeoutMs: number
+
+  public constructor(clientName: string, timeoutMs: number) {
+    super(`MCP client '${clientName}' did not start in ${timeoutMs} ms (startupTimeout)`)
+    this.name = 'McpStartupTimeoutError'
+    this.clientName = clientName
+    this.timeoutMs = timeoutMs
+  }
+}
+
 /** Options for MCP tool invocation. */
 export interface McpCallToolOptions {
   /** AbortSignal to cancel the in-flight request. */
@@ -289,6 +306,9 @@ export interface McpClientOptions extends RuntimeConfig {
   /** When true, connection failures and overlong prefixed names during tool listing are skipped with warnings. */
   continueOnError?: boolean
 
+  /** Timeout in milliseconds for the whole connect: transport start, the version probe (on stdio a separate short-lived launch that gets a quarter of the budget), and the `initialize` handshake. Defaults to 30000; on expiry the client and transport are closed and connect fails with `McpStartupTimeoutError`. */
+  startupTimeout?: number
+
   /** Called when the server emits a log message. Defaults to routing through the Strands logger. */
   logHandler?: (params: LoggingMessageNotificationParams) => void
 }
@@ -340,6 +360,9 @@ export class McpClient extends ToolProvider {
   /** Default task lifecycle request timeout in milliseconds. */
   public static readonly DEFAULT_REQUEST_TIMEOUT = 60000
 
+  /** Default startup budget in milliseconds for connect: transport start, the version probe (a second launch on stdio), and the `initialize` handshake. */
+  public static readonly DEFAULT_STARTUP_TIMEOUT = 30000
+
   /** Default polling interval when a legacy task response omits `pollInterval`. */
   public static readonly DEFAULT_POLL_INTERVAL_MS = 1000
 
@@ -350,6 +373,25 @@ export class McpClient extends ToolProvider {
    * @param defaults - Options applied to all clients unless overridden per-server.
    * @param options - Loader behavior, such as prefixing tools with the server name.
    * @returns An array of McpClient instances ready to be passed to an Agent.
+   *
+   * @example
+   * ```typescript
+   * const clients = await McpClient.loadServers(
+   *   {
+   *     documentation: {
+   *       command: 'uvx',
+   *       args: ['awslabs.aws-documentation-mcp-server@latest'],
+   *     },
+   *     'remote-api': { url: 'https://api.example.com/mcp/' },
+   *   },
+   *   undefined,
+   *   { prefixWithServerName: true }
+   * )
+   *
+   * const agent = new Agent({ tools: clients })
+   * ```
+   *
+   * The same config can be read from a JSON file: `McpClient.loadServers('mcp.json')`.
    */
   public static async loadServers(
     config: string | Record<string, McpServerConfig>,
@@ -388,6 +430,7 @@ export class McpClient extends ToolProvider {
   private _state: McpConnectionState
   private _client: TaskClient
   private _continueOnError: boolean
+  private readonly _startupTimeoutMs: number
   private _logHandler: (params: LoggingMessageNotificationParams) => void
   private _disableMcpInstrumentation: boolean
   private _tasksConfig: ResolvedTasksConfig | undefined
@@ -424,6 +467,8 @@ export class McpClient extends ToolProvider {
     this._buildTransport = McpClient._resolveTransportBuilder(args)
     this._state = 'disconnected'
     this._continueOnError = args.continueOnError ?? false
+    if (args.startupTimeout !== undefined) assertPositiveDuration(args.startupTimeout, 'MCP startup timeout')
+    this._startupTimeoutMs = args.startupTimeout ?? McpClient.DEFAULT_STARTUP_TIMEOUT
     this._logHandler = args.logHandler ?? defaultLogHandler
     this._tasksConfig = resolveTasksConfig(args.tasksConfig)
     this._progressCallback = args.progressCallback
@@ -432,12 +477,12 @@ export class McpClient extends ToolProvider {
     this._listMaxPages = args.listMaxPages
     this._toolFilters = args.toolFilters
     this._callerSuppliedTransport = !!args.transport
-    this._client = this._createClient()
     if (typeof args.transport === 'function') {
       McpClient._assertTransportConfig(args)
     } else {
       this._installTransport(McpClient._resolveTransport(args))
     }
+    this._client = this._createClient()
 
     this._disableMcpInstrumentation = args.disableMcpInstrumentation ?? false
   }
@@ -466,7 +511,18 @@ export class McpClient extends ToolProvider {
       {
         capabilities,
         ...(this._listMaxPages !== undefined && { listMaxPages: this._listMaxPages }),
-        versionNegotiation: { mode: 'auto' },
+        // Only on stdio is a probe timeout the legacy fallback path, so only stdio gets a
+        // quarter of the startup budget for the probe: with the vendor default (the request
+        // timeout, here the whole budget) the outer startup timer would always win and the
+        // fallback would never run. On HTTP and SSE a probe timeout is a hard error and the
+        // probe absorbs the server's cold start, so those keep the vendor default.
+        versionNegotiation: {
+          mode: 'auto',
+          ...(this._transport !== undefined &&
+            isStdioShapedTransport(this._transport) && {
+              probe: { timeoutMs: Math.max(1, Math.floor(this._startupTimeoutMs / 4)) },
+            }),
+        },
         listChanged: {
           tools: {
             autoRefresh: false,
@@ -588,7 +644,11 @@ export class McpClient extends ToolProvider {
     if (!this._connectAttempted) {
       // A disconnect that cancels this attempt closes these instances, so the next attempt rebuilds.
       this._connectAttempted = true
-      if (!this._transport) this._installTransport(this._buildTransport())
+      if (this._transport) return
+      const transport = this._buildTransport()
+      this._installTransport(transport)
+      // The constructor's client had no transport to size the stdio version probe for.
+      if (isStdioShapedTransport(transport)) this._client = this._createClient()
       return
     }
     await this._closeTaskSession()
@@ -614,6 +674,8 @@ export class McpClient extends ToolProvider {
    * @param options - Optional abort signal that stops this caller's wait. The connection attempt
    *                  itself continues for other callers awaiting it.
    * @returns A promise that resolves when the connection is established.
+   * @throws McpStartupTimeoutError When the connect does not finish within `startupTimeout` and
+   *                                `continueOnError` is false.
    */
   public async connect(reconnect: boolean = false, options?: { signal?: AbortSignal }): Promise<void> {
     const signal = options?.signal
@@ -676,7 +738,7 @@ export class McpClient extends ToolProvider {
       }
 
       this._connectAttempted = true
-      await client.connect(this._transport as Transport)
+      await this._connectWithinStartupBudget()
       this._assertConnectionCurrent(generation)
       this._state = 'connected'
     } catch (error) {
@@ -689,6 +751,59 @@ export class McpClient extends ToolProvider {
       logger.warn(
         `client=<${this._clientName}>, error=<${error}> | MCP server failed to connect, continuing (continueOnError)`
       )
+    }
+  }
+
+  /**
+   * Bounds the vendor connect with the startup budget. The budget doubles as the `initialize`
+   * request timeout so the MCP SDK cancels the handshake itself; the outer race covers
+   * `transport.start()`, which the request timeout cannot see. Expiry closes the client and
+   * transport so a hung server does not keep a half-open connection or child process.
+   */
+  private async _connectWithinStartupBudget(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expiry = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new McpStartupTimeoutError(this._clientName, this._startupTimeoutMs)),
+        this._startupTimeoutMs
+      )
+    })
+    const connecting = this._client.connect(this._transport as Transport, { timeout: this._startupTimeoutMs })
+    try {
+      await Promise.race([connecting, expiry])
+    } catch (error) {
+      if (error instanceof McpStartupTimeoutError) {
+        const settled = connecting.catch(() => undefined)
+        // Closed independently: a failed client close must not leave the transport's child process running.
+        try {
+          await this._client.close()
+        } catch (closeError) {
+          logger.debug(
+            `client=<${this._clientName}>, error=<${closeError}> | client close after startup timeout failed`
+          )
+        }
+        try {
+          await this._transport?.close()
+        } catch (closeError) {
+          logger.debug(
+            `client=<${this._clientName}>, error=<${closeError}> | transport close after startup timeout failed`
+          )
+        }
+        // The abandoned vendor connect closes the transport again as it unwinds; wait for it to
+        // settle so its teardown cannot kill the child a retry just spawned. Bounded, since a
+        // transport start that never settles would otherwise hang this wait.
+        let settleTimer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([
+          settled,
+          new Promise<void>((resolveSettle) => {
+            settleTimer = setTimeout(resolveSettle, ABANDONED_CONNECT_SETTLE_MS)
+          }),
+        ])
+        clearTimeout(settleTimer)
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -1714,6 +1829,11 @@ async function raceWithAbort<Result>(promise: Promise<Result>, signal: AbortSign
       }
     )
   })
+}
+
+/** The vendor's own stdio detection; it gates whether a probe timeout falls back to legacy. */
+function isStdioShapedTransport(transport: McpTransport): boolean {
+  return 'stderr' in transport && 'pid' in transport
 }
 
 function assertPositiveDuration(value: number, name: string): void {

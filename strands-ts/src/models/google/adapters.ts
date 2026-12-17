@@ -43,6 +43,24 @@ export const FINISH_REASON_MAP: Partial<Record<GeminiFinishReason, StopReason>> 
 // =============================================================================
 
 /**
+ * Splits a user turn's parts into one content for the parts, or two when function responses sit alongside other parts.
+ *
+ * Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+ * turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+ */
+function splitFunctionResponses(parts: Part[], role: 'user' | 'model'): Content[] {
+  const responses = parts.filter((part) => part.functionResponse)
+  if (role !== 'user' || responses.length === 0 || responses.length === parts.length) {
+    return [{ role, parts }]
+  }
+  const others = parts.filter((part) => !part.functionResponse)
+  return [
+    { role, parts: responses },
+    { role, parts: others },
+  ]
+}
+
+/**
  * Formats an array of messages for the Gemini API.
  *
  * @param messages - SDK messages to format
@@ -71,10 +89,8 @@ export function formatMessages(messages: Message[]): Content[] {
     }
 
     if (parts.length > 0) {
-      contents.push({
-        role: message.role === 'assistant' ? 'model' : 'user',
-        parts,
-      })
+      const role = message.role === 'assistant' ? 'model' : 'user'
+      contents.push(...splitFunctionResponses(parts, role))
     }
   }
 

@@ -878,6 +878,7 @@ describe('ResolvedConditions.withoutPreserved', () => {
     ['99%', 10, 0],
     // A share that divides exactly keeps exactly that many, with no rounding up from float error.
     ['7%', 100, 93],
+    ['8.8%', 375, 342],
   ] as const)('preserveRecent=%j of %i matches leaves %i', (preserveRecent, count, left) => {
     expect(new ResolvedConditions({ preserveRecent }).withoutPreserved(matches(count))).toEqual(matches(left))
   })
@@ -1110,27 +1111,32 @@ function resultMethods(messages: Message[]): (string | undefined)[] {
 
 describe('parseCondition', () => {
   const EXPECTED_FORMS = {
-    contextUtilization: 'a "N%" string up to "100%" or a whole token count of at least 1000',
+    contextUtilization: 'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least 1000',
+    blockThreshold: 'a "N%" string below "100%" or a whole token count above 0',
     preserveRecent: 'a "N%" string below "100%" or a whole message count',
   }
 
   it.each([
-    ['contextUtilization', '70%', { value: 70, isShare: true }],
+    ['contextUtilization', '70%', { value: 0.7, isShare: true }],
+    ['contextUtilization', 0.7, { value: 0.7, isShare: true }],
+    ['contextUtilization', '100%', { value: 1, isShare: true }],
+    ['contextUtilization', 1, { value: 1, isShare: true }],
     ['contextUtilization', 50_000, { value: 50_000, isShare: false }],
     ['contextUtilization', 1000, { value: 1000, isShare: false }],
     ['blockThreshold', 2500, { value: 2500, isShare: false }],
-    ['blockThreshold', '5%', { value: 5, isShare: true }],
+    ['blockThreshold', '5%', { value: 0.05, isShare: true }],
     ['preserveRecent', 4, { value: 4, isShare: false }],
-    ['preserveRecent', '50%', { value: 50, isShare: true }],
+    ['preserveRecent', '50%', { value: 0.5, isShare: true }],
   ] as const)('accepts %s=%j', (name, raw, expected) => {
     expect(parseCondition(name, raw)).toEqual(expected)
   })
 
   it.each([
     ['contextUtilization', 0, '0'],
-    ['contextUtilization', 0.5, '0.5'],
-    ['contextUtilization', 1, '1'],
+    ['contextUtilization', NaN, 'NaN'],
+    ['contextUtilization', Infinity, 'Infinity'],
     ['contextUtilization', 1.5, '1.5'],
+    ['contextUtilization', 1000.5, '1000.5'],
     ['contextUtilization', '101%', '"101%"'],
     ['contextUtilization', '70', '"70"'],
     ['blockThreshold', -1, '-1'],
@@ -1145,10 +1151,11 @@ describe('parseCondition', () => {
   })
 
   it.each([
-    ['contextUtilization', 80, '; for 80%, write "80%"'],
-    ['contextUtilization', 0.8, '; for 80%, write "80%"'],
-    ['contextUtilization', 1, '; for 100%, write "100%"'],
+    ['contextUtilization', 80, '; for 80%, write 0.8 or "80%"'],
+    ['contextUtilization', 100, '; for 100%, write 1 or "100%"'],
     ['contextUtilization', 999, ''],
+    ['contextUtilization', 1.5, ''],
+    ['blockThreshold', 0.5, '; for 50%, write "50%"'],
     ['preserveRecent', 0.07, '; for 7%, write "7%"'],
   ] as const)('rejects %s=%s and suggests a percent when it reads as one', (name, raw, hint) => {
     expect(() => parseCondition(name, raw)).toThrow(
@@ -1167,6 +1174,8 @@ describe('condition resolution', () => {
   it.each([
     [{ contextUtilization: '70%' }, undefined, 0.7, true],
     [{ contextUtilization: '70%' }, undefined, 0.69, false],
+    [{ contextUtilization: 0.7 }, undefined, 0.7, true],
+    [{ contextUtilization: 0.7 }, undefined, 0.69, false],
     [{ contextUtilization: 50_000 }, 100_000, 0.5, true],
     [{ contextUtilization: 50_000 }, 100_000, 0.49, false],
   ] as [OffloadConditions, number | undefined, number, boolean][])(
@@ -1200,6 +1209,7 @@ describe('condition resolution', () => {
     [100_000, 100_000],
     [100_000, '100%'],
     [undefined, '80%'],
+    [undefined, 0.8],
   ] as [number | undefined, number | Percent][])(
     'inits with a %s-token window and utilization %s',
     (contextWindowLimit, utilization) => {
@@ -1249,6 +1259,27 @@ describe('tool results that already hold a placeholder', () => {
     expect(await builder().when({ contextUtilization: '50%' }).apply(makeContext(messages, 0.9))).toBe(false)
 
     expect(resultMethods(messages)).toEqual(['drop', 'drop'])
+    expect(summarize).not.toHaveBeenCalled()
+  })
+})
+
+describe('empty tool results', () => {
+  it.each([
+    ['drop', () => Offload.drop('toolResults')],
+    ['truncate', () => Offload.truncate('toolResults', { previewTokens: 100 })],
+    ['summarize', () => Offload.summarize('toolResults')],
+  ] as const)('%s leaves an empty result alone', async (_method, builder) => {
+    const messages = [
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'tool-123', status: 'success', content: [] })],
+      }),
+    ]
+    summarize.mockClear()
+
+    expect(await builder().apply(makeContext(messages))).toBe(false)
+
+    expect((messages[0]!.content[0] as ToolResultBlock).content).toEqual([])
     expect(summarize).not.toHaveBeenCalled()
   })
 })

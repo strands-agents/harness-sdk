@@ -49,7 +49,7 @@ class TestReadText:
         file_path = tmp_path / "f.txt"
         file_path.write_text("alpha\nbeta\n")
         out = await reader(path=str(file_path), tool_context=ctx)
-        assert out == "     1\talpha\n     2\tbeta\n     3\t"
+        assert out == "     1\talpha\n     2\tbeta"
 
     @pytest.mark.asyncio
     async def test_offset_and_limit_page_through_file(self, reader, ctx, tmp_path):
@@ -66,7 +66,22 @@ class TestReadText:
         file_path = tmp_path / "f.txt"
         file_path.write_text("one\ntwo\n")
         out = await reader(path=str(file_path), offset=100, tool_context=ctx)
-        assert "offset 100 is past the end" in out
+        assert out == "[File has 2 lines; offset 100 is past the end.]"
+
+    @pytest.mark.asyncio
+    async def test_limit_reaching_the_last_line_has_no_notice(self, reader, ctx, tmp_path):
+        # guards against a trailing newline counting as a line left to read (#6097)
+        file_path = tmp_path / "f.txt"
+        file_path.write_text("alpha\nbeta\n")
+        out = await reader(path=str(file_path), limit=2, tool_context=ctx)
+        assert out == "     1\talpha\n     2\tbeta"
+
+    @pytest.mark.asyncio
+    async def test_empty_file_reports_empty(self, reader, ctx, tmp_path):
+        file_path = tmp_path / "f.txt"
+        file_path.write_text("")
+        out = await reader(path=str(file_path), tool_context=ctx)
+        assert out == f"[File {file_path} is empty.]"
 
 
 class TestReadImage:
@@ -156,7 +171,7 @@ class TestReadDocument:
         file_path = tmp_path / "data.csv"
         file_path.write_text("a,b\n1,2\n")
         out = await reader(path=str(file_path), tool_context=ctx)
-        assert out == "     1\ta,b\n     2\t1,2\n     3\t"
+        assert out == "     1\ta,b\n     2\t1,2"
 
     @pytest.mark.parametrize(
         ("name", "data"),
@@ -207,7 +222,7 @@ class TestMediaOff:
         file_path = tmp_path / "f.txt"
         file_path.write_text("alpha\nbeta\n")
         out = await reader_text_only(path=str(file_path), tool_context=ctx)
-        assert out == "     1\talpha\n     2\tbeta\n     3\t"
+        assert out == "     1\talpha\n     2\tbeta"
 
 
 class TestPathValidation:

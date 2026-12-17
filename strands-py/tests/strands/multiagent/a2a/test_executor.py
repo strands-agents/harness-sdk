@@ -6,12 +6,24 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from a2a.types import DataPart, FilePart, InternalError, InvalidParamsError, TextPart, UnsupportedOperationError
+from a2a.types import (
+    DataPart,
+    FilePart,
+    FileWithBytes,
+    InternalError,
+    InvalidParamsError,
+    Part,
+    TextPart,
+    UnsupportedOperationError,
+)
 from a2a.utils.errors import ServerError
 
+from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
+from strands.multiagent.a2a._converters import convert_content_blocks_to_parts
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
 from strands.types.content import ContentBlock
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Suppress A2A compliance warnings for legacy streaming mode tests, and the single-agent
 # deprecation warning for tests that intentionally exercise the deprecated template path.
@@ -50,10 +62,139 @@ def test_classify_file_type():
     assert executor._get_file_type_from_mime_type("application/pdf") == "document"
     assert executor._get_file_type_from_mime_type("application/json") == "document"
 
+    # Test audio types
+    assert executor._get_file_type_from_mime_type("audio/mp3") == "audio"
+    assert executor._get_file_type_from_mime_type("audio/mpeg") == "audio"
+
     # Test unknown/edge cases
-    assert executor._get_file_type_from_mime_type("audio/mp3") == "unknown"
+    assert executor._get_file_type_from_mime_type("audio/aiff") == "unknown"
     assert executor._get_file_type_from_mime_type(None) == "unknown"
     assert executor._get_file_type_from_mime_type("") == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "audio_format"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/mp3", "mp3"),
+        ("audio/opus", "opus"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/wave", "wav"),
+        ("audio/vnd.wave", "wav"),
+        ("audio/aac", "aac"),
+        ("audio/flac", "flac"),
+        ("audio/x-flac", "flac"),
+        ("audio/mp4", "mp4"),
+        ("audio/m4a", "m4a"),
+        ("audio/x-m4a", "m4a"),
+        ("audio/ogg", "ogg"),
+        ("audio/x-matroska", "mkv"),
+        ("audio/x-aac", "x-aac"),
+        ("audio/pcm", "pcm"),
+        ("audio/webm", "webm"),
+        ("Audio/WAV", "wav"),
+    ],
+)
+def test_get_file_format_from_audio_mime_type(mime_type, audio_format):
+    executor = StrandsA2AExecutor(MagicMock())
+    assert executor._get_file_type_from_mime_type(mime_type) == "audio"
+    assert executor._get_file_format_from_mime_type(mime_type, "audio") == audio_format
+
+
+def _file_part(mime_type: str) -> MagicMock:
+    file_obj = MagicMock()
+    file_obj.name = "file"
+    file_obj.mime_type = mime_type
+    file_obj.bytes = base64.b64encode(b"fake-data").decode("utf-8")
+    file_obj.uri = None
+    part = MagicMock(spec=FilePart)
+    part.file = file_obj
+    part_mock = MagicMock()
+    part_mock.root = part
+    return part_mock
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "audio_format"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/wave", "wav"),
+        ("audio/x-m4a", "m4a"),
+    ],
+)
+def test_convert_audio_file_part_to_audio_content(mime_type, audio_format):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part(mime_type)])
+
+    assert block == {"audio": {"format": audio_format, "source": {"bytes": b"fake-data"}}}
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "block_type", "file_format"),
+    [
+        ("text/plain; charset=utf-8", "document", "txt"),
+        ("application/pdf; name=x", "document", "pdf"),
+        ("audio/mpeg; charset=binary", "audio", "mp3"),
+    ],
+)
+def test_convert_file_part_ignores_mime_parameters(mime_type, block_type, file_format):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part(mime_type)])
+
+    assert block[block_type]["format"] == file_format
+
+
+def test_convert_unsupported_audio_file_part_to_document():
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part("audio/aiff")])
+
+    assert "document" in block
+    assert "audio" not in block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param({"image": {"format": "png", "source": {"bytes": VALID_PNG_BYTES}}}, id="image"),
+        pytest.param({"video": {"format": "three_gp", "source": {"bytes": b"video"}}}, id="video"),
+        pytest.param({"audio": {"format": "mp3", "source": {"bytes": b"audio"}}}, id="audio"),
+        pytest.param({"document": {"format": "pdf", "name": "report", "source": {"bytes": b"%PDF"}}}, id="document"),
+    ],
+)
+def test_convert_a2a_parts_from_client_media_blocks_round_trips(block):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    assert executor._convert_a2a_parts_to_content_blocks(convert_content_blocks_to_parts([block])) == [block]
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "canonical_mime_type"),
+    [
+        ("audio/x-m4a", "audio/mp4"),
+        ("audio/x-wav", "audio/wav"),
+        ("audio/wave", "audio/wav"),
+    ],
+)
+def test_convert_audio_file_part_round_trips_with_canonical_mime_type(mime_type, canonical_mime_type):
+    executor = StrandsA2AExecutor(MagicMock())
+    part = Part(
+        FilePart(kind="file", file=FileWithBytes(bytes=base64.b64encode(b"audio").decode(), mime_type=mime_type))
+    )
+
+    assert convert_content_blocks_to_parts(executor._convert_a2a_parts_to_content_blocks([part])) == [
+        Part(
+            FilePart(
+                kind="file",
+                file=FileWithBytes(bytes=base64.b64encode(b"audio").decode(), mime_type=canonical_mime_type),
+            )
+        )
+    ]
 
 
 def test_get_file_format_from_mime_type():
@@ -2768,3 +2909,18 @@ async def test_interrupt_without_details_sends_no_data_part(mock_strands_agent, 
     parts = _input_required_message(mock_event_queue).parts
     assert not [p for p in parts if isinstance(p.root, DataPart)]
     assert isinstance(parts[0].root, TextPart)
+
+
+def test_single_agent_state_restore_includes_system_prompt():
+    agent = SAAgent(
+        model=MockedModelProvider([]),
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    with pytest.warns(DeprecationWarning):
+        executor = StrandsA2AExecutor(agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    executor._restore_state(agent, executor._template_snapshot)
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
