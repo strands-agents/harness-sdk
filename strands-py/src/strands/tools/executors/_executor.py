@@ -9,7 +9,8 @@ import inspect
 import logging
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -34,6 +35,60 @@ if TYPE_CHECKING:  # pragma: no cover
     from ...bidi.agent import BidiAgent
 
 logger = logging.getLogger(__name__)
+
+_TOOL_COMPAT_KEYS = ("model", "messages", "system_prompt", "tool_config")
+_MISSING = object()
+_ACTIVE_TOOL_STATE_SCOPES: dict[int, tuple[int, dict[str, Any]]] = {}
+
+
+def _restore_tool_compat_keys(invocation_state: dict[str, Any], saved: dict[str, Any]) -> None:
+    """Restore caller-provided compatibility keys or remove executor-injected ones."""
+    for key, value in saved.items():
+        if value is _MISSING:
+            invocation_state.pop(key, None)
+        else:
+            invocation_state[key] = value
+
+
+@contextmanager
+def _scoped_tool_invocation_state(agent: LocalAgent, invocation_state: dict[str, Any]) -> Iterator[None]:
+    """Temporarily populate backwards-compatibility tool keys on ``invocation_state``.
+
+    Tools and tool hooks expect ``model``, ``messages``, ``system_prompt``, and ``tool_config``
+    to be present during tool execution, but keeping them in the shared ``invocation_state``
+    causes those objects to leak into subsequent ``Model.stream`` calls and streamed events.
+    Concurrent or nested tool calls share a reference count so the keys stay populated until
+    the outermost execution completes.
+    """
+    state_id = id(invocation_state)
+    entry = _ACTIVE_TOOL_STATE_SCOPES.get(state_id)
+    if entry is None:
+        saved = {key: invocation_state.get(key, _MISSING) for key in _TOOL_COMPAT_KEYS}
+        _ACTIVE_TOOL_STATE_SCOPES[state_id] = (1, saved)
+    else:
+        _ACTIVE_TOOL_STATE_SCOPES[state_id] = (entry[0] + 1, entry[1])
+
+    try:
+        invocation_state.update(
+            {
+                "agent": agent,
+                "model": agent.model,
+                "messages": agent.messages,
+                "system_prompt": agent.system_prompt,
+                "tool_config": ToolConfig(  # for backwards compatibility
+                    tools=[{"toolSpec": tool_spec} for tool_spec in agent.tool_registry.get_all_tool_specs()],
+                    toolChoice=cast(ToolChoice, {"auto": ToolChoiceAuto()}),
+                ),
+            }
+        )
+        yield
+    finally:
+        depth, saved = _ACTIVE_TOOL_STATE_SCOPES[state_id]
+        if depth <= 1:
+            _ACTIVE_TOOL_STATE_SCOPES.pop(state_id, None)
+            _restore_tool_compat_keys(invocation_state, saved)
+        else:
+            _ACTIVE_TOOL_STATE_SCOPES[state_id] = (depth - 1, saved)
 
 
 class ToolExecutor(abc.ABC):
@@ -217,239 +272,228 @@ class ToolExecutor(abc.ABC):
 
         tool_func = _lookup_tool(agent, tool_name)
 
-        invocation_state.update(
-            {
-                "agent": agent,
-                "model": agent.model,
-                "messages": agent.messages,
-                "system_prompt": agent.system_prompt,
-                "tool_config": ToolConfig(  # for backwards compatibility
-                    tools=[{"toolSpec": tool_spec} for tool_spec in agent.tool_registry.get_all_tool_specs()],
-                    toolChoice=cast(ToolChoice, {"auto": ToolChoiceAuto()}),
-                ),
-            }
-        )
+        with _scoped_tool_invocation_state(agent, invocation_state):
+            cancel_signal = agent.cancel_signal
+            background_tasks: _BackgroundTasks | None = getattr(agent, "_background_tasks", None)
 
-        cancel_signal = agent.cancel_signal
-        background_tasks: _BackgroundTasks | None = getattr(agent, "_background_tasks", None)
-
-        # Retry loop for tool execution - hooks can set after_event.retry = True to retry
-        while True:
-            before_event, interrupts = await agent.hooks.invoke_callbacks_async(
-                BeforeToolCallEvent[LocalAgent](
-                    agent=agent,
-                    selected_tool=tool_func,
-                    tool_use=tool_use,
-                    invocation_state=invocation_state,
-                    invocation_context=invocation_context,
-                )
-            )
-
-            if interrupts:
-                yield ToolInterruptEvent(tool_use, interrupts)
-                return
-
-            cancel_message = ToolExecutor._before_tool_cancel_message(
-                agent, before_event, observe_agent_cancel=observe_agent_cancel
-            )
-            if cancel_message:
-                yield ToolCancelEvent(tool_use, cancel_message)
-
-                cancel_result: ToolResult = {
-                    "toolUseId": str(tool_use.get("toolUseId")),
-                    "status": "error",
-                    "content": [{"text": cancel_message}],
-                }
-
-                after_event, _ = await agent.hooks.invoke_callbacks_async(
-                    AfterToolCallEvent[LocalAgent](
+            # Retry loop for tool execution - hooks can set after_event.retry = True to retry
+            while True:
+                before_event, interrupts = await agent.hooks.invoke_callbacks_async(
+                    BeforeToolCallEvent[LocalAgent](
                         agent=agent,
-                        invocation_context=invocation_context,
-                        selected_tool=None,
+                        selected_tool=tool_func,
                         tool_use=tool_use,
                         invocation_state=invocation_state,
-                        result=cancel_result,
-                        cancel_message=cancel_message,
-                    )
-                )
-                yield ToolResultEvent(after_event.result)
-                tool_results.append(after_event.result)
-                return
-
-            try:
-                tool_start_time = time.monotonic()
-                selected_tool = before_event.selected_tool
-                tool_use = before_event.tool_use
-                invocation_state = before_event.invocation_state
-
-                if selected_tool is tool_func and tool_use["name"] != tool_name:
-                    selected_tool = _lookup_tool(agent, tool_use["name"])
-
-                tool_use, route = _route_background(
-                    background_tasks, tool_use, tool_func, selected_tool, invocation_state
-                )
-                if route is True:
-                    assert background_tasks is not None
-                    # No AfterToolCallEvent for the dispatch acknowledgement; the background
-                    # run emits it when the tool actually executes.
-                    # Keyed by the assistant message that requested the tool, so a resubmission of the
-                    # same request within that message returns the existing task.
-                    pass_id = _ensure_tracking_id(agent.messages[-1])
-                    result = await background_tasks.submit_tool_call(
-                        tool_use,
-                        invocation_state,
-                        pass_id,
-                        cast(AgentTool, selected_tool),
                         invocation_context=invocation_context,
                     )
-                    yield ToolResultEvent(result, backgrounded=True)
-                    tool_results.append(result)
+                )
+
+                if interrupts:
+                    yield ToolInterruptEvent(tool_use, interrupts)
                     return
-                admission_error = route
 
-                if not selected_tool:
-                    # Unknown tool: log here, but do NOT short-circuit. The middleware chain
-                    # still runs with ctx.tool = None (matching TS), so middleware can observe
-                    # or mock the call; the terminal produces the unknown-tool error result.
-                    if tool_func == selected_tool:
-                        logger.error(
-                            "tool_name=<%s>, available_tools=<%s> | tool not found in registry",
-                            tool_name,
-                            list(agent.tool_registry.registry.keys()),
-                        )
-                    else:
-                        logger.debug(
-                            "tool_name=<%s>, tool_use_id=<%s> | a hook resulted in a non-existing tool call",
-                            tool_name,
-                            str(tool_use.get("toolUseId")),
-                        )
-                if structured_output_context.is_enabled:
-                    kwargs["structured_output_context"] = structured_output_context
-
-                # Run tool execution through the ExecuteToolStage middleware chain. The
-                # terminal streams the tool and yields a plain ToolResultEvent as the last
-                # (result) event; middleware can transform inputs/result, short-circuit with
-                # a cached result, or gate execution behind an interrupt. A shallow copy of
-                # tool_use guards its top-level keys (e.g. name, toolUseId) from accidental
-                # in-place edits; its `input` can hold arbitrary, non-copyable objects (e.g.
-                # the agent injected on direct tool calls) so it is shared by reference.
-                # Middleware wanting an isolated tool_use should pass one via replace().
-                middleware_context = ExecuteToolContext(
-                    agent=agent,
-                    tool=selected_tool,
-                    tool_use=dict(tool_use),  # type: ignore[arg-type]
-                    invocation_state=invocation_state,
-                    cancel_signal=cancel_signal,
-                    _interrupt_state=agent._interrupt_state,
-                    invocation_context=invocation_context,
+                cancel_message = ToolExecutor._before_tool_cancel_message(
+                    agent, before_event, observe_agent_cancel=observe_agent_cancel
                 )
+                if cancel_message:
+                    yield ToolCancelEvent(tool_use, cancel_message)
 
-                result_event: ToolResultEvent | None = None
-                chain = agent._middleware_registry.invoke(
-                    ExecuteToolStage,
-                    middleware_context,
-                    _make_execute_tool_terminal(
-                        kwargs, admission_error, tracer=tracer, cycle_span=cycle_span, cycle_trace=cycle_trace
-                    ),
-                )
-                # Closing the chain when this generator exits runs the terminal's telemetry cleanup here,
-                # in this context. If an outer consumer abandons this generator without closing it, the
-                # cleanup still waits for the asyncgen finalizer.
+                    cancel_result: ToolResult = {
+                        "toolUseId": str(tool_use.get("toolUseId")),
+                        "status": "error",
+                        "content": [{"text": cancel_message}],
+                    }
+
+                    after_event, _ = await agent.hooks.invoke_callbacks_async(
+                        AfterToolCallEvent[LocalAgent](
+                            agent=agent,
+                            invocation_context=invocation_context,
+                            selected_tool=None,
+                            tool_use=tool_use,
+                            invocation_state=invocation_state,
+                            result=cancel_result,
+                            cancel_message=cancel_message,
+                        )
+                    )
+                    yield ToolResultEvent(after_event.result)
+                    tool_results.append(after_event.result)
+                    return
+
                 try:
-                    async for event in chain:
-                        # Tool-originated interrupt: a ToolInterruptEvent yielded from tool.stream()
-                        # (including sub-agent interrupts propagated via _AgentAsTool). Distinct from
-                        # the middleware-initiated InterruptException handled below — this one rides
-                        # the event stream rather than unwinding it. Register its interrupts so
-                        # _interrupt_state.resume() can locate them by id, surface the event, and
-                        # short-circuit here: a halted tool has no result, so the after-hook and the
-                        # result handling below are intentionally skipped.
-                        if isinstance(event, ToolInterruptEvent):
-                            for interrupt in event.interrupts:
-                                agent._interrupt_state.interrupts.setdefault(interrupt.id, interrupt)
-                            yield event
-                            return
+                    tool_start_time = time.monotonic()
+                    selected_tool = before_event.selected_tool
+                    tool_use = before_event.tool_use
+                    invocation_state = before_event.invocation_state
 
-                        # Capture the result but keep draining: middleware may yield trailing
-                        # events after it, and the last ToolResultEvent wins (matching the model
-                        # stage). It is re-emitted only after AfterToolCallEvent runs, since hooks
-                        # may rewrite it. All non-result events flow through as they arrive.
-                        if isinstance(event, ToolResultEvent):
-                            result_event = event
+                    if selected_tool is tool_func and tool_use["name"] != tool_name:
+                        selected_tool = _lookup_tool(agent, tool_use["name"])
+
+                    tool_use, route = _route_background(
+                        background_tasks, tool_use, tool_func, selected_tool, invocation_state
+                    )
+                    if route is True:
+                        assert background_tasks is not None
+                        # No AfterToolCallEvent for the dispatch acknowledgement; the background
+                        # run emits it when the tool actually executes.
+                        # Keyed by the assistant message that requested the tool, so a resubmission of the
+                        # same request within that message returns the existing task.
+                        pass_id = _ensure_tracking_id(agent.messages[-1])
+                        result = await background_tasks.submit_tool_call(
+                            tool_use,
+                            dict(invocation_state),
+                            pass_id,
+                            cast(AgentTool, selected_tool),
+                            invocation_context=invocation_context,
+                        )
+                        yield ToolResultEvent(result, backgrounded=True)
+                        tool_results.append(result)
+                        return
+                    admission_error = route
+
+                    if not selected_tool:
+                        # Unknown tool: log here, but do NOT short-circuit. The middleware chain
+                        # still runs with ctx.tool = None (matching TS), so middleware can observe
+                        # or mock the call; the terminal produces the unknown-tool error result.
+                        if tool_func == selected_tool:
+                            logger.error(
+                                "tool_name=<%s>, available_tools=<%s> | tool not found in registry",
+                                tool_name,
+                                list(agent.tool_registry.registry.keys()),
+                            )
                         else:
-                            yield event
-                finally:
-                    await chain.aclose()
+                            logger.debug(
+                                "tool_name=<%s>, tool_use_id=<%s> | a hook resulted in a non-existing tool call",
+                                tool_name,
+                                str(tool_use.get("toolUseId")),
+                            )
+                    if structured_output_context.is_enabled:
+                        kwargs["structured_output_context"] = structured_output_context
 
-                if result_event is None:
-                    raise RuntimeError(
-                        "ExecuteToolStage middleware chain did not yield a ToolResultEvent. A Wrap handler must "
-                        "forward the events from next_fn(context), or yield its own ToolResultEvent to short-circuit."
-                    )
-
-                result = result_event.tool_result
-                exception = result_event.exception
-
-                tool_duration = time.monotonic() - tool_start_time
-                after_event, _ = await agent.hooks.invoke_callbacks_async(
-                    AfterToolCallEvent[LocalAgent](
+                    # Run tool execution through the ExecuteToolStage middleware chain. The
+                    # terminal streams the tool and yields a plain ToolResultEvent as the last
+                    # (result) event; middleware can transform inputs/result, short-circuit with
+                    # a cached result, or gate execution behind an interrupt. A shallow copy of
+                    # tool_use guards its top-level keys (e.g. name, toolUseId) from accidental
+                    # in-place edits; its `input` can hold arbitrary, non-copyable objects (e.g.
+                    # the agent injected on direct tool calls) so it is shared by reference.
+                    # Middleware wanting an isolated tool_use should pass one via replace().
+                    middleware_context = ExecuteToolContext(
                         agent=agent,
-                        invocation_context=invocation_context,
-                        selected_tool=selected_tool,
-                        tool_use=tool_use,
+                        tool=selected_tool,
+                        tool_use=dict(tool_use),  # type: ignore[arg-type]
                         invocation_state=invocation_state,
-                        result=result,
-                        exception=exception,
-                        duration=tool_duration,
-                    )
-                )
-
-                if ToolExecutor._should_retry(agent, after_event):
-                    logger.debug("tool_name=<%s> | retry requested, retrying tool call", tool_name)
-                    continue
-
-                yield ToolResultEvent(after_event.result, exception=after_event.exception)
-                tool_results.append(after_event.result)
-                return
-
-            except InterruptException as interrupt_exception:
-                # Middleware-initiated interrupt (context.interrupt() with no response yet).
-                # interrupt() is read-only, so this handler is the single place the interrupt
-                # is registered before surfacing a ToolInterruptEvent to halt the agent,
-                # matching how hook/tool interrupts are reported.
-                agent._interrupt_state.interrupts.setdefault(
-                    interrupt_exception.interrupt.id, interrupt_exception.interrupt
-                )
-                yield ToolInterruptEvent(tool_use, [interrupt_exception.interrupt])
-                return
-
-            except Exception as e:
-                logger.exception("tool_name=<%s> | failed to process tool", tool_name)
-                tool_duration = time.monotonic() - tool_start_time
-                error_result: ToolResult = {
-                    "toolUseId": str(tool_use.get("toolUseId")),
-                    "status": "error",
-                    "content": [{"text": f"Error: {str(e)}"}],
-                }
-
-                after_event, _ = await agent.hooks.invoke_callbacks_async(
-                    AfterToolCallEvent[LocalAgent](
-                        agent=agent,
+                        cancel_signal=cancel_signal,
+                        _interrupt_state=agent._interrupt_state,
                         invocation_context=invocation_context,
-                        selected_tool=selected_tool,
-                        tool_use=tool_use,
-                        invocation_state=invocation_state,
-                        result=error_result,
-                        exception=e,
-                        duration=tool_duration,
                     )
-                )
-                if ToolExecutor._should_retry(agent, after_event):
-                    logger.debug("tool_name=<%s> | retry requested after exception, retrying tool call", tool_name)
-                    continue
-                yield ToolResultEvent(after_event.result, exception=after_event.exception)
-                tool_results.append(after_event.result)
-                return
+
+                    result_event: ToolResultEvent | None = None
+                    chain = agent._middleware_registry.invoke(
+                        ExecuteToolStage,
+                        middleware_context,
+                        _make_execute_tool_terminal(
+                            kwargs, admission_error, tracer=tracer, cycle_span=cycle_span, cycle_trace=cycle_trace
+                        ),
+                    )
+                    # Closing the chain when this generator exits runs the terminal's telemetry cleanup here,
+                    # in this context. If an outer consumer abandons this generator without closing it, the
+                    # cleanup still waits for the asyncgen finalizer.
+                    try:
+                        async for event in chain:
+                            # Tool-originated interrupt: a ToolInterruptEvent yielded from tool.stream()
+                            # (including sub-agent interrupts propagated via _AgentAsTool). Distinct from
+                            # the middleware-initiated InterruptException handled below — this one rides
+                            # the event stream rather than unwinding it. Register its interrupts so
+                            # _interrupt_state.resume() can locate them by id, surface the event, and
+                            # short-circuit here: a halted tool has no result, so the after-hook and the
+                            # result handling below are intentionally skipped.
+                            if isinstance(event, ToolInterruptEvent):
+                                for interrupt in event.interrupts:
+                                    agent._interrupt_state.interrupts.setdefault(interrupt.id, interrupt)
+                                yield event
+                                return
+
+                            # Capture the result but keep draining: middleware may yield trailing
+                            # events after it, and the last ToolResultEvent wins (matching the model
+                            # stage). It is re-emitted only after AfterToolCallEvent runs, since hooks
+                            # may rewrite it. All non-result events flow through as they arrive.
+                            if isinstance(event, ToolResultEvent):
+                                result_event = event
+                            else:
+                                yield event
+                    finally:
+                        await chain.aclose()
+
+                    if result_event is None:
+                        raise RuntimeError(
+                            "ExecuteToolStage middleware chain did not yield a ToolResultEvent. A Wrap handler must "
+                            "forward the events from next_fn(context), or yield its own ToolResultEvent to "
+                            "short-circuit."
+                        )
+
+                    result = result_event.tool_result
+                    exception = result_event.exception
+
+                    tool_duration = time.monotonic() - tool_start_time
+                    after_event, _ = await agent.hooks.invoke_callbacks_async(
+                        AfterToolCallEvent[LocalAgent](
+                            agent=agent,
+                            invocation_context=invocation_context,
+                            selected_tool=selected_tool,
+                            tool_use=tool_use,
+                            invocation_state=invocation_state,
+                            result=result,
+                            exception=exception,
+                            duration=tool_duration,
+                        )
+                    )
+
+                    if ToolExecutor._should_retry(agent, after_event):
+                        logger.debug("tool_name=<%s> | retry requested, retrying tool call", tool_name)
+                        continue
+
+                    yield ToolResultEvent(after_event.result, exception=after_event.exception)
+                    tool_results.append(after_event.result)
+                    return
+
+                except InterruptException as interrupt_exception:
+                    # Middleware-initiated interrupt (context.interrupt() with no response yet).
+                    # interrupt() is read-only, so this handler is the single place the interrupt
+                    # is registered before surfacing a ToolInterruptEvent to halt the agent,
+                    # matching how hook/tool interrupts are reported.
+                    agent._interrupt_state.interrupts.setdefault(
+                        interrupt_exception.interrupt.id, interrupt_exception.interrupt
+                    )
+                    yield ToolInterruptEvent(tool_use, [interrupt_exception.interrupt])
+                    return
+
+                except Exception as e:
+                    logger.exception("tool_name=<%s> | failed to process tool", tool_name)
+                    tool_duration = time.monotonic() - tool_start_time
+                    error_result: ToolResult = {
+                        "toolUseId": str(tool_use.get("toolUseId")),
+                        "status": "error",
+                        "content": [{"text": f"Error: {str(e)}"}],
+                    }
+
+                    after_event, _ = await agent.hooks.invoke_callbacks_async(
+                        AfterToolCallEvent[LocalAgent](
+                            agent=agent,
+                            invocation_context=invocation_context,
+                            selected_tool=selected_tool,
+                            tool_use=tool_use,
+                            invocation_state=invocation_state,
+                            result=error_result,
+                            exception=e,
+                            duration=tool_duration,
+                        )
+                    )
+                    if ToolExecutor._should_retry(agent, after_event):
+                        logger.debug("tool_name=<%s> | retry requested after exception, retrying tool call", tool_name)
+                        continue
+                    yield ToolResultEvent(after_event.result, exception=after_event.exception)
+                    tool_results.append(after_event.result)
+                    return
 
     @staticmethod
     async def _stream_with_trace(
