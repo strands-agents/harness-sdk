@@ -2,8 +2,10 @@
 
 import asyncio
 import dataclasses
+import gc
 import sys
 import unittest.mock
+import weakref
 from contextlib import nullcontext
 from uuid import uuid4
 
@@ -32,6 +34,7 @@ from strands.hooks import (
     MessageUpdatedEvent,
 )
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
+from strands.tools.mcp import MCPClient
 from strands.types.content import SystemContentBlock, TextBlock
 from strands.types.exceptions import ConcurrencyException
 from strands.types.media import AudioBlock, ImageBlock
@@ -965,3 +968,79 @@ async def test_update_message_when_message_removed(agent, caplog, strict):
         assert caplog.messages == [exp_message]
     assert agent.messages == [first]
     assert hooks.events_received == []
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_holds_mcp_refreshes_for_the_live_session(mock_model):
+    """A live session keeps the tools it started with; a refresh applies once it stops."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a"
+
+    @tool
+    def mcp_b() -> str:
+        """Tool B."""
+        return "b"
+
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[mcp_a])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    refresh = client._tools_changed_listeners[agent.tool_registry._registry_id]
+
+    await agent.start()
+    refresh(["mcp_a"], [mcp_b])
+    assert agent.tool_names == ["mcp_a"]
+
+    await agent.stop()
+    assert agent.tool_names == ["mcp_b"]
+
+
+def test_a_discarded_bidi_agent_does_not_stay_alive_through_a_shared_mcp_client(mock_model):
+    """A long-lived client doesn't keep the tool registry of a BidiAgent nobody cleaned up."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry_id = agent.tool_registry._registry_id
+    registry = weakref.ref(agent.tool_registry)
+
+    del agent
+    gc.collect()
+
+    assert registry() is None
+    assert registry_id not in client._tools_changed_listeners
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_start_releases_the_refresh_hold_when_applying_fails(mock_model):
+    """A failed refresh apply as start() takes its hold doesn't leave refreshes held forever."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry = agent.tool_registry
+    registry._pending_provider_tools[id(client)] = []
+    registry._apply_provider_refreshes = unittest.mock.Mock(side_effect=[RuntimeError("apply failed"), None])
+
+    with pytest.raises(RuntimeError, match="apply failed"):
+        await agent.start()
+
+    assert registry._refresh_holds == 0
+    assert not agent._started
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_stop_logs_a_refresh_that_fails_to_apply(mock_model, caplog):
+    """A held refresh failing to apply at stop() is logged and doesn't raise out of stop()."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry = agent.tool_registry
+    await agent.start()
+    registry._pending_provider_tools[id(client)] = []
+    registry._apply_provider_refreshes = unittest.mock.Mock(side_effect=RuntimeError("apply failed"))
+
+    await agent.stop()
+
+    assert registry._refresh_holds == 0
+    assert "failed to apply provider tool refreshes" in caplog.text

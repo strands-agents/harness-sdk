@@ -143,10 +143,13 @@ impl SummarizingConversationManager {
             return Ok(false);
         }
         let count = adjust_split_point_for_tool_pairs(messages, count)?;
+        // Keep pinning on later reductions until the history holds `pin_first` messages.
         if let Some(pin_first) = self.pin_first.filter(|count| *count > 0)
-            && !self.pin_first_applied.swap(true, Ordering::Relaxed)
+            && !self.pin_first_applied.load(Ordering::Relaxed)
         {
             apply_pin_first(messages, pin_first);
+            self.pin_first_applied
+                .store(messages.len() >= pin_first, Ordering::Relaxed);
         }
         let (mut preserved, to_summarize) = partition_pinned(messages, 0, count);
         if to_summarize.is_empty() {
