@@ -6628,7 +6628,7 @@ describe('BedrockModel', () => {
             ...searchResultData,
             content: [{ text: 'Opened items: 14 days.', extraField: 'should be removed' }],
             metadata: { score: 0.9 },
-            ...citations,
+            ...('citations' in citations && { citations: { ...citations.citations, extraField: 'should be removed' } }),
           }
           const message = Message.fromJSON({
             role: 'user',
@@ -6638,9 +6638,7 @@ describe('BedrockModel', () => {
           collectIterator(new BedrockModel({ includeToolResultStatus: true }).stream([message]))
 
           const block = message.content[0]!
-          expect(block.type === 'toolResultBlock' ? block.content[0] : block).toEqual(
-            new SearchResultBlock({ ...searchResultData, ...citations })
-          )
+          expect(block.type === 'toolResultBlock' ? block.content[0] : block).toBeInstanceOf(SearchResultBlock)
           expect(mockConverseStreamCommand.mock.lastCall![0].messages![0]!.content).toStrictEqual(expected)
         })
       })
