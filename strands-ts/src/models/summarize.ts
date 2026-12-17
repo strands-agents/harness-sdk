@@ -81,6 +81,7 @@ export async function summarizeWithStream(
     ...retryOptions,
     ...(options?.toolSpecs?.length ? { toolSpecs: options.toolSpecs } : {}),
     ...(options?.deferredTools?.size ? { deferredTools: options.deferredTools } : {}),
+    ...(options?.toolSearch && { toolSearch: options.toolSearch }),
   }
 
   let { stopReason, reply, usage } = await streamSummary(model, request, streamOptions)

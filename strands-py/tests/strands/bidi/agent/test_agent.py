@@ -1,6 +1,7 @@
 """Unit tests for BidiAgent."""
 
 import asyncio
+import dataclasses
 import sys
 import unittest.mock
 from contextlib import nullcontext
@@ -568,8 +569,8 @@ async def test_send_normalizes_media(agent, content_key, content_type, media_for
     ],
     ids=["text", "audio", "image"],
 )
-async def test_send_preserves_input_identity(agent, content):
-    """Input objects are passed through by reference."""
+async def test_send_passes_input_data_by_reference(agent, content):
+    """The model gets the input's data by reference, also when a block is rebuilt from history."""
     await agent.start()
     agent.model.send = unittest.mock.AsyncMock()
 
@@ -579,7 +580,51 @@ async def test_send_preserves_input_identity(agent, content):
         content if isinstance(content, AudioDelta) else BidiMessage(content=[content])
     )
     sent_content = agent.model.send.await_args.args[0]
-    assert (sent_content if isinstance(content, AudioDelta) else sent_content.content[0]) is content
+    sent_block = sent_content if isinstance(content, AudioDelta) else sent_content.content[0]
+    assert all(getattr(sent_block, field.name) is getattr(content, field.name) for field in dataclasses.fields(content))
+
+
+@pytest.mark.asyncio
+async def test_send_sends_message_as_message_added_hooks_leave_it(agent):
+    """The model gets the user message as MessageAddedEvent hooks left it in history."""
+    image = ImageBlock(format="jpeg", source={"bytes": b"image"})
+
+    def redact(event: MessageAddedEvent) -> None:
+        event.message["content"][1]["text"] = "[REDACTED]"
+
+    agent.add_hook(redact, MessageAddedEvent)
+    agent.model.send = unittest.mock.AsyncMock()
+
+    async with agent:
+        await agent.send([image, "card 4111"])
+
+    agent.model.send.assert_awaited_once_with(BidiMessage(content=[image, TextBlock("[REDACTED]")]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hooked_content",
+    [
+        [{"text": "hi"}, {"document": {"format": "txt", "source": {"bytes": b"doc"}}}],
+        [{"text": "hi"}, {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "ok"}]}}],
+        [],
+    ],
+    ids=["unsupported", "tool_result", "empty"],
+)
+async def test_send_rejects_message_hooks_leave_unsendable(agent, hooked_content):
+    """A message MessageAddedEvent hooks leave empty or with blocks other than text and image raises."""
+
+    def replace(event: MessageAddedEvent) -> None:
+        event.message["content"] = hooked_content
+
+    agent.add_hook(replace, MessageAddedEvent)
+    agent.model.send = unittest.mock.AsyncMock()
+
+    async with agent:
+        with pytest.raises(ValueError, match="a user message"):
+            await agent.send("hi")
+
+    agent.model.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
