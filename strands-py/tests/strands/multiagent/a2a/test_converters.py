@@ -184,6 +184,11 @@ def test_convert_message_list_finds_last_user_message():
             id="video with three_gp format",
         ),
         pytest.param(
+            {"audio": {"format": "mp3", "source": {"bytes": bytes([0, 0, 0])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([0, 0, 0])).decode(), mime_type="audio/mpeg"),
+            id="audio with bytes",
+        ),
+        pytest.param(
             {"document": {"name": "doc.pdf", "format": "pdf", "source": {"bytes": bytes([37, 80])}}},
             FileWithBytes(
                 bytes=base64.b64encode(bytes([37, 80])).decode(), mime_type="application/pdf", name="doc.pdf"
@@ -222,6 +227,7 @@ def test_convert_content_blocks_skips_media_without_bytes():
     content_blocks = [
         {"image": {"format": "png", "source": s3_source}},
         {"video": {"format": "mp4", "source": s3_source}},
+        {"audio": {"format": "mp3", "source": s3_source}},
         {"document": {"name": "doc", "format": "pdf", "source": s3_source}},
     ]
 
@@ -277,6 +283,21 @@ def test_convert_content_blocks_returns_empty_list(content_blocks):
         ("document", "html", "text/html"),
         ("document", "txt", "text/plain"),
         ("document", "md", "text/markdown"),
+        ("audio", "mp3", "audio/mpeg"),
+        ("audio", "opus", "audio/opus"),
+        ("audio", "wav", "audio/wav"),
+        ("audio", "aac", "audio/aac"),
+        ("audio", "flac", "audio/flac"),
+        ("audio", "mp4", "audio/mp4"),
+        ("audio", "ogg", "audio/ogg"),
+        ("audio", "mkv", "audio/x-matroska"),
+        ("audio", "mka", "audio/x-matroska"),
+        ("audio", "x-aac", "audio/x-aac"),
+        ("audio", "m4a", "audio/mp4"),
+        ("audio", "mpeg", "audio/mpeg"),
+        ("audio", "mpga", "audio/mpeg"),
+        ("audio", "pcm", "audio/pcm"),
+        ("audio", "webm", "audio/webm"),
         ("image", "PNG", "image/png"),
         ("video", "Mp4", "video/mp4"),
         ("document", "PDF", "application/pdf"),

@@ -69,9 +69,12 @@ export type {
   StopReason,
   TextBlockData,
   OffloadedBlockData,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolBlockData,
   ToolUseBlockData,
   ToolResultBlockData,
   ReasoningBlockData,
+  ProviderData,
   ReasoningProviderData,
   CachePointBlockData,
   GuardContentBlockData,
@@ -96,6 +99,8 @@ export type {
 export {
   TextBlock,
   OffloadedBlock,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolBlock,
   ToolUseBlock,
   ToolResultBlock,
   ReasoningBlock,
@@ -187,6 +192,8 @@ export type {
   ToolUseInputDelta,
   ReasoningContentDelta,
   CitationsDelta,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolDelta,
   ContentBlockDelta,
   ModelContentBlockDeltaEventData,
   ModelMessageStopEventData,
