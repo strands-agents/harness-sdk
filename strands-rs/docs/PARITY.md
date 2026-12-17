@@ -1487,10 +1487,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     counted until the pin moves; the issuer case checks the token grant succeeds against the local authorization server
     (TS checks the vendor provider options), and Rust adds what the vendor provider does with the issuer: another
     authorization server or metadata issuer (or none) is refused before any token request (also when the server names a
-    metadata URL that claims the issuer), an issuer without metadata gets the credentials at its `/token`, a token
-    endpoint that is neither `https` nor on a loopback host is refused, one trailing `/` is tolerated and a re-grant
-    goes to the issuer; and where its discovery differs (DIVERGENCES.md): it stays on the server's origin, redirects
-    included, and a `5xx` answer or a document over 1 MiB stops the connect
+    metadata URL that claims the issuer), an issuer without metadata gets the credentials at its `/token`, one trailing
+    `/` is tolerated and a re-grant goes to the issuer. A token endpoint that is neither `https` nor on a loopback host
+    is refused with or without the issuer, as the vendor client does
+    (`refuses_a_token_endpoint_that_is_neither_https_nor_loopback`); and where its discovery differs (DIVERGENCES.md):
+    it stays on the server's origin, redirects included, and a `5xx` answer or a document over 1 MiB stops the connect
 
 ### `src/mcp/__tests__/client-annotations.test.ts`
 

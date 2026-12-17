@@ -751,15 +751,6 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
   catch-all page), over 1 MiB, or advertised on another origin connects in strands-ts and fails here with `MCP
   authorization failed: …`; unset `issuer` or fix the server
 
-### MCP client-credentials token endpoint without issuer
-
-- Difference: Without `McpClientCredentials::issuer`, the client secret is posted to an `http://` token endpoint on any
-  host; strands-ts refuses one that is not on a loopback host, with or without `expectedIssuer`
-  (`assertSecureTokenEndpoint` in `executeTokenRequest` of `@modelcontextprotocol/client` 2.3.1, `dist/index.mjs:1253`)
-- Reason: rmcp 3.9.0 makes the token request and has no such check; with `issuer` set, the Rust client refuses it as
-  strands-ts does
-- Wire impact: None on the wire. The secret can travel in cleartext; set `issuer` to get the strands-ts rule
-
 ### MCP legacy SSE reopen
 
 - Difference: When a reopened legacy SSE stream answers with a non-success status the transport ends and pending

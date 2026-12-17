@@ -246,9 +246,9 @@ Set `issuer` to the issuer URL of the authorization server that issued the crede
 The client then requests tokens only through that authorization server and stops if
 the MCP server points anywhere else. Without `issuer`, the credentials go to whichever
 authorization server the MCP server advertises, and `McpClient` logs a warning.
-With `issuer` set, the token endpoint must be `https` or on a loopback host (such as
-`localhost` or `127.0.0.1`), so the connect fails for an `http://` authorization server
-on any other host.
+The token endpoint must be `https` or on a loopback host (such as `localhost` or
+`127.0.0.1`), so the connect fails for an `http://` authorization server on any other
+host.
 </Tab>
 </Tabs>
 

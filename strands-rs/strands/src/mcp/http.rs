@@ -33,7 +33,8 @@ use crate::types::JsonValue;
 ///
 /// The client discovers the authorization server from the MCP server's protected resource
 /// metadata and exchanges the credentials for a token on every connect, and again whenever the
-/// server rejects the token or it expires.
+/// server rejects the token or it expires. The credentials are only sent to an `https` token
+/// endpoint or to one on a loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`).
 ///
 /// Discovery refuses metadata that points at private addresses unless the server URL itself
 /// names one of the same class (such as `localhost`); set
@@ -62,7 +63,7 @@ pub struct McpClientCredentials {
     #[builder(default)]
     pub allow_private_addresses: bool,
     /// Issuer URL of the authorization server the credentials belong to. When set, they are only
-    /// sent there, and only to an `https` token endpoint unless it is on a loopback host.
+    /// sent there.
     ///
     /// The first authorization server the MCP server advertises (else its origin) must equal it,
     /// and so must the `issuer` of the metadata this URL publishes; without metadata, `/token`
@@ -531,7 +532,7 @@ async fn credentials_client(url: &Url, credentials: &McpClientCredentials) -> Re
                 .metadata
         }
     };
-    if credentials.issuer.is_some() && !is_secure_token_endpoint(&metadata.token_endpoint) {
+    if !is_secure_token_endpoint(&metadata.token_endpoint) {
         return Err(auth_error(format!(
             "refusing to send client credentials to the non-https token endpoint {:?}; only loopback hosts are exempt",
             metadata.token_endpoint

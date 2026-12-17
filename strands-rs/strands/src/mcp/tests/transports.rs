@@ -490,11 +490,11 @@ async fn refuses_a_token_endpoint_that_is_neither_https_nor_loopback() {
         "authorization_endpoint": "{base}/authorize",
         "token_endpoint": "http://auth.invalid/token"
     });
+    let refused = "MCP authorization failed: refusing to send client credentials to the non-https token endpoint \"http://auth.invalid/token\"; only loopback hosts are exempt";
     let http = serve_documents(&[(AUTHORIZATION_SERVER, 200, metadata)]).await;
-    assert_eq!(
-        refusal(&http, &http.base).await,
-        "MCP authorization failed: refusing to send client credentials to the non-https token endpoint \"http://auth.invalid/token\"; only loopback hosts are exempt"
-    );
+    assert_eq!(refusal(&http, &http.base).await, refused);
+    let client = issuer_client(&http.url("/mcp"), None);
+    assert_eq!(client.connect(false).await.unwrap_err().to_string(), refused);
 }
 
 #[test]
