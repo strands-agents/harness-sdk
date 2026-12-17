@@ -1557,7 +1557,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/vended_tools/edit.rs`
 - Ported / total: 13 / 13
-- Gaps: The exploding agent sandbox is a recording sandbox that fails every read
+- Gaps: The exploding agent sandbox is a recording sandbox that fails every read. The 14 `line endings` cases TS added after the pin
+  ([#5915](https://github.com/strands-agents/harness-sdk/pull/5915)) are ported (`host::line_endings`) and not counted until the pin
+  moves; Rust adds `steps_over_multibyte_characters_before_a_crlf_match` (the scan steps by character, not UTF-16 unit)
 
 ### `src/vended-tools/file-editor/__tests__/file-editor.test.node.ts`
 
