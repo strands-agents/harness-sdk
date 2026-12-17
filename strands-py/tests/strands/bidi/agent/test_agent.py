@@ -1027,3 +1027,20 @@ async def test_bidi_agent_start_releases_the_refresh_hold_when_applying_fails(mo
 
     assert registry._refresh_holds == 0
     assert not agent._started
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_stop_logs_a_refresh_that_fails_to_apply(mock_model, caplog):
+    """A held refresh failing to apply at stop() is logged and doesn't raise out of stop()."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry = agent.tool_registry
+    await agent.start()
+    registry._pending_provider_tools[id(client)] = []
+    registry._apply_provider_refreshes = unittest.mock.Mock(side_effect=RuntimeError("apply failed"))
+
+    await agent.stop()
+
+    assert registry._refresh_holds == 0
+    assert "failed to apply provider tool refreshes" in caplog.text

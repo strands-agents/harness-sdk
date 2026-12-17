@@ -532,6 +532,50 @@ def test_a_failed_apply_when_taking_a_hold_leaves_the_agent_usable(call):
     run()
 
 
+@pytest.mark.parametrize("call", ["direct", "invoke"])
+def test_a_failed_apply_when_releasing_a_hold_leaves_the_agent_usable(call, caplog):
+    """Test that a held refresh failing to apply when the hold ends is logged, not raised from cleanup."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a-ran"
+
+    client = _mcp_client_with_tools([mcp_a])
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}] * 2)
+    agent = Agent(model=model, tools=[client], callback_handler=None)
+
+    def refresh_that_fails_on_release():
+        agent.tool_registry._pending_provider_tools[id(client)] = [mcp_a]
+        _fail_the_next_apply(agent.tool_registry)
+
+    if call == "direct":
+        original_stream = mcp_a.stream
+
+        async def refreshing_stream(*args, **kwargs):
+            refresh_that_fails_on_release()
+            async for event in original_stream(*args, **kwargs):
+                yield event
+
+        mcp_a.stream = refreshing_stream
+        run = lambda: agent.tool.mcp_a()  # noqa: E731
+    else:
+        original_model_stream = model.stream
+
+        def refreshing_model_stream(*args, **kwargs):
+            refresh_that_fails_on_release()
+            return original_model_stream(*args, **kwargs)
+
+        model.stream = refreshing_model_stream
+        run = lambda: agent("go")  # noqa: E731
+
+    run()
+
+    assert agent.tool_registry._refresh_holds == 0
+    assert "failed to apply provider tool refreshes" in caplog.text
+    run()
+
+
 def test_mcp_refresh_listener_removed_on_cleanup():
     """Test that registry cleanup stops the client from notifying it."""
     client = _mcp_client_with_tools([MockAgentTool("mcp_a")])

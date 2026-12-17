@@ -401,11 +401,18 @@ class ToolRegistry:
                 self._apply_provider_refreshes()
 
     def _release_provider_refreshes(self) -> None:
-        """End a hold, applying any held refreshes once nothing holds them."""
+        """End a hold, applying any held refreshes once nothing holds them.
+
+        Runs in cleanup code, so a refresh that fails to apply is logged and dropped rather than raised.
+        """
         with self._lock:
             self._refresh_holds -= 1
-            if self._refresh_holds == 0:
+            if self._refresh_holds != 0:
+                return
+            try:
                 self._apply_provider_refreshes()
+            except Exception:
+                logger.warning("failed to apply provider tool refreshes", exc_info=True)
 
     def _apply_provider_refreshes(self) -> None:
         """Swap in refreshed provider tools, keeping each provider's position in the tool order.
