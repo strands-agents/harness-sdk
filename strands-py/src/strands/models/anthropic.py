@@ -1215,6 +1215,24 @@ class AnthropicModel(Model):
                             },
                         }
 
+                    case "redacted_thinking_delta":
+                        return {
+                            "contentBlockDelta": {
+                                "contentBlockIndex": event["index"],
+                                "delta": {
+                                    "reasoningContent": {
+                                        "redactedContent": base64.b64decode(delta["data"]),
+                                        # Bound to the vendor, so any Claude model takes it back.
+                                        "providerData": {
+                                            "provider": "anthropic",
+                                            "modelId": self.config["model_id"],
+                                            "data": {},
+                                        },
+                                    },
+                                },
+                            },
+                        }
+
                     case "thinking_delta":
                         return {
                             "contentBlockDelta": {
@@ -1430,6 +1448,19 @@ class AnthropicModel(Model):
                         payload["index"] += block_index_offset
                         next_block_index = max(next_block_index, payload["index"] + 1)
                         yield self.format_chunk(payload)
+                        # Anthropic sends redacted_thinking's full payload in content_block_start with no delta event.
+                        if (
+                            event.type == "content_block_start"
+                            and payload["content_block"].get("type") == "redacted_thinking"
+                            and (data := payload["content_block"].get("data"))
+                        ):
+                            yield self.format_chunk(
+                                {
+                                    "type": "content_block_delta",
+                                    "index": payload["index"],
+                                    "delta": {"type": "redacted_thinking_delta", "data": data},
+                                }
+                            )
 
                     message_snapshot = None
                     try:
