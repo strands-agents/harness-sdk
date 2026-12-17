@@ -21,6 +21,9 @@ export const BLOG_SEARCH_PRODUCT = 'Blog'
 /** Products whose pages differ by SDK language. They're one stack, so the dialog offers them as one entry. */
 const LANGUAGE_PRODUCTS = ['Harness', 'Harness SDK']
 
+/** Docs sections outside every navbar product that search still files under one. */
+const DOCS_SECTION_PRODUCTS: Record<string, string> = { learning: 'Harness SDK' }
+
 export const ALL_SEARCH_OPTION = 'All'
 export const HARNESS_SEARCH_OPTION = 'Harness + SDK'
 
@@ -72,6 +75,8 @@ export function pageSearchProducts(pathname: string, blogProductKeys: readonly s
   const [section, stream] = pathSegments(pathname)
   if (section === 'blog') return [BLOG_SEARCH_PRODUCT, ...productsForBlogKeys(blogProductKeys)]
   if (section === 'changelog') return productForChangelogStream(stream)
+  const docsSectionProduct = section === 'docs' && stream ? DOCS_SECTION_PRODUCTS[stream] : undefined
+  if (docsSectionProduct) return [docsSectionProduct]
   const product = currentProduct(pathname) ?? products.find((candidate) => candidate.href === pathname)
   return product ? [product.label] : []
 }

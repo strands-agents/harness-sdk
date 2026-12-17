@@ -372,7 +372,7 @@ for every configured product, as above, to start the development server offline.
 
 **How pages are tagged:** Starlight still builds the Pagefind index. `src/components/SearchFacets.astro` adds hidden `data-pagefind-filter` tags for `product` and `language`, from `src/util/search-facets.ts`:
 
-- **Product:** the navbar product whose `basePath` holds the page (the rule `currentProduct()` uses), a product landing page's own product, a changelog stream's product (`PRODUCT_RELEASE_STREAM`), or Blog plus the navbar products in a post's `product:` frontmatter. Pages outside every product (integrations, courses, contribute) get no tag and show only under All.
+- **Product:** the navbar product whose `basePath` holds the page (the rule `currentProduct()` uses), a product landing page's own product, a changelog stream's product (`PRODUCT_RELEASE_STREAM`), or Blog plus the navbar products in a post's `product:` frontmatter. Course lessons (`/docs/learning/`) count as Harness SDK. Other pages outside every product (integrations, contribute) get no tag and show only under All.
 - **Language:** the language in the path (`quickstart/python`, `/docs/api/typescript/`, `/changelog/sdk/rust/`), else the languages the page documents (`languages` / `unsupportedLanguages`). Pages that don't vary by language get every language, so a language filter keeps them.
 
 `MarkdownContent.astro` renders the tags on every Starlight page (docs, blog, changelog), and `ProductLandingLayout.astro` on product landing pages. `BlogPostLayout.astro` passes the post's product keys through `Astro.locals.blogPostProducts`.

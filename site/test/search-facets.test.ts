@@ -44,6 +44,7 @@ describe('pageSearchProducts', () => {
     ['/docs/api/python/strands.agent/', ['Harness SDK']],
     ['/docs/user-guide/box/policies/', ['Box']],
     ['/docs/labs/strands-decider/overview/', ['Decider']],
+    ['/docs/learning/how-agents-really-work/', ['Harness SDK']],
     ['/box/', ['Box']],
     ['/harness-sdk/', ['Harness SDK']],
     ['/changelog/sdk/python/', ['Harness SDK']],
