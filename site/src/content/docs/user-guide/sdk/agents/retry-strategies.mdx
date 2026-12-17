@@ -32,6 +32,9 @@ Attempt 5: fails → wait 64s
 Attempt 6: fails → exception raised
 ```
 
+A reply that stops for tool use but contains no tool use block is also retried, at once and with no wait.
+Each such retry counts toward the same 6 attempts.
+
 ## Customizing Retry Behavior
 
 To adjust retry parameters, pass a configured strategy to the agent constructor.
@@ -106,11 +109,11 @@ cargo add tokio --features time
 
 `DefaultModelRetryStrategyOptions` accepts:
 
-| Parameter      | Type                       | Default                         | Description                                                           |
-| -------------- | -------------------------- | ------------------------------- | --------------------------------------------------------------------- |
-| `max_attempts` | `u32`                      | `6`                             | Total attempts, including the initial call.                           |
-| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                       |
-| `is_retryable` | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it. |
+| Parameter      | Type                       | Default                                       | Description                                                           |
+| -------------- | -------------------------- | --------------------------------------------- | --------------------------------------------------------------------- |
+| `max_attempts` | `u32`                      | `6`                                           | Total attempts, including the initial call.                           |
+| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter               | Computes delay.                                                       |
+| `is_retryable` | `IsRetryable`              | Throttling, network and empty tool use errors | Replaces the default error classifier; call the default to extend it. |
 
 </Tab>
 </Tabs>
@@ -199,9 +202,6 @@ agent = Agent(
 )
 ```
 
-The agent loop still re-asks the model when a response stops for tool use
-but contains no tool use block. That retry is part of the loop, not the retry strategy.
-
 </Tab>
 <Tab label="TypeScript">
 
@@ -221,27 +221,35 @@ but contains no tool use block. That retry is part of the loop, not the retry st
 </Tab>
 </Tabs>
 
+With retries disabled, a reply that stops for tool use but contains no tool use block fails the invocation on the first occurrence.
+
 ## When Retries Occur
 
-The default strategy retries provider errors that are safe to repeat:
+The default strategy retries errors that may succeed on another attempt:
 
 <Tabs>
 <Tab label="Python">
 
-The default strategy retries `ModelThrottledException` and `ModelNetworkException`. Other errors propagate
+The default strategy retries any `RetriableModelException`: `ModelThrottledException`, `ModelNetworkException`, and
+`EmptyToolUseException`, which the agent raises when a reply stops for tool use but contains no tool use block.
+`EmptyToolUseException` is retried at once, because its `should_backoff` is `False`. Other errors propagate
 immediately unless you expand the retryable set.
 
 </Tab>
 <Tab label="TypeScript">
 
-The default strategy retries `ModelThrottledError` and `ModelNetworkError`.
-Other errors propagate immediately unless you expand the retryable set.
+The default strategy retries any `RetriableModelError`: `ModelThrottledError`, `ModelNetworkError`, and
+`EmptyToolUseError`, which the agent throws when a reply stops for tool use but contains no tool use block.
+`EmptyToolUseError` is retried at once, because its `shouldBackoff` is `false`. To make your own error
+retryable, extend `RetriableModelError`. Other errors propagate immediately unless you expand the retryable set.
 
 </Tab>
 <Tab label="Rust">
 
-The default strategy retries `ModelThrottledError` and `ModelNetworkError`.
-Other errors propagate immediately unless you expand the retryable set.
+The default strategy retries `ModelThrottledError`, `ModelNetworkError`, and `EmptyToolUseError`, which the
+agent returns when a reply stops for tool use but contains no tool use block. `EmptyToolUseError` is retried
+at once, because `Error::should_backoff()` is `false` for it. Other errors propagate immediately unless you
+expand the retryable set.
 
 </Tab>
 </Tabs>
@@ -260,7 +268,7 @@ For more control over retry decisions, such as validating model responses or han
 <Tabs>
 <Tab label="Python">
 
-To extend or narrow which errors are retryable, subclass `ModelRetryStrategy` and override `is_retryable`. The default implementation retries `ModelThrottledException` and `ModelNetworkException`; `super().is_retryable(exception)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
+To extend or narrow which errors are retryable, subclass `ModelRetryStrategy` and override `is_retryable`. The default implementation retries any `RetriableModelException`; `super().is_retryable(exception)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
 
 ```python
 from strands import Agent, ModelRetryStrategy
@@ -300,7 +308,7 @@ A retry-strategy instance carries per-turn state and must not be shared across a
 
 To extend or narrow which errors are retryable, subclass
 `DefaultModelRetryStrategy` and override `isRetryable`. The default
-implementation retries `ModelThrottledError` and `ModelNetworkError`;
+implementation retries any `RetriableModelError`;
 `super.isRetryable(error)` preserves that behavior while you add or remove
 specific error types.
 
@@ -319,7 +327,7 @@ A retry-strategy instance carries per-turn state and must not be shared across a
 
 Pass an `IsRetryable` classifier to extend or replace the default retryable set.
 Call `DefaultModelRetryStrategy::is_default_retryable()` inside the classifier
-to preserve throttling and network retries:
+to preserve the default retries:
 
 ```rust
 --8<-- "user-guide/sdk/agents/retry-strategies.rs:custom_retryable"
