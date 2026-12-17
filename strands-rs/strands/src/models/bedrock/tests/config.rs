@@ -5,6 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::models::bedrock::{BedrockModelOptions, construction_warnings};
 
+use crate::models::model_info::lookup_model_info;
 use crate::models::{
     BaseModelConfig, CacheConfig, CacheStrategy, ModelCapabilities, ModelInfo, ModelLimits, PromptCaching,
 };
@@ -104,6 +105,15 @@ fn does_not_include_api_key_in_model_config() {
 }
 
 #[test]
+fn takes_request_metadata_from_the_model_builder() {
+    let request_metadata = std::collections::BTreeMap::from([("team".to_owned(), "a".to_owned())]);
+    let options = BedrockModel::builder()
+        .request_metadata(request_metadata.clone())
+        .build_options();
+    assert_eq!(options.to_config().request_metadata, Some(request_metadata));
+}
+
+#[test]
 fn includes_context_window_limit_in_config_when_provided() {
     let (model, _) = provider(config("anthropic.claude-sonnet-4-6", None, Some(200_000)));
     assert_eq!(
@@ -171,6 +181,44 @@ fn reads_cache_points_for_claude_model_ids_from_the_shared_model_info() {
         model.model_info().capabilities.prompt_caching,
         Some(PromptCaching::CachePoints)
     );
+}
+
+#[test]
+fn accepts_json_and_xml_when_the_model_accepts_plain_text() {
+    let model_id = "us.anthropic.claude-sonnet-4-6";
+    let mut expected = lookup_model_info(model_id)
+        .capabilities
+        .accepted_mime_types
+        .expect("Claude MIME types");
+    expected.extend(["application/json".to_owned(), "application/xml".to_owned()]);
+
+    let (model, _) = provider(with_model_id(model_id));
+
+    assert_eq!(model.model_info().capabilities.accepted_mime_types, Some(expected));
+}
+
+#[test]
+fn does_not_accept_json_and_xml_for_a_text_only_model() {
+    let (model, _) = provider(with_model_id("amazon.nova-micro-v1:0"));
+
+    assert_eq!(model.model_info().capabilities.accepted_mime_types, Some(Vec::new()));
+}
+
+#[test]
+fn honors_an_explicit_override_of_the_media_list() {
+    let accepted = vec!["text/plain".to_owned()];
+    let (model, _) = provider(BedrockModelConfig {
+        model_info: Some(ModelInfo {
+            capabilities: ModelCapabilities {
+                accepted_mime_types: Some(accepted.clone()),
+                ..ModelCapabilities::default()
+            },
+            ..ModelInfo::default()
+        }),
+        ..with_model_id("us.anthropic.claude-sonnet-4-6")
+    });
+
+    assert_eq!(model.model_info().capabilities.accepted_mime_types, Some(accepted));
 }
 
 #[test]
@@ -483,7 +531,7 @@ fn warns_once_when_max_tokens_is_defaulted() {
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("max_tokens=<128000> | using default maxTokens")),
+            .any(|warning| warning.contains("max_tokens=<128000> | using default max_tokens")),
         "{warnings:?}"
     );
 }
@@ -509,7 +557,7 @@ fn does_not_warn_about_max_tokens_when() {
         assert!(
             !warnings
                 .iter()
-                .any(|warning| warning.contains("using default maxTokens")),
+                .any(|warning| warning.contains("using default max_tokens")),
             "{name}"
         );
     }

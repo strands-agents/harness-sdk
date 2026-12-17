@@ -4,6 +4,7 @@ from strands import Agent, tool
 from strands.types.tools import ToolUse
 from strands.vended_plugins.steering import (
     Guide,
+    LLMSteeringHandler,
     Proceed,
     SteeringHandler,
     ToolSteeringAction,
@@ -45,3 +46,21 @@ def custom_steering_example():
     # The handler sees "URGENT" and cancels the call, and its reason comes back
     # to the model as the tool result. The model retries with calmer wording.
     # --8<-- [end:custom_steering]
+
+
+# =====================
+# Error Handling
+# =====================
+
+
+def error_handling_example():
+    # --8<-- [start:error_handling]
+    # Fail closed: if the steering model errors, cancel the tool call
+    class StrictEmailSteering(LLMSteeringHandler):
+        on_error = "deny"
+
+    handler = StrictEmailSteering(
+        system_prompt="Only allow emails to @example.com recipients."
+    )
+    # --8<-- [end:error_handling]
+    return handler

@@ -12,7 +12,7 @@ from typing_extensions import NotRequired, Required, TypedDict
 
 from .citations import CitationsConfig
 
-DocumentFormat = Literal["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"]
+DocumentFormat = Literal["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml"]
 """Supported document formats."""
 
 
@@ -138,7 +138,7 @@ class DocumentContent(TypedDict, total=False):
         source: The source containing the document's binary content.
     """
 
-    format: Literal["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"]
+    format: DocumentFormat
     name: str
     source: DocumentSource
     citations: CitationsConfig | None
