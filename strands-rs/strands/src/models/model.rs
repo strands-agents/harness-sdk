@@ -641,8 +641,8 @@ fn cache_ttl_rank(ttl: Option<&str>) -> Option<u8> {
 /// reject a longer TTL after a shorter one. A TTL set on a section itself is kept as written. A
 /// section that only inherits `ttl` or the provider default bends to fit: it is raised to a longer
 /// TTL set on a later section, or lowered to a shorter TTL set on an earlier one, with a warning
-/// either way. TTLs other than `"5m"` and `"1h"` take no part in the ordering, and neither does a
-/// disabled section.
+/// either way; a tools section the caller never configured bends with a debug log instead. TTLs
+/// other than `"5m"` and `"1h"` take no part in the ordering, and neither does a disabled section.
 ///
 /// # Errors
 ///
@@ -698,13 +698,19 @@ pub(crate) fn resolve_cache_sections(config: &CacheConfig) -> Result<[ResolvedCa
             (None, Some(&(other, _))) => (other, "lowered"),
             (None, None) => continue,
         };
-        warn_once(&format!(
+        let message = format!(
             "section=<{}>, ttl=<{}>, {}=<{}> | {change} the inherited cache ttl, a longer ttl may not follow a shorter one",
             CacheSection::ALL[index].field(),
             ttl_of(index, &resolved),
             CacheSection::ALL[other].field(),
             ttl_of(other, &resolved),
-        ));
+        );
+        // A tools section the caller never configured is only logged: there is nothing for them to change.
+        if CacheSection::ALL[index] == CacheSection::Tools && config.tools_ttl.is_none() {
+            tracing::debug!("{message}");
+        } else {
+            warn_once(&message);
+        }
         resolved[index] = ResolvedCacheSection {
             enabled: true,
             ttl: resolved[other].ttl.clone(),
@@ -727,6 +733,85 @@ pub(crate) fn resolve_cache_section_of(config: &CacheConfig, section: CacheSecti
         CacheSection::SystemPrompt => system_prompt,
         CacheSection::Messages => messages,
     })
+}
+
+/// The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+pub(crate) const MAX_CACHE_POINTS: usize = 4;
+
+/// Drops the cache points over [`MAX_CACHE_POINTS`], the earliest first, with a one-time warning
+/// (a debug log for the provider's default tools point).
+///
+/// A point caches everything ahead of it, so a dropped point's content stays in the prefix a later
+/// point caches. The last point ahead of the conversation (covering tools and system, which every
+/// call reads) and the last point in the conversation are always kept. So is the last `"1h"` point,
+/// which is often the earliest, so that a 1h TTL the caller set still caches its prefix for an hour.
+///
+/// `sections` are the request's parts in request order: tools, then system, then each message;
+/// those from `conversation_start` on belong to the conversation. `without_point` removes a part's
+/// point in place, returning `false` to drop the whole part instead. `default_tools_point` says the
+/// provider placed the last point in the tools section for a caller who never configured tool
+/// caching; dropping it is logged at debug level, while points the caller placed on earlier tools
+/// are still warned about.
+#[allow(dead_code, reason = "providers limit cache points with it")]
+pub(crate) fn limit_cache_points<T>(
+    sections: &mut [&mut Vec<T>],
+    conversation_start: usize,
+    is_point: impl Fn(&T) -> bool,
+    point_ttl: impl Fn(&T) -> Option<&str>,
+    without_point: impl Fn(&mut T) -> bool,
+    default_tools_point: bool,
+) {
+    let points: Vec<(usize, usize)> = sections
+        .iter()
+        .enumerate()
+        .flat_map(|(index, parts)| {
+            let is_point = &is_point;
+            parts
+                .iter()
+                .enumerate()
+                .filter(move |(_, part)| is_point(part))
+                .map(move |(part_index, _)| (index, part_index))
+        })
+        .collect();
+    let excess = points.len().saturating_sub(MAX_CACHE_POINTS);
+    if excess == 0 {
+        return;
+    }
+    let kept = [
+        points.iter().rfind(|(index, _)| *index < conversation_start),
+        points.iter().rfind(|(index, _)| *index >= conversation_start),
+        points
+            .iter()
+            .rfind(|&&(index, part_index)| point_ttl(&sections[index][part_index]) == Some("1h")),
+    ];
+    let dropped: Vec<(usize, usize)> = points
+        .iter()
+        .filter(|point| !kept.contains(&Some(point)))
+        .take(excess)
+        .copied()
+        .collect();
+    // The provider places its default tools point after every tool the caller could mark, so it is
+    // the last one there.
+    let default_point = points
+        .iter()
+        .rfind(|(index, _)| *index == 0)
+        .filter(|_| default_tools_point);
+    let default_dropped = default_point.is_some_and(|point| dropped.contains(point));
+    if default_dropped {
+        tracing::debug!("limit=<{MAX_CACHE_POINTS}> | dropped the default tools cache point over the limit");
+    }
+    let reported = dropped.len() - usize::from(default_dropped);
+    if reported > 0 {
+        warn_once(&format!(
+            "count=<{reported}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content"
+        ));
+    }
+    // In reverse, so removing a part leaves the indices of the earlier ones valid.
+    for &(index, part_index) in dropped.iter().rev() {
+        if !without_point(&mut sections[index][part_index]) {
+            sections[index].remove(part_index);
+        }
+    }
 }
 
 /// Wraps an error that is not a model error in a [`ModelError`] carrying it as the source.

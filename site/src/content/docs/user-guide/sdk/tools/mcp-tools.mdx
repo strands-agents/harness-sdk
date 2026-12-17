@@ -98,6 +98,13 @@ agent = Agent(tools=[mcp_client])
 response = agent("What is AWS Lambda?")
 ```
 
+When the server announces that its tool list changed, the agent swaps in the new tools at once, in the same position
+in its tool list. During an invocation it waits until just before the next model call, or until the invocation ends,
+so one model call's hooks, request and tool calls all see the same tools. A direct call such as `agent.tool.my_tool()`
+also keeps the current tools until it returns. A `BidiAgent` keeps the tools it started with until it stops. If the
+server never confirms the tool-list subscription, the agent stops waiting after half of `startup_timeout`, logs a
+warning and continues without refreshes.
+
 **Manual Context Management**
 
 For cases requiring explicit control over the MCP session lifecycle, use context managers:
@@ -108,6 +115,8 @@ with mcp_client:
     agent = Agent(tools=tools)
     agent("What is AWS Lambda?")  # Must be within context
 ```
+
+Tools listed this way are a fixed snapshot: the agent does not see later changes to the server's tool list.
 
 </Tab>
 <Tab label="TypeScript">
@@ -120,11 +129,17 @@ with mcp_client:
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:direct_integration"
 ```
 
+When the server announces that its tool list changed, the agent swaps in the new tools at once, in the same position
+in its tool list. During an invocation it waits until just before the next model call, or until the invocation ends,
+so one model call's hooks, request and tool calls all see the same tools.
+
 Tools can also be listed explicitly if needed:
 
 ```typescript
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:explicit_tools"
 ```
+
+Tools listed this way are a fixed snapshot: the agent does not see later changes to the server's tool list.
 
 </Tab>
 <Tab label="Rust">
@@ -138,6 +153,12 @@ or list its tools first when you need to inspect them:
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:integration_approaches"
 ```
+
+When the server announces that its tool list changed, the agent picks up the new tools in the same position in its
+tool list: before its next model call, when an invocation ends, or at the next direct tool call or
+`tool_registry_mut()`. While the agent is idle, `tools()` shows the old list until one of those.
+Tools you list yourself and pass to the agent are a fixed snapshot: the agent does not see later changes to the
+server's tool list.
 
 </Tab>
 </Tabs>
@@ -332,6 +353,25 @@ other_client = MCPClient(
 agent = Agent(tools=[aws_docs_client, other_client])
 ```
 
+**Startup Timeout**
+
+`startup_timeout` bounds the whole connect, from transport start through the MCP
+`initialize` handshake, in seconds (default 30). When it expires the client is
+stopped and `MCPClientInitializationError` is raised:
+
+```python
+slow_client = MCPClient(
+    lambda: stdio_client(StdioServerParameters(
+        command="uvx",
+        args=["slow-mcp-server@latest"]
+    )),
+    startup_timeout=60,
+)
+```
+
+In `load_servers` config, set `"startup_timeout": 60` (seconds) on the server
+entry.
+
 **Reconnecting Dropped Sessions**
 
 Long-running agents talking to remote servers over streamable HTTP routinely lose the session between tool calls (idle timeouts, server restarts). By default a dropped session makes every later tool call fail until the client is restarted. Set `auto_reconnect=True` to have a tool call that hits a dropped session open a fresh connection and retry once:
@@ -378,6 +418,24 @@ defaults; `prefix: ''` disables a default prefix and `toolFilters: {}` disables
 default filters. Declarative `McpClient.loadServers()` config accepts `prefix`
 and `toolFilters` too, where filter strings are regexes.
 
+**Startup Timeout**
+
+`startupTimeout` bounds the whole connect, in milliseconds (default 30000): the
+transport start, the protocol version probe, and the MCP `initialize` handshake.
+On stdio the probe is a separate short-lived server launch that gets a quarter
+of the budget, so a slow-starting command needs headroom for two launches. When
+the budget expires the client and transport are closed and connect fails with
+`McpStartupTimeoutError`:
+
+```typescript
+const client = new McpClient({
+  url: 'https://example.com/mcp',
+  startupTimeout: 60000,
+})
+```
+
+`McpClient.loadServers()` config accepts `startupTimeout` too.
+
 </Tab>
 <Tab label="Rust">
 
@@ -387,6 +445,17 @@ the agent-facing name without changing the server-side name:
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:client_configuration"
 ```
+
+`startup_timeout` bounds the whole connect, from transport start through the MCP
+`initialize` handshake (default 30 seconds). When it expires the attempt is
+dropped and connect fails with `McpError::StartupTimeout`:
+
+```rust
+--8<-- "user-guide/sdk/tools/mcp-tools.rs:startup_timeout"
+```
+
+In `load_servers` config the key is `startupTimeout` and the JSON value is
+milliseconds, like TypeScript.
 
 </Tab>
 </Tabs>

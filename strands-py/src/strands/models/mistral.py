@@ -237,9 +237,6 @@ class MistralModel(Model):
 
         return {
             "role": "tool",
-            "name": tool_result["toolUseId"].split("_")[0]
-            if "_" in tool_result["toolUseId"]
-            else tool_result["toolUseId"],
             "content": "\n".join(content_parts),
             "tool_call_id": tool_result["toolUseId"],
         }
@@ -666,6 +663,7 @@ class MistralModel(Model):
 
         formatted_request = self.format_request(messages=prompt, tool_specs=[tool_spec], system_prompt=system_prompt)
 
+        formatted_request["stream"] = False
         formatted_request["tool_choice"] = "any"
         formatted_request["parallel_tool_calls"] = False
 

@@ -74,6 +74,23 @@ class ModelThrottledException(Exception):
     pass
 
 
+class ModelNetworkException(Exception):
+    """Exception raised when the connection to the model provider fails, before or while the response is received.
+
+    Covers refused, reset and dropped connections and connect timeouts, but not read timeouts. Retrying the same
+    request may succeed. The default model retry strategy retries it, like ``ModelThrottledException``.
+    """
+
+    def __init__(self, message: str) -> None:
+        """Initialize exception.
+
+        Args:
+            message: The message that describes the network failure.
+        """
+        self.message = message
+        super().__init__(message)
+
+
 class SessionException(Exception):
     """Exception raised when session operations fail."""
 
@@ -113,6 +130,18 @@ class StructuredOutputException(Exception):
         """
         self.message = message
         super().__init__(message)
+
+
+class DecisionProviderResponseException(Exception):
+    """Exception raised when a decision provider returns a response the SDK cannot parse.
+
+    Signals a provider-contract violation at the HTTP layer -- a malformed 2xx payload, an
+    unexpected envelope, or an answer that does not match the requested question shape. Distinct
+    from caller-input errors (``ValueError`` from the base ``DecisionModel.ask``) and from LLM
+    structured-output failures (``StructuredOutputException``).
+    """
+
+    pass
 
 
 class ConcurrencyException(Exception):

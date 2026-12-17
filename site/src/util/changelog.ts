@@ -1,6 +1,6 @@
 import { getCollection, type CollectionEntry } from 'astro:content'
 import type { ChangelogEntry } from '../content.config'
-import { SDK_META, type Sdk } from '../config/changelog'
+import { SDK_META, type ChangelogStream, type Sdk } from '../config/changelog'
 import { compareVersionDesc } from './semver'
 export { compareVersionDesc } from './semver'
 
@@ -112,6 +112,11 @@ export async function getReleasePaths(): Promise<Array<{ params: { release: stri
 /** A release belongs to a stream identified by sdk + language (evals has none). */
 function streamKey(r: ChangelogRelease): string {
   return `${r.data.sdk}:${r.data.language ?? ''}`
+}
+
+/** Whether a release belongs to `stream`: the one rule the stream pages and their feeds share. */
+export function inStream(r: ChangelogRelease, stream: ChangelogStream): boolean {
+  return streamKey(r) === `${stream.sdk}:${stream.language ?? ''}`
 }
 
 /**

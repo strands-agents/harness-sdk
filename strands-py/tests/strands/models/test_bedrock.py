@@ -24,8 +24,10 @@ from botocore.session import Session as BotocoreSession
 import strands
 from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
+from strands._context_manager.retrieval_tool import _create_retrieval_tool
 from strands.event_loop.streaming import process_stream
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
+from strands.models._model_info import lookup_model_info
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
     DEFAULT_BEDROCK_REGION,
@@ -37,8 +39,11 @@ from strands.models.bedrock import (
     _suppress_task_exception,
 )
 from strands.tools import convert_pydantic_to_tool_spec
+from strands.tools.tools import normalize_tool_spec
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from strands.types.tools import ToolSpec
+from strands.vended_tools.graph.graph import make_graph
+from strands.vended_tools.swarm.swarm import make_swarm
 from tests.fixtures.say_tool import say
 
 FORMATTED_DEFAULT_MODEL_ID = DEFAULT_BEDROCK_MODEL_ID
@@ -341,6 +346,30 @@ def test__init__with_custom_boto_client_config_with_user_agent(session_cls, bedr
     assert kwargs["config"].read_timeout == 900
 
 
+def test__init__with_custom_boto_client_config_without_read_timeout(session_cls, bedrock_client):
+    """Apply the default read timeout when boto_client_config does not set one (#4394)."""
+    custom_config = BotocoreConfig(retries={"max_attempts": 3, "mode": "standard"})
+
+    _ = BedrockModel(boto_client_config=custom_config)
+
+    client = session_cls.return_value.client
+    _, kwargs = client.call_args
+    assert kwargs["config"].read_timeout == DEFAULT_READ_TIMEOUT
+    assert kwargs["config"].retries == {"max_attempts": 3, "mode": "standard"}
+    assert kwargs["config"].user_agent_extra == "strands-agents"
+
+
+def test__init__with_custom_boto_client_config_explicit_none_read_timeout(session_cls, bedrock_client):
+    """Keep an explicit read_timeout of None so the caller can disable the timeout."""
+    custom_config = BotocoreConfig(read_timeout=None)
+
+    _ = BedrockModel(boto_client_config=custom_config)
+
+    client = session_cls.return_value.client
+    _, kwargs = client.call_args
+    assert kwargs["config"].read_timeout is None
+
+
 def test__init__with_api_key_configures_bearer_auth(session_cls, bedrock_client):
     """Use unsigned requests and a bearer authorization hook for an API key (#1238)."""
     model = BedrockModel(
@@ -591,6 +620,25 @@ def test_format_request_with_service_tier(model, messages, model_id):
     }
 
     assert tru_request == exp_request
+
+
+def test_format_request_with_request_metadata(model, messages, model_id):
+    model.update_config(request_metadata={"team": "orchestrator", "environment": "prod"})
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "inferenceConfig": {},
+        "modelId": model_id,
+        "messages": messages,
+        "requestMetadata": {"team": "orchestrator", "environment": "prod"},
+        "system": [],
+    }
+
+    assert tru_request == exp_request
+
+
+def test_format_request_without_request_metadata(model, messages, model_id):
+    tru_request = model.format_request(messages)
+    assert "requestMetadata" not in tru_request
 
 
 def test_format_request_inference_config(model, messages, model_id, inference_config):
@@ -889,7 +937,8 @@ def test_format_request_strict_tools_preserves_additional_properties_true(bedroc
         }
     ]
     model = BedrockModel(model_id=model_id, strict_tools=True)
-    request = model.format_request(messages, tool_specs=tool_specs)
+    with pytest.warns(UserWarning, match="tool=<my_tool>, keywords=<additionalProperties>"):
+        request = model.format_request(messages, tool_specs=tool_specs)
     schema = request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
 
     assert schema["additionalProperties"] is True
@@ -1428,6 +1477,263 @@ async def test_stream_retries_with_separated_tool_result_turns(
     tru_retry_messages = converse_method.call_args_list[1].kwargs["messages"]
     assert tru_retry_messages == separated_tool_result_turn_messages
     assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+
+
+@pytest.mark.asyncio
+async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_use(
+    bedrock_client, alist, messages, test_output_model_cls
+):
+    """Streaming tool-use rejections fall back to unary Converse with the same structured output request.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445.
+    """
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+    bedrock_client.converse.return_value = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "toolUse": {
+                            "toolUseId": "tool123",
+                            "name": "test_tool",
+                            "input": {"input": "value"},
+                        }
+                    }
+                ],
+            }
+        },
+        "stopReason": "tool_use",
+    }
+
+    # Auto rewrites the forced request, so a retry that drops structured output sends a different request.
+    model = BedrockModel(
+        model_id="us.meta.llama4-scout-17b-instruct-v1:0",
+        model_info=ModelInfo(capabilities=ModelCapabilities(forced_tool_choice=False, native_structured_output=False)),
+    )
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+
+    tru_events = await alist(
+        model.stream(
+            messages,
+            [tool_spec],
+            tool_choice={"tool": {"name": tool_spec["name"]}},
+            structured_output_model=test_output_model_cls,
+        )
+    )
+
+    bedrock_client.converse_stream.assert_called_once()
+    bedrock_client.converse.assert_called_once()
+    assert bedrock_client.converse.call_args.kwargs == bedrock_client.converse_stream.call_args.kwargs
+    assert _mechanism(bedrock_client.converse.call_args.kwargs) == "auto"
+    exp_events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tool123", "name": "test_tool"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"input": "value"}'}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use", "additionalModelResponseFields": None}},
+    ]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
+async def test_stream_does_not_fall_back_on_other_validation_errors(bedrock_client, alist, messages):
+    """Only the streaming tool-use rejection triggers the unary fallback."""
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Some other validation problem.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse_stream.assert_called_once()
+    bedrock_client.converse.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_does_not_retry_streaming_tool_use_rejection_from_unary_converse(bedrock_client, alist, messages):
+    """A unary request rejected for streaming tool use propagates instead of retrying forever."""
+    bedrock_client.converse.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "Converse",
+    )
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0", streaming=False)
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse.assert_called_once()
+    bedrock_client.converse_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_remembers_streaming_tool_use_rejection_per_model(bedrock_client, alist, messages):
+    """After one fallback, later turns on the same model skip streaming.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 —
+    every turn on an affected model paid one failed streamed call before this.
+    """
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+    bedrock_client.converse.return_value = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [{"text": "done"}],
+            }
+        },
+        "stopReason": "end_turn",
+    }
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+
+    await alist(model.stream(messages))
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-scout-17b-instruct-v1:0"
+
+    await alist(model.stream(messages))
+
+    bedrock_client.converse_stream.assert_called_once()
+    assert bedrock_client.converse.call_count == 2
+
+
+@pytest.mark.parametrize("first_rejection", ["streaming_tool_use", "turn_separation"])
+@pytest.mark.asyncio
+async def test_stream_composes_streaming_and_turn_separation_fallbacks(
+    bedrock_client,
+    alist,
+    first_rejection,
+    tool_result_turn_messages,
+    separated_tool_result_turn_messages,
+):
+    """Both ValidationException fallbacks compose within a single call, in either order.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
+    https://github.com/strands-agents/harness-sdk/issues/1223 applying to the same
+    model: the first fallback's retry can surface the second rejection, and both
+    memos must still be recorded.
+    """
+    streaming_tool_use_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    turn_separation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": (
+                    "messages.3.content: "
+                    "Conversation blocks and tool result blocks cannot be provided in the same turn."
+                ),
+            }
+        },
+        "ConverseStream",
+    )
+    unary_response = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Done"}]}},
+        "stopReason": "end_turn",
+    }
+    if first_rejection == "streaming_tool_use":
+        bedrock_client.converse_stream.side_effect = [streaming_tool_use_error]
+        bedrock_client.converse.side_effect = [turn_separation_error, unary_response]
+    else:
+        bedrock_client.converse_stream.side_effect = [turn_separation_error, streaming_tool_use_error]
+        bedrock_client.converse.side_effect = [unary_response]
+    model = BedrockModel(model_id="us.meta.llama4-maverick-17b-instruct-v1:0")
+
+    await alist(model.stream(tool_result_turn_messages))
+
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    if first_rejection == "streaming_tool_use":
+        bedrock_client.converse_stream.assert_called_once()
+        assert bedrock_client.converse.call_count == 2
+    else:
+        assert bedrock_client.converse_stream.call_count == 2
+        bedrock_client.converse.assert_called_once()
+    tru_final_messages = bedrock_client.converse.call_args.kwargs["messages"]
+    assert tru_final_messages == separated_tool_result_turn_messages
+
+
+@pytest.mark.asyncio
+async def test_stream_propagates_rejection_after_both_fallbacks_are_spent(
+    bedrock_client,
+    alist,
+    tool_result_turn_messages,
+):
+    """A rejection neither fallback can fix propagates, and the failed separation is not remembered.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
+    https://github.com/strands-agents/harness-sdk/issues/1223: once streaming has
+    flipped to unary and the turns are already separated, a further rejection has
+    no fallback left and must surface.
+    """
+    streaming_tool_use_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    turn_separation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": (
+                    "messages.3.content: "
+                    "Conversation blocks and tool result blocks cannot be provided in the same turn."
+                ),
+            }
+        },
+        "Converse",
+    )
+    bedrock_client.converse_stream.side_effect = [streaming_tool_use_error]
+    bedrock_client.converse.side_effect = [turn_separation_error, turn_separation_error]
+    model = BedrockModel(model_id="us.meta.llama4-maverick-17b-instruct-v1:0")
+
+    with pytest.raises(ClientError):
+        await alist(model.stream(tool_result_turn_messages))
+
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id is None
+    bedrock_client.converse_stream.assert_called_once()
+    assert bedrock_client.converse.call_count == 2
 
 
 def test_format_request_separates_tool_result_turns_for_remembered_model(
@@ -3308,6 +3614,57 @@ def test_format_request_cleans_tool_result_content_blocks(model, model_id):
     assert "status" not in tool_result
 
 
+def test_format_request_sends_json_and_xml_documents_as_txt_in_tool_results(model):
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "tool123",
+                        "content": [
+                            {
+                                "document": {
+                                    "name": "record",
+                                    "format": "json",
+                                    "source": {"bytes": b'{"city":"Tokyo"}'},
+                                }
+                            },
+                            {
+                                "document": {
+                                    "name": "city",
+                                    "format": "xml",
+                                    "source": {"location": {"type": "s3", "uri": "s3://bucket/city.xml"}},
+                                }
+                            },
+                        ],
+                    }
+                }
+            ],
+        }
+    ]
+
+    tru_content = model.format_request(messages)["messages"][0]["content"][0]["toolResult"]["content"]
+    exp_content = [
+        {
+            "document": {
+                "name": "record",
+                "format": "txt",
+                "source": {"bytes": b'{"city":"Tokyo"}'},
+            }
+        },
+        {
+            "document": {
+                "name": "city",
+                "format": "txt",
+                "source": {"s3Location": {"uri": "s3://bucket/city.xml"}},
+            }
+        },
+    ]
+
+    assert tru_content == exp_content
+
+
 def test_format_request_message_content_normalizes_empty_tool_result_content(model, model_id):
     """Test that _format_request_message_content replaces empty toolResult content with a minimal text block.
 
@@ -3905,6 +4262,79 @@ def test_format_request_audio_s3_location(model, model_id):
             }
         },
     }
+
+
+def test_format_request_sends_json_and_xml_documents_as_txt(model):
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "document": {
+                        "name": "record",
+                        "format": "json",
+                        "source": {"bytes": b'{"city":"Tokyo"}'},
+                        "citations": {"enabled": True},
+                        "context": "Customer data",
+                    }
+                },
+                {
+                    "document": {
+                        "name": "city",
+                        "format": "xml",
+                        "source": {
+                            "location": {
+                                "type": "s3",
+                                "uri": "s3://my-bucket/city.xml",
+                                "bucketOwner": "123456789012",
+                            }
+                        },
+                    }
+                },
+                {
+                    "document": {
+                        "name": "report",
+                        "format": "pdf",
+                        "source": {"bytes": b"%PDF"},
+                    }
+                },
+            ],
+        }
+    ]
+
+    tru_content = model.format_request(messages)["messages"][0]["content"]
+    exp_content = [
+        {
+            "document": {
+                "name": "record",
+                "format": "txt",
+                "source": {"bytes": b'{"city":"Tokyo"}'},
+                "citations": {"enabled": True},
+                "context": "Customer data",
+            }
+        },
+        {
+            "document": {
+                "name": "city",
+                "format": "txt",
+                "source": {
+                    "s3Location": {
+                        "uri": "s3://my-bucket/city.xml",
+                        "bucketOwner": "123456789012",
+                    }
+                },
+            }
+        },
+        {
+            "document": {
+                "name": "report",
+                "format": "pdf",
+                "source": {"bytes": b"%PDF"},
+            }
+        },
+    ]
+
+    assert tru_content == exp_content
 
 
 def test_format_request_document_s3_location(model, model_id):
@@ -4901,6 +5331,36 @@ def test_model_info_reads_cache_points_for_claude_from_the_shared_model_info(bed
     assert model.model_info.capabilities.prompt_caching == "cache_points"
 
 
+def test_model_info_accepts_json_and_xml_when_the_model_accepts_plain_text(bedrock_client):
+    _ = bedrock_client
+    model_id = "us.anthropic.claude-sonnet-4-6"
+    shared_mime_types = lookup_model_info(model_id).capabilities.accepted_mime_types
+
+    accepted_mime_types = BedrockModel(model_id=model_id).model_info.capabilities.accepted_mime_types
+
+    assert shared_mime_types is not None
+    assert accepted_mime_types == (*shared_mime_types, "application/json", "application/xml")
+
+
+def test_model_info_does_not_accept_json_and_xml_for_a_text_only_model(bedrock_client):
+    _ = bedrock_client
+
+    model = BedrockModel(model_id="amazon.nova-micro-v1:0")
+
+    assert model.model_info.capabilities.accepted_mime_types == ()
+
+
+def test_model_info_keeps_an_explicit_accepted_mime_types_override(bedrock_client):
+    _ = bedrock_client
+    accepted_mime_types = ("text/plain",)
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-6",
+        model_info=ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=accepted_mime_types)),
+    )
+
+    assert model.model_info.capabilities.accepted_mime_types == accepted_mime_types
+
+
 def test_model_info_leaves_caching_unknown_for_other_model_ids(bedrock_client):
     _ = bedrock_client
 
@@ -5148,6 +5608,17 @@ def test_nova_warns_that_an_explicit_tools_ttl_has_no_effect(bedrock_client):
             " cached only as part of the system prompt prefix"
         ),
     ):
+        request = model.format_request([{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=[NOVA_TOOL_SPEC])
+
+    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
+
+
+def test_nova_places_no_tools_point_without_a_warning_when_tools_ttl_is_unset(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(system_prompt_ttl="1h"))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         request = model.format_request([{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=[NOVA_TOOL_SPEC])
 
     assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
@@ -7495,6 +7966,64 @@ def test_format_request_tools_ttl_string_sets_the_section_duration(bedrock_clien
     assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
+def test_format_request_drops_the_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """Three caller-placed system points plus the tools and message points make five; Bedrock accepts four."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with pytest.warns(UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert [tool for tool in request["toolConfig"]["tools"] if "cachePoint" in tool] == []
+    assert request["system"] == system_blocks
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+    assert system_blocks == [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["system"] == [{"text": "a"}, {"text": "b"}, point, {"text": "c"}, point]
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+
+
+def test_format_request_drops_message_cache_points_over_the_limit_without_tools_or_system(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
+    point = {"cachePoint": {"type": "default"}}
+    messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+    request = model.format_request(messages)
+
+    assert request["system"] == []
+    assert [message["content"] for message in request["messages"]] == [
+        [{"text": "0"}],
+        *([{"text": str(index)}, point] for index in range(1, 5)),
+    ]
+
+
+def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_spec, captured_warnings):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+
+    request = model.format_request(
+        messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "a"}, point, {"text": "b"}, point]
+    )
+
+    assert request["toolConfig"]["tools"][-1] == point
+    assert not any("over the limit" in str(warning.message) for warning in captured_warnings)
+
+
 def test_format_request_messages_ttl_raises_the_system_point_without_tools(bedrock_client, messages):
     """A longer messages_ttl lifts the inherited system TTL, so the system point does not sit at 5m ahead of 1h."""
     _ = bedrock_client
@@ -7519,6 +8048,52 @@ def test_format_request_messages_ttl_raises_the_deprecated_cache_tools_point(bed
 
     assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
     assert request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+
+
+def test_format_request_raises_an_unset_tools_ttl_to_the_system_prompt_ttl_without_a_warning(
+    bedrock_client, messages, tool_spec
+):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(system_prompt_ttl="1h")
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+
+
+def test_format_request_drops_the_default_tools_point_with_a_debug_log_when_caller_points_fill_the_limit(
+    bedrock_client, messages, tool_spec, caplog
+):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig())
+    point = {"cachePoint": {"type": "default"}}
+    system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with warnings.catch_warnings(), caplog.at_level(logging.DEBUG, logger="strands.models._cache_points"):
+        warnings.simplefilter("error")
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
+
+    assert "dropped the default tools cache point over the limit" in caplog.text
+
+    assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
+    assert request["system"] == system
+    assert request["messages"][-1]["content"][-1] == point
+
+
+def test_format_request_warns_when_dropping_a_tools_point_the_caller_asked_for(bedrock_client, messages, tool_spec):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with pytest.warns(UserWarning, match=re.escape("count=<1>, limit=<4> | dropped the earliest cache points")):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system)
+
+    assert request["toolConfig"]["tools"] == [{"toolSpec": tool_spec}]
 
 
 def test_format_request_tools_ttl_string_lowers_the_system_point(bedrock_client, messages, tool_spec):
@@ -7561,8 +8136,7 @@ def test_format_request_tools_ttl_false_disables_the_tools_cache_point(bedrock_c
     assert not any("cachePoint" in tool for tool in tru_request["toolConfig"]["tools"])
 
 
-def test_format_request_tools_ttl_defaults_to_off(bedrock_client, messages, tool_spec):
-    """tools_ttl defaults to None (unset), so cache_config alone does not cache the tools yet."""
+def test_format_request_caches_the_tools_when_tools_ttl_is_unset(bedrock_client, messages, tool_spec):
     _ = bedrock_client
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
@@ -7571,7 +8145,7 @@ def test_format_request_tools_ttl_defaults_to_off(bedrock_client, messages, tool
 
     tru_request = model.format_request(messages, tool_specs=[tool_spec])
 
-    assert not any("cachePoint" in tool for tool in tru_request["toolConfig"]["tools"])
+    assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
 def test_format_request_tools_ttl_is_off_for_a_model_without_caching(bedrock_client, messages, tool_spec):
@@ -8229,6 +8803,50 @@ def test_claude_model_preserves_json_in_tool_result(bedrock_client):
     assert tool_result["content"][0]["json"] == {"key": "value"}
 
 
+@pytest.mark.parametrize(
+    ("json_value", "expected"),
+    [
+        ([{"id": 1}, {"id": 2}], {"$value": [{"id": 1}, {"id": 2}]}),
+        ([], {"$value": []}),
+        ([{"id": 1, " ": "x"}], {"$value": [{"id": 1}]}),
+        (5, {"$value": 5}),
+        (3.14, {"$value": 3.14}),
+        ("x", {"$value": "x"}),
+        (None, {"$value": None}),
+        (True, {"$value": True}),
+        ({"key": "value"}, {"key": "value"}),
+    ],
+)
+def test_bedrock_wraps_non_object_json_in_tool_result(bedrock_client, json_value, expected):
+    """Only object-shaped json blocks pass through; everything else is wrapped.
+
+    Bedrock's ToolResultContentBlock.json is a botocore Document structure and
+    must be an object, so scalars are wrapped in {"$value": ...} just like
+    lists, while dicts go through unchanged.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/4923.
+    """
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "content": [{"json": json_value}],
+                        "toolUseId": "tool_scalar",
+                    }
+                }
+            ],
+        }
+    ]
+
+    formatted_request = model.format_request(messages)
+    tru_tool_result = formatted_request["messages"][0]["content"][0]["toolResult"]
+    exp_tool_result = {"toolUseId": "tool_scalar", "content": [{"json": expected}]}
+    assert tru_tool_result == exp_tool_result
+
+
 def test_nova_model_handles_nested_json_in_tool_result(bedrock_client):
     """Nova models should handle deeply nested JSON structures."""
     model = BedrockModel(model_id="us.amazon.nova-pro-v1:0")
@@ -8487,3 +9105,146 @@ async def test_stream_tags_claude_signed_and_redacted_reasoning(bedrock_client, 
 
     reasoning = [block["reasoningContent"] for block in message["content"] if "reasoningContent" in block]
     assert reasoning == [{**signed, "providerData": tag}, {**redacted, "providerData": tag}]
+
+
+def _strict_tool_spec(input_schema, name="bounded_tool"):
+    return {"name": name, "description": "A tool", "inputSchema": {"json": input_schema}}
+
+
+def _sent_schema(model, messages, tool_spec):
+    return model.format_request(messages, tool_specs=[tool_spec])["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"][
+        "json"
+    ]
+
+
+def test_format_request_strict_tools_moves_bounds_into_the_description(bedrock_client, model_id, messages):
+    schema = {
+        "type": "object",
+        "properties": {
+            "n": {"type": "integer", "minimum": 1, "maximum": 50},
+            "xs": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5},
+        },
+    }
+    tool_spec = _strict_tool_spec(schema)
+
+    strict_schema = _sent_schema(BedrockModel(model_id=model_id, strict_tools=True), messages, tool_spec)
+    assert strict_schema == {
+        "type": "object",
+        "properties": {
+            "n": {"type": "integer", "description": "{minimum: 1, maximum: 50}"},
+            "xs": {"type": "array", "items": {"type": "string"}, "description": "{minItems: 2, maxItems: 5}"},
+        },
+        "additionalProperties": False,
+    }
+
+    # with strict_tools off the schema is sent as it is, and the tool's own schema is never changed
+    assert _sent_schema(BedrockModel(model_id=model_id), messages, tool_spec) == schema
+    assert schema["properties"]["n"] == {"type": "integer", "minimum": 1, "maximum": 50}
+
+
+def test_format_request_strict_tools_drops_zod_safe_integer_bounds(bedrock_client, model_id, messages):
+    # The schema an MCP server built on zod lists for `z.number().int().describe("Page")`.
+    schema = {
+        "type": "object",
+        "properties": {
+            "p": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Page"}
+        },
+        "required": ["p"],
+    }
+
+    strict_schema = _sent_schema(
+        BedrockModel(model_id=model_id, strict_tools=True), messages, _strict_tool_spec(schema)
+    )
+
+    assert strict_schema == {
+        "type": "object",
+        "properties": {"p": {"type": "integer", "description": "Page"}},
+        "required": ["p"],
+        "additionalProperties": False,
+    }
+
+
+# Written out here, not imported from the implementation, so the test checks the list too.
+_STRICT_BOUND_KEYWORDS = {
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "maxItems",
+}
+
+
+def _bound_keywords(schema, found=None):
+    """The keywords strict mode rejects that are left anywhere in a schema."""
+    found = set() if found is None else found
+    if isinstance(schema, dict):
+        for key, value in schema.items():
+            if key in _STRICT_BOUND_KEYWORDS:
+                found.add(key)
+            if key == "minItems" and value not in (0, 1):
+                found.add(key)
+            if key not in ("properties", "$defs", "definitions") or not isinstance(value, dict):
+                _bound_keywords(value, found)
+            else:
+                for subschema in value.values():
+                    _bound_keywords(subschema, found)
+    elif isinstance(schema, list):
+        for item in schema:
+            _bound_keywords(item, found)
+    return found
+
+
+def test_format_request_strict_tools_sends_the_sdks_own_tools_without_bounds(bedrock_client, model_id, messages):
+    specs = [
+        _create_retrieval_tool(unittest.mock.MagicMock()).tool_spec,
+        make_swarm().tool_spec,
+        make_graph().tool_spec,
+    ]
+    specs = [normalize_tool_spec(spec) for spec in specs]
+    assert all("json" in spec["inputSchema"] for spec in specs)
+
+    model = BedrockModel(model_id=model_id, strict_tools=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for spec in specs:
+            assert _bound_keywords(spec["inputSchema"]["json"]), f"{spec['name']} has no bounds to move"
+            assert not _bound_keywords(_sent_schema(model, messages, spec)), spec["name"]
+
+
+def test_format_request_strict_tools_warns_once_about_a_tuple(bedrock_client, model_id, messages):
+    schema = {
+        "type": "object",
+        "properties": {
+            "view_range": {
+                "type": "array",
+                "prefixItems": [{"type": "integer"}, {"type": "integer"}],
+                "items": False,
+                "minItems": 2,
+                "maxItems": 2,
+            }
+        },
+    }
+    tool_spec = _strict_tool_spec(schema, name="tuple_tool")
+    model = BedrockModel(model_id=model_id, strict_tools=True)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")  # Python's default: once per message at a call site
+        model.format_request(messages, tool_specs=[tool_spec])
+        model.format_request(messages, tool_specs=[tool_spec])
+
+    assert [str(warning.message) for warning in caught] == [
+        "tool=<tuple_tool>, keywords=<prefixItems> | tool schema uses keywords bedrock strict mode rejects, "
+        "request may fail"
+    ]
+
+
+def test_format_request_strict_tools_does_not_warn_about_bounds(bedrock_client, model_id, messages):
+    schema = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}}
+    model = BedrockModel(model_id=model_id, strict_tools=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.format_request(messages, tool_specs=[_strict_tool_spec(schema)])

@@ -1,4 +1,4 @@
-import { ModelError } from '../errors.js'
+import { DecisionProviderResponseError } from '../errors.js'
 import { DecisionModel } from './decision-model.js'
 import {
   askSystemOne,
@@ -81,7 +81,7 @@ export class DecisionsAPIDecisionModel extends DecisionModel {
     const code = payload['code']
     if (code !== 0) {
       const detail = typeof payload['message'] === 'string' ? `: ${payload['message']}` : ''
-      throw new ModelError(`decision provider returned error code ${String(code)}${detail}`)
+      throw new DecisionProviderResponseError(`decision provider returned error code ${String(code)}${detail}`)
     }
 
     const data = requireRecord(payload['data'], 'decision provider data')

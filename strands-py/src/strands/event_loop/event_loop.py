@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
 
+from .._exception_notes import add_exception_note
 from ..agent import _continuation
 from ..agent.invocation_context import (
     InvocationContext,
@@ -654,6 +655,7 @@ async def _handle_model_execution(
             break
 
         finished_call = _FinishedCall()
+        agent.tool_registry._apply_provider_refreshes_before_model_call()
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -1193,6 +1195,8 @@ async def _handle_tool_execution(
         cancel_message = "Tool execution cancelled"
 
     structured_output_result = None
+    tool_batch_completed = False
+    after_tools_exception: Exception | None = None
     try:
         if cancel_message:
             logger.debug("tool_count=<%d> | cancellation detected before tool execution", len(tool_uses))
@@ -1239,6 +1243,7 @@ async def _handle_tool_execution(
                 if structured_output_result := structured_output_context.extract_result(tool_uses):
                     yield StructuredOutputEvent(structured_output=structured_output_result)
                     structured_output_context.stop_loop = True
+        tool_batch_completed = True
     finally:
         # Always pair BeforeToolsEvent with AfterToolsEvent, even on cancel/interrupt/error paths.
         tool_result_message: Message = {
@@ -1253,7 +1258,7 @@ async def _handle_tool_execution(
         )
         try:
             after_tools_event, _ = await agent.hooks.invoke_callbacks_async(after_tools_event)
-        except Exception:
+        except Exception as exception:
             # Persist pending interrupts before re-raising so they aren't lost.
             if interrupts:
                 agent._interrupt_state.pending_tool_execution = PendingToolExecution(
@@ -1261,7 +1266,11 @@ async def _handle_tool_execution(
                     completed_tool_results=tool_results,
                 )
                 agent._interrupt_state.activate()
-            raise
+            if interrupts or not tool_batch_completed:
+                raise
+            # Completed batch: defer the hook error until the ToolResult is appended, so resuming
+            # doesn't re-run tools with side effects (#4338).
+            after_tools_exception = exception
 
     invocation_state["event_loop_parent_cycle_id"] = invocation_state["event_loop_cycle_id"]
 
@@ -1289,7 +1298,16 @@ async def _handle_tool_execution(
     elif cancel_message is None:
         agent._interrupt_state.set_pending_tool_results(tool_results)
 
-    await agent._append_messages(tool_result_message, invocation_context=invocation_context)
+    try:
+        await agent._append_messages(tool_result_message, invocation_context=invocation_context)
+    except Exception as append_error:
+        # Keep the append error's own cause; attach the deferred hook error as a note.
+        if after_tools_exception is not None:
+            add_exception_note(append_error, f"AfterToolsEvent hook also failed: {after_tools_exception!r}")
+        raise
+
+    if after_tools_exception is not None:
+        raise after_tools_exception
 
     yield ToolResultMessageEvent(message=tool_result_message)
 

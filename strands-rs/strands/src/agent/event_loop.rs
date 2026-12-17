@@ -140,6 +140,7 @@ impl Drop for InvocationGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.agent.abandon_invocation();
+            self.agent.mcp.apply_changes(self.agent.local.tool_registry_mut());
         }
     }
 }
@@ -160,6 +161,7 @@ impl Agent {
         guard.armed = false;
         guard.agent.in_flight = None;
         guard.agent.end_cancel_scope();
+        guard.agent.mcp.apply_changes(guard.agent.local.tool_registry_mut());
         result
     }
 
@@ -358,6 +360,13 @@ impl Agent {
         loop {
             self.begin_cancel_scope(options.cancel_signal.as_ref());
             if let InvokeArgs::InterruptResponses(responses) = &current {
+                // Mirror of stream_core's guard: responses to an answered or cleared interrupt must not be
+                // silently dropped.
+                if !responses.is_empty() && !self.local.interrupt_state().activated() {
+                    return Err(Error::other(
+                        "Received interrupt responses but agent is not in interrupt state. Ensure the agent instance is preserved between calls, or use session management to persist interrupt state across requests.",
+                    ));
+                }
                 self.local.interrupt_state().resume(responses)?;
             }
             let input_messages = normalize_input(&current)?;
@@ -536,6 +545,7 @@ impl Agent {
             response: ok.map(AgentResult::last_message),
             error: result.as_ref().err().map(SpanError::from),
             accumulated_usage: None,
+            latest_invocation_usage: None,
             stop_reason: ok.map(|result| result.stop_reason()).as_ref().map(StopReason::as_str),
         });
         result
@@ -1516,6 +1526,16 @@ pub(crate) fn normalize_input(args: &InvokeArgs) -> Result<Vec<Message>> {
         return Err(Error::other(
             "Input prompt is blank. Provide non-blank text or at least one non-text content block.",
         ));
+    }
+    let user_tool_use = messages.iter().any(|message| {
+        message.role == Role::User
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse(_)))
+    });
+    if user_tool_use {
+        return Err(Error::other("User messages cannot contain 'toolUse' content blocks."));
     }
     Ok(messages)
 }

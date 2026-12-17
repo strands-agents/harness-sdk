@@ -885,6 +885,46 @@ async fn applies_the_shared_ttl_when_the_tools_section_is_disabled() {
     assert_eq!(points, [cache_point(Some("1h"))]);
 }
 
+fn three_system_points() -> Options {
+    with_tools(system_blocks(vec![
+        SystemContentBlock::text("a"),
+        SystemContentBlock::CachePoint(CachePointBlock::new()),
+        SystemContentBlock::text("b"),
+        SystemContentBlock::CachePoint(CachePointBlock::new()),
+        SystemContentBlock::text("c"),
+        SystemContentBlock::CachePoint(CachePointBlock::new()),
+    ]))
+}
+
+#[tokio::test]
+async fn drops_the_tools_cache_point_when_a_request_would_carry_more_than_four() {
+    // Three caller-placed system points plus the tools and message points make five; Bedrock accepts four.
+    let request = sent(cached(CacheConfig::default()), hello(), three_system_points()).await;
+    let [tools, conversation] = cache_points(&request);
+    assert_eq!(
+        (tools, system_cache_points(&request).len(), conversation),
+        (Value::Null, 3, cache_point(None))
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_1h_tools_cache_point_and_drops_the_first_system_point_instead() {
+    // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+    let config = cached(CacheConfig {
+        tools_ttl: ttl("1h"),
+        ..CacheConfig::default()
+    });
+    let request = sent(config, hello(), three_system_points()).await;
+    let system: Vec<&str> = request["system"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|block| block["text"].as_str().unwrap_or("P"))
+        .collect();
+    assert_eq!(cache_points(&request), [cache_point(Some("1h")), cache_point(None)]);
+    assert_eq!(system, ["a", "b", "P", "c", "P"]);
+}
+
 #[tokio::test]
 async fn raises_the_system_cache_point_to_a_longer_messages_ttl_when_the_request_carries_no_tools() {
     let config = cached(CacheConfig {

@@ -47,6 +47,8 @@ pub(crate) const WEB_FETCH_DESCRIPTION_AGENTIC: &str = concat!(
 
 const USER_AGENT: &str = "strands-agents-web-fetch/1.0";
 const ACCEPT: &str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8";
+// Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
+const UNDECODABLE_RATIO: f64 = 0.3;
 
 const ANALYST_PROMPT: &str = concat!(
     "You answer a request about a single fetched web page. Use only the provided ",
@@ -163,8 +165,10 @@ pub fn web_fetch() -> FunctionTool {
 /// with the response charset, converts HTML and XML to markdown and takes the window of at most
 /// `max_content_chars` starting at `offset`. In markdown mode that window is the result; in
 /// agentic mode a fresh analyst agent answers `prompt` from it. A truncated window ends with a
-/// marker giving its bounds, the total length and the `offset` of the next window. The request
-/// is cancelled with the call.
+/// marker giving its bounds, the total length and the `offset` of the next window. A body that
+/// contains NUL or largely fails to decode returns a marker such as
+/// `[binary image/png, 48,136 bytes; not shown]` instead, without the analyst. The request is
+/// cancelled with the call.
 ///
 /// ```
 /// use strands::vended_tools::web_fetch::{MakeWebFetchOptions, WebFetchMode, make_web_fetch};
@@ -233,8 +237,10 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
     let offset = offset.unwrap_or_default();
     let signal = context.cancel_signal();
     if settings.mode == WebFetchMode::Markdown {
-        let window = page_window(settings, url, offset, signal).await?;
-        return Ok(append_marker(&window, &window.text, true));
+        return Ok(match page_window(settings, url, offset, signal).await? {
+            Page::Window(window) => append_marker(&window, &window.text, true),
+            Page::Marker(marker) => marker,
+        });
     }
     let prompt = prompt.unwrap_or_default();
     if prompt.trim().is_empty() {
@@ -244,7 +250,10 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
         .model
         .clone()
         .unwrap_or_else(|| context.agent().aux_model().clone());
-    let window = page_window(settings, url, offset, signal).await?;
+    let window = match page_window(settings, url, offset, signal).await? {
+        Page::Window(window) => window,
+        Page::Marker(marker) => return Ok(marker),
+    };
     // The analyst sees the bounds only; the paging hint is for the calling agent.
     let content = append_marker(&window, &window.text, false);
     let options = InvokeOptions {
@@ -278,23 +287,33 @@ async fn analyze(model: Arc<dyn Model>, prompt: String, options: InvokeOptions) 
         .collect())
 }
 
+/// A fetched page: the window of its extracted content, or a marker when the body is binary or
+/// undecodable.
+enum Page {
+    Window(ContentWindow),
+    Marker(String),
+}
+
 async fn page_window(
     settings: &Settings,
     url: &str,
     offset: i64,
     signal: &CancelSignal,
-) -> std::result::Result<ContentWindow, ToolError> {
-    let (content_type, raw) = tokio::select! {
+) -> std::result::Result<Page, ToolError> {
+    let (content_type, raw, marker) = tokio::select! {
         fetched = fetch_once(&settings.client, url, settings.max_bytes) => fetched?,
         () = signal.cancelled() => return Err(ToolError::msg("Web fetch tool request cancelled")),
     };
+    if let Some(marker) = marker {
+        return Ok(Page::Marker(marker));
+    }
     let content_type = content_type.to_lowercase();
     let content = if content_type.contains("html") || content_type.contains("xml") {
         extract::html_to_markdown(&raw)
     } else {
         raw
     };
-    select_window(&content, offset, settings.max_content_chars)
+    select_window(&content, offset, settings.max_content_chars).map(Page::Window)
 }
 
 /// The slice of extracted content delivered for one call, with its bounds in UTF-16 code units.
@@ -364,7 +383,7 @@ async fn fetch_once(
     client: &LazyClient,
     url: &str,
     max_bytes: usize,
-) -> std::result::Result<(String, String), ToolError> {
+) -> std::result::Result<(String, String, Option<String>), ToolError> {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return Err(ToolError::msg(format!("url=<{url}> | fetch failed: invalid URL")));
     };
@@ -408,7 +427,37 @@ async fn fetch_once(
         body.extend_from_slice(&chunk);
     }
     let text = decode(&body, &charset(&content_type));
-    Ok((content_type, text))
+    let marker = binary_marker(&content_type, &text, body.len());
+    Ok((content_type, text, marker))
+}
+
+/// A placeholder when the body contains NUL or largely fails to decode; `None` for text.
+fn binary_marker(content_type: &str, text: &str, size: usize) -> Option<String> {
+    let replaced = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
+    if !text.contains('\0') && replaced as f64 <= size as f64 * UNDECODABLE_RATIO {
+        return None;
+    }
+    let media_type = content_type.split(';').next().unwrap_or_default().trim().to_lowercase();
+    let kind = if media_type.starts_with("text/") {
+        "undecodable"
+    } else {
+        "binary"
+    };
+    let media_type = if media_type.is_empty() { "content" } else { &media_type };
+    Some(format!("[{kind} {media_type}, {} bytes; not shown]", grouped(size)))
+}
+
+/// `n` with comma thousands separators, as `toLocaleString('en-US')`.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The `charset` parameter of a content type, lowercased; `utf-8` when absent.
@@ -479,13 +528,10 @@ fn decode(bytes: &[u8], charset: &str) -> String {
             let big_endian = UTF_16BE_LABELS.contains(&label);
             let units: Vec<u16> = bytes
                 .chunks(2)
-                .map(|pair| {
-                    let pair = [pair[0], pair.get(1).copied().unwrap_or_default()];
-                    if big_endian {
-                        u16::from_be_bytes(pair)
-                    } else {
-                        u16::from_le_bytes(pair)
-                    }
+                .map(|pair| match *pair {
+                    [high, low] if big_endian => u16::from_be_bytes([high, low]),
+                    [low, high] => u16::from_le_bytes([low, high]),
+                    _ => 0xFFFD,
                 })
                 .collect();
             let text = String::from_utf16_lossy(&units);

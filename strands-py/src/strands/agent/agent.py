@@ -800,6 +800,7 @@ class Agent(AgentBase, LocalAgent):
             self._invoking_depth += 1
             if self._invoking_depth == 1:
                 self._reset_cancel_state()
+        self.tool_registry._hold_provider_refreshes()
 
     def _exit_invocation(self, *, direct_tool_call: bool = False) -> None:
         """Uncount it, and clear the cancel state so it never reaches the next invocation.
@@ -814,6 +815,8 @@ class Agent(AgentBase, LocalAgent):
                 self._invoking_depth -= 1
             if self._invoking_depth == 0 and (not direct_tool_call or self._direct_tool_calls == 0):
                 self._reset_cancel_state()
+        if not direct_tool_call:
+            self.tool_registry._release_provider_refreshes()
 
     def _reset_cancel_state(self) -> None:
         """Clear the cancel signal, deferred cancel and message; callers hold the cancel lock."""
@@ -1603,8 +1606,8 @@ class Agent(AgentBase, LocalAgent):
                 information about the current state of processing, such as:
 
                 - data: Text content being generated
-                - complete: Whether this is the final chunk
                 - current_tool_use: Information about tools being executed
+                - result: The final AgentResult, in the last event
                 - And other event data provided by the callback handler
 
         Raises:
@@ -1875,14 +1878,6 @@ class Agent(AgentBase, LocalAgent):
                             agent_result.invocation_context = invocation_context
                         yield event
 
-                    # A resumed AgentStreamStage interrupt that finished without tool execution
-                    # never hits the tool path's deactivate(), so clear the interrupt state here.
-                    if (
-                        self._interrupt_state.activated
-                        and (agent_result is None or agent_result.stop_reason != "interrupt")
-                        and self._interrupt_state.pending_tool_execution is None
-                    ):
-                        self._interrupt_state.deactivate()
                 except InterruptException as interrupt_exception:
                     # Refuse a late interrupt — resuming would re-call the model
                     # and corrupt history.
@@ -1928,7 +1923,13 @@ class Agent(AgentBase, LocalAgent):
                 caught_error = error
                 raise
             finally:
-                if not self._interrupt_state.activated:
+                if (
+                    (self._interrupt_state.activated or self._interrupt_state.interrupts)
+                    and (agent_result is None or agent_result.stop_reason != "interrupt")
+                    and self._interrupt_state.pending_tool_execution is None
+                ):
+                    self._interrupt_state.deactivate()
+                elif not self._interrupt_state.activated:
                     self._interrupt_state.end_interrupt_cycle()
 
                 self.conversation_manager.apply_management(
@@ -2400,7 +2401,7 @@ class Agent(AgentBase, LocalAgent):
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
-        archive = self._context_manager.archive if self._context_manager is not None else None
+        archive = self._context_manager._archive_for(self) if self._context_manager is not None else None
         owner_ids = archive.owner_ids_of(last_user_message) if archive is not None else []
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
         if archive is not None:

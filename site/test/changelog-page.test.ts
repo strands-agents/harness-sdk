@@ -48,7 +48,9 @@ function openPage(route: string, options: PageOptions = {}) {
 }
 
 const sidebarLinks = (doc: Document) =>
-  [...doc.querySelectorAll<HTMLAnchorElement>('.sidebar-content a')].map((a) => a.textContent?.trim())
+  [...doc.querySelectorAll<HTMLAnchorElement>('.sidebar-content a')]
+    .filter((a) => !a.closest('.product-switcher'))
+    .map((a) => a.textContent?.trim())
 
 describe('changelog overview', () => {
   it('links every stream with its latest version from a card', () => {
@@ -85,7 +87,9 @@ describe('changelog overview', () => {
       'Box',
       'Shell',
     ])
-    const groups = [...doc.querySelectorAll<HTMLDetailsElement>('.sidebar-content details')]
+    const groups = [...doc.querySelectorAll<HTMLDetailsElement>('.sidebar-content details')].filter(
+      (d) => !d.closest('.product-switcher')
+    )
     expect(groups.length).toBeGreaterThan(0)
     expect(groups.every((g) => g.open)).toBe(true)
   })
@@ -111,6 +115,15 @@ describe('changelog stream page', () => {
     expect(badges()[0]!.closest('.cl-version')).toBe(shown()[0])
     click('[data-cl-area="mcp"]')
     expect(badges().every((b) => b.closest('.cl-version') === doc.querySelector('.cl-version'))).toBe(true)
+  })
+
+  // Rendered at build time so the badge doesn't pop in (and shift the meta column) after load.
+  it('ships "Latest" visible on the newest release before any script runs', () => {
+    const doc = builtPage('changelog/sdk/typescript/')
+    const visible = [...doc.querySelectorAll<HTMLElement>('[data-cl-latest]')].filter((b) => !b.hidden)
+
+    expect(visible).toHaveLength(1)
+    expect(visible[0]!.closest('.cl-version')).toBe(doc.querySelector('.cl-version'))
   })
 
   it('counts releases, not entries, on each area option', () => {
