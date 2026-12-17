@@ -1,6 +1,7 @@
 """Unit tests for ToolRegistry ToolProvider functionality."""
 
 import threading
+import time
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -543,7 +544,9 @@ def test_model_call_does_not_apply_a_refresh_under_a_direct_tool_call_on_another
         if len(calls) == 2:
             reached_next_model_call.set()
             # The direct call now looks its tool up; wait for it so the refresh apply below cannot race the assert.
+            deadline = time.monotonic() + 10
             while not direct_results:
+                assert time.monotonic() < deadline, "the direct call never returned"
                 threading.Event().wait(0.01)
 
     agent.hooks.add_callback(BeforeModelCallEvent, before_model_call)

@@ -415,7 +415,10 @@ class ToolRegistry:
                 logger.warning("failed to apply provider tool refreshes", exc_info=True)
 
     def _apply_provider_refreshes_before_model_call(self) -> None:
-        """Apply held refreshes before a model call, unless a direct tool call on another thread also holds them."""
+        """Apply held refreshes before a model call when this invocation's hold is the only one.
+
+        Any other hold (a direct tool call or a concurrent invocation on another thread) keeps them held.
+        """
         with self._lock:
             if self._refresh_holds <= 1:
                 self._apply_provider_refreshes()
