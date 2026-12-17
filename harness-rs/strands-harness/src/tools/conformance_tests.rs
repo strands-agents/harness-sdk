@@ -16,7 +16,8 @@ use super::web_fetch::{WebFetchConfig, web_fetch_tool};
 use super::web_search::{SearchBackend, SearchResult, WebSearchError, search_tool};
 use crate::factory::{BUILTIN_TOOL_FACTORY, SubagentToolOptions};
 
-/// The Rust `web_fetch` reports redirects; harness-ts follows them and says so after this point.
+/// harness-ts follows redirects and says so; the Rust `web_fetch` reports them instead.
+const TS_REDIRECTS: &str = " Redirects are followed, up to 5, and each one is checked like a new web_fetch call.";
 const WEB_FETCH_REDIRECTS: &str =
     " Redirects are not followed; the result names the target so it can be fetched with a new call.";
 
@@ -86,8 +87,8 @@ fn harness_tool_specs_match_the_ts_fixture() {
         if name == "web_fetch" {
             let mut expected: JsonValue = serde_json::from_str(&json).unwrap();
             let ts = expected["description"].as_str().unwrap();
-            let shared = ts.split(" Redirects are").next().unwrap();
-            expected["description"] = format!("{shared}{WEB_FETCH_REDIRECTS}").into();
+            assert!(ts.contains(TS_REDIRECTS), "the TS web_fetch redirect sentence changed");
+            expected["description"] = ts.replace(TS_REDIRECTS, WEB_FETCH_REDIRECTS).into();
             assert_eq!(spec, serde_json::to_string(&expected).unwrap(), "{name}");
             continue;
         }
