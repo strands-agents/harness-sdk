@@ -800,6 +800,7 @@ class Agent(AgentBase, LocalAgent):
             self._invoking_depth += 1
             if self._invoking_depth == 1:
                 self._reset_cancel_state()
+        self.tool_registry._hold_provider_refreshes()
 
     def _exit_invocation(self, *, direct_tool_call: bool = False) -> None:
         """Uncount it, and clear the cancel state so it never reaches the next invocation.
@@ -814,6 +815,8 @@ class Agent(AgentBase, LocalAgent):
                 self._invoking_depth -= 1
             if self._invoking_depth == 0 and (not direct_tool_call or self._direct_tool_calls == 0):
                 self._reset_cancel_state()
+        if not direct_tool_call:
+            self.tool_registry._release_provider_refreshes()
 
     def _reset_cancel_state(self) -> None:
         """Clear the cancel signal, deferred cancel and message; callers hold the cancel lock."""
