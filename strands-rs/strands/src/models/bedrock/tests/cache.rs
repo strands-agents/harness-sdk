@@ -2095,3 +2095,605 @@ mod nova_cache_points {
         assert!(!logs.text().contains("ttl is not supported"), "{}", logs.text());
     }
 }
+
+mod gpt_cache_points {
+    use super::*;
+    use crate::models::model_info::PromptCaching;
+    use crate::types::{ToolResultBlock, ToolResultContent, ToolUseBlock};
+
+    fn tool_use(id: &str) -> Message {
+        assistant(vec![ContentBlock::ToolUse(ToolUseBlock::new(
+            "calculator",
+            id,
+            json!({}),
+        ))])
+    }
+
+    fn tool_result(id: &str) -> ContentBlock {
+        ToolResultBlock::success(id, vec![ToolResultContent::text("42")]).into()
+    }
+
+    fn tool_loop() -> Vec<Message> {
+        vec![
+            Message::user("What is 6 x 7?"),
+            tool_use("id-1"),
+            user(vec![tool_result("id-1")]),
+            tool_use("id-2"),
+            user(vec![tool_result("id-2")]),
+        ]
+    }
+
+    fn gpt(model_id: &str, cache_config: CacheConfig) -> BedrockModelConfig {
+        BedrockModelConfig {
+            cache_config: Some(cache_config),
+            ..with_model_id(model_id)
+        }
+    }
+
+    /// Every cache point in the request: tools, system, then messages.
+    fn all_cache_points(request: &Value) -> Vec<Value> {
+        let blocks = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let mut all = blocks(&request["toolConfig"]["tools"]);
+        all.extend(blocks(&request["system"]));
+        for message in blocks(&request["messages"]) {
+            all.extend(blocks(&message["content"]));
+        }
+        all.into_iter()
+            .filter_map(|block| block.get("cachePoint").cloned())
+            .collect()
+    }
+
+    fn tools_without_point(request: &Value) -> bool {
+        let tools = request["toolConfig"]["tools"].as_array().unwrap();
+        tools.len() == 1 && tools[0]["toolSpec"]["name"] == json!("calculator")
+    }
+
+    fn tool_use_id(message: &Value, key: &str) -> Value {
+        message["content"][0][key]["toolUseId"].clone()
+    }
+
+    #[tokio::test]
+    async fn caches_the_system_prompt_and_the_prompt_that_started_a_tool_loop_but_not_the_tool_definitions() {
+        for model_id in [
+            "us.openai.gpt-6-luna",
+            "us.openai.gpt-5.6-sol",
+            "global.openai.gpt-6.2-astra",
+        ] {
+            let (model, transport) = provider(gpt(model_id, CacheConfig::default()));
+            let (logs, guard) = crate::test_support::record_logs();
+            run(&model, request(tool_loop(), with_tools(system("Be helpful")))).await;
+            drop(guard);
+            let request = transport.last();
+            assert_eq!(
+                model.model_info().capabilities.prompt_caching,
+                Some(PromptCaching::CachePoints),
+                "{model_id}"
+            );
+            assert_eq!(
+                request["system"],
+                json!([{"text": "Be helpful"}, {"cachePoint": {"type": "default"}}]),
+                "{model_id}"
+            );
+            assert!(tools_without_point(&request), "{request}");
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(
+                messages[0],
+                json!({"role": "user", "content": [{"text": "What is 6 x 7?"}, {"cachePoint": {"type": "default"}}]}),
+                "{model_id}"
+            );
+            assert_eq!(messages.len(), 5, "{model_id}");
+            for (message, (key, id)) in messages[1..].iter().zip([
+                ("toolUse", "id-1"),
+                ("toolResult", "id-1"),
+                ("toolUse", "id-2"),
+                ("toolResult", "id-2"),
+            ]) {
+                assert_eq!(message["content"].as_array().unwrap().len(), 1, "{message}");
+                assert_eq!(tool_use_id(message, key), json!(id), "{message}");
+            }
+            assert!(
+                !logs.text().contains("does not support automatic caching"),
+                "{}",
+                logs.text()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_per_call_text_after_a_tool_result_out_of_the_cached_prefix() {
+        let mut messages: Vec<Message> = tool_loop().into_iter().take(2).collect();
+        messages.push(user(vec![tool_result("id-1"), text("<reminder>turn 2</reminder>")]));
+        let options = Options {
+            dynamic_trailing_blocks: Some(1),
+            ..system("Be helpful")
+        };
+        let request = sent(gpt("us.openai.gpt-6-luna", CacheConfig::default()), messages, options).await;
+        assert_eq!(
+            request["messages"][0]["content"],
+            json!([{"text": "What is 6 x 7?"}, {"cachePoint": {"type": "default"}}])
+        );
+        let last = request["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        assert_eq!(last.as_array().unwrap().len(), 2, "{last}");
+        assert_eq!(last[0]["toolResult"]["toolUseId"], json!("id-1"));
+        assert_eq!(last[1], json!({"text": "<reminder>turn 2</reminder>"}));
+    }
+
+    #[tokio::test]
+    async fn drops_every_configured_ttl_and_warns() {
+        let model_id = "us.openai.gpt-6-luna";
+        let warning =
+            format!("model_id=<{model_id}> | ttl is not supported by this model, using the default cache duration");
+        crate::logging::forget_warning(&warning);
+        let (logs, guard) = crate::test_support::record_logs();
+        let config = gpt(
+            model_id,
+            CacheConfig {
+                ttl: Some("1h".to_owned()),
+                messages_ttl: ttl("1h"),
+                system_prompt_ttl: ttl("1h"),
+                ..CacheConfig::default()
+            },
+        );
+        let request = sent(config, tool_loop(), with_tools(system("Be helpful"))).await;
+        drop(guard);
+        assert_eq!(
+            all_cache_points(&request),
+            [json!({"type": "default"}), json!({"type": "default"})]
+        );
+        assert!(logs.text().contains(&warning), "{}", logs.text());
+    }
+
+    #[tokio::test]
+    async fn warns_that_an_explicit_tools_ttl_has_no_effect() {
+        let model_id = "us.openai.gpt-6-luna";
+        let warning = format!(
+            "model_id=<{model_id}>, tools_ttl=<1h> | this model accepts no tool-level cache point, tool definitions are cached only as part of the system prompt prefix"
+        );
+        crate::logging::forget_warning(&warning);
+        let (logs, guard) = crate::test_support::record_logs();
+        let config = gpt(
+            model_id,
+            CacheConfig {
+                tools_ttl: ttl("1h"),
+                ..CacheConfig::default()
+            },
+        );
+        let request = sent(config, tool_loop(), tools_only()).await;
+        drop(guard);
+        assert!(tools_without_point(&request), "{request}");
+        assert!(logs.text().contains(&warning), "{}", logs.text());
+    }
+
+    #[tokio::test]
+    async fn sends_no_cache_point_for_a_model_converse_does_not_take_them_for() {
+        for model_id in [
+            "openai.gpt-5.4",
+            "us.openai.gpt-5.5",
+            "openai.gpt-oss-120b-1:0",
+            "us.xai.grok-4.7",
+            "openai.gpt-5.6-cyber",
+        ] {
+            let request = sent(
+                gpt(model_id, CacheConfig::default()),
+                tool_loop(),
+                with_tools(system("Be helpful")),
+            )
+            .await;
+            assert_eq!(all_cache_points(&request), Vec::<Value>::new(), "{model_id}");
+        }
+    }
+}
+
+mod cache_point_fallback {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::models::bedrock::format::FormatOptions;
+    use crate::models::model_info::{ModelCapabilities, ModelInfo, PromptCaching};
+    use crate::models::streaming::ModelStreamEvent;
+
+    const UNSUPPORTED_MODEL: &str = "You invoked an unsupported model or your request did not allow prompt caching. See the documentation for more information.";
+
+    fn unsupported_model() -> BedrockError {
+        service_error("AccessDeniedException", UNSUPPORTED_MODEL)
+    }
+
+    fn throttle() -> BedrockError {
+        service_error("ThrottlingException", "Too many requests")
+    }
+
+    fn options() -> Options {
+        with_tools(system("Be helpful"))
+    }
+
+    fn gpt(model_id: &str) -> BedrockModelConfig {
+        cached_with(model_id, CacheConfig::default())
+    }
+
+    fn cached_with(model_id: &str, cache_config: CacheConfig) -> BedrockModelConfig {
+        BedrockModelConfig {
+            cache_config: Some(cache_config),
+            ..with_model_id(model_id)
+        }
+    }
+
+    fn streaming(config: BedrockModelConfig, stream: bool) -> BedrockModelConfig {
+        BedrockModelConfig {
+            stream: Some(stream),
+            ..config
+        }
+    }
+
+    fn command(stream: bool) -> Command {
+        if stream {
+            Command::ConverseStream
+        } else {
+            Command::Converse
+        }
+    }
+
+    fn on(transport: &Arc<MockTransport>, config: BedrockModelConfig) -> BedrockModel {
+        BedrockModel::with_transport(config, transport.clone())
+    }
+
+    fn in_region(region: &str) -> Arc<MockTransport> {
+        Arc::new(MockTransport {
+            region: Some(region.to_owned()),
+            ..MockTransport::default()
+        })
+    }
+
+    fn cache_point_count(request: &Value) -> usize {
+        let blocks = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let mut all = blocks(&request["toolConfig"]["tools"]);
+        all.extend(blocks(&request["system"]));
+        for message in blocks(&request["messages"]) {
+            all.extend(blocks(&message["content"]));
+        }
+        all.iter().filter(|block| block.get("cachePoint").is_some()).count()
+    }
+
+    fn counts(requests: &[Value]) -> Vec<usize> {
+        requests.iter().map(cache_point_count).collect()
+    }
+
+    fn fallback_warning(model_id: &str, region: &str) -> String {
+        format!(
+            "model_id=<{model_id}>, region=<{region}> | converse rejected cache points for this model, sending none"
+        )
+    }
+
+    fn fallback_warnings(logs: &str, model_id: &str) -> Vec<String> {
+        let prefix = format!("model_id=<{model_id}>, region=");
+        logs.lines()
+            .filter_map(|line| line.find(&prefix).map(|start| line[start..].to_owned()))
+            .collect()
+    }
+
+    /// The request with its cache points stripped, for `Be helpful` and `Hello`.
+    fn without_cache_points(request: &Value) -> Value {
+        let mut stripped = request.clone();
+        stripped["system"] = json!([{"text": "Be helpful"}]);
+        stripped["messages"] = json!([{"role": "user", "content": [{"text": "Hello"}]}]);
+        stripped
+    }
+
+    /// The request the provider formats for its next call, after resolving the region as a send does.
+    async fn formatted(model: &BedrockModel, messages: &[Message], options: Options) -> Value {
+        let mut call = model.call();
+        call.resolve_cache_points_region().await;
+        let model_request = request(messages.to_vec(), options);
+        let format_options = FormatOptions::from_request(&model_request);
+        JsonValue::Object(call.formatter().format_request(messages, &format_options).unwrap())
+    }
+
+    #[tokio::test]
+    async fn resends_without_cache_points_after_a_prompt_caching_refusal_and_keeps_them_off_for_name_stream() {
+        let marked = BedrockModelConfig {
+            model_info: Some(ModelInfo {
+                capabilities: ModelCapabilities {
+                    prompt_caching: Some(PromptCaching::CachePoints),
+                    ..ModelCapabilities::default()
+                },
+                ..ModelInfo::default()
+            }),
+            ..with_model_id("us.openai.gpt-5.2")
+        };
+        let cases = [
+            ("a GPT-5.6+ id", with_model_id("us.openai.gpt-6-sol"), true),
+            ("a GPT-5.6+ id", with_model_id("eu.openai.gpt-6-sol"), false),
+            ("a GPT id marked as taking cache points", marked, true),
+        ];
+        for (name, config, stream) in cases {
+            let model_id = config.model_id.clone().unwrap();
+            let transport = Arc::new(MockTransport::default());
+            transport.reject(unsupported_model());
+            let (logs, guard) = crate::test_support::record_logs();
+            let cached = streaming(
+                BedrockModelConfig {
+                    cache_config: Some(CacheConfig::default()),
+                    ..config.clone()
+                },
+                stream,
+            );
+            let events = collect(&on(&transport, cached.clone()), request(hello(), options()))
+                .await
+                .unwrap();
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, ModelStreamEvent::MessageStop(_))),
+                "{name}"
+            );
+            let sent = transport.requests(command(stream));
+            assert_eq!(cache_point_count(&sent[0]), 2, "{name}");
+            assert_eq!(sent[1], without_cache_points(&sent[0]), "{name}");
+
+            let caller_placed = vec![user(vec![text("Hello"), point()])];
+            let system_prompt = system_blocks(vec![
+                SystemContentBlock::text("Be helpful"),
+                SystemContentBlock::CachePoint(CachePointBlock::new()),
+            ]);
+            run(&on(&transport, cached), request(hello(), options())).await;
+            run(
+                &on(&transport, streaming(config, stream)),
+                request(caller_placed, system_prompt),
+            )
+            .await;
+            drop(guard);
+
+            let sent = transport.requests(command(stream));
+            assert_eq!(transport.call_count(), 4, "{name}");
+            assert_eq!(counts(&sent[2..]), [0, 0], "{name}");
+            assert_eq!(
+                fallback_warnings(&logs.text(), &model_id),
+                [fallback_warning(&model_id, "us-east-1")],
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_implicit_caching_for_a_gpt_5_6_id_once_its_cache_points_are_refused() {
+        let (model, transport) = provider(gpt("apac.openai.gpt-6-sol"));
+        transport.reject(unsupported_model());
+        run(&model, request(hello(), options())).await;
+        assert_eq!(
+            model.model_info().capabilities.prompt_caching,
+            Some(PromptCaching::Auto)
+        );
+    }
+
+    #[tokio::test]
+    async fn rethrows_name_without_resending_or_turning_cache_points_off_stream() {
+        let unsupported_field = "This model doesn't support the cachePoint field. Remove cachePoint and try again.";
+        let unsupported_assistant_field =
+            "This model doesn't support the cachePoint field for assistant messages. Remove cachePoint and try again.";
+        let cases = [
+            (unsupported_field, "us.openai.gpt-6.1-sol", true),
+            (unsupported_field, "eu.openai.gpt-6.1-sol", false),
+            (unsupported_assistant_field, "us.openai.gpt-6.2-astra", true),
+            (unsupported_assistant_field, "eu.openai.gpt-6.2-astra", false),
+        ];
+        for (message, model_id, stream) in cases {
+            let transport = Arc::new(MockTransport::default());
+            transport.reject(validation(message));
+            let (logs, guard) = crate::test_support::record_logs();
+            let config = streaming(gpt(model_id), stream);
+            let error = run_error(&on(&transport, config.clone()), request(hello(), options())).await;
+            assert!(error.to_string().contains(message), "{error}");
+            assert_eq!(transport.call_count(), 1, "{model_id}");
+
+            run(&on(&transport, config), request(hello(), options())).await;
+            drop(guard);
+
+            assert_eq!(counts(&transport.requests(command(stream))), [2, 2], "{model_id}");
+            assert_eq!(fallback_warnings(&logs.text(), model_id), Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn rethrows_a_prompt_caching_refusal_without_resending_or_turning_cache_points_off() {
+        let anthropic = || CacheConfig {
+            strategy: Some(CacheStrategy::Anthropic),
+            ..CacheConfig::default()
+        };
+        let cases = [
+            cached_with("us.anthropic.claude-sonnet-4-6", CacheConfig::default()),
+            cached_with("us.meta.llama3-3-70b-instruct-v1:0", anthropic()),
+            cached_with("mistral.mistral-large-2407-v1:0", anthropic()),
+            cached_with("openai.gpt-oss-120b-1:0", anthropic()),
+        ];
+        for config in cases {
+            let model_id = config.model_id.clone().unwrap();
+            let transport = Arc::new(MockTransport::default());
+            transport.reject(unsupported_model());
+            let (logs, guard) = crate::test_support::record_logs();
+            let error = run_error(&on(&transport, config.clone()), request(hello(), options())).await;
+            assert!(error.to_string().contains(UNSUPPORTED_MODEL), "{error}");
+            assert_eq!(transport.call_count(), 1, "{model_id}");
+
+            run(&on(&transport, config), request(hello(), options())).await;
+            drop(guard);
+
+            let sent = counts(&transport.requests(Command::ConverseStream));
+            assert!(sent[0] > 0, "{model_id}");
+            assert_eq!(sent[1], sent[0], "{model_id}");
+            assert_eq!(fallback_warnings(&logs.text(), &model_id), Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_cache_points_off_only_in_the_region_that_refused_them() {
+        let model_id = "us.openai.gpt-5.6-luna";
+        let west = in_region("us-west-2");
+        west.reject(unsupported_model());
+        let east = in_region("us-east-1");
+        let west_again = in_region("us-west-2");
+        let (logs, guard) = crate::test_support::record_logs();
+        for transport in [&west, &east, &west_again] {
+            run(&on(transport, gpt(model_id)), request(hello(), options())).await;
+        }
+        drop(guard);
+
+        let sent: Vec<Value> = [&west, &east, &west_again]
+            .iter()
+            .flat_map(|transport| transport.requests(Command::ConverseStream))
+            .collect();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(counts(&sent), [2, 0, 2, 0]);
+        assert_eq!(
+            fallback_warnings(&logs.text(), model_id),
+            [fallback_warning(model_id, "us-west-2")]
+        );
+    }
+
+    #[tokio::test]
+    async fn formats_the_first_request_of_a_new_instance_in_a_refusing_region_without_cache_points() {
+        let model_id = "apac.openai.gpt-6.2-sol";
+        let transport = Arc::new(MockTransport::default());
+        transport.reject(unsupported_model());
+        run(&on(&transport, gpt(model_id)), request(hello(), options())).await;
+        let model = on(&transport, gpt(model_id));
+
+        run(&model, request(hello(), options())).await;
+        let placed = formatted(&on(&transport, gpt(model_id)), &hello(), options()).await;
+
+        assert_eq!(transport.call_count(), 3);
+        assert_eq!(cache_point_count(&placed), 0, "{placed}");
+        assert_eq!(cache_point_count(&transport.requests(Command::ConverseStream)[2]), 0);
+        assert_eq!(
+            model.model_info().capabilities.prompt_caching,
+            Some(PromptCaching::Auto)
+        );
+    }
+
+    #[tokio::test]
+    async fn strips_a_tools_cache_point_and_keeps_the_rest_of_the_tool_config() {
+        let model_id = "global.openai.gpt-5.6-terra";
+        let transport = Arc::new(MockTransport::default());
+        transport.reject(unsupported_model());
+        let mut tool_specs = calculator();
+        tool_specs.push(ToolSpec::new("clock", "Tell the time").with_input_schema(json!({"type": "object"})));
+        let tool_options = Options {
+            tool_specs,
+            tool_choice: Some(ToolChoice::Any),
+            ..system("Be helpful")
+        };
+        run(&on(&transport, gpt(model_id)), request(hello(), tool_options.clone())).await;
+        // In a refusing region the GPT placement rules no longer apply, so an explicit strategy places a tools point.
+        let anthropic = CacheConfig {
+            strategy: Some(CacheStrategy::Anthropic),
+            ..CacheConfig::default()
+        };
+        let config = cached_with(model_id, anthropic);
+
+        run(&on(&transport, config.clone()), request(hello(), tool_options.clone())).await;
+        let placed = formatted(&on(&transport, config), &hello(), tool_options).await;
+
+        assert_eq!(transport.call_count(), 3);
+        let names = |config: &Value| -> Vec<Value> {
+            config["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool.get("toolSpec").map_or(tool.clone(), |spec| spec["name"].clone()))
+                .collect()
+        };
+        assert_eq!(
+            names(&placed["toolConfig"]),
+            [
+                json!("calculator"),
+                json!("clock"),
+                json!({"cachePoint": {"type": "default"}})
+            ]
+        );
+        assert_eq!(placed["toolConfig"]["toolChoice"], json!({"any": {}}));
+        let sent = &transport.requests(Command::ConverseStream)[2];
+        assert_eq!(cache_point_count(sent), 0, "{sent}");
+        assert_eq!(names(&sent["toolConfig"]), [json!("calculator"), json!("clock")]);
+        let mut expected = placed["toolConfig"].clone();
+        expected["tools"].as_array_mut().unwrap().pop();
+        assert_eq!(sent["toolConfig"], expected);
+    }
+
+    #[tokio::test]
+    async fn keeps_cache_points_on_when_the_resend_is_rejected() {
+        let model_id = "us.openai.gpt-5.6-terra";
+        let (model, transport) = provider(gpt(model_id));
+        transport.reject(unsupported_model());
+        transport.reject(throttle());
+        let (logs, guard) = crate::test_support::record_logs();
+
+        let error = run_error(&model, request(hello(), options())).await;
+        run(&model, request(hello(), options())).await;
+        drop(guard);
+
+        assert!(error.to_string().contains("Too many requests"), "{error}");
+        assert_eq!(counts(&transport.requests(Command::ConverseStream)), [2, 0, 2]);
+        assert_eq!(fallback_warnings(&logs.text(), model_id), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn rethrows_name_without_resending_or_turning_cache_points_off() {
+        let cases = [
+            ("a different validation error", validation("Malformed input request")),
+            ("a throttle", throttle()),
+            (
+                "the prompt caching message under another error name",
+                plain_error(UNSUPPORTED_MODEL),
+            ),
+        ];
+        for (name, error) in cases {
+            let message = error.message.clone();
+            let (model, transport) = provider(gpt("us.openai.gpt-6-astra"));
+            transport.reject(error);
+
+            let error = run_error(&model, request(hello(), options())).await;
+            assert!(error.to_string().contains(&message), "{name}: {error}");
+            assert_eq!(transport.call_count(), 1, "{name}");
+
+            run(&model, request(hello(), options())).await;
+            assert_eq!(counts(&transport.requests(Command::ConverseStream)), [2, 2], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rethrows_a_cache_point_rejection_for_a_request_without_cache_points() {
+        let model_id = "us.openai.gpt-6-astra";
+        let transport = Arc::new(MockTransport::default());
+        transport.reject(unsupported_model());
+
+        let error = run_error(&on(&transport, with_model_id(model_id)), request(hello(), options())).await;
+        assert!(error.to_string().contains(UNSUPPORTED_MODEL), "{error}");
+        assert_eq!(transport.call_count(), 1);
+
+        run(&on(&transport, gpt(model_id)), request(hello(), options())).await;
+        assert_eq!(counts(&transport.requests(Command::ConverseStream)), [0, 2]);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_structured_output_mechanism_when_cache_points_are_rejected() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"]
+        });
+        let structured_output_options = Options {
+            tool_specs: vec![ToolSpec::new("strands_structured_output", "Output").with_input_schema(schema.clone())],
+            tool_choice: Some(ToolChoice::tool("strands_structured_output")),
+            structured_output_schema: Some(schema),
+            ..system("Be helpful")
+        };
+        let (model, transport) = provider(gpt("us.openai.gpt-6.2-sol"));
+        transport.reject(unsupported_model());
+
+        run(&model, request(hello(), structured_output_options.clone())).await;
+        run(&model, request(hello(), structured_output_options)).await;
+
+        let sent = transport.requests(Command::ConverseStream);
+        assert_eq!(transport.call_count(), 3);
+        let stripped = without_cache_points(&sent[0]);
+        assert_eq!(sent[1..], [stripped.clone(), stripped]);
+    }
+}

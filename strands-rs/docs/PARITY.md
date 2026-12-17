@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
-| Ported cases | 4575 (4527 unit, 48 integ) |
+| Ported cases | 4592 (4543 unit, 49 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -224,7 +224,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/bedrock/tests/` (`config`, `format`, `stream`, `cache`, `guardrail`, `count_tokens`,
   `transport`), `strands/src/models/thinking_binding.rs`
-- Ported / total: 318 / 357
+- Ported / total: 334 / 357
 - Gaps:
   - The TS suite mocks `client.send`; Rust swaps in a crate-internal `BedrockTransport` that records the Converse JSON
     and replays Converse JSON chunks (bytes as base64), and checks the real AWS SDK path against a local HTTP responder
@@ -254,8 +254,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The Nova json-as-text, blank-key and non-object json tables loop in one test each (`tool_json` in
     `bedrock/tests/format.rs`), and the "without mutating it" checks are dropped (the formatter borrows the messages).
   - The `requestMetadata` unset and empty rows are one test.
-  - "reports an OpenAI GPT or xAI model as implicitly cached and sends no cache point" still lists GPT-5.6+ and GPT-6
-    ids in Rust; TS moved them to cache points in [#6548](https://github.com/strands-agents/harness-sdk/pull/6548).
   - Rust's four non-PDF document cache point tests (`inserts_cache_point_before_a_non_pdf_document_block` and the three
     after it) check the placement TS replaced in [#6538](https://github.com/strands-agents/harness-sdk/pull/6538).
   - Rust adds the exception name in the error source, Converse `end_turn` to `tool_use` adjustment,
@@ -273,18 +271,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
     ModelThrottledError or ModelNetworkError", "places no fallback cache point after one dropped behind a leading
     document".
-  - Not ported yet, the GPT-5.6+ cache point cases of [#6548](https://github.com/strands-agents/harness-sdk/pull/6548):
-    "caches the system prompt and the prompt that started a tool loop but not the tool definitions: %s", "keeps per-call
-    text after a tool result out of the cached prefix", "drops every configured TTL and warns", "warns that an explicit
-    toolsTTL has no effect" (the GPT one), "sends no cache point for a model Converse does not take them for: %s",
-    "resends without cache points after a prompt caching refusal and keeps them off for $name (stream: $stream)",
-    "reports implicit caching for a GPT-5.6+ id once its cache points are refused", "rethrows $name without resending or
-    turning cache points off (stream: $stream)", "rethrows a prompt caching refusal without resending or turning cache
-    points off: $modelId", "keeps cache points off only in the region that refused them", "formats the first request of
-    a new instance in a refusing region without cache points", "strips a tools cache point and keeps the rest of the
-    tool config", "keeps cache points on when the resend is rejected", "rethrows $name without resending or turning
-    cache points off", "rethrows a cache point rejection for a request without cache points", "keeps the structured
-    output mechanism when cache points are rejected".
   - Not ported yet, the non-PDF document cases of [#6538](https://github.com/strands-agents/harness-sdk/pull/6538):
     "inserts cache point before a trailing non-PDF document", "inserts cache point before the trailing non-PDF
     documents, after a PDF", "inserts cache point before a trailing run of non-PDF documents", "appends cache point
@@ -2443,16 +2429,13 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/models/per-call-content-cache.test.node.ts`
 
-- Rust tests: none; a port goes in `strands/tests/live_bedrock.rs` and `strands/tests/live_bedrock_mantle.rs`
-  (`#[ignore]`, `live_*`)
-- Ported / total: 0 / 2
+- Rust tests: `strands/tests/live_bedrock.rs` (`#[ignore]`, `live_*`); the Mantle case goes in
+  `strands/tests/live_bedrock_mantle.rs`
+- Ported / total: 1 / 2
 - Gaps:
   - Live-model suite: a GPT tool loop with per-call text from a `ContextInjector`, read through the cache.
-  - `live_per_call_content_stays_out_of_the_cached_prefix` in `live_bedrock.rs` checks per-call content on Claude
-    without an agent, so it does not count; GPT implicit caching on Converse is unit-tested
-    (`reports_an_openai_gpt_or_xai_model_as_implicitly_cached_and_sends_no_cache_point`).
-  - Not ported yet: "reads the cache on a later call through the Responses API on Bedrock Mantle", "reads the cache on a
-    later call through Converse"
+  - "reads the cache on a later call through Converse" is `live_reads_the_cache_on_a_later_call_through_converse`.
+  - Not ported yet: "reads the cache on a later call through the Responses API on Bedrock Mantle"
 
 ### `test/integ/cedar.test.node.ts`
 

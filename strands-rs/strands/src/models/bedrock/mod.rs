@@ -41,7 +41,7 @@ use futures::StreamExt;
 use self::format::{FormatOptions, Formatter};
 use self::parse::{StreamState, map_converse_output};
 use self::transport::{BedrockError, BedrockTransport, ChunkStream, SdkTransport};
-use super::bedrock_cache::bedrock_cache_model_info;
+use super::bedrock_cache::{bedrock_cache_model_info, bedrock_takes_gpt_cache_points};
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
 use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountTokensOptions, Model, ModelRequest};
 use super::model::{
@@ -576,6 +576,9 @@ struct Inner {
     config: RwLock<BedrockModelConfig>,
     transport: Arc<dyn BedrockTransport>,
     drop_stale_thinking_model_id: Arc<RwLock<Option<String>>>,
+    /// The client's region, resolved before each request once Converse has refused cache points
+    /// for this model id.
+    region: Arc<RwLock<Option<String>>>,
 }
 
 impl fmt::Debug for BedrockModel {
@@ -634,6 +637,7 @@ impl BedrockModel {
                 config: RwLock::new(stored),
                 transport,
                 drop_stale_thinking_model_id: Arc::default(),
+                region: Arc::default(),
             }),
         }
     }
@@ -673,11 +677,16 @@ impl BedrockModel {
     fn call(&self) -> Call {
         let config = self.raw_config();
         Call {
-            model_info: bedrock_model_info(&config),
+            model_info: bedrock_model_info(&config, self.region().as_deref()),
             config,
             transport: Arc::clone(&self.inner.transport),
             drop_stale_thinking_model_id: Arc::clone(&self.inner.drop_stale_thinking_model_id),
+            region: Arc::clone(&self.inner.region),
         }
+    }
+
+    fn region(&self) -> Option<String> {
+        self.inner.region.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -738,13 +747,26 @@ fn resolve_config(raw: &BedrockModelConfig) -> BedrockModelConfig {
     config
 }
 
-/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model,
-/// the document MIME types it sends as text, and the user's override on top.
-fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
+/// The shared model info with the user's override, before the Converse adjustments.
+fn shared_model_info(config: &BedrockModelConfig) -> ModelInfo {
     let mut base = config.to_base();
     base.model_id
         .get_or_insert_with(|| MODEL_DEFAULTS.bedrock.model_id.to_owned());
-    let info = base_model_info(&base);
+    base_model_info(&base)
+}
+
+/// Whether this is an OpenAI GPT model that takes cache points, unless Converse has refused them
+/// for it in `region`, the client's last resolved region.
+fn takes_gpt_cache_points(config: &BedrockModelConfig, region: Option<&str>) -> bool {
+    let model_id = config.model_id_or_default();
+    bedrock_takes_gpt_cache_points(model_id, &shared_model_info(config)) && !cache_points_refused(model_id, region)
+}
+
+/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model
+/// where that differs from the shared info (unless it is an OpenAI GPT model that takes cache
+/// points), the document MIME types it sends as text, and the user's override on top.
+fn bedrock_model_info(config: &BedrockModelConfig, region: Option<&str>) -> ModelInfo {
+    let info = shared_model_info(config);
     let accepted_mime_types_with_text_aliases = info
         .capabilities
         .accepted_mime_types
@@ -766,7 +788,9 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
         },
         ..ModelInfo::default()
     });
-    let caching = bedrock_cache_model_info(config.model_id_or_default());
+    let caching = (!takes_gpt_cache_points(config, region))
+        .then(|| bedrock_cache_model_info(config.model_id_or_default()))
+        .flatten();
     // Claude-signed reasoning is taken back on a Claude model id, and on one that names no vendor
     // (an application inference profile ARN); reasoning produced through the latter is not tagged,
     // so it is not kept from other vendors.
@@ -824,6 +848,7 @@ struct Call {
     model_info: ModelInfo,
     transport: Arc<dyn BedrockTransport>,
     drop_stale_thinking_model_id: Arc<RwLock<Option<String>>>,
+    region: Arc<RwLock<Option<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -839,11 +864,33 @@ enum Response {
 
 impl Call {
     fn formatter(&self) -> Formatter<'_> {
-        Formatter::new(&self.config, &self.model_info)
+        let takes_gpt_cache_points = takes_gpt_cache_points(&self.config, self.region().as_deref());
+        Formatter::new(&self.config, &self.model_info, takes_gpt_cache_points)
     }
 
-    fn events(self, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
+    fn region(&self) -> Option<String> {
+        self.region.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Resolves the client's region when Converse has refused cache points for this model id, so
+    /// formatting sees a refusal in this region; other model ids format without waiting.
+    async fn resolve_cache_points_region(&mut self) {
+        let model_id = self.config.model_id_or_default();
+        if !CACHE_POINTS_REFUSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(model_id)
+        {
+            return;
+        }
+        let region = self.transport.region().await;
+        self.model_info = bedrock_model_info(&self.config, Some(&region));
+        *self.region.write().unwrap_or_else(PoisonError::into_inner) = Some(region);
+    }
+
+    fn events(mut self, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
         Box::pin(async_stream::try_stream! {
+            self.resolve_cache_points_region().await;
             let model_id = self.config.model_id_or_default().to_owned();
             let api = if self.config.stream == Some(false) { Api::Converse } else { Api::ConverseStream };
             match self.send_request(&request, api).await.map_err(Error::from)? {
@@ -940,7 +987,7 @@ impl Call {
             .then(|| format::request_with_drop_block(&request))
             .flatten()
             .unwrap_or(request);
-        let error = match self.send_once(sent.clone(), api).await {
+        let error = match self.send_with_cache_point_fallback(sent.clone(), api).await {
             Ok(response) => return Ok(response),
             Err(error) => error,
         };
@@ -952,13 +999,62 @@ impl Call {
         tracing::warn!(
             "model_id=<{model_id}> | history edit invalidated replayed thinking blocks, retrying with drop_block"
         );
-        let response = self.send_once(retry, api).await?;
+        let response = self.send_with_cache_point_fallback(retry, api).await?;
         // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
         *self
             .drop_stale_thinking_model_id
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(model_id);
         Ok(response)
+    }
+
+    /// Sends the request, resending it once without cache points when Converse refuses them for an
+    /// OpenAI GPT model (an `AccessDeniedException`). After an accepted resend, later requests to
+    /// this model id in the client's region go without cache points for the process.
+    async fn send_with_cache_point_fallback(
+        &self,
+        request: crate::types::JsonObject,
+        api: Api,
+    ) -> Result<Response, BedrockError> {
+        let model_id = self.config.model_id_or_default();
+        // Whether or not Converse has refused them yet.
+        if !bedrock_takes_gpt_cache_points(model_id, &shared_model_info(&self.config)) {
+            return self.send_once(request, api).await;
+        }
+        if cache_points_refused(model_id, self.region().as_deref()) {
+            let request = format::request_without_cache_points(&request).unwrap_or(request);
+            return self.send_once(request, api).await;
+        }
+        let error = match self.send_once(request.clone(), api).await {
+            Ok(response) => return Ok(response),
+            Err(error) => error,
+        };
+        let Some(retry) = is_cache_points_refusal(&error)
+            .then(|| format::request_without_cache_points(&request))
+            .flatten()
+        else {
+            return Err(error);
+        };
+        let response = self.send_once(retry, api).await?;
+        self.record_cache_points_refusal().await;
+        Ok(response)
+    }
+
+    /// Records that Converse refused cache points for this model id in the client's region,
+    /// warning once per pair.
+    async fn record_cache_points_refusal(&self) {
+        let model_id = self.config.model_id_or_default();
+        let region = self.transport.region().await;
+        *self.region.write().unwrap_or_else(PoisonError::into_inner) = Some(region.clone());
+        CACHE_POINTS_REFUSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(model_id.to_owned())
+            .or_default()
+            .insert(region.clone());
+        warn_once(&format!(
+            "model_id=<{model_id}>, region=<{region}> | converse rejected cache points for this model, sending none"
+        ));
     }
 
     async fn send_once(&self, request: crate::types::JsonObject, api: Api) -> Result<Response, BedrockError> {
@@ -1047,6 +1143,32 @@ fn map_stream_error(error: Error) -> Error {
 static SKIP_COUNT_TOKENS_MODELS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// The regions Converse refused cache points in, by OpenAI GPT model id. Requests to a model in
+/// one of its regions go without cache points for the life of the process.
+static CACHE_POINTS_REFUSED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The `AccessDeniedException` message Converse refuses every cache point for a model with.
+const CACHE_POINTS_REFUSED_MESSAGE: &str = "did not allow prompt caching";
+
+/// Whether Converse has refused cache points for this model id in `region`.
+fn cache_points_refused(model_id: &str, region: Option<&str>) -> bool {
+    let Some(region) = region else {
+        return false;
+    };
+    CACHE_POINTS_REFUSED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(model_id)
+        .is_some_and(|regions| regions.contains(region))
+}
+
+/// Whether Converse refused the request because the model takes no cache points at all.
+fn is_cache_points_refusal(error: &BedrockError) -> bool {
+    error.name == "AccessDeniedException" && error.message.contains(CACHE_POINTS_REFUSED_MESSAGE)
+}
+
 fn skip_count_tokens(model_id: &str) -> bool {
     SKIP_COUNT_TOKENS_MODELS
         .lock()
@@ -1103,7 +1225,7 @@ impl Model for BedrockModel {
     }
 
     fn model_info(&self) -> ModelInfo {
-        bedrock_model_info(&self.raw_config())
+        bedrock_model_info(&self.raw_config(), self.region().as_deref())
     }
 
     async fn count_tokens(&self, messages: &[Message], options: CountTokensOptions) -> Result<u64> {

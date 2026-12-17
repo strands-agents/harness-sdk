@@ -231,8 +231,8 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ### Bedrock cache warning field
 
-- Difference: The warning that a Nova model takes no tool-level cache point names the setting `tools_ttl=<..>`; TS
-  writes `toolsTTL=<..>`
+- Difference: The warning that a Nova or OpenAI GPT model takes no tool-level cache point names the setting
+  `tools_ttl=<..>`; TS writes `toolsTTL=<..>`
 - Reason: The Rust option is `CacheConfig::tools_ttl`
 - Wire impact: None: log text only
 

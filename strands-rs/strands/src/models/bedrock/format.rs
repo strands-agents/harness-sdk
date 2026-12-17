@@ -82,6 +82,8 @@ impl<'a> FormatOptions<'a> {
 pub(super) struct Formatter<'a> {
     config: &'a BedrockModelConfig,
     model_info: &'a ModelInfo,
+    /// The model is an OpenAI GPT model Converse takes cache points for, under the Nova limits.
+    takes_gpt_cache_points: bool,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -93,8 +95,12 @@ fn bytes(data: &[u8]) -> JsonValue {
 }
 
 impl<'a> Formatter<'a> {
-    pub(super) fn new(config: &'a BedrockModelConfig, model_info: &'a ModelInfo) -> Self {
-        Self { config, model_info }
+    pub(super) fn new(config: &'a BedrockModelConfig, model_info: &'a ModelInfo, takes_gpt_cache_points: bool) -> Self {
+        Self {
+            config,
+            model_info,
+            takes_gpt_cache_points,
+        }
     }
 
     fn model_id(&self) -> &str {
@@ -257,9 +263,9 @@ impl<'a> Formatter<'a> {
     }
 
     /// Whether Converse limits where this model takes cache points (no tools cache point, no TTL,
-    /// only directly after text).
+    /// only directly after text): a Nova or OpenAI GPT model that takes cache points.
     fn limits_cache_points(&self) -> bool {
-        bedrock_limits_cache_points(self.model_id())
+        bedrock_limits_cache_points(self.model_id()) || self.takes_gpt_cache_points
     }
 
     fn cache_point_rules(&self, system_cache_points: usize) -> CachePointRules<'_> {
@@ -1207,6 +1213,46 @@ pub(super) fn apply_native_output_config(request: &mut JsonObject, schema: &Json
         None => *output_config = json!({"textFormat": text_format}),
     }
     Ok(())
+}
+
+/// The request with every cache point removed from the system prompt, messages and tool
+/// definitions, or `None` when it carries none.
+pub(super) fn request_without_cache_points(request: &JsonObject) -> Option<JsonObject> {
+    let blocks = |key: &str| request.get(key).and_then(JsonValue::as_array).into_iter().flatten();
+    let tools = request
+        .get("toolConfig")
+        .and_then(|config| config.get("tools"))
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten();
+    let message_blocks = blocks("messages")
+        .filter_map(|message| message.get("content").and_then(JsonValue::as_array))
+        .flatten();
+    if !blocks("system").chain(tools).chain(message_blocks).any(is_cache_point) {
+        return None;
+    }
+    let mut stripped = request.clone();
+    if let Some(system) = stripped.get_mut("system").and_then(JsonValue::as_array_mut) {
+        system.retain(|block| !is_cache_point(block));
+    }
+    for message in stripped
+        .get_mut("messages")
+        .and_then(JsonValue::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(content) = content_mut(message) {
+            content.retain(|block| !is_cache_point(block));
+        }
+    }
+    if let Some(tools) = stripped
+        .get_mut("toolConfig")
+        .and_then(|config| config.get_mut("tools"))
+        .and_then(JsonValue::as_array_mut)
+    {
+        tools.retain(|tool| !is_cache_point(tool));
+    }
+    Some(stripped)
 }
 
 /// The request with stale thinking blocks dropped (`drop_block` and its beta), or `None` if it

@@ -27,6 +27,7 @@ use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWin
 use strands::models::bedrock::{BedrockModel, BedrockModelConfig, BedrockModelOptions};
 use strands::models::{CacheConfig, CacheStrategy, CountTokensOptions, Model, ModelRequest, StreamAggregatedResult};
 use strands::tools::FunctionTool;
+use strands::vended_plugins::context_injector::{ContextInjector, ContextInjectorConfig, InjectionTrigger};
 use strands::{
     Agent, AggregatedEvent, CachePointBlock, ContentBlock, ContentBlockDelta, Message, ModelStreamEvent, Role,
     StopReason, SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec, Usage,
@@ -612,4 +613,87 @@ async fn live_reads_the_cache_on_each_later_user_turn_with_nova() {
             usage(&result)
         );
     }
+}
+
+fn lookup_inventory_tool() -> FunctionTool {
+    FunctionTool::builder("lookup_inventory", "Look up how many units of an item are in stock.")
+        .input_schema(json!({
+            "type": "object",
+            "properties": {"item": {"type": "string"}},
+            "required": ["item"]
+        }))
+        .callback(|input, _ctx| async move {
+            let count = match input["item"].as_str() {
+                Some("widgets") => "17",
+                Some("gadgets") => "4",
+                Some("gizmos") => "9",
+                _ => "0",
+            };
+            Ok(json!(count))
+        })
+}
+
+/// Prompt caching on GPT survives a tool loop whose latest user message carries text rebuilt on
+/// every model call: a later model call reads the cache.
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_reads_the_cache_on_a_later_call_through_converse() {
+    require_credentials!();
+    let model = BedrockModel::new(BedrockModelOptions {
+        model_id: Some("us.openai.gpt-6-luna".to_owned()),
+        region: Some("us-east-1".to_owned()),
+        cache_config: Some(CacheConfig {
+            strategy: Some(CacheStrategy::Auto),
+            ..CacheConfig::default()
+        }),
+        ..BedrockModelOptions::default()
+    });
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let injector = ContextInjector::new(
+        ContextInjectorConfig::new(move |_context| {
+            let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            async move { Ok(Some(format!("<call>{call}</call>"))) }
+        })
+        .with_trigger(InjectionTrigger::EveryTurn),
+    );
+    // A nonce per run makes the first call a cold write; the repeat clears every minimum cacheable prefix.
+    let system_prompt = format!(
+        "Session {}. You are an inventory assistant.\n{}",
+        nonce(),
+        "Report stock counts exactly as the tool returns them. ".repeat(400)
+    );
+    let mut agent = Agent::builder()
+        .model(model)
+        .tools([lookup_inventory_tool()])
+        .plugins([injector])
+        .system_prompt(system_prompt)
+        .printer(false)
+        .build()
+        .unwrap();
+
+    let result = agent
+        .invoke(
+            "Look up widgets, then gadgets, then gizmos, one tool call at a time, and say which has the most stock.",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+    let reads: Vec<u64> = agent
+        .messages()
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .skip(1)
+        .map(|message| {
+            message
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.usage.as_ref())
+                .and_then(|usage| usage.cache_read_input_tokens)
+                .unwrap_or(0)
+        })
+        .collect();
+    println!("gpt cache reads after the first call={reads:?}");
+    assert!(reads.len() >= 2, "{reads:?}");
+    assert!(reads.iter().max().copied().unwrap_or(0) > 0, "{reads:?}");
 }
