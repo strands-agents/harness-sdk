@@ -4486,15 +4486,16 @@ def _after_tools_fails(event):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("case", "expected_error"),
+    ("case", "expected_error", "expected_close_log"),
     [
-        ("model_cleanup", None),
-        ("model_middleware_cleanup", ValueError),
-        ("after_tools_hook", EventLoopException),
-        ("tool_middleware_cleanup", EventLoopException),
+        ("model_cleanup", None, False),
+        ("model_middleware_cleanup", ValueError, False),
+        ("after_tools_hook", EventLoopException, False),
+        ("tool_middleware_cleanup", EventLoopException, False),
+        ("concurrent_tool_middleware_cleanup", None, True),
     ],
 )
-async def test_stream_async_early_aclose_with_failing_cleanup(caplog, case, expected_error):
+async def test_stream_async_early_aclose_with_failing_cleanup(caplog, case, expected_error, expected_close_log):
     """An error raised while the stream closes is logged or re-raised as is, never "ignored GeneratorExit"."""
     import logging
 
@@ -4516,14 +4517,13 @@ async def test_stream_async_early_aclose_with_failing_cleanup(caplog, case, expe
         {"role": "assistant", "content": [{"text": "done"}]},
     ]
     model = _CleanupFailsModel(responses) if case == "model_cleanup" else MockedModelProvider(responses)
-    # The concurrent executor drops a closing tool task's error with its batch, so this case runs tools inline.
     executor = SequentialToolExecutor() if case == "tool_middleware_cleanup" else None
     agent = Agent(model=model, tools=[slow_tool], tool_executor=executor, callback_handler=None)
     if case == "model_middleware_cleanup":
         agent.add_middleware(InvokeModelStage, _cleanup_fails_middleware)
     elif case == "after_tools_hook":
         agent.hooks.add_callback(AfterToolsEvent, _after_tools_fails)
-    elif case == "tool_middleware_cleanup":
+    elif case in {"tool_middleware_cleanup", "concurrent_tool_middleware_cleanup"}:
         agent.add_middleware(ExecuteToolStage, _cleanup_fails_middleware)
     model_case = case.startswith("model")
 
@@ -4539,6 +4539,15 @@ async def test_stream_async_early_aclose_with_failing_cleanup(caplog, case, expe
                 await stream.aclose()
 
     assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+    tru_close_logs = [
+        record.getMessage() for record in caplog.records if "| error closing tool task" in record.getMessage()
+    ]
+    exp_close_logs = (
+        ["tool_name=<slow_tool>, error=<middleware cleanup failed> | error closing tool task"]
+        if expected_close_log
+        else []
+    )
+    assert tru_close_logs == exp_close_logs
     assert len(tool_runs) == (0 if model_case else 1)
 
 

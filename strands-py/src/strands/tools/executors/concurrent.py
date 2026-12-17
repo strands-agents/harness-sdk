@@ -2,11 +2,13 @@
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from typing_extensions import override
 
+from ..._async import raised_while_closing
 from ...telemetry.metrics import Trace
 from ...types._events import ToolResultEvent, TypedEvent
 from ...types.tools import ToolResult, ToolUse
@@ -16,6 +18,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from ...agent import Agent
     from ...agent.invocation_context import InvocationContext
     from ..structured_output._structured_output_context import StructuredOutputContext
+
+logger = logging.getLogger(__name__)
 
 
 class ConcurrentToolExecutor(ToolExecutor):
@@ -160,8 +164,10 @@ class ConcurrentToolExecutor(ToolExecutor):
             task_queue.put_nowait((task_id, e))
             raise
 
-        except BaseException as e:
-            task_queue.put_nowait((task_id, e))
+        except BaseException as error:
+            if raised_while_closing(error):
+                logger.exception("tool_name=<%s>, error=<%s> | error closing tool task", tool_use["name"], error)
+            task_queue.put_nowait((task_id, error))
 
         finally:
             task_queue.put_nowait((task_id, stop_event))
