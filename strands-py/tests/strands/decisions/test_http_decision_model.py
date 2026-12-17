@@ -11,7 +11,7 @@ import threading
 import unittest.mock
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote_plus
 
 import boto3
 import httpx
@@ -44,7 +44,7 @@ def _fake_client(
         return httpx.Response(status, json=_system_one_body() if payload is None else payload)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    # httpx's default Accept, User-Agent and similar headers would be signed too, unlike the TypeScript SDK's.
+    # Keeps the pinned header lists short: httpx's default Accept and Accept-Encoding would be signed.
     client.headers.clear()
     return client
 
@@ -83,12 +83,13 @@ def _expected_authorization(
 ) -> str:
     """Signs the sent request again, independently of botocore; a match proves what was sent is what was signed."""
     amz_date = request.headers["x-amz-date"]
-    names = sorted(name for name in request.headers.keys() if name not in ("authorization", "content-length"))
+    unsigned = ("authorization", "content-length", "connection", "user-agent")
+    names = sorted(name for name in request.headers.keys() if name not in unsigned)
     canonical_headers = "".join(f"{name}:{request.headers[name].strip()}\n" for name in names)
     raw_path, _, raw_query = request.url.raw_path.decode().partition("?")
-    # AWS encodes each decoded key and value strictly, whatever encoding the URL used.
+    # AWS decodes each key and value, a raw + as a space, and encodes them strictly.
     query = sorted(
-        (quote(unquote(key), safe="-_.~"), quote(unquote(value), safe="-_.~"))
+        (quote(unquote_plus(key), safe="-_.~"), quote(unquote_plus(value), safe="-_.~"))
         for key, _, value in (pair.partition("=") for pair in raw_query.split("&") if pair)
     )
     canonical_request = "\n".join(
@@ -650,7 +651,7 @@ class TestSigV4Auth:
         assert captured[0].headers["authorization"] == _expected_authorization(captured[0], "lambda", "us-east-1")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("query", ["x=a/b&y=c:d", "x=a,b", "x=a%2fb", "x=a%2Fb&x=a/b"])
+    @pytest.mark.parametrize("query", ["x=a/b&y=c:d", "x=a,b", "x=a%2fb", "x=a%2Fb&x=a/b", "q=a+b&q=a%2Bb"])
     async def test_signs_the_query_string_in_the_strict_canonical_form(self, query: str):
         captured: list[httpx.Request] = []
         decision = _create(
@@ -674,6 +675,44 @@ class TestSigV4Auth:
         assert captured[0].headers["x-api-key"] == "client-key"
         assert ";x-api-key," in captured[0].headers["authorization"]
         assert captured[0].headers["authorization"] == _expected_authorization(captured[0], "lambda", "us-east-1")
+
+    @pytest.mark.asyncio
+    async def test_signs_a_raw_plus_in_the_query_as_a_space(self, frozen_signing_time: None):
+        # Live STS, Lambda and API Gateway decode a raw + as a space, as the TypeScript SDK signs it.
+        plus: list[httpx.Request] = []
+        space: list[httpx.Request] = []
+        await _create(endpoint=f"{_LAMBDA_ENDPOINT}?q=a+b", auth=_sigv4(), http_client=_fake_client(captured=plus)).ask(
+            "state", _QUESTIONS
+        )
+        await _create(
+            endpoint=f"{_LAMBDA_ENDPOINT}?q=a%20b", auth=_sigv4(), http_client=_fake_client(captured=space)
+        ).ask("state", _QUESTIONS)
+
+        assert plus[0].url.query == b"q=a+b"
+        assert plus[0].headers["authorization"] == space[0].headers["authorization"]
+
+    @pytest.mark.asyncio
+    async def test_signs_none_of_the_headers_the_typescript_sdk_never_signs(self):
+        captured: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(request)
+            return httpx.Response(200, json=_system_one_body())
+
+        # Default headers left in place: on botocore 1.29, Connection: keep-alive would be signed.
+        client = _client(handler)
+        client.headers.update({"Proxy-Authorization": "p", "Sec-Fetch-Mode": "cors", "TE": "trailers", "From": "me"})
+        decision = _create(endpoint=_LAMBDA_ENDPOINT, auth=_sigv4(), http_client=client)
+
+        await decision.ask("state", _QUESTIONS)
+
+        assert captured[0].headers["connection"] == "keep-alive"
+        assert "user-agent" in captured[0].headers
+        assert "proxy-authorization" in captured[0].headers
+        assert (
+            "SignedHeaders=accept;accept-encoding;content-type;host;x-amz-content-sha256;x-amz-date;"
+            "x-amz-security-token, "
+        ) in captured[0].headers["authorization"]
 
     @pytest.mark.asyncio
     async def test_signs_repeated_query_parameters(self, frozen_signing_time: None):
@@ -984,6 +1023,8 @@ class TestConstructorValidation:
         ("options", "exp_error", "message"),
         [
             ({"endpoint": "not a url"}, ValueError, "endpoint must be a valid URL"),
+            ({"endpoint": "http://[::1"}, ValueError, "endpoint must be a valid URL"),
+            ({"endpoint": "https://exa mple.com/v1/systemone"}, ValueError, "endpoint must be a valid URL"),
             ({"endpoint": "localhost:8000/v1/systemone"}, ValueError, "endpoint must use http or https"),
             (
                 {"endpoint": "https://user:hunter2@example.com/v1/systemone"},
@@ -1025,6 +1066,8 @@ class TestConstructorValidation:
         ],
         ids=[
             "invalid-endpoint",
+            "unclosed-ipv6-endpoint",
+            "endpoint-host-with-space",
             "endpoint-without-scheme",
             "credentials-in-endpoint",
             "auth-not-callable",
@@ -1057,6 +1100,10 @@ class TestSigV4AuthValidation:
     def test_requires_a_service(self, service: str):
         with pytest.raises(ValueError, match="^sigv4_auth requires a service$"):
             sigv4_auth(service=service, region_name="us-east-1")
+
+    def test_rejects_a_region_that_is_not_a_string(self):
+        with pytest.raises(ValueError, match="^sigv4_auth region_name must be a string$"):
+            sigv4_auth(service="lambda", region_name=123)  # type: ignore[arg-type]
 
     def test_requires_a_region_from_the_option_the_session_or_the_environment(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv("AWS_REGION", raising=False)

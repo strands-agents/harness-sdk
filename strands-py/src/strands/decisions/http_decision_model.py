@@ -8,7 +8,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 
 import boto3
 import httpx
@@ -33,6 +33,30 @@ _DEFAULT_TIMEOUT_SECONDS = 60.0
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 _HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _HEADER_VALUE = re.compile(r"[\t\x20-\x7e]*")
+# WHATWG forbidden host code points; httpx percent-encodes some of them instead of rejecting them.
+_FORBIDDEN_HOST_CHARACTER = re.compile(r"[\s#%/<>?@\[\\\]^|]")
+# Never signed, whatever botocore skips: Smithy's unsignable headers, and content-length, which fetch
+# adds after the TypeScript SDK signs. Proxy-* and sec-* headers are skipped too.
+_UNSIGNABLE_HEADERS = frozenset(
+    {
+        "authorization",
+        "cache-control",
+        "connection",
+        "content-length",
+        "expect",
+        "from",
+        "keep-alive",
+        "max-forwards",
+        "pragma",
+        "referer",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "user-agent",
+        "x-amzn-trace-id",
+    }
+)
 
 HttpDecisionModelAuth = Callable[[httpx.Request], httpx.Request | Awaitable[httpx.Request]]
 """Authenticates one request: receives the request about to be sent and returns it authenticated.
@@ -221,11 +245,14 @@ def sigv4_auth(
             profile. Defaults to a session over the standard AWS credential chain.
 
     Raises:
-        ValueError: If the service is empty, or no region is given or set in the environment.
+        ValueError: If the service is empty, the region is not a string, or no region is given or set
+            in the environment.
     """
     signing_service = service.strip() if isinstance(service, str) else ""
     if not signing_service:
         raise ValueError("sigv4_auth requires a service")
+    if region_name is not None and not isinstance(region_name, str):
+        raise ValueError("sigv4_auth region_name must be a string")
     session = boto_session or boto3.Session()
     signing_region = (
         (region_name or "").strip()
@@ -241,12 +268,16 @@ def sigv4_auth(
         credentials = session.get_credentials()
         if credentials is None:
             raise NoCredentialsError()
-        headers = {name: value for name, value in request.headers.items() if name.lower() != "content-length"}
+        headers = {
+            name: value
+            for name, value in request.headers.items()
+            if name.lower() not in _UNSIGNABLE_HEADERS and not name.lower().startswith(("proxy-", "sec-"))
+        }
         headers["X-Amz-Content-SHA256"] = hashlib.sha256(request.content).hexdigest()
-        # Decoded pairs let botocore encode the query in the strict canonical form AWS expects;
-        # a list keeps repeated keys, which botocore accepts though its stubs say Mapping.
+        # Decoded pairs let botocore encode the query in the strict canonical form AWS expects. AWS
+        # decodes a raw + as a space; a list keeps repeated keys, though botocore's stubs say Mapping.
         params = [
-            (unquote(key), unquote(value))
+            (unquote_plus(key), unquote_plus(value))
             for key, _, value in (pair.partition("=") for pair in request.url.query.decode().split("&") if pair)
         ]
         signed = AWSRequest(
@@ -284,7 +315,8 @@ def _check_endpoint(url: httpx.URL) -> httpx.URL:
     # `localhost:8000/v1` parses with the scheme `localhost`, and would only fail on the first request.
     if url.scheme not in ("http", "https"):
         raise ValueError(f"{_CLASS_NAME} endpoint must use http or https")
-    if not url.host:
+    # An IPv6 host is the only one that may contain ":".
+    if not url.host or (":" not in url.host and _FORBIDDEN_HOST_CHARACTER.search(url.host)):
         raise ValueError(f"{_CLASS_NAME} endpoint must be a valid URL")
     if url.userinfo:
         raise ValueError(f"{_CLASS_NAME} endpoint must not contain credentials: use auth instead")
