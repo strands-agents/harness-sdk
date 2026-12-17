@@ -318,6 +318,8 @@ impl BackoffStrategy for ExponentialBackoff {
     }
 }
 
+/// Ports `src/retry/__tests__/backoff-strategy.test.ts`.
+///
 /// Jitter draws a fixed sample of 0.5. Attempt validation needs no tests: `attempt` is a `NonZeroU32`.
 #[cfg(test)]
 mod tests;

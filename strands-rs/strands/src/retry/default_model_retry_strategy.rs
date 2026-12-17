@@ -202,6 +202,8 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
     }
 }
 
+/// Ports `src/retry/__tests__/default-model-retry-strategy.test.ts`.
+///
 /// These call the retry orchestration (`retry_model`) directly, with a recording sleeper in place of
 /// real sleeps. The agent hook wiring is tested in `plugin.rs`.
 #[cfg(test)]
