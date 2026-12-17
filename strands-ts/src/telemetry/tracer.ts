@@ -251,6 +251,8 @@ export class Tracer {
    * Whether to include full tool JSON schemas in span attributes.
    *
    * Enabled via `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_tool_definitions`.
+   * When enabled, `gen_ai.tool.definitions` is set on the agent span and on
+   * each `chat` span that has tools, so the payload repeats once per model call.
    * Useful for debugging tool configuration issues. Disabled by default to
    * reduce span payload size and observability costs.
    *
