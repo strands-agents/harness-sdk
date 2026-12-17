@@ -18,7 +18,7 @@ export interface PagefindResultData {
   excerpt: string
   meta: { title?: string }
   filters: Record<string, string[] | undefined>
-  sub_results: { title: string; url: string; excerpt: string }[]
+  sub_results: { title: string; url: string; excerpt: string; locations: number[] }[]
 }
 
 export interface PagefindSearch {
@@ -108,7 +108,7 @@ function resultItem(doc: Document, data: PagefindResultData, products: string) {
   title.append(link(doc, data.url, 'result-link', data.meta.title ?? data.url))
   if (products) title.append(element(doc, 'span', 'result-products', products))
   item.append(title, excerptParagraph(doc, 'result-excerpt', data.excerpt))
-  for (const section of resultSections(data.url, data.sub_results).slice(0, SECTION_LIMIT)) {
+  for (const section of resultSections(data.url, data.sub_results, SECTION_LIMIT)) {
     const entry = element(doc, 'div', 'result-section')
     entry.append(
       link(doc, section.url, 'result-link', section.title),

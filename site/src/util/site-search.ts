@@ -68,11 +68,17 @@ export function searchSummary(summary: {
 }
 
 /**
- * A result's sections worth listing under its title. Pagefind also returns the page itself and its
- * title heading (`#_top`), which would repeat the title.
+ * The `limit` sections with the most hits, in page order, as Pagefind's UI lists them. Pagefind also
+ * returns the page itself and its title heading (`#_top`), which would repeat the title.
  */
-export function resultSections<T extends { url: string }>(pageUrl: string, sections: readonly T[]): T[] {
-  return sections.filter((section) => section.url !== pageUrl && !section.url.endsWith('#_top'))
+export function resultSections<T extends { url: string; locations: readonly number[] }>(
+  pageUrl: string,
+  sections: readonly T[],
+  limit: number
+): T[] {
+  const listed = sections.filter((section) => section.url !== pageUrl && !section.url.endsWith('#_top'))
+  const top = new Set([...listed].sort((a, b) => b.locations.length - a.locations.length).slice(0, limit))
+  return listed.filter((section) => top.has(section))
 }
 
 /**

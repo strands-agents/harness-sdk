@@ -68,8 +68,28 @@ describe('searchSummary', () => {
 describe('resultSections', () => {
   it('drops the page itself and its title heading', () => {
     const page = '/docs/user-guide/box/guides/run-strands-harness/'
-    const sections = [{ url: page }, { url: `${page}#_top` }, { url: `${page}#install` }]
-    expect(resultSections(page, sections)).toEqual([{ url: `${page}#install` }])
+    const sections = [
+      { url: page, locations: [1, 2, 3] },
+      { url: `${page}#_top`, locations: [1, 2] },
+      { url: `${page}#install`, locations: [9] },
+    ]
+    expect(resultSections(page, sections, 3)).toEqual([{ url: `${page}#install`, locations: [9] }])
+  })
+
+  it('lists the sections with the most hits in page order', () => {
+    const page = '/docs/user-guide/sdk/agent-loop/'
+    const section = (id: string, hits: number) => ({
+      url: `${page}#${id}`,
+      locations: Array.from({ length: hits }, (_, i) => i),
+    })
+    const sections = [
+      section('why', 1),
+      section('loop', 4),
+      section('tools', 2),
+      section('code', 5),
+      section('next', 3),
+    ]
+    expect(resultSections(page, sections, 3).map((s) => s.url.split('#')[1])).toEqual(['loop', 'code', 'next'])
   })
 })
 
