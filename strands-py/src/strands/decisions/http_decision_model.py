@@ -6,6 +6,7 @@ import inspect
 import math
 import os
 import re
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import unquote_plus
@@ -14,6 +15,7 @@ import boto3
 import httpx
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
+from botocore.credentials import Credentials
 from botocore.exceptions import NoCredentialsError
 
 from ._system_one_http_adapter import (
@@ -263,11 +265,18 @@ def sigv4_auth(
     if not signing_region:
         raise ValueError("sigv4_auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION")
 
+    lookup = threading.Lock()
+    resolved: list[Credentials] = []
+
     def sign(request: httpx.Request) -> httpx.Request:
-        # Resolved per request: botocore caches the credentials and refreshes them before they expire.
-        credentials = session.get_credentials()
-        if credentials is None:
-            raise NoCredentialsError()
+        # One shared lookup: boto3 sessions are not thread-safe, so concurrent first requests would each run the chain.
+        with lookup:
+            if not resolved:
+                credentials = session.get_credentials()
+                if credentials is None:
+                    raise NoCredentialsError()
+                resolved.append(credentials)
+        credentials = resolved[0]
         headers = {
             name: value
             for name, value in request.headers.items()

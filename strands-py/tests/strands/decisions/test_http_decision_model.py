@@ -8,6 +8,7 @@ import hmac
 import http.server
 import json
 import threading
+import time
 import unittest.mock
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -828,12 +829,18 @@ class TestSigV4Auth:
             http_client=_fake_client(captured=captured),
         )
 
-        with unittest.mock.patch.object(resolver, "load_credentials", wraps=resolver.load_credentials) as load:
-            await decision.ask("one", _QUESTIONS)
-            await decision.ask("two", _QUESTIONS)
+        load_credentials = resolver.load_credentials
+
+        def slow_lookup() -> Any:
+            time.sleep(0.05)
+            return load_credentials()
+
+        with unittest.mock.patch.object(resolver, "load_credentials", side_effect=slow_lookup) as load:
+            await asyncio.gather(*(decision.ask("first", _QUESTIONS) for _ in range(5)))
+            await decision.ask("second", _QUESTIONS)
 
         assert load.call_count == 1
-        assert ["Credential=AKIDFROMENV/" in request.headers["authorization"] for request in captured] == [True] * 2
+        assert ["Credential=AKIDFROMENV/" in request.headers["authorization"] for request in captured] == [True] * 6
 
     @pytest.mark.asyncio
     async def test_reports_missing_credentials_without_sending_and_recovers_on_the_next_call(self):
