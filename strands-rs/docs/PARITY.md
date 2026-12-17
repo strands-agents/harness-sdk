@@ -325,7 +325,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     fails to compile until it is classified) and check each field is serialized, transformed (`error`) or in the
     exclusion list, which excluded fields never reach the record, and that no record has an `agent` key;
     `InterruptEvent` is included.
-  - Rust adds `BeforeToolsEvent::interrupt` ids, `EndTurn` values and `text_delta`
+  - Rust adds `BeforeToolsEvent::interrupt` and `BeforeModelCallEvent::interrupt` ids, `EndTurn` values and
+    `text_delta`
 
 ### `src/tools/__tests__/tool.test.ts`
 
@@ -432,7 +433,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     (`InvokeArgs::InterruptResponses` holds only responses).
   - The "restored interrupt state" session is stored through `InMemoryStorage` instead of `MockSnapshotStorage`.
   - Private `pendingToolExecution` checks are asserted through behaviour (re-runs, model calls, history).
-  - Rust adds an unknown-id resume and the per-tool `InterruptEvent` fan-out
+  - Rust adds an unknown-id resume, the per-tool `InterruptEvent` fan-out, the five `BeforeModelCallEvent` hook
+    interrupt cases TS added after the baseline (the two `it.each` tables loop in one test each), and two requests that
+    end after storing a tool batch but before stopping for its interrupt (dropped stream, failing `AfterToolsEvent`
+    hook)
 
 ### `src/agent/__tests__/agent.cancel.test.ts`
 
@@ -767,7 +771,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     result counts as cancelled only after the task's own signal fired (DIVERGENCES).
   - `expect.poll` waits by yielding to the runtime.
   - Rust adds a delegation tool staying in the foreground with the selector stripped (the TS delegation routing case
-    runs with background tasks on).
+    runs with background tasks on), and two tasks waiting on interrupts with the same name.
   - "rejects the management tool name $toolName when another tool has it", added after the pin
     ([#6385](https://github.com/strands-agents/harness-sdk/pull/6385)), is ported (one loop test over both rows; the
     message names `manage_tool_name`, DIVERGENCES.md) and not counted until the pin moves

@@ -81,6 +81,38 @@ mod hooks {
     // --8<-- [end:hooks]
 }
 
+mod before_model_call {
+    // --8<-- [start:hooks_before_model_call]
+    use serde_json::json;
+    use strands::hooks::BeforeModelCallEvent;
+    use strands::{Agent, InterruptParams, InterruptResponse, StopReason};
+
+    async fn run() -> strands::Result<()> {
+        let mut agent = Agent::builder().build()?;
+        agent.add_hook(|event: &mut BeforeModelCallEvent<'_>| {
+            let params = InterruptParams::new("myapp-model-call-approval").with_reason("Approve this model call?");
+            if let Ok(answer) = event.interrupt(params)
+                && answer != json!("y")
+            {
+                event.set_cancel("Model call cancelled by user");
+            }
+        });
+
+        let mut result = agent.invoke("Summarize the quarterly report").await?;
+        while result.stop_reason() == StopReason::Interrupt {
+            let responses = result
+                .interrupts()
+                .iter()
+                .map(|interrupt| InterruptResponse::new(interrupt.id.clone(), "y"))
+                .collect::<Vec<_>>();
+            result = agent.invoke(responses).await?;
+        }
+        println!("{result}");
+        Ok(())
+    }
+    // --8<-- [end:hooks_before_model_call]
+}
+
 mod tools {
     // --8<-- [start:tool_interrupt]
     use serde_json::json;

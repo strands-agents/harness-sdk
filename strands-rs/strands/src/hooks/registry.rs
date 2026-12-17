@@ -20,7 +20,7 @@ use super::events::{
 };
 use super::types::{HookCallbackOptions, HookCleanup};
 use crate::error::{BoxError, Error, Result};
-use crate::interrupt::{Interrupt, InterruptError};
+use crate::interrupt::{Interrupt, InterruptError, InterruptSource};
 
 type HookResult = std::result::Result<(), BoxError>;
 type SyncCallback<K> = Arc<dyn for<'a, 'b> Fn(&'b mut <K as HookEvent>::Event<'a>) -> HookResult + Send + Sync>;
@@ -385,7 +385,7 @@ hook_events! {
         BeforeInvocationEvent => before_invocation;
         AfterInvocationEvent => after_invocation, reverse;
         MessageAddedEvent => message_added;
-        BeforeModelCallEvent => before_model_call;
+        BeforeModelCallEvent => before_model_call, interruptible;
         AfterModelCallEvent => after_model_call, reverse;
         ModelStreamUpdateEvent => model_stream_update;
         ContentBlockEvent => content_block;
@@ -518,7 +518,7 @@ impl HookRegistry {
     ///
     /// The first callback error; [`Error::Interrupt`] with every raised interrupt once all
     /// callbacks ran; `interrupt_names=<a, b> | duplicate interrupt names` when two raised
-    /// interrupts share a name.
+    /// hook interrupts share a name.
     /// The orders of the callbacks registered for `K`, in registration-sorted order.
     #[cfg(test)]
     pub(crate) fn orders<K: HookEvent>(&self) -> Vec<i32> {
@@ -595,10 +595,16 @@ impl HookRegistry {
     }
 }
 
+/// Background-task interrupts (tool and middleware sources) have task-scoped ids, so two of them may
+/// share a name; every other source is checked.
 fn check_duplicate_names(interrupts: &[Interrupt]) -> Result<()> {
+    let hooks: Vec<&Interrupt> = interrupts
+        .iter()
+        .filter(|interrupt| !matches!(interrupt.source, InterruptSource::Tool | InterruptSource::Middleware))
+        .collect();
     let mut duplicates: Vec<&str> = Vec::new();
-    for (index, interrupt) in interrupts.iter().enumerate() {
-        let repeated = interrupts[..index].iter().any(|earlier| earlier.name == interrupt.name);
+    for (index, interrupt) in hooks.iter().enumerate() {
+        let repeated = hooks[..index].iter().any(|earlier| earlier.name == interrupt.name);
         if repeated && !duplicates.contains(&interrupt.name.as_str()) {
             duplicates.push(&interrupt.name);
         }

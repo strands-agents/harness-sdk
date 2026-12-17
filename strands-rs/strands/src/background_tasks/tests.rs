@@ -1760,6 +1760,10 @@ async fn cancels_background_tasks_from_a_tool_on_the_agent_loop() {
 }
 
 fn approval_agent(approvals: usize) -> Agent {
+    approval_agent_named(approvals, |tool_use_id| format!("approve-{tool_use_id}"))
+}
+
+fn approval_agent_named(approvals: usize, name: fn(&str) -> String) -> Agent {
     let approval = tool("approval", |_, _| json!("approved"));
     let calls: Vec<(String, Value)> = (0..approvals)
         .map(|index| (format!("approval-use-{index}"), json!({"_background_execution": true})))
@@ -1778,13 +1782,31 @@ fn approval_agent(approvals: usize) -> Agent {
     ]);
     let agent = background_agent(model, vec![approval.into()], BackgroundTasksConfig::default());
     agent.add_middleware(ExecuteToolStage::wrap(move |context, next| {
-        let name = format!("approve-{}", context.tool_use.tool_use_id);
+        let name = name(&context.tool_use.tool_use_id);
         if let Err(interrupt) = context.interrupt(InterruptParams::new(name).with_reason("Approve work?")) {
             return StageStream::from_result(Err(interrupt.into()));
         }
         next.call(context)
     }));
     agent
+}
+
+#[tokio::test]
+async fn surfaces_task_interrupts_that_share_a_name() {
+    let mut agent = approval_agent_named(2, |_| "approve".to_owned());
+    let interrupted = agent.invoke("Run approvals.").await.unwrap();
+    assert_eq!(interrupted.stop_reason(), StopReason::Interrupt);
+    assert_eq!(interrupted.interrupts().len(), 2);
+
+    let responses: Vec<_> = interrupted
+        .interrupts()
+        .iter()
+        .map(|interrupt| InterruptResponseContent::new(InterruptResponse::new(interrupt.id.clone(), "yes")))
+        .collect();
+    let resumed = agent.invoke(InvokeArgs::from(responses)).await.unwrap();
+
+    assert_eq!(resumed.stop_reason(), StopReason::EndTurn);
+    eventually(|| deliveries(&agent).len() == 2).await;
 }
 
 #[tokio::test]
