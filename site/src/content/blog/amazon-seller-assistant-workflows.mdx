@@ -1,0 +1,77 @@
+---
+title: 'How Amazon Seller Assistant keeps custom workflows on track with Strands'
+date: 2026-12-15
+description: "How Amazon built Seller Assistant workflows with Strands agents, using steering, human approval, and dry runs to keep recurring work on track."
+authors:
+  - morgan-willis
+  - hatim-kagalwala
+tags:
+  - Use Cases
+  - Multi-Agent
+  - Evaluation
+product:
+  - harness-sdk
+  - evals
+draft: false
+---
+
+import Diagram from '@components/Diagram.astro'
+
+“Scan my catalog daily and flag listings with missing images.”
+
+A seller on Amazon.com knows what that job means, they want the catalog checked regularly and the listings that need attention brought back to them, without having to remember to ask again tomorrow. But creating that automation to actually handle that task for them consistently is a different story.
+
+That is why Amazon built Seller Assistant, a free conversational agent driven tool inside Amazon’s Seller Central dashboard so that sellers can automate work related to their listing. They chose to build it with Strands. Strands agents help the seller define the workflow, and then separate Strands agents carry out its steps when the automation runs. The seller can inspect and edit the workflow, then leave it running after they log out. If it needs to change something, such as editing a listing or messaging a buyer, it pauses and waits for the seller’s approval.
+
+Amazon [introduced custom workflows in September](https://sellingpartners.aboutamazon.com/accelerate-2026-recap). Just over a month later, Seller Assistant had completed roughly 38,400 workflow runs, automating work sellers would otherwise have to do manually.
+
+The biggest challenge was getting the models to follow each seller’s instructions reliably over time. Once a workflow is built, its agents still have to apply those instructions to the data and situations they encounter on each run. That’s where the team put more of Strands to work, checking proposed actions and giving agents a chance to correct mistakes before continuing.
+
+## Creating and running custom workflows with Strands agents
+
+To get started, the seller chats with an agent about the type of workflow they want to build. They don’t need to have the whole workflow figured out at the beginning. In one session, a seller was concerned about accumulating returns and how they might affect the business. Through conversation, that concern developed into a Weekly Seller Operating Brief that would run every Friday morning and compare results with previous periods. The seller set the requirements for sources and completeness, along with rules against guessing or taking operational actions without approval.
+
+The team built a workflow-generating agent with Strands to turn that conversation into a plan, defining the steps, tools, and instructions that other Strands agents will use to carry out the work. This planner works in parallel with the conversational agent, which works with the seller and loads the relevant domain knowledge. In this session, the conversational agent responded in about two seconds while the planner continued building the details. The planner updated the requested parts of the workflow definition without rewriting unrelated instructions.
+
+The seller can review the plan, change it, and decide when it should run. When they activate the workflow, separate Strands agents carry out its steps, each with tools scoped to its job. The workflow can run on demand, on a schedule, or in response to an event.
+
+<Diagram
+  name="seller-assistant-workflows"
+  alt="A seller chats with a conversational Strands agent while a planner Strands agent works in parallel to create a workflow definition containing steps, tools, and instructions. The seller reviews and activates that definition. Separate Strands agents then execute the workflow steps, illustrated by step 1, step 2, and step 3 agents."
+/>
+
+Writing those instructions into the workflow was one part of the job. Getting the agents to follow them consistently during execution proved harder.
+
+## Strands steering: correcting actions before they execute
+
+In one production workflow, an agent had collected account information and was preparing a downloadable daily report. When it called a tool to create the CSV file, though, it supplied diagnostic text and product summaries where the tool expected tabular rows. The agent had gathered the data, but hadn’t followed the instructions for turning it into a file.
+
+The team used [Strands steering](/docs/user-guide/sdk/agents/interventions/steering/) to catch problems like this before a tool call actually happens. Steering uses an LLM-as-a-judge pattern where a fast judge model checks the tool input against the seller’s constraints and the instructions for using the tool. In this case, when the judge agent noticed the issue, it flagged the formatting problem and responded back to the main agent quoting the rule it had broken. Strands then automatically cancelled that call, returned the judge response to the main agent and gave it another attempt.
+
+Because the main agent continues without resetting its context, it could fix the tool call using the guidance it received from the judge agent without repeating the account lookups or restarting the step. It tried again, the next steering check passed, and the workflow continued.
+
+This works well, but introducing a second judge agent comes with its own challenges because that agent too must follow directions. The team noticed that the judge would sometimes invent rules and ask the agent to fix something the seller had never required.
+
+They started requiring the judge to quote the specific rule it believed had been broken, word for word. Without that quotation, the application ignores the response from steering. The team also limited feedback to two correction attempts, and used hooks for checks like character limits so the steering feedback didn't bloat context.
+
+## Human approval with Strands interrupts
+
+Before an agent changes a listing or contacts a buyer, it needs the seller’s approval. The team uses [Strands interrupts](/docs/user-guide/sdk/interrupts/) to pause the workflow so the seller can review what the agent wants to do.
+
+The seller might not get to that request for hours and they don't need to actively keep the conversation open for the agents to run. The automations run on a schedule or with specific triggers, and when approval is needed it saves the workflow’s progress and resumes when they respond.
+
+## Testing workflows with ToolSimulator and Strands Evals
+
+Sellers can also dry-run a workflow before activating it to see how it works. The team built this using [Strands ToolSimulator](/blog/toolsimulator-scalable-tool-testing-ai-agents/). Reads go to the seller's real data, writes are simulated and never reach the account, and once a simulated write has happened, later reads are reconciled against it so the workflow sees its own changes. This feature helps sellers prove their workflow works as expected before locking it in and sellers ran more than 13,000 dry runs in the first six weeks.
+
+The team also evaluates production traces with [Strands Evals](/blog/evaluating-ai-agents-practical-guide-strands-evals/). The checks cover whether agents follow constraints, use tools appropriately, ground their answers in the available information, and reason correctly about numbers.
+
+## Build your own workflows with Strands
+
+In the six weeks following launch, sellers’ workflows completed roughly 38,400 runs, carrying out work sellers would otherwise have to do manually.
+
+The seller that worried about returns started with a business problem and a conversation with a Strands agent. That turned into a brief that would run every Friday. That’s what the team built with Strands: a way for sellers to describe the work they need done, shape how it happens, and leave agents to carry out those repetitive tasks reliably while still  keeping control over changes to their business.
+
+You can use Strands to automate recurring tasks and keep agents on track as they work. [Hooks](/docs/user-guide/sdk/agents/hooks/) let your application check in during execution, [steering](/docs/user-guide/sdk/agents/interventions/steering/) gives agents a chance to correct mistakes, and [interrupts](/docs/user-guide/sdk/interrupts/) bring a human into the loop when an action needs approval.
+
+Join us in the [Strands Discord community](https://discord.gg/strands) to share what you’re building and talk through it with other developers.

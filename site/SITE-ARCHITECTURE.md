@@ -29,7 +29,7 @@ normal scoped sidebar.
 
 **Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Box, Stash, Evals SDK, and Decider) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Site-owned product sidebars follow Get started → Build guides → Run guides → Components → Reference. Federated products use the bands from their manifests; Stash uses Get started, Capabilities, Guides, Sources, Integrations, and Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, Box, Stash, Evals SDK, and Decider each scope to their own product pages.
 
-**Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher** (the current product slug, e.g. `/harness`, opening the full product list) so you can jump products without leaving the rail. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
+**Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher**: the current product slug (e.g. `/harness`) links to the product landing page, and a caret beside it opens a menu of every product's docs home (`docsHref`) so you can jump products without leaving the rail. Non-product sections (`/learn`, `/examples`, `/integrations`, `/changelog`, `/labs`, `/contribute`) show their plain slug with the same menu. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
 
 **Right table of contents:** Disabled globally via `tableOfContents: false` in `astro.config.mjs`, so no page renders the right "On this page" rail.
 
@@ -85,7 +85,7 @@ Docs CI and pull request previews check out `strands-agents/samples@main` once. 
 deploys do the same by default, but an emergency `content_ref_overrides` input can select an exact
 Samples commit. `samples:sync` reads only that checkout for the rest of the build. Production
 records the resolved Samples revision alongside the external documentation revisions in the
-workflow summary and resulting `gh-pages` commit. Samples commits and merges do not trigger site
+workflow summary. Samples commits and merges do not trigger site
 rebuilds, but the next website build picks them up.
 
 The importer warns when a guide links to a missing file and fails when a guide references a missing image.
@@ -257,15 +257,15 @@ Samples uses the `SAMPLES_SOURCE_DIR` behavior described above.
 If a documentation source's `main` revision breaks sample import, external documentation
 generation, or redirect validation:
 
-1. Copy the last known-good source revision from a successful deployment summary or `gh-pages`
-   commit message.
+1. Copy the last known-good source revision from the summary of a successful
+   `Docs: Deploy to GitHub Pages` run.
 2. Dispatch `Docs: Deploy to GitHub Pages` with that source and revision in
    `content_ref_overrides`.
 3. Repair the upstream repository, then leave the input empty on the next production deploy.
 
 External product revisions are recorded in generated page provenance and generated navigation. The
-production deployment summary and resulting `gh-pages` commit record those revisions together with
-the resolved Samples revision. These are per-build records, not committed inputs. They also keep
+production deployment summary records those revisions together with the resolved Samples
+revision. These are per-build records, not committed inputs. They also keep
 source and asset links internally consistent if a branch advances while a build is running.
 Upstream product commits do not trigger site rebuilds, but the next website build picks them up.
 

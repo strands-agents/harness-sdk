@@ -40,14 +40,22 @@ class SectionTTLs(NamedTuple):
     messages: str | None
 
 
+def defaults_tools_point(
+    cache_config: "CacheConfig | None", cache_tools: "str | CacheToolsConfig | None" = None
+) -> bool:
+    """Whether the tools are cached by default: a ``cache_config`` without ``tools_ttl`` or ``cache_tools`` set."""
+    return cache_config is not None and cache_config.tools_ttl is None and not cache_tools
+
+
 def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConfig | None" = None) -> SectionTTLs:
     """The TTL of each cache section, resolved so that no checkpoint carries a longer TTL than one ahead of it.
 
     Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a longer TTL
     after a shorter one. A TTL set on a section itself is kept as written. A section that only inherits
     ``cache_config.ttl`` or the provider default bends to fit: it is raised to a longer TTL set on a later section, or
-    lowered to a shorter TTL set on an earlier one, with a warning either way. TTLs other than ``"5m"`` and ``"1h"``
-    take no part in the ordering. A disabled section takes no part either, and keeps the TTL it would inherit.
+    lowered to a shorter TTL set on an earlier one, with a warning either way; a tools section the caller never
+    configured bends with a debug log instead. TTLs other than ``"5m"`` and ``"1h"`` take no part in the ordering. A
+    disabled section takes no part either, and keeps the TTL it would inherit.
 
     Args:
         cache_config: The caller's cache configuration.
@@ -61,8 +69,11 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
     """
     tools_ttl = cache_config.tools_ttl
     from_cache_tools = tools_ttl is None and bool(cache_tools)
+    tools_defaulted = defaults_tools_point(cache_config, cache_tools)
     if tools_ttl is None and cache_tools:
         tools_ttl = (None if isinstance(cache_tools, str) else cache_tools.ttl) or True
+    elif tools_defaulted:
+        tools_ttl = True
     # The setting a caller wrote, so an error names the field they can change.
     fields = (
         "cache_tools" if from_cache_tools else "cache_config.tools_ttl",
@@ -91,11 +102,15 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
         cap = next((other for other, other_rank in reversed(ranked) if other < index and other_rank < rank), None)
         # Caller depth varies, so stacklevel=1 pins dedup to these lines (once per distinct config shape).
         if floor is not None:
-            warnings.warn(
+            message = (
                 f"section=<{_SECTIONS[index]}>, ttl=<{ttls[index] or 'default'}>, {_SECTIONS[floor]}=<{ttls[floor]}> |"
-                " raised the inherited cache ttl, a longer ttl may not follow a shorter one",
-                stacklevel=1,
+                " raised the inherited cache ttl, a longer ttl may not follow a shorter one"
             )
+            # A tools section the caller never configured is only logged: there is nothing for them to change.
+            if index == 0 and tools_defaulted:
+                logger.debug(message)
+            else:
+                warnings.warn(message, stacklevel=1)
             ttls[index] = ttls[floor]
         elif cap is not None:
             warnings.warn(
@@ -129,6 +144,8 @@ def limit_cache_points(
     is_point: Callable[[_PartT], bool],
     point_ttl: Callable[[_PartT], str | None],
     without_point: Callable[[_PartT], _PartT | None],
+    *,
+    default_tools_point: bool = False,
 ) -> list[list[_PartT]] | None:
     """The sections with the cache points over ``MAX_CACHE_POINTS`` dropped, the earliest first.
 
@@ -144,6 +161,9 @@ def limit_cache_points(
         is_point: Whether a part carries a cache point.
         point_ttl: The TTL of a part's cache point, or None when it has none.
         without_point: The part without its cache point, or None to drop the whole part.
+        default_tools_point: Whether the provider placed the last point in the tools section for a caller who never
+            configured tool caching. Dropping it is logged at debug level, not warned. Points the caller placed on
+            earlier tools are still warned about.
 
     Returns:
         The sections with the extra points dropped, or None when the request is within the limit.
@@ -163,12 +183,18 @@ def limit_cache_points(
     kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
     dropped = {point for point in points if point not in kept}
     dropped = set(sorted(dropped)[:excess])
-    # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
-    warnings.warn(
-        f"count=<{excess}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later"
-        " point caches their content",
-        stacklevel=1,
-    )
+    # The provider places its default tools point after every tool the caller could mark, so it is the last one there.
+    default = next((point for point in reversed(points) if point[0] == 0), None) if default_tools_point else None
+    if default in dropped:
+        logger.debug("limit=<%s> | dropped the default tools cache point over the limit", MAX_CACHE_POINTS)
+    reported = len(dropped) - (default in dropped)
+    if reported:
+        # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
+        warnings.warn(
+            f"count=<{reported}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a"
+            " later point caches their content",
+            stacklevel=1,
+        )
     limited: list[list[_PartT]] = []
     for index, parts in enumerate(sections):
         kept_parts: list[_PartT] = []
