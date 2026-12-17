@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 307 (242 unit, 65 integ) |
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
-| Ported cases | 4575 (4527 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
+| TS cases in in-scope rows | 5568 (5287 unit, 281 integ) |
+| Ported cases | 4582 (4534 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5541 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -340,14 +340,15 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
 - Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
-- Ported / total: 16 / 17
+- Ported / total: 21 / 23
 - Gaps:
   - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
     duplicate-strategy warning (by strategy `name()`).
   - "waits the full delay when it exceeds the setTimeout limit" runs on the paused tokio timer
     (`keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit`).
   - Not ported: "throws without retrying when computeRetryDecision returns waitMs %s" (compile-time: `RetryDecision::Retry` holds a
-    `Duration`, which cannot be NaN, negative or infinite)
+    `Duration`, which cannot be NaN, negative or infinite); "should reject refusalRetries of %s" (compile-time:
+    `refusal_retries` is a `u32`)
 
 ### `src/hooks/__tests__/registry.test.ts`
 
@@ -460,7 +461,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 154 / 168 (hand count, 167 call sites)
+- Ported / total: 156 / 170 (hand count, 169 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by

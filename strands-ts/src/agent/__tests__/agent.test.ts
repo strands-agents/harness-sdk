@@ -51,6 +51,7 @@ import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import type { StreamOptions } from '../../index.js'
 import type { ModelStreamEvent } from '../../models/streaming.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
+import { DefaultModelRetryStrategy } from '../../retry/default-model-retry-strategy.js'
 
 describe('Agent', () => {
   describe('stream', () => {
@@ -2974,6 +2975,53 @@ describe('normalizeToolUseNames', () => {
         })
       }
     )
+
+    describe('when the retry strategy retries refusals', () => {
+      const retryRefusalsOnce = (): DefaultModelRetryStrategy => new DefaultModelRetryStrategy({ refusalRetries: 1 })
+
+      it('should answer from the retry and keep the refused output out of history and the retried request', async () => {
+        const model = new MockMessageModel()
+          .addTurn(new TextBlock('half an ans'), { stopReason: 'refusal' })
+          .addTurn(new TextBlock('ok'))
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, printer: false, retryStrategy: retryRefusalsOnce() })
+
+        const result = await agent.invoke('first')
+
+        const retriedRequest = (streamSpy.mock.calls[1]?.[0] as Message[]).flatMap((message) => message.content)
+        expect({
+          stopReason: result.stopReason,
+          modelCalls: streamSpy.mock.calls.length,
+          stored: agent.messages.map((message) => message.content),
+          retriedWithPartial: retriedRequest.some((block) => JSON.stringify(block).includes('half an ans')),
+        }).toStrictEqual({
+          stopReason: 'endTurn',
+          modelCalls: 2,
+          stored: [[new TextBlock('first')], [new TextBlock('ok')]],
+          retriedWithPartial: false,
+        })
+      })
+
+      it('should keep the stop and its placeholder when every retry is refused', async () => {
+        const model = new MockMessageModel()
+          .addTurn(new TextBlock('first try'), { stopReason: 'refusal' })
+          .addTurn(new TextBlock('second try'), { stopReason: 'refusal' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, printer: false, retryStrategy: retryRefusalsOnce() })
+
+        const result = await agent.invoke('first')
+
+        expect({
+          stopReason: result.stopReason,
+          modelCalls: streamSpy.mock.calls.length,
+          stored: agent.messages[1]?.content,
+        }).toStrictEqual({
+          stopReason: 'refusal',
+          modelCalls: 2,
+          stored: [new TextBlock(placeholder('refusal'))],
+        })
+      })
+    })
   })
 
   describe('MCP toolsChanged integration', () => {

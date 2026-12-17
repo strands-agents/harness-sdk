@@ -32,6 +32,7 @@ export interface DefaultModelRetryStrategyOptions {
    * Default: `new ExponentialBackoff({ baseMs: DEFAULT_BACKOFF_BASE_MS, maxMs: DEFAULT_BACKOFF_MAX_MS })`.
    */
   backoff?: BackoffStrategy
+  refusalRetries?: number
 }
 
 /**
@@ -39,7 +40,9 @@ export interface DefaultModelRetryStrategyOptions {
  *
  * {@link ModelThrottledError} and {@link ModelNetworkError} are treated as
  * retryable — subclass and override {@link isRetryable} to expand or narrow
- * that set without reimplementing the rest of the retry policy.
+ * that set without reimplementing the rest of the retry policy. A response a
+ * safety filter stopped (`refusal` or `contentFiltered`) is retried at once,
+ * up to `refusalRetries` times per budget (default 0, never).
  *
  * State is per retry budget: timing state resets in {@link onFirstModelAttempt}, which the base class
  * calls when `event.attemptCount === 1`. A new turn and a router candidate switch each start a fresh
@@ -72,7 +75,7 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
   private _firstFailureAt: number | undefined
 
   constructor(opts: DefaultModelRetryStrategyOptions = {}) {
-    super()
+    super({ refusalRetries: opts.refusalRetries })
     const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
       throw new Error(`DefaultModelRetryStrategy: maxAttempts must be an integer >= 1 (got ${maxAttempts})`)

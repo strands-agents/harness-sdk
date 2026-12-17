@@ -65,6 +65,56 @@ async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
     }
 }
 
+fn retrying_refusals_once(model: MockModel) -> Agent {
+    let options = strands::DefaultModelRetryStrategyOptions::builder()
+        .refusal_retries(1)
+        .build();
+    let strategy = strands::DefaultModelRetryStrategy::new(options).unwrap();
+    Agent::builder()
+        .model(model)
+        .printer(false)
+        .retry_strategy(vec![strands::RetryStrategy::model(strategy)])
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn should_answer_from_the_retry_and_keep_the_refused_output_out_of_history_and_the_retried_request() {
+    let model = MockModel::new()
+        .with_turn(MockTurn::text("half an ans").with_stop_reason(StopReason::Refusal))
+        .with_turn(MockTurn::text("ok"));
+    let mut agent = retrying_refusals_once(model.clone());
+
+    let result = agent.invoke("first").await.unwrap();
+
+    let stored: Vec<Vec<ContentBlock>> = agent.messages().iter().map(|message| message.content.clone()).collect();
+    let retried_request = serde_json::to_string(&model.requests()[1].messages).unwrap();
+    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+    assert_eq!(model.requests().len(), 2);
+    assert_eq!(
+        stored,
+        [vec![ContentBlock::text("first")], vec![ContentBlock::text("ok")]]
+    );
+    assert!(!retried_request.contains("half an ans"));
+}
+
+#[tokio::test]
+async fn should_keep_the_stop_and_its_placeholder_when_every_retry_is_refused() {
+    let model = MockModel::new()
+        .with_turn(MockTurn::text("first try").with_stop_reason(StopReason::Refusal))
+        .with_turn(MockTurn::text("second try").with_stop_reason(StopReason::Refusal));
+    let mut agent = retrying_refusals_once(model.clone());
+
+    let result = agent.invoke("first").await.unwrap();
+
+    assert_eq!(result.stop_reason(), StopReason::Refusal);
+    assert_eq!(model.requests().len(), 2);
+    assert_eq!(
+        agent.messages()[1].content,
+        [ContentBlock::text(refused_output_placeholder(&StopReason::Refusal))]
+    );
+}
+
 fn refused_output_placeholder(stop_reason: &StopReason) -> String {
     format!(
         "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",

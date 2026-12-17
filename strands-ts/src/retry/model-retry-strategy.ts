@@ -3,8 +3,10 @@
  */
 
 import { AfterModelCallEvent } from '../hooks/events.js'
+import { logger } from '../logging/logger.js'
 import type { Plugin } from '../plugins/plugin.js'
 import type { LocalAgent } from '../types/agent.js'
+import { REFUSAL_STOP_REASONS } from '../types/messages.js'
 import type { RetryDecision } from './retry-strategy.js'
 
 /**
@@ -15,7 +17,8 @@ import type { RetryDecision } from './retry-strategy.js'
  * and *how long* to wait; the base class orchestrates the rest:
  *
  * 1. Short-circuits if another hook already set `event.retry` (no stacked delay).
- * 2. Short-circuits on success events (`event.error === undefined`).
+ * 2. On success events (`event.error === undefined`), retries a safety filter stop (`refusal` or
+ *    `contentFiltered`) at once, up to the constructor's `refusalRetries` times per retry budget, and otherwise returns.
  * 3. Calls {@link onFirstModelAttempt} when a fresh retry budget starts
  *    (`event.attemptCount === 1`), letting stateful subclasses clear per-budget state.
  * 4. Invokes {@link computeRetryDecision}; on `retry: true`, sleeps for `waitMs` then
@@ -36,7 +39,16 @@ export abstract class ModelRetryStrategy implements Plugin {
    */
   abstract readonly name: string
 
+  private readonly _refusalRetries: number
   private _attachedAgent: LocalAgent | undefined
+  private _refusalsRetried = 0
+
+  constructor({ refusalRetries = 0 }: { refusalRetries?: number | undefined } = {}) {
+    if (!Number.isInteger(refusalRetries) || refusalRetries < 0) {
+      throw new Error(`${new.target.name}: refusalRetries must be an integer >= 0 (got ${refusalRetries})`)
+    }
+    this._refusalRetries = refusalRetries
+  }
 
   /**
    * Decide whether to retry the failed model call, and how long to wait first.
@@ -68,10 +80,16 @@ export abstract class ModelRetryStrategy implements Plugin {
   async retryModel(event: AfterModelCallEvent): Promise<void> {
     // Reset per-budget state before any short-circuit, including when another hook already requested
     // retry on the first attempt.
-    if (event.attemptCount === 1) this.onFirstModelAttempt()
+    if (event.attemptCount === 1) {
+      this._refusalsRetried = 0
+      this.onFirstModelAttempt()
+    }
 
     if (event.retry) return
-    if (event.error === undefined) return
+    if (event.error === undefined) {
+      this._retryRefusal(event)
+      return
+    }
 
     const decision = await this.computeRetryDecision(event)
     if (!decision.retry) return
@@ -105,6 +123,19 @@ export abstract class ModelRetryStrategy implements Plugin {
     this._attachedAgent = agent
 
     agent.addHook(AfterModelCallEvent, (event) => this.retryModel(event))
+  }
+
+  private _retryRefusal(event: AfterModelCallEvent): void {
+    const stopReason = event.stopData?.stopReason
+    if (stopReason === undefined || !REFUSAL_STOP_REASONS.has(stopReason)) return
+    if (this._refusalsRetried >= this._refusalRetries) return
+
+    this._refusalsRetried += 1
+    logger.debug(
+      `stop_reason=<${stopReason}> refusal_retry=<${this._refusalsRetried}> refusal_retries=<${this._refusalRetries}> ` +
+        '| safety filter stopped the model response, retrying'
+    )
+    event.retry = true
   }
 }
 

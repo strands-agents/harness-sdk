@@ -18,6 +18,15 @@ async function defaultStrategyExample() {
   void agent
 }
 
+async function refusalRetriesExample() {
+  // --8<-- [start:refusal_retries]
+  const agent = new Agent({
+    retryStrategy: new DefaultModelRetryStrategy({ refusalRetries: 3 }),
+  })
+  // --8<-- [end:refusal_retries]
+  void agent
+}
+
 async function customBackoffExample() {
   // --8<-- [start:custom_backoff]
   const agent = new Agent({

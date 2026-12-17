@@ -22,6 +22,28 @@ mod configured {
     // --8<-- [end:default_strategy]
 }
 
+mod refusals {
+    // --8<-- [start:refusal_retries]
+    use strands::{
+        Agent,
+        DefaultModelRetryStrategy,
+        DefaultModelRetryStrategyOptions,
+        RetryStrategy,
+    };
+
+    fn agent() -> strands::Result<Agent> {
+        let strategy = DefaultModelRetryStrategy::new(
+            DefaultModelRetryStrategyOptions::builder()
+                .refusal_retries(3)
+                .build(),
+        )?;
+        Agent::builder()
+            .retry_strategy(vec![RetryStrategy::model(strategy)])
+            .build()
+    }
+    // --8<-- [end:refusal_retries]
+}
+
 mod backoff {
     // --8<-- [start:custom_backoff]
     use std::sync::Arc;

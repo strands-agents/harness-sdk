@@ -13,6 +13,7 @@ from typing import Any
 from ..hooks.events import AfterInvocationEvent, AfterModelCallEvent
 from ..hooks.registry import HookProvider, HookRegistry
 from ..types._events import EventLoopThrottleEvent, TypedEvent
+from ..types.event_loop import _REFUSAL_STOP_REASONS, StopReason
 from ..types.exceptions import ModelNetworkException, ModelThrottledException
 from .backoff_strategy import BackoffContext, BackoffStrategy, ExponentialBackoff
 from .retry_strategy import RetryDecision
@@ -50,6 +51,9 @@ class ModelRetryStrategy(HookProvider):
     The attempt budget counts only failures this strategy retries; retries requested by other hooks do not consume
     it.
 
+    With ``refusal_retries``, a response that a safety filter stopped (``refusal`` or ``content_filtered``) is
+    retried at once, up to that many times per model call. The refused response stays out of the conversation.
+
     An instance holds per-invocation retry state, so it should back a single agent at a time. Sharing one instance
     across agents that run concurrently is unsupported; create one instance per agent.
 
@@ -64,6 +68,7 @@ class ModelRetryStrategy(HookProvider):
         initial_delay: Base delay in seconds for the default exponential backoff.
         max_delay: Upper bound in seconds for the default exponential backoff.
         backoff: Strategy that computes the delay between retries.
+        refusal_retries: Times to call the model again after a safety filter stops its response.
     """
 
     def __init__(
@@ -73,6 +78,7 @@ class ModelRetryStrategy(HookProvider):
         initial_delay: float | None = None,
         max_delay: float | None = None,
         backoff: BackoffStrategy | None = None,
+        refusal_retries: int = 0,
     ):
         """Initialize the retry strategy.
 
@@ -85,14 +91,21 @@ class ModelRetryStrategy(HookProvider):
                 ``ExponentialBackoff`` built from ``initial_delay`` and ``max_delay``. Note that the built-in
                 backoffs default to ``jitter="full"`` when constructed directly; pass ``jitter="none"`` to keep the
                 deterministic default schedule.
+            refusal_retries: Times to call the model again, at once, after a safety filter stops its response
+                (``refusal`` or ``content_filtered``). Defaults to 0.
 
         Raises:
-            ValueError: If ``backoff`` is combined with ``initial_delay`` or ``max_delay``.
+            ValueError: If ``backoff`` is combined with ``initial_delay`` or ``max_delay``, or ``refusal_retries``
+                is not an integer >= 0.
         """
         if backoff is not None and (initial_delay is not None or max_delay is not None):
             raise ValueError(
                 f"{type(self).__name__}: initial_delay and max_delay cannot be combined with backoff; "
                 "configure the delays on the backoff instead"
+            )
+        if not isinstance(refusal_retries, int) or refusal_retries < 0:
+            raise ValueError(
+                f"{type(self).__name__}: refusal_retries must be an integer >= 0 (got {refusal_retries!r})"
             )
 
         self._max_attempts = max_attempts
@@ -103,7 +116,9 @@ class ModelRetryStrategy(HookProvider):
             if backoff is None
             else backoff
         )
+        self._refusal_retries = refusal_retries
         self._current_attempt = 0
+        self._refusals_retried = 0
         self._last_delay: float | None = None
         self._first_failure_at: float | None = None
         self._backwards_compatible_event_to_yield: TypedEvent | None = None
@@ -182,6 +197,7 @@ class ModelRetryStrategy(HookProvider):
     def _reset_retry_state(self) -> None:
         """Reset retry state to initial values."""
         self._current_attempt = 0
+        self._refusals_retried = 0
         self._last_delay = None
         self._first_failure_at = None
 
@@ -197,7 +213,8 @@ class ModelRetryStrategy(HookProvider):
         """Handle model call completion and determine if retry is needed.
 
         If the call failed and ``compute_retry_decision`` asks for a retry, sleeps for the decided delay and sets
-        event.retry to True. On successful calls, resets the retry state to prepare for future calls.
+        event.retry to True. A response a safety filter stopped is retried at once while ``refusal_retries`` allows.
+        Other successful calls reset the retry state to prepare for future calls.
 
         Args:
             event: The AfterModelCallEvent containing call results or exception.
@@ -209,6 +226,9 @@ class ModelRetryStrategy(HookProvider):
             return
 
         if event.stop_response is not None:
+            if self._retries_refusal(event.stop_response.stop_reason):
+                event.retry = True
+                return
             logger.debug(
                 "stop_reason=<%s> | model call succeeded, resetting retry state",
                 event.stop_response.stop_reason,
@@ -230,3 +250,16 @@ class ModelRetryStrategy(HookProvider):
         await _wait_for_retry_delay(decision.wait, event.agent.cancel_signal)
         # Set retry so the event loop can observe cancellation before another model call.
         event.retry = True
+
+    def _retries_refusal(self, stop_reason: StopReason) -> bool:
+        if stop_reason not in _REFUSAL_STOP_REASONS or self._refusals_retried >= self._refusal_retries:
+            return False
+        self._refusals_retried += 1
+        logger.debug(
+            "stop_reason=<%s>, refusal_retry=<%d>, refusal_retries=<%d> "
+            "| safety filter stopped the model response, retrying",
+            stop_reason,
+            self._refusals_retried,
+            self._refusal_retries,
+        )
+        return True

@@ -117,6 +117,10 @@ impl StopReason {
     pub fn is_limit(&self) -> bool {
         LIMIT_STOP_REASONS.contains(self)
     }
+
+    pub(crate) fn is_refusal(&self) -> bool {
+        matches!(self, Self::ContentFiltered | Self::Refusal)
+    }
 }
 
 impl From<&str> for StopReason {

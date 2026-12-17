@@ -1,5 +1,6 @@
 //! The model retry strategy trait and the retry orchestration around it.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -8,6 +9,7 @@ use futures::future::{Either, select};
 use super::retry_strategy::RetryDecision;
 use crate::cancel::CancelSignal;
 use crate::error::{Error, Result};
+use crate::types::StopReason;
 
 /// What a [`ModelRetryStrategy`] sees of a failed model call.
 ///
@@ -34,6 +36,8 @@ impl<'a> ModelRetryContext<'a> {
 /// it skips the strategy when another hook already asked for a retry or the call succeeded, calls
 /// [`on_first_model_attempt`](ModelRetryStrategy::on_first_model_attempt) when a fresh retry
 /// budget starts, waits for the returned delay (ending early on cancellation) and then retries.
+/// A response a safety filter stopped is retried at once, up to
+/// [`refusal_retries`](ModelRetryStrategy::refusal_retries) times per budget.
 ///
 /// Instances usually carry per-budget state, so one instance belongs to one agent.
 #[async_trait]
@@ -60,6 +64,12 @@ pub trait ModelRetryStrategy: Send + Sync + 'static {
     /// model router switching candidates. Strategies with per-budget state
     /// clear it here; the default does nothing.
     fn on_first_model_attempt(&self) {}
+
+    /// How many times to call the model again after a safety filter stops its response
+    /// (`refusal` or `contentFiltered`); the default, 0, never does.
+    fn refusal_retries(&self) -> u32 {
+        0
+    }
 }
 
 /// Waits between retry attempts.
@@ -85,6 +95,7 @@ impl Sleeper for TokioSleeper {
 pub(crate) struct ModelAttempt<'a> {
     /// The error the call failed with; `None` on success.
     pub(crate) error: Option<&'a Error>,
+    pub(crate) stop_reason: Option<&'a StopReason>,
     /// The 1-based number of this attempt within the current retry budget.
     pub(crate) attempt_count: u32,
     /// Whether another hook already asked for a retry.
@@ -100,16 +111,18 @@ pub(crate) struct ModelAttempt<'a> {
 pub(crate) async fn retry_model(
     strategy: &dyn ModelRetryStrategy,
     attempt: ModelAttempt<'_>,
+    refusals_retried: &AtomicU32,
     sleeper: &dyn Sleeper,
 ) -> Result<bool> {
     if attempt.attempt_count == 1 {
+        refusals_retried.store(0, Ordering::Relaxed);
         strategy.on_first_model_attempt();
     }
     if attempt.retry {
         return Ok(true);
     }
     let Some(error) = attempt.error else {
-        return Ok(false);
+        return Ok(retry_refusal(strategy, attempt.stop_reason, refusals_retried));
     };
     let context = ModelRetryContext::new(error, attempt.attempt_count);
     let RetryDecision::Retry { wait, .. } = strategy.compute_retry_decision(&context).await? else {
@@ -117,6 +130,28 @@ pub(crate) async fn retry_model(
     };
     sleep(sleeper, wait, attempt.cancel_signal).await;
     Ok(true)
+}
+
+fn retry_refusal(
+    strategy: &dyn ModelRetryStrategy,
+    stop_reason: Option<&StopReason>,
+    refusals_retried: &AtomicU32,
+) -> bool {
+    let Some(stop_reason) = stop_reason.filter(|reason| reason.is_refusal()) else {
+        return false;
+    };
+    let refusal_retries = strategy.refusal_retries();
+    let retried = refusals_retried.load(Ordering::Relaxed);
+    if retried >= refusal_retries {
+        return false;
+    }
+    let refusal_retry = retried + 1;
+    refusals_retried.store(refusal_retry, Ordering::Relaxed);
+    tracing::debug!(
+        "stop_reason=<{}> refusal_retry=<{refusal_retry}> refusal_retries=<{refusal_retries}> | safety filter stopped the model response, retrying",
+        stop_reason.as_str()
+    );
+    true
 }
 
 /// Waits for `duration`, or until `cancel_signal` fires, so the loop can recheck cancellation

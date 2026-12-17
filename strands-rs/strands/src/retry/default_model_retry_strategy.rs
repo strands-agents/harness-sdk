@@ -43,6 +43,9 @@ pub struct DefaultModelRetryStrategyOptions {
     /// [`DefaultModelRetryStrategy::is_default_retryable`] inside it to extend the default set.
     #[builder(into)]
     pub is_retryable: Option<IsRetryable>,
+    /// Times to call the model again, at once, after a safety filter stops its response. Default 0.
+    #[builder(default)]
+    pub refusal_retries: u32,
 }
 
 impl Default for DefaultModelRetryStrategyOptions {
@@ -57,6 +60,7 @@ impl fmt::Debug for DefaultModelRetryStrategyOptions {
             .field("max_attempts", &self.max_attempts)
             .field("backoff", &self.backoff.as_ref().map(|_| "BackoffStrategy"))
             .field("is_retryable", &self.is_retryable.as_ref().map(|_| "Fn"))
+            .field("refusal_retries", &self.refusal_retries)
             .finish()
     }
 }
@@ -72,9 +76,10 @@ struct BudgetState {
 ///
 /// [`ModelThrottledError`](crate::ModelThrottledError) and
 /// [`ModelNetworkError`](crate::ModelNetworkError) are retryable; set
-/// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. Backoff state belongs to
-/// a retry budget and resets on each budget's first attempt. One instance tracks its own state, so
-/// give each agent its own instance.
+/// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. A response a safety
+/// filter stopped is retried up to [`DefaultModelRetryStrategyOptions::refusal_retries`] times.
+/// Backoff state belongs to a retry budget and resets on each budget's first attempt. One instance
+/// tracks its own state, so give each agent its own instance.
 ///
 /// ```
 /// use strands::{DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions};
@@ -89,6 +94,7 @@ pub struct DefaultModelRetryStrategy {
     max_attempts: u32,
     backoff: Arc<dyn BackoffStrategy>,
     is_retryable: Option<IsRetryable>,
+    refusal_retries: u32,
     state: Mutex<BudgetState>,
 }
 
@@ -112,6 +118,7 @@ impl DefaultModelRetryStrategy {
             max_attempts: options.max_attempts,
             backoff: options.backoff.unwrap_or_else(default_backoff),
             is_retryable: options.is_retryable,
+            refusal_retries: options.refusal_retries,
             state: Mutex::default(),
         })
     }
@@ -156,6 +163,7 @@ impl Default for DefaultModelRetryStrategy {
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             backoff: default_backoff(),
             is_retryable: None,
+            refusal_retries: 0,
             state: Mutex::default(),
         }
     }
@@ -165,6 +173,7 @@ impl fmt::Debug for DefaultModelRetryStrategy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DefaultModelRetryStrategy")
             .field("max_attempts", &self.max_attempts)
+            .field("refusal_retries", &self.refusal_retries)
             .finish_non_exhaustive()
     }
 }
@@ -199,6 +208,10 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
 
     fn on_first_model_attempt(&self) {
         *self.lock() = BudgetState::default();
+    }
+
+    fn refusal_retries(&self) -> u32 {
+        self.refusal_retries
     }
 }
 
