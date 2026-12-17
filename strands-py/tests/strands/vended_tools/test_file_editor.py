@@ -300,6 +300,13 @@ class TestStrReplace:
             await editor(command="str_replace", path=file_path, tool_context=ctx, old_str="DUP", new_str="NEW")
 
     @pytest.mark.asyncio
+    async def test_overlapping_occurrences_raise(self, editor, ctx, tmp_path):
+        file_path = _write(tmp_path / "test.txt", "end\nend\nend\n")
+        with pytest.raises(ValueError, match="Multiple occurrences"):
+            await editor(command="str_replace", path=file_path, tool_context=ctx, old_str="end\nend\n", new_str="X\n")
+        assert (tmp_path / "test.txt").read_text() == "end\nend\nend\n"
+
+    @pytest.mark.asyncio
     async def test_nonexistent_raises(self, editor, ctx, tmp_path):
         with pytest.raises(ValueError, match="does not exist"):
             await editor(

@@ -77,6 +77,15 @@ describe('edit tool', () => {
       expect(await readFile(filePath)).toBe('foo\nfoo\nfoo')
     })
 
+    it('rejects overlapping matches and leaves the file untouched', async () => {
+      // 'end\nend\n' matches at offsets 0 and 4 of three 'end' lines.
+      const filePath = await writeFile('end\nend\nend\n')
+      await expect(editTool.invoke({ path: filePath, old_str: 'end\nend\n', new_str: 'X\n' }, context)).rejects.toThrow(
+        'appears 2 times'
+      )
+      expect(await readFile(filePath)).toBe('end\nend\nend\n')
+    })
+
     it('deletes the match when new_str is empty', async () => {
       const filePath = await writeFile('keep\nremove-me\nkeep')
       await editTool.invoke({ path: filePath, old_str: 'remove-me\n', new_str: '' }, context)
@@ -147,6 +156,14 @@ describe('edit tool', () => {
         'appears 2 times'
       )
       expect(await readFile(filePath)).toBe('a\r\nb\r\na\r\nb\r\n')
+    })
+
+    it('rejects overlapping matches on a CRLF file', async () => {
+      const filePath = await writeFile('end\r\nend\r\nend\r\n')
+      await expect(editTool.invoke({ path: filePath, old_str: 'end\nend\n', new_str: 'X\n' }, context)).rejects.toThrow(
+        'appears 2 times'
+      )
+      expect(await readFile(filePath)).toBe('end\r\nend\r\nend\r\n')
     })
 
     it('rejects a missing match on a CRLF file', async () => {

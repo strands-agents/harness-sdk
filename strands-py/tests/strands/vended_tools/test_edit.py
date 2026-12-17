@@ -82,6 +82,14 @@ class TestStrReplace:
         assert (tmp_path / "f.txt").read_text() == "foo\nfoo\nfoo"
 
     @pytest.mark.asyncio
+    async def test_rejects_overlapping_matches(self, edit_tool, ctx, tmp_path):
+        # "end\nend\n" matches at offsets 0 and 4 of three "end" lines.
+        file_path = _write(tmp_path / "f.txt", "end\nend\nend\n")
+        with pytest.raises(ValueError, match="appears 2 times"):
+            await edit_tool(path=file_path, tool_context=ctx, old_str="end\nend\n", new_str="X\n")
+        assert (tmp_path / "f.txt").read_text() == "end\nend\nend\n"
+
+    @pytest.mark.asyncio
     async def test_empty_new_str_deletes(self, edit_tool, ctx, tmp_path):
         file_path = _write(tmp_path / "f.txt", "keep\nremove-me\nkeep")
         await edit_tool(path=file_path, tool_context=ctx, old_str="remove-me\n", new_str="")
@@ -237,6 +245,22 @@ class TestLineEndings:
         file_path.write_bytes(b"a\r\nb\r\na\r\nb\r\n")
         with pytest.raises(ValueError, match="appears 2 times"):
             await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\nb", new_str="x")
+
+    @pytest.mark.asyncio
+    async def test_old_str_starting_with_a_line_break_on_crlf_file(self, edit_tool, ctx, tmp_path):
+        # The leading break matches the CRLF once, not once from "\r" and again from "\n".
+        file_path = tmp_path / "f.txt"
+        file_path.write_bytes(b"a\r\nb\r\n")
+        await edit_tool(path=str(file_path), tool_context=ctx, old_str="\nb", new_str="\nc")
+        assert file_path.read_bytes() == b"a\r\nc\r\n"
+
+    @pytest.mark.asyncio
+    async def test_overlapping_matches_on_crlf_file_rejected(self, edit_tool, ctx, tmp_path):
+        file_path = tmp_path / "f.txt"
+        file_path.write_bytes(b"end\r\nend\r\nend\r\n")
+        with pytest.raises(ValueError, match="appears 2 times"):
+            await edit_tool(path=str(file_path), tool_context=ctx, old_str="end\nend\n", new_str="X\n")
+        assert file_path.read_bytes() == b"end\r\nend\r\nend\r\n"
 
     @pytest.mark.asyncio
     async def test_empty_new_str_deletes_across_crlf(self, edit_tool, ctx, tmp_path):

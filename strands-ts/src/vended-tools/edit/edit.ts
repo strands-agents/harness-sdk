@@ -31,8 +31,8 @@ function lineEndingAt(content: string, index: number): string {
 }
 
 /**
- * Return the `[start, end)` spans where `oldStr` appears in `content`, left to right and without
- * overlap, with each line break in `oldStr` matching LF or CRLF. Walks the lines with `startsWith`
+ * Return the `[start, end)` spans where `oldStr` appears in `content`, left to right and including
+ * overlapping ones, with each line break in `oldStr` matching LF or CRLF. Walks the lines with `startsWith`
  * instead of building a `RegExp`, which V8 rejects for a long `oldStr`.
  */
 function findMatches(content: string, oldStr: string): Array<[number, number]> {
@@ -46,9 +46,11 @@ function findMatches(content: string, oldStr: string): Array<[number, number]> {
       end = next !== -1 && content.startsWith(line, next) ? next + line.length : -1
       if (end === -1) break
     }
-    if (end !== -1) matches.push([start, end])
+    // An oldStr that starts with a line break matches a CRLF from its '\r' and again from its '\n'.
+    if (end !== -1 && end !== matches.at(-1)?.[1]) matches.push([start, end])
     // An empty first line (old_str starts with a line break) is found at every index, even past the end.
-    start = start < content.length ? content.indexOf(first, end !== -1 ? end : start + 1) : -1
+    // Resume one past this start, so overlapping matches ('a\na\n' twice in 'a\na\na\n') count too.
+    start = start < content.length ? content.indexOf(first, start + 1) : -1
   }
   return matches
 }
