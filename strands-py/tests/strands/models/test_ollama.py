@@ -817,6 +817,64 @@ async def test_structured_output(ollama_client, model, test_output_model_cls, al
     assert tru_result == exp_result
 
 
+def _ollama_response(content):
+    response = unittest.mock.Mock()
+    response.message.content = content
+    return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(
+    ollama_client, model, test_output_model_cls, alist, caplog, content, document_count
+):
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=_ollama_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.ollama"):
+        events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | Ollama returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ('{"name":"John","age":30}\n{"name":"Jane","age":31}', "Invalid JSON: trailing characters"),
+        ('{"name":"John","age":30} trailing', "Invalid JSON: trailing characters"),
+        ('{"name":"John","age":"thirty"}\n{"name":"John","age":"thirty"}', "Input should be a valid integer"),
+        pytest.param(
+            '{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000,
+            "Invalid JSON: trailing characters",
+            id="deeply-nested-repeat",
+        ),
+        pytest.param('{"a":' * 100_000 + "1" + "}" * 100_000, "recursion limit exceeded", id="deeply-nested"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(
+    ollama_client, model, test_output_model_cls, caplog, content, error
+):
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=_ollama_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.ollama"):
+        with pytest.raises(ValueError, match=f"(?s)Failed to parse or load content into model: .*{error}") as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert isinstance(raised.value.__cause__, pydantic.ValidationError)
+    assert caplog.records == []
+
+
 @pytest.mark.asyncio
 async def test_structured_output_shows_the_schema_to_the_model(ollama_client, model, alist):
     class Person(pydantic.BaseModel):

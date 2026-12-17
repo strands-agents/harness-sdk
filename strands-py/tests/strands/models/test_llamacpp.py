@@ -1004,6 +1004,26 @@ async def test_structured_output_invalid_json_error() -> None:
                 pass
 
 
+@pytest.mark.asyncio
+async def test_structured_output_deeply_nested_json_error() -> None:
+    class TestOutput(BaseModel):
+        value: int
+
+    model = LlamaCppModel()
+
+    async def mock_stream(*_args, **_kwargs):
+        yield {"contentBlockDelta": {"delta": {"text": '[[{"value": 1}]]'}}}
+
+    with patch.object(model, "stream", side_effect=mock_stream):
+        # the depth at which json.loads overflows depends on the platform's stack size
+        with patch.object(json, "loads", side_effect=RecursionError):
+            with pytest.raises(json.JSONDecodeError, match="Too deeply nested") as raised:
+                async for _ in model.structured_output(TestOutput, [{"role": "user", "content": [{"text": "hi"}]}]):
+                    pass
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
 def test_format_audio_content() -> None:
     """Test formatting of audio content for llama.cpp multimodal models."""
     model = LlamaCppModel()

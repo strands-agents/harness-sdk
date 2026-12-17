@@ -37,9 +37,10 @@ from ._cache_points import (
     with_point_ttls,
 )
 from ._model_info import ModelCapabilities, ModelInfo, lookup_model, lookup_model_info
+from ._structured_output import _load_json_allowing_repeats
 from ._validation import _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, CacheConfig
-from .openai import OpenAIModel, _load_json_allowing_repeats
+from .openai import OpenAIModel
 
 logger = logging.getLogger(__name__)
 
@@ -690,7 +691,7 @@ class LiteLLMModel(OpenAIModel):
             tool_call_data = json.loads(tool_call.function.arguments)
             # Instantiate the output model with the parsed data
             return output_model(**tool_call_data)
-        except (json.JSONDecodeError, TypeError, ValueError) as e:
+        except (json.JSONDecodeError, TypeError, ValueError, RecursionError) as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
 
     async def _process_choice_content(
