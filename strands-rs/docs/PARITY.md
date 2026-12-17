@@ -1480,18 +1480,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     no two-step close), the probe-share cases ("gives a stdio transport a quarter of the startup budget as the probe
     timeout", "gives a url-configured client no probe timeout"), "waits for the abandoned vendor connect to settle
     before failing" and "clears the startup timer after a successful connect" (rmcp runs no version-negotiation probe,
-    and the Rust teardown is dropping the single timeout future).
-  - The three issuer cases TS added after the pin ([#6264](https://github.com/strands-agents/harness-sdk/pull/6264)) are
-    ported (`passes_issuer_as_expected_issuer_without_warning` and `warns_once_per_host_when_auth_has_no_issuer` in
-    `transports.rs`, `throws_when_issuer_is_not_http_or_https` in `client.rs`, one test for the `it.each` table) and not
-    counted until the pin moves; the issuer case checks the token grant succeeds against the local authorization server
-    (TS checks the vendor provider options), and Rust adds what the vendor provider does with the issuer: another
-    authorization server or metadata issuer (or none) is refused before any token request (also when the server names a
-    metadata URL that claims the issuer), an issuer without metadata gets the credentials at its `/token`, one trailing
-    `/` is tolerated and a re-grant goes to the issuer. A token endpoint that is neither `https` nor on a loopback host
-    is refused with or without the issuer, as the vendor client does
-    (`refuses_a_token_endpoint_that_is_neither_https_nor_loopback`); and where its discovery differs (DIVERGENCES.md):
-    it stays on the server's origin, redirects included, and a `5xx` answer or a document over 1 MiB stops the connect
+    and the Rust teardown is dropping the single timeout future)
 
 ### `src/mcp/__tests__/client-annotations.test.ts`
 
@@ -1521,10 +1510,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `allowPrivateAddresses`.
   - The `startupTimeout` passthrough case TS added after the pin for #6155 is ported
     (`passes_startup_timeout_from_config_to_the_client_options`) and not counted until the pin moves; Rust adds
-    `rejects_a_zero_or_over_cap_startup_timeout`.
-  - The two `auth.issuer` cases of [#6264](https://github.com/strands-agents/harness-sdk/pull/6264), after the pin, are
-    ported (`interpolates_the_auth_issuer_and_passes_it_to_the_provider`, `treats_a_null_auth_issuer_as_omitted`) and
-    not counted until the pin moves
+    `rejects_a_zero_or_over_cap_startup_timeout`
 
 ### `src/mcp/__tests__/config.test.browser.ts`
 
