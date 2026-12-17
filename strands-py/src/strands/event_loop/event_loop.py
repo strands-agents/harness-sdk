@@ -800,7 +800,7 @@ async def _handle_model_execution(
             }
 
             if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
-                raise EmptyToolUseException(reply=message)
+                raise EmptyToolUseException()
 
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,

@@ -135,7 +135,7 @@ async def test_model_retry_strategy_retries_user_retryable_exception_with_backof
 @pytest.mark.parametrize(
     "make_exception",
     [
-        lambda: EmptyToolUseException(reply={"role": "assistant", "content": []}),
+        EmptyToolUseException,
         _ImmediateGatewayBusyException,
     ],
     ids=["empty_tool_use", "user_subclass"],
@@ -158,7 +158,7 @@ async def test_model_retry_strategy_no_backoff_retry_leaves_backoff_state_alone(
     strategy = ModelRetryStrategy(max_attempts=6, initial_delay=2, max_delay=60)
     exceptions = [
         ModelThrottledException("throttled"),
-        EmptyToolUseException(reply={"role": "assistant", "content": []}),
+        EmptyToolUseException(),
         ModelThrottledException("throttled"),
     ]
     throttle_events = []

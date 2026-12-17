@@ -1310,11 +1310,6 @@ async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt
 
     assert model.stream.call_count == attempts
     assert mock_sleep.call_args_list == [call(0)] * (attempts - 1)
-    assert caught.value.reply == {
-        "role": "assistant",
-        "content": [{"text": "<thinking>let me look that up</parameter>"}],
-        "metadata": ANY,
-    }
     assert agent.messages == messages
     assert agent.event_loop_metrics.accumulated_usage == {
         "inputTokens": 10 * attempts,

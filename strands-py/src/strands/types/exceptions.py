@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from .content import Message
-
 
 class EventLoopException(Exception):
     """Exception raised by the event loop."""
@@ -108,16 +106,11 @@ class ModelNetworkException(RetryableModelException):
 class EmptyToolUseException(RetryableModelException, ValueError):
     """Exception raised when the model stops with ``tool_use`` but its reply contains no toolUse block.
 
-    The reply is discarded and kept on ``reply``. A retry re-asks the model without waiting for the backoff.
+    The reply is discarded. A retry re-asks the model without waiting for the backoff.
     """
 
-    def __init__(self, reply: Message) -> None:
-        """Initialize exception.
-
-        Args:
-            reply: The discarded model reply.
-        """
-        self.reply = reply
+    def __init__(self) -> None:
+        """Initialize exception."""
         super().__init__(
             'Model returned stop_reason "tool_use" but the response contains no toolUse block. '
             "The reply was discarded rather than reported as a completed turn."
