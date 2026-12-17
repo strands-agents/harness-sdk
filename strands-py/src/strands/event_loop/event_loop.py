@@ -53,7 +53,7 @@ from ..types._events import (
 )
 from ..types.agent import Limits
 from ..types.content import ContentBlock, Message, Messages, _ensure_tracking_id, split_system_prompt
-from ..types.event_loop import Metrics, Usage
+from ..types.event_loop import _REFUSAL_STOP_REASONS, Metrics, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
     EventLoopException,
@@ -78,9 +78,6 @@ MAX_ATTEMPTS = 6
 INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
-
-# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
-_REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
 
 _REFUSED_OUTPUT_PLACEHOLDER = (
     "[This response was stopped by a safety filter (stop reason: {stop_reason}). "

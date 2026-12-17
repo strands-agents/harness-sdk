@@ -84,6 +84,9 @@ StopReason = Literal[
 - "tool_use": Model requested to use a tool
 """
 
+# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
+_REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
+
 
 _LIMIT_STOP_REASONS: frozenset[StopReason] = frozenset(
     {"limit_turns", "limit_total_tokens", "limit_output_tokens", "limit_structured_output_attempts"}

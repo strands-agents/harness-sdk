@@ -1706,7 +1706,7 @@ pub(crate) fn fill_empty_assistant_messages(mut messages: Vec<Message>) -> Vec<M
 // A refused response must not be replayed: the partial output re-triggers the classifier on
 // every later turn. Keep a placeholder so the history still alternates user and assistant.
 fn without_refused_output(message: &Message, stop_reason: &StopReason) -> Message {
-    if !matches!(stop_reason, StopReason::ContentFiltered | StopReason::Refusal) {
+    if !stop_reason.is_refusal() {
         return message.clone();
     }
     let placeholder = format!(
