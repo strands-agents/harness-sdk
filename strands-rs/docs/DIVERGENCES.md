@@ -200,6 +200,13 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: No constructor name without `Any`
 - Wire impact: None
 
+### Long retry waits
+
+- Difference: A retry wait longer than 2^31 - 1 ms (about 24.8 days) lasts the full delay; strands-ts waits at most
+  that long, the largest `setTimeout` delay ([#6937](https://github.com/strands-agents/harness-sdk/pull/6937))
+- Reason: The tokio timer has no such limit
+- Wire impact: None
+
 ### Bedrock error mapping
 
 - Difference: A `ThrottlingException` that rejects the request itself (HTTP 429, after the AWS SDK's own retries) is a

@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
-| Ported cases | 4570 (4522 unit, 48 integ) |
+| Ported cases | 4575 (4527 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -325,27 +325,28 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `src/retry/__tests__/backoff-strategy.test.ts`
 
-- Rust tests: `strands/src/retry/backoff_strategy.rs`
-- Ported / total: 16 / 26
+- Rust tests: `strands/src/retry/backoff_strategy/tests.rs`
+- Ported / total: 20 / 26
 - Gaps:
   - The three "rejects attempts below 1" cases and "rejects non-integer attempts" are compile-time:
     `BackoffContext::attempt` is a `NonZeroU32`.
   - The constructor validation cases for delays, "rejects %s" for `maxMs` and "%s rejects an unknown jitter" are
     compile-time: delays are `Duration` and the jitter is the `JitterKind` enum; the `multiplier` rows of the first
-    "rejects %s" table have no Rust check (`multiplier` is an unvalidated `f64`).
-  - "returns maxMs for multiplier %s" is `saturates_instead_of_overflowing_for_huge_attempts`.
+    "rejects %s" table are `exponential_backoff_multiplier_rejects`.
+  - "returns maxMs for multiplier %s" is `returns_max_ms_for_multiplier`, and "stays finite for multiplier %s" is
+    `stays_finite_for_multiplier_with_uncapped_max_ms` (a `Duration` is always finite and non-negative).
   - `Math.random` is replaced through `with_random`. Rust adds overflow saturation.
-  - Not ported yet: "accepts Infinity as no cap", "stays finite for multiplier %s", "keeps a zero baseMs at zero"
 
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
-- Rust tests: `strands/src/retry/default_model_retry_strategy.rs`, `strands/src/retry/plugin.rs`
-- Ported / total: 15 / 17
+- Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
+- Ported / total: 16 / 17
 - Gaps:
   - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
     duplicate-strategy warning (by strategy `name()`).
-  - Not ported: "waits the full delay when it exceeds the setTimeout limit" (JS-only: tokio sleeps any `Duration`) and
-    "throws without retrying when computeRetryDecision returns waitMs %s" (compile-time: `RetryDecision::Retry` holds a
+  - "waits the full delay when it exceeds the setTimeout limit" runs on the paused tokio timer
+    (`keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit`).
+  - Not ported: "throws without retrying when computeRetryDecision returns waitMs %s" (compile-time: `RetryDecision::Retry` holds a
     `Duration`, which cannot be NaN, negative or infinite)
 
 ### `src/hooks/__tests__/registry.test.ts`
