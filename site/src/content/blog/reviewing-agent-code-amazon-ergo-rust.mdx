@@ -17,57 +17,43 @@ preview: true
 sample: rust/05-technical-use-cases/ergo-pr-reviewer
 ---
 
-import { pathWithBase } from '../../util/links'
 import BlogSampleSource from '../../components/BlogSampleSource.astro'
 
-When I first used Cursor, autocomplete was the big thing. I’d start typing a line and hit Tab if the suggestion looked right. I was still writing most of the code.
+When I first used Cursor, autocomplete was the big thing. I’d start a line, hit Tab if the suggestion looked right, and
+write the rest myself.
 
-Then I started asking for more. “Fix this bug.” “Rewrite this function.” I’d read the diff before moving on.
+Then I started asking it to change whole chunks of code. “Fix this bug.” “Rewrite this function.” I’d read the diff
+before moving on.
 
-Now I can hand an agent a ticket and get a whole PR back in one shot. Sometimes the tests are already green and I’m still figuring out how the change works.
+Now I can hand an agent a ticket and get a whole PR back in one shot. Sometimes the tests are already green by the time
+I sit down to figure out how the change works.
 
 I used to ask another engineer to review my PRs. Why not have one agent review the code another agent wrote?
 
-Let’s build a PR reviewer with the Strands Harness SDK and Amazon Ergo. It reads the diff, follows the change into its
-callers, and uses real test results to flag issues we can verify before merging. We’ll run it on a local checkout first,
-then put it on AWS Lambda so it can leave a GitHub check when CI finishes.
+Let’s build that reviewer in Rust with the Strands Harness SDK and Amazon Ergo. We’ll try it on a local checkout, then
+deploy it to AWS Lambda so it can post a GitHub check when CI finishes.
 
 ## Why Rust?
 
-It feels like Rust is taking over the world, one application at a time. GitHub moved the Copilot CLI
-runtime to Rust. Anthropic migrated its Messages API, and OpenAI rewrote the service behind its Habitat storage platform.
+It feels like Rust is taking over the world, one application at a time. GitHub moved the Copilot CLI runtime to Rust.
+Anthropic did the same with its Messages API. OpenAI rewrote the service behind its Habitat storage platform.
 
 Here at AWS, Dave Treadwell told The Information that Amazon engineers were rewriting some Java software in Rust to cut
 memory use. [The Information interview](https://www.theinformation.com/newsletters/applied-ai/aws-dave-treadwell-memory-cpu-crunch)
 
-On a single local review, Rust's faster startup saves a little time. That starts to add up when you deploy the agent to
-a team of engineers who open multiple PRs a day and wait for tests to pass and review comments to come in.
+A faster startup shaves a little time off a local review. It starts to add up when the whole team is opening PRs and
+waiting on tests and review comments throughout the day.
 
-The Strands team ran the same Strands Harness agent with Amazon Nova on arm64 AWS Lambda and configured both runtimes
-with 1,024 MB of memory. Across 100 runs, the median cold start was 50 ms in Rust and 2,428 ms in Python. Median peak
-memory was 48 MB in Rust and 192 MB in Python. That gap in startup time got me interested in using Rust more.
-<a href={pathWithBase('/blog/strands-agents-rust-harness-sdk/#why-rust')}>Strands Rust launch benchmark</a>
-
-What does that mean for the bill? Lambda meters the memory you configure for the time it bills, including initialization.
-Suppose the 2.378-second gap shows up in billed initialization and the rest of each run takes the same time. At 1 GB
-on arm64 in Northern Virginia, a million cold starts would cost about $32 less in Lambda compute at the first-tier
-on-demand rate, before free tier and discounts. For a million reviews with a 10% cold-start rate, that part of the
-savings is about $3.20. This is an estimate of startup compute from the launch benchmark. For this deployment, I’d use
-the worker’s billed duration and cold-start rate from CloudWatch Logs. Model calls and CI have their own costs.
-[Lambda pricing](https://aws.amazon.com/lambda/pricing/) · [How Lambda bills initialization](https://aws.amazon.com/blogs/compute/aws-lambda-standardizes-billing-for-init-phase/)
-
-Memory gives you another way to save. At the same rate, cutting the configured memory from 1,024 MB to 512 MB would
-save about $67 per million reviews if each still bills for 10 seconds. The memory setting also controls how much CPU
-your function gets, so measure the whole run at both settings. [Lambda memory settings](https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html)
+I started paying more attention to Rust after our Strands benchmark on arm64 Lambda. With 1 GB of memory, the same
+agent had a median cold start of 50 ms in Rust and 2.43 seconds in Python. Median peak memory was 48 MB in Rust and
+192 MB in Python.
 
 ## 1. Give the reviewer a commit and a check
 
-A useful PR review explains what the change does and what the tests cover. The review agent can inspect the diff, read
-the surrounding code, and see the result of a check run on the proposed commit. For each issue it finds, the prompt
-asks for a file and line and a fix the author can try.
+The reviewer starts with the changed files. It can open the diffs, follow a change into its callers, and pull up the
+result of your check. The prompt asks the reviewer to tie each finding to a file and line and suggest a fix.
 
-The CLI uses `--provider` to pick an Ergo endpoint. It passes the selected model, tools, and review prompt to
-`create_harness`.
+Whichever endpoint you pick with `--provider`, the CLI passes the model, tools, and review prompt to `create_harness`.
 
 <BlogSampleSource
   sample={props.sample}
@@ -84,21 +70,23 @@ The CLI uses `--provider` to pick an Ergo endpoint. It passes the selected model
 
 ## 2. Pick a branch to review
 
-You'll need Git and Rust 1.96 or later. To install Rust and Cargo on macOS or Linux, run this, then open a new terminal.
+You’ll need Git and Rust 1.96 or later. If you need Rust on macOS or Linux, run this to install it and Cargo, then open
+a new terminal.
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-<p>Get the <a href={props.sample.githubUrl}>reviewer source from Strands Samples</a> and open the project directory.</p>
+<p>Grab the <a href={props.sample.githubUrl}>reviewer source from Strands Samples</a>.</p>
 
 ```bash
 git clone https://github.com/strands-agents/samples.git
 cd samples/rust/05-technical-use-cases/ergo-pr-reviewer
 ```
 
-Point the reviewer at your Git checkout. Set the base to the PR's target branch. `HEAD` reviews the checked-out commit.
-Put your usual test or lint command after the final `--`.
+Point the reviewer at your Git checkout and use the PR’s target branch as the base. If you’ve checked out the PR branch,
+use `HEAD`. Put the test or lint command you’d normally run after the final `--`. Run checks on branches you trust to
+execute locally.
 
 ```bash
 REVIEW_REPO=/path/to/your/checkout
@@ -109,18 +97,18 @@ cargo run --locked -- --repo "$REVIEW_REPO" --base "$REVIEW_BASE" --head "$REVIE
   --dry-run -- cargo test
 ```
 
-The dry run prints the selected commits, changed files, and the result of running your check in a temporary checkout of
-the head commit. It skips the model call.
+The dry run skips the model call. It runs your check in a temporary checkout of the head commit, then prints the result
+with the selected commits and changed files.
 
 ## 3. Run the review
 
-Keep the same refs and check, then choose where to run Ergo. The check runs locally. The diff, source, and test evidence
-Ergo requests go to the provider you pick.
+Keep the same refs and check, then pick a provider. Your check runs locally, and the provider receives the diff, source,
+and test evidence Ergo asks for.
 
 <Tabs>
   <Tab label="Amazon Bedrock">
-    Use an AWS profile with `bedrock:InvokeModelWithResponseStream` for `us.amazon.ergo-1.0` and the foundation model in
-    the profile's destination Regions. If you sign in through IAM Identity Center, run `aws sso login --profile PROFILE`
+    Use an AWS profile that allows `bedrock:InvokeModelWithResponseStream` on `us.amazon.ergo-1.0` and the foundation
+    model in the profile’s destination Regions. If you use IAM Identity Center, run `aws sso login --profile PROFILE`
     and set `AWS_PROFILE` to that profile.
     [Inference profile permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html)
 
@@ -141,52 +129,13 @@ Ergo requests go to the provider you pick.
   </Tab>
 </Tabs>
 
-The reviewer prints a Markdown report with findings, verification, and a verdict. Use `--instructions` to pass along
-the PR's intent or acceptance criteria. Run checks on branches you trust to execute locally.
+The reviewer prints its findings, verification, and verdict as Markdown. Use `--instructions` to give it the PR’s goal
+or the criteria the change needs to meet.
 
-## 4. Put the reviewer on AWS Lambda
+## 4. Let’s deploy it to a team
 
-The hosted version starts once CI has something to hand to the reviewer. Opening a PR starts your GitHub Actions
-workflow. When it finishes, GitHub sends a signed `workflow_run` webhook. One Lambda function checks the signature and
-queues the job in Amazon SQS. A second function fetches the proposed commit, gives Ergo the workflow outcome, and posts
-an advisory GitHub check on that commit. Your project’s tests run in GitHub Actions.
-
-### Give the reviewer a CI run to read
-
-From the sample directory, copy the workflow into the repo you want to review. Change `cargo test --locked` to your
-project’s check and put the workflow on the repo’s default branch. The workflow checks out the PR head SHA explicitly,
-so the result records what happened on that commit. The sample handles PRs whose branches are in the same repository.
-
-```bash
-TARGET_REPO=/path/to/your/checkout
-mkdir -p "$TARGET_REPO/.github/workflows"
-cp deploy/review-ci.yml "$TARGET_REPO/.github/workflows/ergo-review-ci.yml"
-```
-
-### Deploy and connect GitHub
-
-Create a GitHub App with read access to Actions, Contents, and Pull requests, and write access to Checks. Subscribe it to
-the **Workflow run** event. Store its private key and webhook signing secret as separate strings in AWS Secrets Manager.
-For OpenRouter, store the API key there too. Copy the numeric App ID from the App settings and look up the numeric
-workflow ID once the workflow is on the default branch. Replace `OWNER/REPO` with the repository you’re reviewing.
-
-```bash
-gh api repos/OWNER/REPO/actions/workflows/ergo-review-ci.yml --jq .id
-```
-
-With the AWS SAM CLI and Docker running, build and deploy the stack from the sample directory. Use `ergo-pr-reviewer`
-for the stack name, choose `bedrock` or `openrouter`, and enter the repository, workflow ID, App ID, and secret ARNs.
-
-```bash
-sam validate --lint --template-file deploy/template.yaml --region us-east-1
-sam build --template-file deploy/template.yaml
-sam deploy --guided --region us-east-1
-sam list stack-outputs --stack-name ergo-pr-reviewer --region us-east-1
-```
-
-Set the App’s webhook URL to the `WebhookUrl` stack output and install the App on your repository. Here’s what happens
-when GitHub calls that URL. The handler verifies the signature on the exact request bytes and returns once SQS accepts
-the review job.
+I kept the tests in GitHub Actions. When CI finishes, GitHub sends a `workflow_run` webhook. The Lambda handler checks
+the signature against the raw request body and returns `202` once Amazon SQS accepts the job.
 
 <BlogSampleSource
   sample={props.sample}
@@ -198,8 +147,44 @@ the review job.
   ]}
 />
 
-Open a PR in that repository and look for **Amazon Ergo review** next to your CI result. Pick one finding and follow it
-back to the diff. I want the next engineer to be able to read, test, and reuse the code we ship, even when an agent
-wrote it in one shot.
+A second Lambda fetches the base and head commits. It reviews the diff with the CI result and posts an advisory check
+on the commit CI tested.
 
-<a href={props.sample.githubUrl}>Get the Rust reviewer and the full deployment walkthrough on GitHub</a>
+### Run CI on the PR head
+
+From the sample directory, copy the workflow into your repo. Replace the Rust setup and test steps with your own, and
+keep the checkout pinned to the PR head SHA.
+
+```bash
+TARGET_REPO=/path/to/your/checkout
+mkdir -p "$TARGET_REPO/.github/workflows"
+cp deploy/review-ci.yml "$TARGET_REPO/.github/workflows/ergo-review-ci.yml"
+```
+
+Once the workflow is on the default branch, look up its numeric ID. Replace `OWNER/REPO` with your repo.
+
+```bash
+gh api repos/OWNER/REPO/actions/workflows/ergo-review-ci.yml --jq .id
+```
+
+### Deploy with SAM
+
+Give your GitHub App read access to Actions, Contents, and Pull requests and write access to Checks. Save its private
+key and webhook signing secret as separate secrets in AWS Secrets Manager. If you use OpenRouter, save its API key as a
+third secret.
+
+With Docker running, deploy from the sample directory using the AWS SAM CLI. Name the stack `ergo-pr-reviewer` when
+prompted and enter your repo, workflow ID, numeric App ID, provider (`bedrock` or `openrouter`), and secret ARNs.
+
+```bash
+sam validate --lint --template-file deploy/template.yaml --region us-east-1
+sam build --template-file deploy/template.yaml
+sam deploy --guided --region us-east-1
+sam list stack-outputs --stack-name ergo-pr-reviewer --region us-east-1
+```
+
+Point the App’s webhook at `WebhookUrl` and use the signing secret you saved earlier. Subscribe to **Workflow run**,
+then install the App on the repo. Open or update a PR from a branch in that repo. Once CI finishes, look for
+**Amazon Ergo review** in the PR’s checks.
+
+<a href={props.sample.githubUrl}>Get the source and setup steps on GitHub</a>
