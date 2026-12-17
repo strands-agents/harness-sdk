@@ -2176,6 +2176,31 @@ describe('tool provider consumers', () => {
     expect(sdkClient(1).close).not.toHaveBeenCalled()
   })
 
+  it('leaves a newer connection open when a cancelled attempt reaches its startup timeout', async () => {
+    const client = new McpClient({
+      applicationName: 'TestApp',
+      startupTimeout: 50,
+      transport: () => {
+        const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
+        transports.push(transport)
+        return transport as unknown as Transport
+      },
+    })
+    sdkClient(0).connect!.mockReturnValueOnce(new Promise(() => {}))
+    const cancelled = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+
+    await client.disconnect()
+    await client.loadTools()
+    expect(client.connectionState).toBe('connected')
+    await cancelled
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClient(1).close).not.toHaveBeenCalled()
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+    expect(transports[0]!.close).toHaveBeenCalled()
+  })
+
   it('lets a caller that awaited the cancelled connect see it closed', async () => {
     const client = createFactoryClient()
     const connectGate = createGate()

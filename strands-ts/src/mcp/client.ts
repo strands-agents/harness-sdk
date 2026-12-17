@@ -738,7 +738,7 @@ export class McpClient extends ToolProvider {
       }
 
       this._connectAttempted = true
-      await this._connectWithinStartupBudget()
+      await this._connectWithinStartupBudget(client, this._transport as Transport)
       this._assertConnectionCurrent(generation)
       this._state = 'connected'
     } catch (error) {
@@ -758,9 +758,10 @@ export class McpClient extends ToolProvider {
    * Bounds the vendor connect with the startup budget. The budget doubles as the `initialize`
    * request timeout so the MCP SDK cancels the handshake itself; the outer race covers
    * `transport.start()`, which the request timeout cannot see. Expiry closes the client and
-   * transport so a hung server does not keep a half-open connection or child process.
+   * transport so a hung server does not keep a half-open connection or child process. It closes the
+   * attempt's own instances, since a disconnect may have let a newer attempt replace them.
    */
-  private async _connectWithinStartupBudget(): Promise<void> {
+  private async _connectWithinStartupBudget(client: TaskClient, transport: Transport): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const expiry = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -768,7 +769,7 @@ export class McpClient extends ToolProvider {
         this._startupTimeoutMs
       )
     })
-    const connecting = this._client.connect(this._transport as Transport, { timeout: this._startupTimeoutMs })
+    const connecting = client.connect(transport, { timeout: this._startupTimeoutMs })
     try {
       await Promise.race([connecting, expiry])
     } catch (error) {
@@ -776,14 +777,14 @@ export class McpClient extends ToolProvider {
         const settled = connecting.catch(() => undefined)
         // Closed independently: a failed client close must not leave the transport's child process running.
         try {
-          await this._client.close()
+          await client.close()
         } catch (closeError) {
           logger.debug(
             `client=<${this._clientName}>, error=<${closeError}> | client close after startup timeout failed`
           )
         }
         try {
-          await this._transport?.close()
+          await transport.close()
         } catch (closeError) {
           logger.debug(
             `client=<${this._clientName}>, error=<${closeError}> | transport close after startup timeout failed`
