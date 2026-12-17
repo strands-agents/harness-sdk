@@ -11,8 +11,8 @@ Problems are mistakes in PARITY.md itself, and make it exit 1: a spec with more 
 a malformed `Ported / total`, ported above total, or an out-of-scope section with no reason.
 Warnings are TS changes PARITY.md has not caught up with yet, and never fail the run, so a TS
 change does not block on Rust docs: a spec with no section, a section naming a path that is no
-longer a spec, and `stale:` sections whose total differs from the TS case count (a total marked
-` (hand count)` is exempt). `--write` replaces the block between the `parity-sweep` markers at the top of
+longer a spec, and `stale:` sections whose total differs from the TS case count (for a
+` (hand count, N call sites)` total, whose N differs). `--write` replaces the block between the `parity-sweep` markers at the top of
 PARITY.md with the summary.
 
 Section conventions: a `### ` heading, then `- Rust tests:`, `- Ported / total:` and `- Gaps:`
@@ -20,7 +20,7 @@ bullets; a long `Gaps` value is nested bullets, one per sentence.
 - The heading lists spec paths in backticks. `{a,b}` expands; a bare file name is relative to
   the directory of the previous path in the same heading; `dir/**` covers every spec under `dir/`.
 - `P / T` in `Ported / total` counts ported and total TS cases for the specs in the section,
-  optionally followed by `(+p / t `it.each`)` and ` (hand count)`.
+  optionally followed by `(+p / t `it.each`)` and ` (hand count, N call sites)`.
 - `out of scope` in `Ported / total` marks specs outside v0.1; `Gaps` gives the reason, either
   a link to the RFC decision (`0022-rust-sdk.md#decision-v01-scope`) or a plain reason such as
   `browser-only`.
@@ -38,7 +38,7 @@ BEGIN = "<!-- parity-sweep:begin -->"
 END = "<!-- parity-sweep:end -->"
 SPEC_RE = re.compile(r"\.(test|test\.node|test\.browser|test-d)\.ts$")
 CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(<.*>)?(\([^)]*\))?)*\s*[(`]")
-COUNT_RE = re.compile(r"(\d+) / (\d+)(?: \(\+(\d+) / (\d+) `it\.each`\))?( \(hand count\))?")
+COUNT_RE = re.compile(r"(\d+) / (\d+)(?: \(\+(\d+) / (\d+) `it\.each`\))?(?: \(hand count, (\d+) call sites\))?")
 ITEM_RE = re.compile(r"^( *)- (.*)$")
 FIELDS = ("Rust tests", "Ported / total", "Gaps")
 TOKEN_RE = re.compile(r"`([^`]+)`")
@@ -168,8 +168,9 @@ def sweep(ts_root, parity_text):
             in_scope_specs.update(resolved)
             sites = sum(count_cases(ts_root, spec) for spec in resolved)
             source_total += sites
-            if not count.group(5) and sites != int(count.group(2)):
-                stale.append(f"line {number}: {cells[0]}: total {count.group(2)}, TS has {sites} cases")
+            expected = int(count.group(5) or count.group(2))
+            if sites != expected:
+                stale.append(f"line {number}: {cells[0]}: counted at {expected}, TS has {sites} cases")
             continue
         if status.startswith("out of scope"):
             if not out_of_scope_reason(cells[3]):

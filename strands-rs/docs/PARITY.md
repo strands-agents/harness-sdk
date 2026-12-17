@@ -425,7 +425,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/tools/executors/__tests__/executor.cancel-signal.test.ts`
 
 - Rust tests: `strands/src/tools/executors/tests.rs`, `strands/tests/agent_cancel.rs`
-- Ported / total: 6 / 7 (hand count)
+- Ported / total: 6 / 7 (hand count, 6 call sites)
 - Gaps:
   - The two agent cases run through `InvokeOptions::cancel_signal`; the `BeforeToolCallEvent` cancel cases run through
     the agent, since the hooks run in the agent's tool pipeline rather than the executor; the middleware half of "keeps
@@ -459,7 +459,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 151 / 165 (hand count)
+- Ported / total: 151 / 165 (hand count, 164 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by
@@ -821,7 +821,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/context-manager/strategies/__tests__/summarize-strategy.test.ts`
 
 - Rust tests: `strands/src/context_manager/strategies/offload/summarize_tests.rs`
-- Ported / total: 59 / 62 (hand count)
+- Ported / total: 59 / 62 (hand count, 61 call sites)
 - Gaps:
   - "returns false when no model is available": a Rust agent always has a model.
   - Spied `summarize`/`stream`/`countTokens` calls are recorded by a test model; options are compared field by field
@@ -835,7 +835,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/context_manager/strategies/deferred_tool_loading/tests.rs`,
   `strands/src/models/tool_references.rs`
-- Ported / total: 42 / 67 (hand count)
+- Ported / total: 42 / 67 (hand count, 64 call sites)
 - Gaps:
   - `it.each` tables loop in one test.
   - Not ported: "keeps the ContextOffloader's retrieval tool ... out of the deferred tools" (`ContextOffloader` is out
@@ -875,7 +875,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/context-manager/strategies/__tests__/current-turn-opener.test.ts`
 
 - Rust tests: `strands/src/context_manager/strategies/offload/current_turn_opener_tests.rs`
-- Ported / total: 33 / 33 (hand count)
+- Ported / total: 33 / 33 (hand count, 30 call sites)
 - Gaps:
   - `it.each` tables are one test looping over the rows; message identity (`toBe`) is compared by tracking id.
   - The context manager's overflow hook runs through `ContextManager::init_agent` and the agent's hook registry, as
@@ -1629,7 +1629,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-plugins/todos/__tests__/plugin.test.ts`
 
 - Rust tests: `strands/src/vended_plugins/todos/tests.rs`
-- Ported / total: 18 / 22 (hand count)
+- Ported / total: 18 / 22 (hand count, 16 call sites)
 - Gaps:
   - Each `it.each` row counts.
   - The 4 `rejects a reminderInterval` rows are type errors: `reminder_interval` is a `NonZeroUsize`.
@@ -1955,7 +1955,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-tools/subagent/__tests__/subagent.test.ts`
 
 - Rust tests: `strands/src/vended_tools/subagent/tests.rs`
-- Ported / total: 36 / 37 (hand count)
+- Ported / total: 36 / 37 (hand count, 34 call sites)
 - Gaps:
   - Not ported: "rethrows child interrupts as-is when the parent has no interrupt state" (a Rust agent always has one).
   - Children are real agents on `MockModel`s built by a capturing builder instead of fake children; "a missing child
@@ -2038,7 +2038,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/telemetry/tracer/tests.rs`, `strands/src/telemetry/tracer/memory/tests.rs` (memory spans,
   their "span attributes only" cases and `currentSpanContext`)
-- Ported / total: 106 / 114 (+0 / 3 `it.each`) (hand count)
+- Ported / total: 106 / 114 (+0 / 3 `it.each`) (hand count, 115 call sites)
 - Gaps:
   - Spans are checked as exported `SpanData` (SDK layer and in-memory exporter) instead of mock-span calls; the opt-in
     and Langfuse environment comes through an injected lookup.
@@ -2126,7 +2126,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.tracer.test.node.ts`
 
 - Rust tests: `strands/src/telemetry/tests/agent.rs`
-- Ported / total: 47 / 50 (+1 / 2 `it.each`) (hand count)
+- Ported / total: 47 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
 - Gaps:
   - Real spans through the SDK layer; "defaults name" and "defaults id" are one test,
     `defaults_name_to_strands_agent_and_id_to_agent`; a per-layer filter disables one span name for the four "returns
@@ -2197,7 +2197,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-interventions/dogwood/__tests__/dogwood.test.node.ts`
 
 - Rust tests: `strands/src/vended_interventions/dogwood/tests.rs`
-- Ported / total: 72 / 72 (hand count)
+- Ported / total: 72 / 72 (hand count, 61 call sites)
 - Gaps:
   - The namespace and object-parameter `it.each` tables are expanded (9 and 4 rows, each asserted in a loop).
   - Invocation-state values are typed extensions (`UserId`, `Role`, `Kind`).

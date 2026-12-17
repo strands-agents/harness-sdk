@@ -78,8 +78,9 @@ it prints a `stale:` line when the section's total differs from the TS case coun
 with no section. Recount the sections your change touches, so TS cases added since they were last counted go into the
 total and the ones still missing are listed under `Gaps` as `Not ported yet`. Leave the other listed sections to
 whoever next ports them. Don't add notes about cases being "not counted". When a total deliberately differs from the
-sweep's count (`it.each` rows counted one by one, a looped case counted per run), add ` (hand count)` after it and say
-why under `Gaps`.
+sweep's count (`it.each` rows counted one by one, a looped case counted per run), add
+` (hand count, N call sites)` after it, with N the count the sweep reports, and say why under `Gaps`; the sweep then
+lists the section as stale when N changes.
 
 The sweep exits 1 on mistakes in PARITY.md: a spec with two sections, a malformed count, ported above total, or an
 out-of-scope section with no reason. CI runs it on PRs that touch `strands-rs/docs/` or the strands-ts specs. `--write`
