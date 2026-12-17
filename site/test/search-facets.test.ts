@@ -68,7 +68,9 @@ describe('pageSearchLanguages', () => {
   it('tags a page written for one language with that language', () => {
     expect(pageSearchLanguages('/docs/user-guide/sdk/quickstart/python/', SDK_LANGUAGES)).toEqual(['Python'])
     expect(pageSearchLanguages('/docs/api/typescript/Agent/', SDK_LANGUAGES)).toEqual(['TypeScript'])
-    expect(pageSearchLanguages('/changelog/harness/rust/v0.2.0/', SDK_LANGUAGES)).toEqual(['Rust'])
+    expect(pageSearchLanguages('/changelog/sdk/rust/', SDK_LANGUAGES)).toEqual(['Rust'])
+    expect(pageSearchLanguages('/changelog/sdk/python-v1.23.0/', SDK_LANGUAGES)).toEqual(['Python'])
+    expect(pageSearchLanguages('/changelog/harness/typescript-v0.2.0/', SDK_LANGUAGES)).toEqual(['TypeScript'])
   })
 
   it('tags a page with every language it documents', () => {

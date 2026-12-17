@@ -92,4 +92,10 @@ describe('appendExcerpt', () => {
     expect(target.querySelector('img, b')).toBeNull()
     expect(target.textContent).toBe('<img src=x onerror=alert(1)> <b>')
   })
+
+  it('keeps unescaped markup outside highlights as text', () => {
+    const target = render('<img src=x onerror=alert(1)> <mark>policy</mark>')
+    expect(target.querySelector('img')).toBeNull()
+    expect(target.textContent).toBe('<img src=x onerror=alert(1)> policy')
+  })
 })

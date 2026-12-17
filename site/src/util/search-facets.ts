@@ -76,17 +76,24 @@ export function pageSearchProducts(pathname: string, blogProductKeys: readonly s
   return product ? [product.label] : []
 }
 
+/** A changelog segment's language: a stream (`rust`) or a release (`rust-v0.2.0`, see `releaseSlug`). */
+function changelogSegmentLanguage(segment: string): string {
+  return segment.replace(/-v[^/]*$/, '')
+}
+
 /**
  * SDK languages a page is tagged with: the language in its path (`quickstart/python`,
- * `/docs/api/typescript/`, `/changelog/sdk/rust/`), else every language it documents. Pages that
- * don't vary by language get every language, so a language filter keeps them.
+ * `/docs/api/typescript/`, `/changelog/sdk/rust/`, `/changelog/sdk/rust-v1.2.0/`), else every
+ * language it documents. Pages that don't vary by language get every language, so a language
+ * filter keeps them.
  */
 export function pageSearchLanguages(
   pathname: string,
   documented: readonly SdkLanguage[] = SDK_LANGUAGES
 ): SdkLanguageLabel[] {
   const segments = pathSegments(pathname)
-  const changelogLanguage = segments[0] === 'changelog' ? segments.slice(2).find(isSdkLanguage) : undefined
+  const changelogLanguage =
+    segments[0] === 'changelog' ? segments.slice(2).map(changelogSegmentLanguage).find(isSdkLanguage) : undefined
   const pathLanguage = changelogLanguage ?? sdkLanguageFromPath(pathname)
   return (pathLanguage ? [pathLanguage] : documented).map(sdkLanguageLabel)
 }

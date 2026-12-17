@@ -73,8 +73,14 @@ function facetCount(option: ProductOption, search: PagefindSearch): number | und
   return undefined
 }
 
-function loadPage(search: PagefindSearch, start: number) {
-  return Promise.all(search.results.slice(start, start + PAGE_SIZE).map((result) => result.data()))
+/** The next page's results that loaded and how many it tried; rejects only when none loaded. */
+async function loadPage(search: PagefindSearch, start: number) {
+  const settled = await Promise.allSettled(
+    search.results.slice(start, start + PAGE_SIZE).map((result) => result.data())
+  )
+  const loaded = settled.flatMap((outcome) => (outcome.status === 'fulfilled' ? [outcome.value] : []))
+  if (settled.length > 0 && loaded.length === 0) throw new Error('No results loaded')
+  return { loaded, tried: settled.length }
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, className: string, text?: string) {
@@ -144,7 +150,7 @@ export function defineSiteSearch(
     #pagefindReady = false
     #search: PagefindSearch | null = null
     #shown = 0
-    #loadingMore = false
+    #loadingMoreFor: number | undefined
     /** Bumped by every search, so a slower, older one never renders over a newer one. */
     #generation = 0
 
@@ -270,29 +276,29 @@ export function defineSiteSearch(
     async #showMore() {
       const generation = this.#generation
       const search = this.#search
-      // A flag rather than `disabled`, which would drop keyboard focus from the button.
-      if (!search || this.#loadingMore) return
-      this.#loadingMore = true
+      // Tracked per search rather than with `disabled`, which would drop keyboard focus from the button.
+      if (!search || this.#loadingMoreFor === generation) return
+      this.#loadingMoreFor = generation
       try {
         const page = await loadPage(search, this.#shown)
         if (generation === this.#generation) this.#render(page)
       } catch {
-        if (generation === this.#generation) this.#fail()
+        // A failed Load more keeps the results already shown.
       } finally {
-        this.#loadingMore = false
+        if (this.#loadingMoreFor === generation) this.#loadingMoreFor = undefined
       }
     }
 
     /** Shows a page of results: the first page replaces the previous search's, later ones append. */
-    #render(page: PagefindResultData[]) {
-      const items = page.map((data) => resultItem(this.#doc, data, this.#productNames(data)))
+    #render({ loaded, tried }: { loaded: PagefindResultData[]; tried: number }) {
+      const items = loaded.map((data) => resultItem(this.#doc, data, this.#productNames(data)))
       if (this.#shown === 0) {
         this.#main.scrollTop = 0
         this.#results.replaceChildren(...items)
       } else {
         this.#results.append(...items)
       }
-      this.#shown += page.length
+      this.#shown += tried
       this.#more.hidden = this.#shown >= (this.#search?.results.length ?? 0)
     }
 

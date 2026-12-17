@@ -50,8 +50,11 @@ function matches(page: FakePage, filters: PagefindFilters) {
   return productOk && languageOk
 }
 
+/** Runs before a result's data loads: await to delay it, throw to fail it. */
+type BeforeData = (index: number) => Promise<void> | void
+
 /** A Pagefind search over PAGES: every page matches the term; facet counts ignore the filters, as Pagefind's do. */
-function fakeSearch(term: string, filters: PagefindFilters, gate?: Promise<void>): PagefindSearch {
+function fakeSearch(term: string, filters: PagefindFilters, beforeData?: BeforeData): PagefindSearch {
   const totals: Record<string, number> = {}
   for (const page of PAGES) totals[page.product] = (totals[page.product] ?? 0) + 1
   const data = (page: FakePage): PagefindResultData => ({
@@ -62,9 +65,9 @@ function fakeSearch(term: string, filters: PagefindFilters, gate?: Promise<void>
     sub_results: [],
   })
   return {
-    results: PAGES.filter((page) => matches(page, filters)).map((page) => ({
+    results: PAGES.filter((page) => matches(page, filters)).map((page, index) => ({
       data: async () => {
-        await gate
+        await beforeData?.(index)
         return data(page)
       },
     })),
@@ -76,12 +79,12 @@ function fakeSearch(term: string, filters: PagefindFilters, gate?: Promise<void>
 interface Call {
   term: string
   filters: PagefindFilters
-  /** Answers the search; with `gate`, each result's data waits for it. */
-  answer: (gate?: Promise<void>) => void
+  /** Answers the search; `beforeData` can delay or fail each result's data. */
+  answer: (beforeData?: BeforeData) => void
   fail: () => void
 }
 
-function fakePagefind({ failCounts = false } = {}) {
+function fakePagefind({ failCounts = false, countGate }: { failCounts?: boolean; countGate?: Promise<void> } = {}) {
   const calls: Call[] = []
   const pagefind: Pagefind = {
     debouncedSearch: (term, { filters }) =>
@@ -89,11 +92,12 @@ function fakePagefind({ failCounts = false } = {}) {
         calls.push({
           term,
           filters,
-          answer: (gate) => resolve(fakeSearch(term, filters, gate)),
+          answer: (beforeData) => resolve(fakeSearch(term, filters, beforeData)),
           fail: () => reject(new Error('fetch failed')),
         })
       }),
     search: async (term, { filters }) => {
+      await countGate
       if (failCounts) throw new Error('fetch failed')
       return fakeSearch(term, filters)
     },
@@ -105,7 +109,10 @@ const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function openDialog(path: string, { language, failCounts = false }: { language?: string; failCounts?: boolean } = {}) {
+function openDialog(
+  path: string,
+  { language, ...fakeOptions }: { language?: string; failCounts?: boolean; countGate?: Promise<void> } = {}
+) {
   const html = readFileSync(new URL(`../dist${path}index.html`, import.meta.url), 'utf8')
   const { window } = new JSDOM(html, {
     pretendToBeVisual: true,
@@ -120,7 +127,7 @@ function openDialog(path: string, { language, failCounts = false }: { language?:
     this.open = false
   }
   if (language) document.documentElement.dataset.sdkLanguage = language
-  const fake = fakePagefind({ failCounts })
+  const fake = fakePagefind(fakeOptions)
   defineSiteSearch(window as unknown as Window & typeof globalThis, {
     loadPagefind: async () => fake.pagefind,
     unavailableMessage: LOAD_ERROR,
@@ -196,7 +203,8 @@ describe('site search dialog', () => {
     const dialog = openDialog('/docs/user-guide/sdk/tools/')
     let release = () => {}
     await dialog.type('old')
-    dialog.calls.at(-1)!.answer(new Promise((resolve) => (release = resolve)))
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    dialog.calls.at(-1)!.answer(() => gate)
     await settle()
     await dialog.type('new')
     dialog.calls.at(-1)!.answer()
@@ -249,6 +257,61 @@ describe('site search dialog', () => {
     expect(dialog.results()).toEqual([])
     expect(dialog.status()).toBe('')
     expect(dialog.count('Box')).toBe('')
+  })
+
+  it('shows the results that loaded when one fails', async () => {
+    const dialog = openDialog('/')
+    await dialog.type('agent')
+    dialog.calls.at(-1)!.answer((index) => {
+      if (index === 0) throw new Error('fetch failed')
+    })
+    await settle()
+    expect(dialog.results()).toHaveLength(9)
+    expect(dialog.status()).toBe(`${PAGES.length} results for agent`)
+  })
+
+  it('keeps the shown results when Load more fails', async () => {
+    const dialog = openDialog('/')
+    await dialog.type('agent')
+    dialog.calls.at(-1)!.answer((index) => {
+      if (index >= 10) throw new Error('fetch failed')
+    })
+    await settle()
+    await dialog.click('[data-search-more]')
+    expect(dialog.results()).toHaveLength(10)
+    expect(dialog.status()).toBe(`${PAGES.length} results for agent`)
+    expect(dialog.moreHidden()).toBe(false)
+  })
+
+  it('loads more for a new search while an older search is still loading more', async () => {
+    const dialog = openDialog('/')
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    await dialog.type('old')
+    dialog.calls.at(-1)!.answer((index) => (index >= 10 ? gate : undefined))
+    await settle()
+    await dialog.click('[data-search-more]')
+    await dialog.type('new')
+    dialog.calls.at(-1)!.answer()
+    await settle()
+    await dialog.click('[data-search-more]')
+    release()
+    await settle()
+    expect(dialog.results()).toHaveLength(20)
+    expect(dialog.results().every((title) => title!.startsWith('new '))).toBe(true)
+  })
+
+  it('drops counts that return after the query is cleared', async () => {
+    let release = () => {}
+    const countGate = new Promise<void>((resolve) => (release = resolve))
+    const dialog = openDialog('/', { countGate })
+    await dialog.type('agent')
+    dialog.calls.at(-1)!.answer()
+    await settle()
+    await dialog.click('[data-search-clear]')
+    release()
+    await settle()
+    expect(dialog.count('Harness + SDK')).toBe('')
   })
 
   it('shows the load error when a search fails', async () => {
