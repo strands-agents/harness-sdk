@@ -10,15 +10,17 @@ The script reads files only. It prints the summary, then problems and warnings.
 Problems are mistakes in PARITY.md itself, and make it exit 1: a spec with more than one section,
 a malformed `Ported / total`, ported above total, or an out-of-scope section with no reason.
 Warnings are TS changes PARITY.md has not caught up with yet, and never fail the run, so a TS
-change does not block on Rust docs: a spec with no section, and a section naming a path that is
-no longer a spec. `--write` replaces the block between the `parity-sweep` markers at the top of
+change does not block on Rust docs: a spec with no section, a section naming a path that is no
+longer a spec, and `stale:` sections whose total differs from the TS case count (a total marked
+` (hand count)` is exempt). `--write` replaces the block between the `parity-sweep` markers at the top of
 PARITY.md with the summary.
 
 Section conventions: a `### ` heading, then `- Rust tests:`, `- Ported / total:` and `- Gaps:`
 bullets; a long `Gaps` value is nested bullets, one per sentence.
 - The heading lists spec paths in backticks. `{a,b}` expands; a bare file name is relative to
   the directory of the previous path in the same heading; `dir/**` covers every spec under `dir/`.
-- `P / T` in `Ported / total` counts ported and total TS cases for the specs in the section.
+- `P / T` in `Ported / total` counts ported and total TS cases for the specs in the section,
+  optionally followed by `(+p / t `it.each`)` and ` (hand count)`.
 - `out of scope` in `Ported / total` marks specs outside v0.1; `Gaps` gives the reason, either
   a link to the RFC decision (`0022-rust-sdk.md#decision-v01-scope`) or a plain reason such as
   `browser-only`.
@@ -36,7 +38,7 @@ BEGIN = "<!-- parity-sweep:begin -->"
 END = "<!-- parity-sweep:end -->"
 SPEC_RE = re.compile(r"\.(test|test\.node|test\.browser|test-d)\.ts$")
 CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(<.*>)?(\([^)]*\))?)*\s*[(`]")
-COUNT_RE = re.compile(r"(\d+) / (\d+)(?: \(\+(\d+) / (\d+) `it\.each`\))?")
+COUNT_RE = re.compile(r"(\d+) / (\d+)(?: \(\+(\d+) / (\d+) `it\.each`\))?( \(hand count\))?")
 ITEM_RE = re.compile(r"^( *)- (.*)$")
 FIELDS = ("Rust tests", "Ported / total", "Gaps")
 TOKEN_RE = re.compile(r"`([^`]+)`")
@@ -138,6 +140,7 @@ def sweep(ts_root, parity_text):
     owners = {}
     problems = []
     warnings = []
+    stale = []
     in_scope_specs = set()
     out_of_scope_specs = set()
     declared = {"unit": [0, 0], "integ": [0, 0]}
@@ -163,7 +166,10 @@ def sweep(ts_root, parity_text):
             declared[kind][0] += int(count.group(1))
             declared[kind][1] += int(count.group(2))
             in_scope_specs.update(resolved)
-            source_total += sum(count_cases(ts_root, spec) for spec in resolved)
+            sites = sum(count_cases(ts_root, spec) for spec in resolved)
+            source_total += sites
+            if not count.group(5) and sites != int(count.group(2)):
+                stale.append(f"line {number}: {cells[0]}: total {count.group(2)}, TS has {sites} cases")
             continue
         if status.startswith("out of scope"):
             if not out_of_scope_reason(cells[3]):
@@ -198,7 +204,7 @@ def sweep(ts_root, parity_text):
         "count once there, while row totals count the cases they generate where the porter expanded them.",
         END,
     ]
-    return "\n".join(summary), problems, warnings
+    return "\n".join(summary), problems, warnings + [f"stale: {line}" for line in stale]
 
 
 def write_summary(parity_path, parity_text, summary):
@@ -227,12 +233,11 @@ def main():
     parity_text = parity_path.read_text(encoding="utf-8")
     summary, problems, warnings = sweep(ts_root, parity_text)
     print(summary)
-    # In GitHub Actions, annotate the run so warnings show on the PR without failing it.
     actions = os.environ.get("GITHUB_ACTIONS") == "true"
     for problem in problems:
         print(f"::error file=strands-rs/docs/PARITY.md::{problem}" if actions else f"problem: {problem}")
     for warning in warnings:
-        print(f"::warning file=strands-rs/docs/PARITY.md::{warning}" if actions else f"warning: {warning}")
+        print(warning if warning.startswith("stale: ") else f"warning: {warning}")
     if args.write:
         write_summary(parity_path, parity_text, summary)
     return 1 if problems else 0
