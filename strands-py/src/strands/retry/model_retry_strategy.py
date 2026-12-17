@@ -13,7 +13,7 @@ from typing import Any
 from ..hooks.events import AfterInvocationEvent, AfterModelCallEvent
 from ..hooks.registry import HookProvider, HookRegistry
 from ..types._events import EventLoopThrottleEvent, TypedEvent
-from ..types.exceptions import ModelNetworkException, ModelThrottledException
+from ..types.exceptions import RetriableModelException
 from .backoff_strategy import BackoffContext, BackoffStrategy, ExponentialBackoff
 from .retry_strategy import RetryDecision
 
@@ -36,11 +36,16 @@ async def _wait_for_retry_delay(delay: float, cancel_signal: threading.Event) ->
         await asyncio.sleep(min(remaining, 0.05))
 
 
-class ModelRetryStrategy(HookProvider):
-    """Default retry strategy for model throttling and network failures.
+def _skips_backoff(exception: Exception) -> bool:
+    return isinstance(exception, RetriableModelException) and not exception.should_backoff
 
-    Retries model calls on retryable exceptions (``ModelThrottledException`` and ``ModelNetworkException`` by
-    default), waiting between attempts for the delay computed by ``backoff``.
+
+class ModelRetryStrategy(HookProvider):
+    """Default retry strategy for model throttling, network failures and empty tool use replies.
+
+    Retries model calls on retryable exceptions (any ``RetriableModelException`` by default), waiting between
+    attempts for the delay computed by ``backoff``. An exception whose ``should_backoff`` is False is retried
+    without waiting.
     Without ``backoff``, delay doubles after each attempt: initial_delay, initial_delay*2, initial_delay*4, etc.,
     capped at max_delay. State resets after successful calls.
 
@@ -117,7 +122,7 @@ class ModelRetryStrategy(HookProvider):
         Returns:
             True if the exception should trigger a retry, False otherwise.
         """
-        return isinstance(exception, (ModelThrottledException, ModelNetworkException))
+        return isinstance(exception, RetriableModelException)
 
     async def compute_retry_decision(self, event: AfterModelCallEvent) -> RetryDecision:
         """Decide whether to retry the failed model call, and how long to wait first.
@@ -150,11 +155,15 @@ class ModelRetryStrategy(HookProvider):
         now = time.monotonic()
         if self._first_failure_at is None:
             self._first_failure_at = now
-        delay = self._backoff.next_delay(
-            BackoffContext(
-                attempt=self._current_attempt,
-                elapsed=now - self._first_failure_at,
-                last_delay=self._last_delay,
+        delay = (
+            0.0
+            if _skips_backoff(event.exception)
+            else self._backoff.next_delay(
+                BackoffContext(
+                    attempt=self._current_attempt,
+                    elapsed=now - self._first_failure_at,
+                    last_delay=self._last_delay,
+                )
             )
         )
         self._last_delay = delay
@@ -225,7 +234,8 @@ class ModelRetryStrategy(HookProvider):
         if not decision.retry or decision.wait is None:
             return
 
-        self._backwards_compatible_event_to_yield = EventLoopThrottleEvent(delay=decision.wait)
+        if not _skips_backoff(event.exception):
+            self._backwards_compatible_event_to_yield = EventLoopThrottleEvent(delay=decision.wait)
         # Wait for the delay or cancellation, whichever comes first.
         await _wait_for_retry_delay(decision.wait, event.agent.cancel_signal)
         # Set retry so the event loop can observe cancellation before another model call.

@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from .content import Message
+
 
 class EventLoopException(Exception):
     """Exception raised by the event loop."""
@@ -55,7 +57,19 @@ class MCPClientInitializationError(Exception):
     pass
 
 
-class ModelThrottledException(Exception):
+class RetriableModelException(Exception):
+    """Base class for model call errors that the default model retry strategy retries.
+
+    ``should_backoff`` says whether a retry waits for the backoff delay first.
+    """
+
+    @property
+    def should_backoff(self) -> bool:
+        """Whether a retry waits for the backoff delay first."""
+        return True
+
+
+class ModelThrottledException(RetriableModelException):
     """Exception raised when the model is throttled.
 
     This exception is raised when the model is throttled by the service. This typically occurs when the service is
@@ -74,7 +88,7 @@ class ModelThrottledException(Exception):
     pass
 
 
-class ModelNetworkException(Exception):
+class ModelNetworkException(RetriableModelException):
     """Exception raised when the connection to the model provider fails, before or while the response is received.
 
     Covers refused, reset and dropped connections and connect timeouts, but not read timeouts. Retrying the same
@@ -89,6 +103,30 @@ class ModelNetworkException(Exception):
         """
         self.message = message
         super().__init__(message)
+
+
+class EmptyToolUseException(RetriableModelException, ValueError):
+    """Exception raised when the model stops with ``tool_use`` but its reply contains no toolUse block.
+
+    The reply is discarded and kept on ``reply``. A retry re-asks the model without waiting for the backoff.
+    """
+
+    def __init__(self, reply: Message) -> None:
+        """Initialize exception.
+
+        Args:
+            reply: The discarded model reply.
+        """
+        self.reply = reply
+        super().__init__(
+            'Model returned stop_reason "tool_use" but the response contains no toolUse block. '
+            "The reply was discarded rather than reported as a completed turn."
+        )
+
+    @property
+    def should_backoff(self) -> bool:
+        """Retry immediately: the model answered, so waiting does not help."""
+        return False
 
 
 class SessionException(Exception):

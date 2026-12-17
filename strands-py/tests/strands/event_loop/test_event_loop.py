@@ -38,6 +38,7 @@ from strands.tools.registry import ToolRegistry
 from strands.types._events import EventLoopStopEvent
 from strands.types.exceptions import (
     ContextWindowOverflowException,
+    EmptyToolUseException,
     EventLoopException,
     MaxTokensReachedException,
     ModelThrottledException,
@@ -1282,9 +1283,10 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
 
 @pytest.mark.asyncio
 async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt(
-    agent, model, messages, agenerator, alist, hook_provider
+    mock_sleep, agent, model, messages, agenerator, alist, hook_provider
 ):
-    attempts = 3
+    # The default ModelRetryStrategy max_attempts.
+    attempts = 6
     model.stream.side_effect = [
         agenerator(
             [
@@ -1303,10 +1305,16 @@ async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt
     ]
 
     stream = strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})
-    with pytest.raises(ValueError, match="no toolUse block"):
+    with pytest.raises(EmptyToolUseException, match="no toolUse block") as caught:
         await alist(stream)
 
     assert model.stream.call_count == attempts
+    assert mock_sleep.call_args_list == [call(0)] * (attempts - 1)
+    assert caught.value.reply == {
+        "role": "assistant",
+        "content": [{"text": "<thinking>let me look that up</parameter>"}],
+        "metadata": ANY,
+    }
     assert agent.messages == messages
     assert agent.event_loop_metrics.accumulated_usage == {
         "inputTokens": 10 * attempts,
@@ -1317,8 +1325,11 @@ async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt
 
     _, events = hook_provider.get_events()
     after_events = [event for event in events if isinstance(event, AfterModelCallEvent)]
-    assert [event.stop_response.stop_reason for event in after_events] == ["tool_use"] * attempts
-    assert [event.attempt_count for event in after_events] == [1, 2, 3]
+    assert [(event.attempt_count, event.stop_response) for event in after_events] == [
+        (attempt, None) for attempt in range(1, attempts + 1)
+    ]
+    assert all(isinstance(event.exception, EmptyToolUseException) for event in after_events)
+    assert after_events[-1].exception is caught.value
 
 
 @pytest.mark.asyncio

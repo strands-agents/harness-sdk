@@ -12,7 +12,7 @@ from strands.hooks import AfterInvocationEvent, AfterModelCallEvent, HookRegistr
 from strands.retry import BackoffContext, ConstantBackoff, LinearBackoff, RetryDecision
 from strands.retry.model_retry_strategy import _wait_for_retry_delay
 from strands.types._events import EventLoopThrottleEvent
-from strands.types.exceptions import ModelNetworkException, ModelThrottledException
+from strands.types.exceptions import EmptyToolUseException, ModelNetworkException, ModelThrottledException
 
 # ModelRetryStrategy Tests
 
@@ -102,6 +102,23 @@ async def test_model_retry_strategy_retry_on_network_exception(mock_sleep):
 
     assert event.retry is True
     assert mock_sleep.sleep_calls == [0.5]
+
+
+@pytest.mark.asyncio
+async def test_model_retry_strategy_retries_without_backoff_when_should_backoff_is_false(mock_sleep):
+    strategy = ModelRetryStrategy(max_attempts=3, initial_delay=2, max_delay=60)
+    events = [
+        AfterModelCallEvent(agent=Mock(), exception=EmptyToolUseException(reply={"role": "assistant", "content": []}))
+        for _ in range(3)
+    ]
+
+    for event in events:
+        await strategy._handle_after_model_call(event)
+
+    assert [event.retry for event in events] == [True, True, False]
+    assert mock_sleep.sleep_calls == [0, 0]
+    assert strategy._last_delay == 0
+    assert strategy._backwards_compatible_event_to_yield is None
 
 
 @pytest.mark.asyncio
