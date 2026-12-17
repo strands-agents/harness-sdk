@@ -22,7 +22,7 @@ from strands.models.routing import (
 from strands.models.routing.router import _candidate_label, _RoutingState
 from strands.multiagent import GraphBuilder
 from strands.session.repository_session_manager import RepositorySessionManager
-from strands.types.exceptions import ModelThrottledException
+from strands.types.exceptions import ModelRefusalException, ModelThrottledException
 from tests.fixtures.mock_session_repository import MockedSessionRepository
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -871,6 +871,129 @@ def test_fallback_resets_retry_budget_so_next_candidate_gets_fresh_retries():
 
     assert result.message["content"][0]["text"] == "recovered"
     assert attempt_counts == [1, 2, 3, 1, 2, 3]
+
+
+class _RefusingModel(_CountingModel):
+    def __init__(self, stop_reason="refusal"):
+        super().__init__("partial")
+        self._stop_reason = stop_reason
+
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            yield {"messageStop": {"stopReason": self._stop_reason}} if "messageStop" in event else event
+
+
+class _OpensOnFirstThenDeclines:
+    def __init__(self):
+        self.contexts = []
+
+    async def select(self, context, **kwargs):
+        self.contexts.append(context)
+        return context.candidates[0] if len(self.contexts) == 1 else None
+
+
+def _answer(result):
+    return result.message["content"][0]["text"]
+
+
+@pytest.mark.parametrize("stop_reason", ["refusal", "content_filtered"])
+def test_should_answer_with_the_next_model_and_keep_it_when_a_safety_filter_stops_the_response(stop_reason):
+    refusing = _RefusingModel(stop_reason)
+    fallback = _CountingModel("answer")
+    agent = Agent(model=ModelRouter([refusing, fallback], switch_on_refusal=True), callback_handler=None)
+
+    answers = [_answer(agent("hello")), _answer(agent("again"))]
+
+    assert {
+        "answers": answers,
+        "calls": (refusing.calls, fallback.calls),
+        "history": [[block["text"] for block in message["content"]] for message in agent.messages],
+    } == {
+        "answers": ["answer", "answer"],
+        "calls": (1, 2),
+        "history": [["hello"], ["answer"], ["again"], ["answer"]],
+    }
+
+
+def test_should_record_the_refusal_for_the_strategy_when_a_safety_filter_stops_the_response():
+    strategy = _OpensOnFirstThenDeclines()
+    router = ModelRouter([_RefusingModel(), _CountingModel("answer")], strategy=strategy, switch_on_refusal=True)
+    agent = Agent(model=router, callback_handler=None)
+
+    agent("hello")
+
+    [attempt] = strategy.contexts[1].attempts
+    assert {
+        "candidates": strategy.contexts[1].candidates,
+        "refused": attempt.candidate,
+        "exception": (type(attempt.exception), attempt.exception.stop_reason),
+    } == {
+        "candidates": (router.candidates[1],),
+        "refused": router.candidates[0],
+        "exception": (ModelRefusalException, "refusal"),
+    }
+
+
+def test_should_keep_the_refusal_when_switch_on_refusal_is_not_set():
+    refusing = _RefusingModel()
+    fallback = _CountingModel("answer")
+    agent = Agent(model=ModelRouter([refusing, fallback]), callback_handler=None)
+
+    result = agent("hello")
+
+    assert (result.stop_reason, refusing.calls, fallback.calls) == ("refusal", 1, 0)
+
+
+def test_should_use_the_first_candidate_that_has_not_refused_when_the_opening_strategy_declines():
+    refusing = _RefusingModel()
+    fallback = _CountingModel("answer")
+    router = ModelRouter([refusing, fallback], strategy=_OpensOnFirstThenDeclines(), switch_on_refusal=True)
+    agent = Agent(model=router, callback_handler=None)
+
+    first = agent("hello")
+    second = agent("again")
+
+    assert (first.stop_reason, _answer(second), refusing.calls) == ("refusal", "answer", 1)
+
+
+def test_should_offer_every_candidate_again_when_all_of_them_refused():
+    first, second = _RefusingModel(), _RefusingModel()
+    agent = Agent(model=ModelRouter([first, second], switch_on_refusal=True), callback_handler=None)
+
+    stop_reasons = [agent("hello").stop_reason, agent("again").stop_reason]
+
+    assert (stop_reasons, first.calls, second.calls) == (["refusal", "refusal"], 2, 2)
+
+
+def test_should_route_each_agent_on_its_own_refusals_when_agents_share_a_router():
+    refusing = _RefusingModel()
+    fallback = _CountingModel("answer")
+    router = ModelRouter([refusing, fallback], switch_on_refusal=True)
+    first, second = Agent(model=router, callback_handler=None), Agent(model=router, callback_handler=None)
+
+    first("hello")
+    second("hello")
+    first("again")
+
+    assert (refusing.calls, fallback.calls) == (2, 3)
+
+
+def test_should_leave_a_refusal_alone_when_another_hook_already_asked_for_a_retry():
+    refusing = _RefusingModel()
+    fallback = _CountingModel("answer")
+    agent = Agent(model=ModelRouter([refusing, fallback], switch_on_refusal=True), callback_handler=None)
+    claimed = []
+
+    def retry_first_refusal(event):
+        if event.stop_response is not None and not claimed:
+            claimed.append(event.stop_response.stop_reason)
+            event.retry = True
+
+    agent.hooks.add_callback(AfterModelCallEvent, retry_first_refusal)
+
+    result = agent("hello")
+
+    assert (_answer(result), refusing.calls, fallback.calls, claimed) == ("answer", 2, 1, ["refusal"])
 
 
 # --- state scoping / lifecycle ---

@@ -19,7 +19,7 @@ from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
 import strands
-from strands import Agent, ModelRetryStrategy, Plugin, ToolContext
+from strands import Agent, Plugin, ToolContext
 from strands.agent import AgentResult
 from strands.agent._agent_as_tool import _AgentAsTool
 from strands.agent.conversation_manager.null_conversation_manager import NullConversationManager
@@ -4612,14 +4612,13 @@ def test_agent_user_tool_use_check_preserves_valid_history_and_assistant_resume(
 
 
 class _FilteredThenOkModel(MockedModelProvider):
-    def __init__(self, agent_responses, stop_reason="content_filtered", filtered_responses=1):
+    def __init__(self, agent_responses, stop_reason="content_filtered"):
         super().__init__(agent_responses)
         self.first_stop_reason = stop_reason
-        self.filtered_responses = filtered_responses
 
     def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
         for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
-            if "messageStop" in event and self.index < self.filtered_responses:
+            if "messageStop" in event and self.index == 0:
                 yield {"messageStop": {"stopReason": self.first_stop_reason}}
             else:
                 yield event
@@ -4660,63 +4659,4 @@ def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_req
         ],
         "same_tracking_id": True,
         "sent_partial": False,
-    }
-
-
-@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
-def test_agent_answers_from_a_retry_when_the_retry_strategy_retries_refusals(stop_reason):
-    model = _FilteredThenOkModel(
-        [
-            {"role": "assistant", "content": [{"text": "half an ans"}]},
-            {"role": "assistant", "content": [{"text": "ok"}]},
-        ],
-        stop_reason,
-    )
-    stream_spy = unittest.mock.Mock(wraps=model.stream)
-    model.stream = stream_spy
-    agent = Agent(model=model, callback_handler=None, retry_strategy=ModelRetryStrategy(refusal_retries=1))
-
-    result = agent("first")
-
-    assert {
-        "stop_reason": result.stop_reason,
-        "model_calls": stream_spy.call_count,
-        "stored": [message["content"] for message in agent.messages],
-        "retried_with_partial": "half an ans" in json.dumps(stream_spy.call_args_list[1].args[0]),
-    } == {
-        "stop_reason": "end_turn",
-        "model_calls": 2,
-        "stored": [[{"text": "first"}], [{"text": "ok"}]],
-        "retried_with_partial": False,
-    }
-
-
-def test_agent_keeps_the_refusal_and_its_placeholder_when_every_retry_is_refused():
-    model = _FilteredThenOkModel(
-        [
-            {"role": "assistant", "content": [{"text": "first try"}]},
-            {"role": "assistant", "content": [{"text": "second try"}]},
-        ],
-        "refusal",
-        filtered_responses=2,
-    )
-    stream_spy = unittest.mock.Mock(wraps=model.stream)
-    model.stream = stream_spy
-    agent = Agent(model=model, callback_handler=None, retry_strategy=ModelRetryStrategy(refusal_retries=1))
-
-    result = agent("first")
-
-    assert {
-        "stop_reason": result.stop_reason,
-        "model_calls": stream_spy.call_count,
-        "stored": agent.messages[1]["content"],
-    } == {
-        "stop_reason": "refusal",
-        "model_calls": 2,
-        "stored": [
-            {
-                "text": "[This response was stopped by a safety filter (stop reason: refusal). "
-                "Its partial output was removed from the conversation.]"
-            }
-        ],
     }

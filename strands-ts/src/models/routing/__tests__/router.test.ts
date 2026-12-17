@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
-import { CancelledError } from '../../../errors.js'
+import { CancelledError, ModelRefusalError } from '../../../errors.js'
 import { AfterModelCallEvent, BeforeInvocationEvent } from '../../../hooks/events.js'
 import { ToolRegistry } from '../../../registry/tool-registry.js'
-import { Message, TextBlock } from '../../../types/messages.js'
+import { Message, TextBlock, type StopReason } from '../../../types/messages.js'
 import { ModelRouter, RoutingCandidate } from '../router.js'
 import type { InvocationState, LocalAgent } from '../../../types/agent.js'
 import type { HookCallbackOptions, HookableEventConstructor } from '../../../hooks/types.js'
@@ -90,6 +90,21 @@ function failureEvent(
     attemptCount: 1,
     invocationState,
     error,
+  })
+}
+
+function stopEvent(
+  agent: LocalAgent,
+  selectedModel: MockMessageModel,
+  invocationState: InvocationState,
+  stopReason: StopReason
+): AfterModelCallEvent {
+  return new AfterModelCallEvent({
+    agent,
+    model: selectedModel,
+    attemptCount: 1,
+    invocationState,
+    stopData: { message: new Message({ role: 'assistant', content: [new TextBlock('partial')] }), stopReason },
   })
 }
 
@@ -568,6 +583,152 @@ describe('ModelRouter', () => {
 
       expect(nextFailure.retry).toBeUndefined()
       expect(router.getRoutedModel(agent, state)).toBe(second)
+    })
+  })
+
+  describe('refusal routing', () => {
+    it.each(['refusal', 'contentFiltered'] as const)(
+      'should switch candidates when a safety filter stops the response with %s',
+      async (stopReason) => {
+        const first = model('first')
+        const second = model('second')
+        const strategy = new RecordingStrategy(0, 0)
+        const router = new ModelRouter([first, second], { strategy, switchOnRefusal: true })
+        const { agent, hooks, middleware } = mockAgent(first)
+        const state: InvocationState = {}
+        router.attachToAgent(agent)
+        await middleware[0]!(invokeContext(agent, state))
+
+        const refused = stopEvent(agent, first, state, stopReason)
+        await afterModelHook(hooks).callback(refused as never)
+
+        expect({ retry: refused.retry, model: router.getRoutedModel(agent, state) }).toEqual({
+          retry: true,
+          model: second,
+        })
+        expect(strategy.contexts[1]!.candidates).toEqual([router.candidates[1]])
+        expect(strategy.contexts[1]!.attempts).toEqual([
+          {
+            candidate: router.candidates[0],
+            exception: expect.objectContaining({ name: 'ModelRefusalError', stopReason }),
+          },
+        ])
+        expect(strategy.contexts[1]!.attempts[0]!.exception).toBeInstanceOf(ModelRefusalError)
+      }
+    )
+
+    it('should keep a refused response as a success when switchOnRefusal is not set', async () => {
+      const first = model('first')
+      const strategy = new RecordingStrategy(0, 1, 0)
+      const router = new ModelRouter([first, model('second')], { strategy })
+      const { agent, hooks, middleware } = mockAgent(first)
+      const state: InvocationState = {}
+      router.attachToAgent(agent)
+      await middleware[0]!(invokeContext(agent, state))
+
+      const refused = stopEvent(agent, first, state, 'refusal')
+      await afterModelHook(hooks).callback(refused as never)
+      await middleware[0]!(invokeContext(agent, {}))
+
+      expect({ retry: refused.retry, model: router.getRoutedModel(agent, state) }).toEqual({
+        retry: undefined,
+        model: first,
+      })
+      expect(strategy.contexts.map((context) => context.candidates)).toEqual([router.candidates, router.candidates])
+    })
+
+    it('should open later invocations on a candidate that has not refused', async () => {
+      const first = model('first')
+      const second = model('second')
+      const router = new ModelRouter([first, second], { switchOnRefusal: true, maxSwitches: 0 })
+      const { agent, hooks, middleware } = mockAgent(first)
+      const state: InvocationState = {}
+      router.attachToAgent(agent)
+      await middleware[0]!(invokeContext(agent, state))
+
+      const refused = stopEvent(agent, first, state, 'refusal')
+      await afterModelHook(hooks).callback(refused as never)
+      const nextModel = (await middleware[0]!(invokeContext(agent, {}))).model
+
+      expect({ retry: refused.retry, nextModel }).toEqual({ retry: undefined, nextModel: second })
+    })
+
+    it('should use the first candidate that has not refused when the opening strategy declines', async () => {
+      const first = model('first')
+      const second = model('second')
+      const router = new ModelRouter([first, second], { strategy: new RecordingStrategy(0), switchOnRefusal: true })
+      const { agent, hooks, middleware } = mockAgent(first)
+      const state: InvocationState = {}
+      router.attachToAgent(agent)
+      await middleware[0]!(invokeContext(agent, state))
+
+      await afterModelHook(hooks).callback(stopEvent(agent, first, state, 'refusal') as never)
+
+      expect((await middleware[0]!(invokeContext(agent, {}))).model).toBe(second)
+    })
+
+    it('should offer every candidate again once all of them have refused', async () => {
+      const first = model('first')
+      const second = model('second')
+      const strategy = new RecordingStrategy(0, 0, 0, 0)
+      const router = new ModelRouter([first, second], { strategy, switchOnRefusal: true })
+      const { agent, hooks, middleware } = mockAgent(first)
+      const state: InvocationState = {}
+      router.attachToAgent(agent)
+      await middleware[0]!(invokeContext(agent, state))
+
+      const firstRefusal = stopEvent(agent, first, state, 'refusal')
+      await afterModelHook(hooks).callback(firstRefusal as never)
+      const secondRefusal = stopEvent(agent, second, state, 'refusal')
+      await afterModelHook(hooks).callback(secondRefusal as never)
+      const nextModel = (await middleware[0]!(invokeContext(agent, {}))).model
+
+      expect({ first: firstRefusal.retry, second: secondRefusal.retry, nextModel }).toEqual({
+        first: true,
+        second: undefined,
+        nextModel: first,
+      })
+      expect(strategy.contexts.map((context) => context.candidates)).toEqual([
+        router.candidates,
+        [router.candidates[1]],
+        router.candidates,
+        router.candidates,
+      ])
+    })
+
+    it('should keep refusals apart for agents that share a router', async () => {
+      const first = model('first')
+      const strategy = new RecordingStrategy(0, 0, 0)
+      const router = new ModelRouter([first, model('second')], { strategy, switchOnRefusal: true })
+      const refusing = mockAgent(first)
+      const other = mockAgent(first)
+      const state: InvocationState = {}
+      router.attachToAgent(refusing.agent)
+      router.attachToAgent(other.agent)
+      await refusing.middleware[0]!(invokeContext(refusing.agent, state))
+
+      await afterModelHook(refusing.hooks).callback(stopEvent(refusing.agent, first, state, 'refusal') as never)
+      await other.middleware[0]!(invokeContext(other.agent, {}))
+
+      expect(strategy.contexts.at(-1)!.candidates).toEqual(router.candidates)
+    })
+
+    it('should leave a refusal alone when another hook already asked for a retry', async () => {
+      const first = model('first')
+      const strategy = new RecordingStrategy(0, 0)
+      const router = new ModelRouter([first, model('second')], { strategy, switchOnRefusal: true })
+      const { agent, hooks, middleware } = mockAgent(first)
+      const state: InvocationState = {}
+      router.attachToAgent(agent)
+      await middleware[0]!(invokeContext(agent, state))
+
+      const refused = stopEvent(agent, first, state, 'refusal')
+      refused.retry = true
+      await afterModelHook(hooks).callback(refused as never)
+      await middleware[0]!(invokeContext(agent, {}))
+
+      expect(router.getRoutedModel(agent, state)).toBe(first)
+      expect(strategy.contexts.map((context) => context.candidates)).toEqual([router.candidates, router.candidates])
     })
   })
 

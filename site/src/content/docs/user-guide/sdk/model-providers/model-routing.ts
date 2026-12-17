@@ -28,6 +28,20 @@ async function modelRoutingOrderedFallback() {
   // --8<-- [end:mr_fallback]
 }
 
+async function modelRoutingRefusal() {
+  // --8<-- [start:mr_refusal]
+  const router = new ModelRouter(
+    [
+      new BedrockModel({ modelId: 'global.anthropic.claude-opus-5-5' }),
+      new BedrockModel({ modelId: 'global.anthropic.claude-opus-4-8' }),
+    ],
+    { switchOnRefusal: true }
+  )
+  const agent = new Agent({ model: router })
+  // --8<-- [end:mr_refusal]
+  return agent
+}
+
 async function modelRoutingClassifier() {
   // --8<-- [start:mr_classify]
   const routingPolicy =

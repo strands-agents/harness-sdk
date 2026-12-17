@@ -84,36 +84,33 @@ cargo add tokio --features time
 <Tabs>
 <Tab label="Python">
 
-| Parameter         | Type              | Default                                                                            | Description                                                                                                                                |
-| ----------------- | ----------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `max_attempts`    | `int`             | `6`                                                                                | Total number of attempts including the initial call. Set to `1` to disable retries.                                                        |
-| `initial_delay`   | `float`           | `4`                                                                                | Seconds to wait before the first retry. Subsequent retries double this value.                                                              |
-| `max_delay`       | `float`           | `240`                                                                              | Maximum seconds to wait between retries. Caps the exponential growth.                                                                      |
-| `backoff`         | `BackoffStrategy` | `ExponentialBackoff(base_delay=initial_delay, max_delay=max_delay, jitter="none")` | Computes delay between retries. Cannot be combined with `initial_delay` or `max_delay`. See [Backoff Strategies](#backoff-strategies).     |
-| `refusal_retries` | `int`             | `0`                                                                                | Times to call the model again after a safety filter stops its response. See [Retrying Safety Filter Stops](#retrying-safety-filter-stops). |
+| Parameter       | Type              | Default                                                                            | Description                                                                                                                            |
+| --------------- | ----------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_attempts`  | `int`             | `6`                                                                                | Total number of attempts including the initial call. Set to `1` to disable retries.                                                    |
+| `initial_delay` | `float`           | `4`                                                                                | Seconds to wait before the first retry. Subsequent retries double this value.                                                          |
+| `max_delay`     | `float`           | `240`                                                                              | Maximum seconds to wait between retries. Caps the exponential growth.                                                                  |
+| `backoff`       | `BackoffStrategy` | `ExponentialBackoff(base_delay=initial_delay, max_delay=max_delay, jitter="none")` | Computes delay between retries. Cannot be combined with `initial_delay` or `max_delay`. See [Backoff Strategies](#backoff-strategies). |
 
 </Tab>
 <Tab label="TypeScript">
 
 `DefaultModelRetryStrategy` accepts:
 
-| Parameter        | Type              | Default                                                   | Description                                                                                                                                |
-| ---------------- | ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `maxAttempts`    | `number`          | `6`                                                       | Total number of attempts including the initial call. Must be `>= 1`.                                                                       |
-| `backoff`        | `BackoffStrategy` | `new ExponentialBackoff({ baseMs: 4000, maxMs: 240000 })` | Computes delay between retries. See [Backoff Strategies](#backoff-strategies).                                                             |
-| `refusalRetries` | `number`          | `0`                                                       | Times to call the model again after a safety filter stops its response. See [Retrying Safety Filter Stops](#retrying-safety-filter-stops). |
+| Parameter     | Type              | Default                                                   | Description                                                                    |
+| ------------- | ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `maxAttempts` | `number`          | `6`                                                       | Total number of attempts including the initial call. Must be `>= 1`.           |
+| `backoff`     | `BackoffStrategy` | `new ExponentialBackoff({ baseMs: 4000, maxMs: 240000 })` | Computes delay between retries. See [Backoff Strategies](#backoff-strategies). |
 
 </Tab>
 <Tab label="Rust">
 
 `DefaultModelRetryStrategyOptions` accepts:
 
-| Parameter         | Type                       | Default                         | Description                                                                                                                                |
-| ----------------- | -------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `max_attempts`    | `u32`                      | `6`                             | Total attempts, including the initial call.                                                                                                |
-| `backoff`         | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                                                                                            |
-| `is_retryable`    | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it.                                                                      |
-| `refusal_retries` | `u32`                      | `0`                             | Times to call the model again after a safety filter stops its response. See [Retrying Safety Filter Stops](#retrying-safety-filter-stops). |
+| Parameter      | Type                       | Default                         | Description                                                           |
+| -------------- | -------------------------- | ------------------------------- | --------------------------------------------------------------------- |
+| `max_attempts` | `u32`                      | `6`                             | Total attempts, including the initial call.                           |
+| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                       |
+| `is_retryable` | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it. |
 
 </Tab>
 </Tabs>
@@ -250,46 +247,6 @@ Other errors propagate immediately unless you expand the retryable set.
 </Tabs>
 
 To extend or narrow the retryable set, see [Custom Retry Logic](#custom-retry-logic).
-
-## Retrying Safety Filter Stops
-
-A safety filter can stop a model response with the stop reason
-<Syntax py="content_filtered" ts="contentFiltered" rs="StopReason::ContentFiltered" /> or
-<Syntax py="refusal" ts="refusal" rs="StopReason::Refusal" />. The same request can pass on a second try, so the
-strategy can call the model again for you. Set <Syntax py="refusal_retries" ts="refusalRetries" rs="refusal_retries" />
-to retry such a stop at once, with no wait, up to that many times per model call. The default, `0`, never does.
-
-<Tabs>
-<Tab label="Python">
-
-```python
-from strands import Agent, ModelRetryStrategy
-
-agent = Agent(retry_strategy=ModelRetryStrategy(refusal_retries=3))
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```typescript
---8<-- "user-guide/sdk/agents/retry-strategies_imports.ts:default_strategy_imports"
-
---8<-- "user-guide/sdk/agents/retry-strategies.ts:refusal_retries"
-```
-
-</Tab>
-<Tab label="Rust">
-
-```rust
---8<-- "user-guide/sdk/agents/retry-strategies.rs:refusal_retries"
-```
-
-</Tab>
-</Tabs>
-
-The refused output of a retried attempt never enters the conversation, and the next attempt does not send it. Stream
-events from that attempt were already delivered to your consumer. When every retry is refused, the agent stops with that
-stop reason, as it does without retries. See [Know why the loop stopped](./lifecycle-controls.md#know-why-the-loop-stopped).
 
 ## Custom Retry Logic
 

@@ -22,6 +22,7 @@ fn router(models: Vec<RoutingCandidate>, strategy: impl RoutingStrategy) -> Mode
         ModelRouterOptions {
             strategy: Some(Arc::new(strategy)),
             max_switches: None,
+            switch_on_refusal: false,
         },
     )
     .unwrap()
@@ -123,6 +124,35 @@ async fn succeed(attachment: &RouterAttachment, agent: &mut LocalAgent) {
     let mut event = AfterModelCallEvent::new(agent, InvocationState::new(), model, 1)
         .with_stop_data(ModelStopResponse::new(message, StopReason::EndTurn));
     attachment.on_model_result(&mut event).await;
+}
+
+async fn stop(attachment: &RouterAttachment, agent: &mut LocalAgent, stop_reason: StopReason) -> bool {
+    let model = attachment.routed_model().unwrap();
+    let message = Message::new(Role::Assistant, vec![ContentBlock::text("partial")]);
+    let mut event = AfterModelCallEvent::new(agent, InvocationState::new(), model, 1)
+        .with_stop_data(ModelStopResponse::new(message, stop_reason));
+    attachment.on_model_result(&mut event).await;
+    event.retry()
+}
+
+fn switching_on_refusal(models: Vec<RoutingCandidate>, strategy: impl RoutingStrategy) -> ModelRouter {
+    ModelRouter::new(
+        models,
+        ModelRouterOptions {
+            strategy: Some(Arc::new(strategy)),
+            max_switches: None,
+            switch_on_refusal: true,
+        },
+    )
+    .unwrap()
+}
+
+fn asked_candidates(strategy: &Recording) -> Vec<Vec<RoutingCandidate>> {
+    strategy
+        .contexts()
+        .iter()
+        .map(|context| context.candidates.clone())
+        .collect()
 }
 
 fn down() -> Error {
@@ -345,6 +375,7 @@ fn broken_nested() -> RoutingCandidate {
         ModelRouterOptions {
             strategy: Some(Arc::new(Failing)),
             max_switches: None,
+            switch_on_refusal: false,
         },
     )
     .unwrap();
@@ -432,6 +463,7 @@ fn capped(models: Vec<RoutingCandidate>, strategy: Recording, max_switches: u32)
         ModelRouterOptions {
             strategy: Some(Arc::new(strategy)),
             max_switches: Some(max_switches),
+            switch_on_refusal: false,
         },
     )
     .unwrap()
@@ -559,4 +591,157 @@ async fn forwards_the_agent_metadata_to_the_routed_alternate() {
         Some(crate::types::AgentMetadata::new().with_session_id("routed"))
     );
     assert!(primary.requests().is_empty());
+}
+
+#[tokio::test]
+async fn should_switch_candidates_when_a_safety_filter_stops_the_response() {
+    for stop_reason in [StopReason::Refusal, StopReason::ContentFiltered] {
+        let (first, second) = (model("first"), model("second"));
+        let strategy = Recording::new(&[0, 0]);
+        let router = switching_on_refusal(vec![first.into(), second.clone().into()], strategy.clone());
+        let mut agent = local_agent();
+        let attachment = RouterAttachment::attach(router.clone(), &agent);
+        open(&attachment, &agent).await;
+
+        assert!(stop(&attachment, &mut agent, stop_reason.clone()).await);
+
+        assert!(routed_is(&attachment, &second));
+        let asked = &strategy.contexts()[1];
+        assert_eq!(asked.candidates, [router.candidates()[1].clone()]);
+        assert_eq!(
+            asked.attempts,
+            [RoutingAttempt::failure(
+                router.candidates()[0].clone(),
+                RoutingFailure::new(
+                    "ModelRefusalError",
+                    format!(
+                        "a safety filter stopped the model response (stop reason: {})",
+                        stop_reason.as_str()
+                    )
+                ),
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_keep_a_refused_response_as_a_success_when_switch_on_refusal_is_not_set() {
+    let first = model("first");
+    let strategy = Recording::new(&[0, 1, 0]);
+    let router = router(vec![first.clone().into(), model("second").into()], strategy.clone());
+    let mut agent = local_agent();
+    let attachment = RouterAttachment::attach(router.clone(), &agent);
+    open(&attachment, &agent).await;
+
+    assert!(!stop(&attachment, &mut agent, StopReason::Refusal).await);
+    assert!(routed_is(&attachment, &first));
+    attachment.clear();
+    open(&attachment, &agent).await;
+
+    assert_eq!(
+        asked_candidates(&strategy),
+        [router.candidates().to_vec(), router.candidates().to_vec()]
+    );
+}
+
+#[tokio::test]
+async fn should_open_later_invocations_on_a_candidate_that_has_not_refused() {
+    let (first, second) = (model("first"), model("second"));
+    let options = ModelRouterOptions {
+        strategy: None,
+        max_switches: Some(0),
+        switch_on_refusal: true,
+    };
+    let router = ModelRouter::new(
+        [RoutingCandidate::from(first), RoutingCandidate::from(second.clone())],
+        options,
+    )
+    .unwrap();
+    let mut agent = local_agent();
+    let attachment = RouterAttachment::attach(router, &agent);
+    open(&attachment, &agent).await;
+
+    assert!(!stop(&attachment, &mut agent, StopReason::Refusal).await);
+    attachment.clear();
+
+    assert!(same_model(&open(&attachment, &agent).await, &second));
+}
+
+#[tokio::test]
+async fn should_use_the_first_candidate_that_has_not_refused_when_the_opening_strategy_declines() {
+    let (first, second) = (model("first"), model("second"));
+    let router = switching_on_refusal(vec![first.into(), second.clone().into()], Recording::new(&[0]));
+    let mut agent = local_agent();
+    let attachment = RouterAttachment::attach(router, &agent);
+    open(&attachment, &agent).await;
+
+    stop(&attachment, &mut agent, StopReason::Refusal).await;
+    attachment.clear();
+
+    assert!(same_model(&open(&attachment, &agent).await, &second));
+}
+
+#[tokio::test]
+async fn should_offer_every_candidate_again_once_all_of_them_have_refused() {
+    let (first, second) = (model("first"), model("second"));
+    let strategy = Recording::new(&[0, 0, 0, 0]);
+    let router = switching_on_refusal(vec![first.clone().into(), second.into()], strategy.clone());
+    let mut agent = local_agent();
+    let attachment = RouterAttachment::attach(router.clone(), &agent);
+    open(&attachment, &agent).await;
+
+    let first_refusal = stop(&attachment, &mut agent, StopReason::Refusal).await;
+    let second_refusal = stop(&attachment, &mut agent, StopReason::Refusal).await;
+    attachment.clear();
+    let next = open(&attachment, &agent).await;
+
+    assert_eq!((first_refusal, second_refusal), (true, false));
+    assert!(same_model(&next, &first));
+    let all = router.candidates().to_vec();
+    assert_eq!(
+        asked_candidates(&strategy),
+        [all.clone(), vec![all[1].clone()], all.clone(), all]
+    );
+}
+
+#[tokio::test]
+async fn should_keep_refusals_apart_for_agents_that_share_a_router() {
+    let strategy = Recording::new(&[0, 0, 0]);
+    let router = switching_on_refusal(vec![model("first").into(), model("second").into()], strategy.clone());
+    let mut refusing = local_agent();
+    let other = local_agent();
+    let refusing_attachment = RouterAttachment::attach(router.clone(), &refusing);
+    let other_attachment = RouterAttachment::attach(router.clone(), &other);
+    open(&refusing_attachment, &refusing).await;
+
+    stop(&refusing_attachment, &mut refusing, StopReason::Refusal).await;
+    open(&other_attachment, &other).await;
+
+    assert_eq!(asked_candidates(&strategy).last().unwrap(), router.candidates());
+}
+
+#[tokio::test]
+async fn should_leave_a_refusal_alone_when_another_hook_already_asked_for_a_retry() {
+    let first = model("first");
+    let strategy = Recording::new(&[0, 0]);
+    let router = switching_on_refusal(vec![first.clone().into(), model("second").into()], strategy.clone());
+    let mut agent = local_agent();
+    let attachment = RouterAttachment::attach(router.clone(), &agent);
+    open(&attachment, &agent).await;
+
+    {
+        let message = Message::new(Role::Assistant, vec![ContentBlock::text("partial")]);
+        let mut event = AfterModelCallEvent::new(&mut agent, InvocationState::new(), first.clone(), 1)
+            .with_stop_data(ModelStopResponse::new(message, StopReason::Refusal));
+        event.set_retry(true);
+        attachment.on_model_result(&mut event).await;
+    }
+    assert!(routed_is(&attachment, &first));
+    attachment.clear();
+    open(&attachment, &agent).await;
+
+    assert_eq!(
+        asked_candidates(&strategy),
+        [router.candidates().to_vec(), router.candidates().to_vec()]
+    );
 }

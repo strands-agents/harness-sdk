@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 307 (242 unit, 65 integ) |
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5568 (5287 unit, 281 integ) |
-| Ported cases | 4582 (4534 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5541 |
+| TS cases in in-scope rows | 5569 (5288 unit, 281 integ) |
+| Ported cases | 4583 (4535 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5542 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -57,10 +57,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/__tests__/errors.test.ts`
 
 - Rust tests: `strands/src/error.rs`
-- Ported / total: 20 / 32
+- Ported / total: 20 / 33
 - Gaps: Not ported: 3 of the 4 "is an instance of Error" cases (the type system guarantees it; the `ModelError` one is
-  ported), the 3 `isFetchNetworkError` cases (fetch `TypeError` detection; the providers map reqwest errors) and the 6
-  `normalizeError` cases (JS throws arbitrary values)
+  ported), the 3 `isFetchNetworkError` cases (fetch `TypeError` detection; the providers map reqwest errors), the 6
+  `normalizeError` cases (JS throws arbitrary values) and the `ModelRefusalError` case (Rust has no such error; the
+  router records a refusal as a `RoutingFailure` named `ModelRefusalError`, checked in
+  `strands/src/models/routing/router/tests.rs`)
 
 ### `src/__tests__/interrupt.test.ts`
 
@@ -340,15 +342,14 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
 - Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
-- Ported / total: 21 / 23
+- Ported / total: 16 / 17
 - Gaps:
   - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
     duplicate-strategy warning (by strategy `name()`).
   - "waits the full delay when it exceeds the setTimeout limit" runs on the paused tokio timer
     (`keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit`).
   - Not ported: "throws without retrying when computeRetryDecision returns waitMs %s" (compile-time: `RetryDecision::Retry` holds a
-    `Duration`, which cannot be NaN, negative or infinite); "should reject refusalRetries of %s" (compile-time:
-    `refusal_retries` is a `u32`)
+    `Duration`, which cannot be NaN, negative or infinite)
 
 ### `src/hooks/__tests__/registry.test.ts`
 
@@ -461,7 +462,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 156 / 170 (hand count, 169 call sites)
+- Ported / total: 154 / 168 (hand count, 167 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by
@@ -2218,7 +2219,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/models/routing/__tests__/router.test.ts`
 
 - Rust tests: `strands/src/models/routing/router/tests.rs`
-- Ported / total: 18 / 22
+- Ported / total: 25 / 29
 - Gaps:
   - Not ported: subclassed candidates (no inheritance), a non-async `select` returning a Promise, plugin attachment of a
     router (`ModelRouter` is not a `Plugin`) and `select` returning `null`.
@@ -2255,7 +2256,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.model-routing.test.ts`
 
 - Rust tests: `strands/tests/agent_model_routing.rs`, `strands/src/models/routing/router/tests.rs` (agent metadata)
-- Ported / total: 10 / 10
+- Ported / total: 11 / 11
 - Gaps: The plugin-rejection half of "honors maxSwitches zero and rejects plugin attachment" is a compile error. The
   agent-metadata case sets the metadata directly (no session manager on this branch). Rust adds `aux_model` and
   `set_model` rejecting a router

@@ -108,6 +108,7 @@ fn make_agent(deferred_tool_loading: Option<DeferredToolLoading>, options: Optio
                 ModelRouterOptions {
                     strategy: Some(Arc::new(Second)),
                     max_switches: None,
+                    switch_on_refusal: false,
                 },
             )
             .unwrap();

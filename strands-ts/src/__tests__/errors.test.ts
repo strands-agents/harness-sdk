@@ -5,6 +5,7 @@ import {
   MaxTokensError,
   ModelThrottledError,
   ModelNetworkError,
+  ModelRefusalError,
   isFetchNetworkError,
   normalizeError,
 } from '../errors.js'
@@ -205,6 +206,19 @@ describe('ModelNetworkError', () => {
       name: 'ModelNetworkError',
       message: 'Language model stream error: Failed to fetch',
       cause,
+    })
+  })
+})
+
+describe('ModelRefusalError', () => {
+  it('should be a ModelError that keeps the stop reason when a safety filter stops the response', () => {
+    const error = new ModelRefusalError('contentFiltered')
+
+    expect(error).toBeInstanceOf(ModelError)
+    expect(error).toMatchObject({
+      name: 'ModelRefusalError',
+      message: 'a safety filter stopped the model response (stop reason: contentFiltered)',
+      stopReason: 'contentFiltered',
     })
   })
 })

@@ -19,7 +19,8 @@ use strands::models::routing::{ModelRouter, ModelRouterOptions, RoutingCandidate
 use strands::testing::{MockModel, MockTurn};
 use strands::{
     Agent, BoxError, ConstantBackoff, ConstantBackoffOptions, ContentBlock, DefaultModelRetryStrategy,
-    DefaultModelRetryStrategyOptions, Error, InvocationState, InvokeOptions, Model, RetryStrategy, async_trait,
+    DefaultModelRetryStrategyOptions, Error, InvocationState, InvokeOptions, Model, RetryStrategy, Role, StopReason,
+    async_trait,
 };
 
 #[derive(Clone, Default)]
@@ -75,6 +76,7 @@ fn router(models: Vec<Arc<dyn Model>>, strategy: Option<Indexed>, max_switches: 
         ModelRouterOptions {
             strategy: strategy.map(|strategy| Arc::new(strategy) as Arc<dyn RoutingStrategy>),
             max_switches,
+            switch_on_refusal: false,
         },
     )
     .unwrap()
@@ -319,6 +321,34 @@ async fn honors_max_switches_zero_and_rejects_plugin_attachment() {
     let error = agent.invoke("hello").await.err().unwrap();
 
     assert_eq!(error.to_string(), "primary down");
+}
+
+#[tokio::test]
+async fn should_answer_a_refused_turn_with_the_next_model_and_open_later_turns_on_it() {
+    let primary = MockModel::new().with_turn(MockTurn::text("partial").with_stop_reason(StopReason::Refusal));
+    let fallback = MockModel::new().with_turn("first answer").with_turn("second answer");
+    let options = ModelRouterOptions {
+        switch_on_refusal: true,
+        ..ModelRouterOptions::default()
+    };
+    let mut agent = agent(ModelRouter::new(vec![shared(&primary), shared(&fallback)], options).unwrap());
+
+    let first = agent.invoke("hello").await.unwrap();
+    let second = agent.invoke("again").await.unwrap();
+
+    assert_eq!(
+        [
+            first.last_message().content.clone(),
+            second.last_message().content.clone()
+        ],
+        [
+            vec![ContentBlock::text("first answer")],
+            vec![ContentBlock::text("second answer")]
+        ]
+    );
+    assert_eq!((primary.requests().len(), fallback.requests().len()), (1, 2));
+    let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::User, Role::Assistant]);
 }
 
 #[test]

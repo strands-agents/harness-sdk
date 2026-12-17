@@ -1,12 +1,10 @@
 use std::future::pending;
-use std::sync::atomic::AtomicU32;
 
 use super::*;
 use crate::cancel::{CancelHandle, CancelOptions};
 use crate::error::{ModelNetworkError, ModelThrottledError};
 use crate::retry::backoff_strategy::{ConstantBackoff, ConstantBackoffOptions};
 use crate::retry::model_retry_strategy::{ModelAttempt, Sleeper, TokioSleeper, retry_model};
-use crate::types::StopReason;
 
 #[derive(Default)]
 struct RecordingSleeper(Mutex<Vec<Duration>>);
@@ -64,7 +62,6 @@ fn throttled(message: &str) -> Error {
 fn failed(error: &Error, attempt_count: u32) -> ModelAttempt<'_> {
     ModelAttempt {
         error: Some(error),
-        stop_reason: None,
         attempt_count,
         retry: false,
         cancel_signal: None,
@@ -72,41 +69,7 @@ fn failed(error: &Error, attempt_count: u32) -> ModelAttempt<'_> {
 }
 
 async fn run(strategy: &dyn ModelRetryStrategy, attempt: ModelAttempt<'_>, sleeper: &RecordingSleeper) -> bool {
-    retry_model(strategy, attempt, &AtomicU32::default(), sleeper)
-        .await
-        .unwrap()
-}
-
-fn stopped(stop_reason: &StopReason, attempt_count: u32) -> ModelAttempt<'_> {
-    ModelAttempt {
-        error: None,
-        stop_reason: Some(stop_reason),
-        attempt_count,
-        retry: false,
-        cancel_signal: None,
-    }
-}
-
-fn retrying_refusals(refusal_retries: u32) -> DefaultModelRetryStrategy {
-    DefaultModelRetryStrategy::new(
-        DefaultModelRetryStrategyOptions::builder()
-            .refusal_retries(refusal_retries)
-            .build(),
-    )
-    .unwrap()
-}
-
-async fn retries_of(strategy: &dyn ModelRetryStrategy, attempts: Vec<ModelAttempt<'_>>) -> Vec<bool> {
-    let refusals_retried = AtomicU32::default();
-    let mut retries = Vec::new();
-    for attempt in attempts {
-        retries.push(
-            retry_model(strategy, attempt, &refusals_retried, &NeverSleeper)
-                .await
-                .unwrap(),
-        );
-    }
-    retries
+    retry_model(strategy, attempt, sleeper).await.unwrap()
 }
 
 fn contexts(backoff: &RecordingBackoff) -> Vec<(u32, Option<Duration>)> {
@@ -180,11 +143,7 @@ async fn keeps_waiting_when_the_delay_exceeds_the_set_timeout_limit() {
     let strategy = constant(3, ms(3_000_000_000));
     let error = throttled("rate limited");
     let started = tokio::time::Instant::now();
-    assert!(
-        retry_model(&strategy, failed(&error, 1), &AtomicU32::default(), &TokioSleeper)
-            .await
-            .unwrap()
-    );
+    assert!(retry_model(&strategy, failed(&error, 1), &TokioSleeper).await.unwrap());
     assert!(started.elapsed() >= ms(3_000_000_000));
 }
 
@@ -223,8 +182,7 @@ async fn ends_the_wait_early_when_cancellation_fires() {
         cancel_signal: Some(&signal),
         ..failed(&error, 1)
     };
-    let refusals_retried = AtomicU32::default();
-    let retry = retry_model(&strategy, attempt, &refusals_retried, &NeverSleeper);
+    let retry = retry_model(&strategy, attempt, &NeverSleeper);
     let cancel = async {
         tokio::task::yield_now().await;
         handle.cancel(CancelOptions::default());
@@ -248,74 +206,11 @@ async fn does_nothing_for_a_successful_call() {
     let sleeper = RecordingSleeper::default();
     let attempt = ModelAttempt {
         error: None,
-        stop_reason: None,
         attempt_count: 1,
         retry: false,
         cancel_signal: None,
     };
     assert!(!run(&strategy, attempt, &sleeper).await);
-}
-
-#[tokio::test]
-async fn should_retry_a_stop_at_once_until_refusal_retries_is_used_up() {
-    for stop_reason in [StopReason::Refusal, StopReason::ContentFiltered] {
-        let strategy = retrying_refusals(2);
-        let attempts = vec![
-            stopped(&stop_reason, 1),
-            stopped(&stop_reason, 2),
-            stopped(&stop_reason, 3),
-        ];
-        assert_eq!(
-            retries_of(&strategy, attempts).await,
-            [true, true, false],
-            "{stop_reason:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn should_not_retry_the_stop_when_refusal_retries_is_not_set() {
-    let strategy = DefaultModelRetryStrategy::default();
-    assert_eq!(
-        retries_of(&strategy, vec![stopped(&StopReason::Refusal, 1)]).await,
-        [false]
-    );
-}
-
-#[tokio::test]
-async fn should_start_a_fresh_refusal_budget_when_a_new_model_call_begins() {
-    let strategy = retrying_refusals(1);
-    let refusal = StopReason::Refusal;
-    let attempts = vec![stopped(&refusal, 1), stopped(&refusal, 2), stopped(&refusal, 1)];
-    assert_eq!(retries_of(&strategy, attempts).await, [true, false, true]);
-}
-
-#[tokio::test]
-async fn should_not_use_the_refusal_budget_when_another_hook_already_asked_for_a_retry() {
-    let strategy = retrying_refusals(1);
-    let refusal = StopReason::Refusal;
-    let retried_elsewhere = ModelAttempt {
-        retry: true,
-        ..stopped(&refusal, 1)
-    };
-    let attempts = vec![retried_elsewhere, stopped(&refusal, 2)];
-    assert_eq!(retries_of(&strategy, attempts).await, [true, true]);
-}
-
-#[tokio::test]
-async fn should_leave_a_stop_alone() {
-    let strategy = retrying_refusals(3);
-    for stop_reason in [
-        StopReason::EndTurn,
-        StopReason::MaxTokens,
-        StopReason::GuardrailIntervened,
-    ] {
-        assert_eq!(
-            retries_of(&strategy, vec![stopped(&stop_reason, 1)]).await,
-            [false],
-            "{stop_reason:?}"
-        );
-    }
 }
 
 #[tokio::test]

@@ -640,6 +640,7 @@ fn classifier_router(classifier: &MockModel, candidates: Vec<RoutingCandidate>) 
         ModelRouterOptions {
             strategy: Some(Arc::new(strategy)),
             max_switches: None,
+            switch_on_refusal: false,
         },
     )
     .unwrap()
