@@ -86,11 +86,12 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
 
 ### Interrupt id format
 
-- Difference: SDK-generated interrupt ids start with a `v1:` version prefix and use snake_case names with a uuid5 of
-  the interrupt name (`v1:before_tool_call:<toolUseId>:<uuid5>`). strands-ts and strands-rs use camelCase names and the
+- Difference: SDK-generated interrupt ids start with a `v1:` version prefix and use snake_case names, often with a
+  uuid5 (for example `v1:before_tool_call:<toolUseId>:<uuid5>`). strands-ts and strands-rs use camelCase names and the
   raw interrupt name with no version prefix (`hook:beforeToolCall:<toolUseId>:<name>`). This includes the namespaces
   that sub-agent tools add to a child's interrupts on the parent: `v1:agent_as_tool`, `v1:subagent`, `v1:swarm` and
-  `v1:graph` here; `agent_as_tool`, `subagent`, `swarm` and `graph` in strands-ts
+  `v1:graph` here; `agent_as_tool`, `subagent`, `swarm` and `graph` in strands-ts. The swarm and graph tools' child
+  ids differ the same way (`v1:swarm:<toolUseId>` here, `swarm:<toolUseId>` in strands-ts)
 - Reason: Each SDK shipped its own id scheme, and the ids are stored in sessions. Changing either side leaves
   interrupts saved by existing sessions unmatched on resume
   ([#5578](https://github.com/strands-agents/harness-sdk/issues/5578)). No way to get the strands-ts ids
