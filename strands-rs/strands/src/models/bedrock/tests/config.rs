@@ -488,6 +488,34 @@ async fn sends_an_explicit_max_tokens_over_the_model_info_output_ceiling() {
 }
 
 #[tokio::test]
+async fn merges_an_additional_args_inference_config_over_the_default_max_tokens() {
+    let config = BedrockModelConfig {
+        additional_args: Some(json!({"inferenceConfig": {"stopSequences": ["ZZQXJ"]}})),
+        ..with_model_id("anthropic.claude-sonnet-4-6")
+    };
+    assert_eq!(
+        sent_inference_config(config).await,
+        json!({"maxTokens": 128_000, "stopSequences": ["ZZQXJ"]})
+    );
+}
+
+#[tokio::test]
+async fn lets_additional_args_inference_config_keys_win_over_the_typed_options() {
+    let (model, transport) = provider(BedrockModelConfig {
+        temperature: Some(0.5),
+        additional_args: Some(json!({
+            "inferenceConfig": {"maxTokens": 2},
+            "performanceConfig": {"latency": "optimized"}
+        })),
+        ..config("anthropic.claude-sonnet-4-6", Some(1), None)
+    });
+    run(&model, request(hello(), Options::default())).await;
+    let request = transport.last();
+    assert_eq!(request["inferenceConfig"], json!({"maxTokens": 2, "temperature": 0.5}));
+    assert_eq!(request["performanceConfig"], json!({"latency": "optimized"}));
+}
+
+#[tokio::test]
 async fn re_resolves_the_default_max_tokens_when_model_id_changes() {
     let (model, transport) = provider(with_model_id("anthropic.claude-sonnet-4-6"));
     model
