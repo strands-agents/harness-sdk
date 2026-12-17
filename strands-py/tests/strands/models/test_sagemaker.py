@@ -1542,9 +1542,9 @@ def _model_returning_content(endpoint_config, content):
     ],
 )
 async def test_structured_output_repeated_document(endpoint_config, messages, alist, caplog, content, document_count):
-    model = _model_returning_content(endpoint_config, content)
-
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
     with caplog.at_level("WARNING", logger="strands.models.sagemaker"):
+        model = _model_returning_content(endpoint_config, content)
         events = await alist(model.structured_output(_Person, messages))
 
     assert events[-1] == {"output": _Person(name="John", age=30)}
@@ -1574,31 +1574,28 @@ async def test_structured_output_invalid_content_raises(endpoint_config, message
 
 
 @pytest.mark.asyncio
-async def test_structured_output_repeated_document_too_deep_to_compare_raises(endpoint_config, messages):
-    class TooDeep(dict):
-        def __eq__(self, other):
-            raise RecursionError
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "No content found in SageMaker response"),
+        ("", "No content found in SageMaker response"),
+        ("   ", "Failed to parse structured output: Expecting value"),
+    ],
+)
+async def test_structured_output_missing_content_raises(endpoint_config, messages, content, message):
+    model = _model_returning_content(endpoint_config, content)
 
-    model = _model_returning_content(endpoint_config, '{"name":"John","age":30}\n{"name":"John","age":30}')
-    raw_decode = json.JSONDecoder.raw_decode
-
-    def decode_content_too_deep(text, idx=0):
-        # Only the response content; the request body is also parsed with json.loads
-        return (TooDeep(), 24) if text.startswith('{"name"') else raw_decode(json.JSONDecoder(), text, idx)
-
-    with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=decode_content_too_deep):
-        with pytest.raises(ValueError, match="Failed to parse structured output: Extra data") as raised:
-            await anext(model.structured_output(_Person, messages))
-
-    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+    with pytest.raises(ValueError, match=message):
+        await anext(model.structured_output(_Person, messages))
 
 
 @pytest.mark.asyncio
 async def test_structured_output_repeated_invalid_document_raises(endpoint_config, messages, caplog):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
     document = '{"name":"John","age":"thirty"}'
-    model = _model_returning_content(endpoint_config, f"{document}\n{document}")
 
     with caplog.at_level("WARNING", logger="strands.models.sagemaker"):
+        model = _model_returning_content(endpoint_config, f"{document}\n{document}")
         with pytest.raises(ValueError, match="Failed to parse structured output: 1 validation error") as raised:
             await anext(model.structured_output(_Person, messages))
 
