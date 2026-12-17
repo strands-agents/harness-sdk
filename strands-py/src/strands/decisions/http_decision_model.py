@@ -80,7 +80,7 @@ class HttpDecisionModel(DecisionModel):
     ``ValueError`` for request-level violations or a URL from ``auth`` that breaks the endpoint
     rules, ``httpx.HTTPStatusError`` for a redirect or any other non-2xx response,
     ``httpx.TimeoutException`` when the request exceeds ``timeout``, and
-    ``StructuredOutputException`` for a malformed response. Errors from ``auth`` and other
+    ``DecisionProviderResponseException`` for a malformed response. Errors from ``auth`` and other
     transport errors propagate unchanged.
 
     Example:

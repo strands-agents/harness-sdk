@@ -61,7 +61,7 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   `botocore.ClientError`, provider-SDK errors) propagate as-is, and the SDK's own typed exceptions
   (`ContextWindowOverflowException`, `ModelThrottledException`, `ModelNetworkException`,
   `DecisionProviderResponseException`) are siblings with no shared parent. For the HTTP decision providers (TypeSafe,
-  Decisions API), catch every failure in one clause with `except (DecisionProviderResponseException,
+  Decisions API, `HttpDecisionModel`), catch every failure in one clause with `except (DecisionProviderResponseException,
   ModelThrottledException, ContextWindowOverflowException, httpx.HTTPError)`; `SageMakerDecisionModel` additionally
   propagates `botocore.exceptions.ClientError` and `BotoCoreError` (see its error table)
 - Reason: Python chose to let vendor exceptions propagate from day one; retro-fitting a base would either reparent live

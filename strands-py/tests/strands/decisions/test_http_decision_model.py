@@ -23,7 +23,7 @@ from botocore.exceptions import NoCredentialsError
 
 from strands.decisions import HttpDecisionModel, Uncertain, sigv4_auth
 from strands.decisions.http_decision_model import HttpDecisionModelAuth
-from strands.types.exceptions import ModelThrottledException, StructuredOutputException
+from strands.types.exceptions import DecisionProviderResponseException, ModelThrottledException
 
 _LOCAL_ENDPOINT = "http://localhost:8000/v1/systemone"
 _LAMBDA_ENDPOINT = "https://abc123.lambda-url.us-east-1.on.aws/v1/systemone"
@@ -273,7 +273,7 @@ async def test_maps_http_failures_to_errors_that_name_the_provider_and_status():
 async def test_reports_an_empty_http_answer_as_an_invalid_response(status: int):
     decision = _create(http_client=_client(lambda request: httpx.Response(status)))
 
-    with pytest.raises(StructuredOutputException, match="decision provider response must be an object"):
+    with pytest.raises(DecisionProviderResponseException, match="decision provider response must be an object"):
         await decision.ask("state", _QUESTIONS)
 
 
