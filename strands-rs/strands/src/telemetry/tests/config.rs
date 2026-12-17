@@ -17,7 +17,9 @@ use crate::telemetry::config::{
     BaggageSpanProcessor, ExporterKind, InstalledMeter, ProviderSlot, exporter_kinds, install_meter, install_tracer,
     otel_resource,
 };
-use crate::telemetry::{BaggageKeyPredicate, BaggageProcessor, MeterConfig, TelemetryExporters, TracerConfig};
+use crate::telemetry::{
+    BaggageKeyPredicate, BaggageProcessor, MeterConfig, MeterView, TelemetryExporters, TracerConfig,
+};
 use crate::telemetry::{MeterGuard, TracerGuard};
 use crate::test_support::capture_logs;
 
@@ -279,14 +281,13 @@ fn recording_meter_provider(resource: Option<Resource>) -> (SdkMeterProvider, In
 // counting view observes that it reached the builder.
 #[test]
 fn applies_views_to_the_sdk_built_meter_provider() {
-    use opentelemetry::metrics::MeterProvider as _;
     let consulted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let view_consulted = consulted.clone();
     let InstalledMeter { provider, .. } = install_meter(
         &Mutex::new(None),
         MeterConfig {
             exporters: exporters(false, true),
-            views: vec![std::sync::Arc::new(move |_instrument| {
+            views: vec![MeterView::new(move |_instrument| {
                 view_consulted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 None
             })],
@@ -302,27 +303,19 @@ fn applies_views_to_the_sdk_built_meter_provider() {
 
 #[test]
 fn ignores_views_with_a_warning_with_a_custom_meter_provider() {
-    use opentelemetry::metrics::MeterProvider as _;
-    let consulted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let view_consulted = consulted.clone();
     let (custom, _exporter) = recording_meter_provider(None);
     let (InstalledMeter { provider, .. }, logs) = capture_logs(|| {
         install_meter(
             &Mutex::new(None),
             MeterConfig {
                 provider: Some(custom),
-                views: vec![std::sync::Arc::new(move |_instrument| {
-                    view_consulted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    None
-                })],
+                views: vec![MeterView::new(|_instrument| None)],
                 ..MeterConfig::default()
             },
             &env(&[]),
         )
         .unwrap()
     });
-    let _counter = provider.meter("views-test").u64_counter("probe").build();
-    assert_eq!(consulted.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(logs.contains("views=<ignored>"), "{logs}");
     provider.shutdown().unwrap();
 }

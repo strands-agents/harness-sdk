@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use opentelemetry::baggage::BaggageExt;
 use opentelemetry::propagation::TextMapCompositePropagator;
@@ -162,12 +162,14 @@ pub struct TracerConfig {
     pub baggage_processor: Option<BaggageProcessor>,
 }
 
-/// A view for the provider [`setup_meter`] builds (`ViewOptions`): maps an instrument to the
-/// stream it should produce, or `None` to leave it unchanged.
-pub type MeterView = Arc<dyn Fn(&Instrument) -> Option<Stream> + Send + Sync>;
+crate::callback::callback! {
+    /// A view for the provider [`setup_meter`] builds (`ViewOptions`): maps an instrument to the
+    /// stream it should produce, or `None` to leave it unchanged.
+    pub struct MeterView(Fn(&Instrument) -> Option<Stream>);
+}
 
 /// Configuration for [`setup_meter`] (`MeterConfig`).
-#[derive(Clone, Default, bon::Builder)]
+#[derive(Debug, Clone, Default, bon::Builder)]
 pub struct MeterConfig {
     /// A provider the caller built; it is registered as is and `exporters` and `views` are
     /// ignored.
@@ -178,16 +180,6 @@ pub struct MeterConfig {
     /// Views of the provider the SDK builds, e.g. to rename, re-aggregate or drop instruments.
     #[builder(default)]
     pub views: Vec<MeterView>,
-}
-
-impl fmt::Debug for MeterConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MeterConfig")
-            .field("provider", &self.provider)
-            .field("exporters", &self.exporters)
-            .field("views", &self.views.len())
-            .finish()
-    }
 }
 
 /// The tracer provider [`setup_tracer`] registered. Dropping the guard flushes the provider;
