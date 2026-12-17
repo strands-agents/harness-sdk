@@ -1590,6 +1590,25 @@ async def test_structured_output_missing_content_raises(endpoint_config, message
 
 
 @pytest.mark.asyncio
+async def test_structured_output_deeply_nested_document_raises(endpoint_config, messages):
+    content = '[[{"name":"John","age":30}]]'
+    model = _model_returning_content(endpoint_config, content)
+    loads = json.loads
+
+    def loads_overflowing_on_content(text, *args, **kwargs):
+        if text == content:
+            raise RecursionError
+        return loads(text, *args, **kwargs)
+
+    # the depth at which json.loads overflows depends on the platform's stack size
+    with unittest.mock.patch.object(json, "loads", side_effect=loads_overflowing_on_content):
+        with pytest.raises(ValueError, match="Failed to parse structured output") as raised:
+            await anext(model.structured_output(_Person, messages))
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
+@pytest.mark.asyncio
 async def test_structured_output_repeated_invalid_document_raises(endpoint_config, messages, caplog):
     """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
     document = '{"name":"John","age":"thirty"}'

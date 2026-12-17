@@ -776,7 +776,7 @@ class SageMakerAIModel(OpenAIModel):
                 try:
                     content_data, document_count = _load_json_allowing_repeats(message["content"])
                     parsed_output = output_model(**content_data)
-                except (json.JSONDecodeError, TypeError, ValueError) as e:
+                except (json.JSONDecodeError, TypeError, ValueError, RecursionError) as e:
                     raise ValueError(f"Failed to parse structured output: {e}") from e
                 if document_count > 1:
                     logger.warning(
