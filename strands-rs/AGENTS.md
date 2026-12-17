@@ -58,7 +58,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p strands --no-deps                       
 RUSTDOCFLAGS="-D warnings" cargo doc -p strands --no-deps --no-default-features
 cargo +1.96.0 check --workspace --all-features   # MSRV
 cargo deny check
-python3 strands-rs/docs/parity-sweep.py          # every TS spec has a PARITY row
+python3 strands-rs/docs/parity-sweep.py          # every TS spec has a PARITY section
 ```
 
 Redirect long output to a file and read the tail. Run the gates one after another: two cargo commands sharing a target
@@ -146,4 +146,4 @@ other. `cargo publish` by hand fails: `0.0.0` is the reserved placeholder on cra
 
 Follow [docs/TESTING.md](docs/TESTING.md). Port the TS spec that covers the code, keep the snake_case form of each TS
 `it(...)` name, and record the mapping in [docs/PARITY.md](docs/PARITY.md); `docs/parity-sweep.py --write` checks that
-every TS spec has exactly one row and refreshes the totals.
+every TS spec has exactly one section and refreshes the totals.

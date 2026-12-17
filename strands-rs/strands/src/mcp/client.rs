@@ -36,11 +36,15 @@ use crate::types::{JsonObject, JsonValue};
 /// The client name sent in the MCP handshake unless `application_name` overrides it.
 pub const DEFAULT_CLIENT_NAME: &str = "strands-agents-rs-sdk";
 
+/// The startup budget for connect (transport start plus the MCP `initialize` handshake) unless
+/// `startup_timeout` overrides it.
+pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
 const NOT_CONNECTED: &str = "MCP server failed to connect. Call connect(true) to retry.";
 const MAX_TOOL_NAME_LENGTH: usize = 64;
 const DEFAULT_LIST_MAX_PAGES: u32 = 64;
 const LIST_CHANGED_DEBOUNCE: Duration = Duration::from_millis(300);
-const MAX_TIMER_DELAY_MS: u128 = 2_147_483_647;
+pub(crate) const MAX_TIMER_DELAY_MS: u128 = 2_147_483_647;
 const INVALID_REQUEST: i32 = -32600;
 const INVALID_PARAMS: i32 = -32602;
 
@@ -82,6 +86,9 @@ pub struct McpClientOptions {
     /// Skips connection failures and overlong prefixed tool names with warnings.
     #[builder(default)]
     pub continue_on_error: bool,
+    /// Bounds the whole connect: transport start plus the MCP `initialize` handshake. Expiry
+    /// drops the attempt and fails the connection. [`DEFAULT_STARTUP_TIMEOUT`] when absent.
+    pub startup_timeout: Option<Duration>,
     /// Receives the server's log messages; they go to `tracing` when absent.
     #[builder(into)]
     pub log_handler: Option<McpLogHandler>,
@@ -99,6 +106,7 @@ impl fmt::Debug for McpClientOptions {
             .field("progress_callback", &self.progress_callback.is_some())
             .field("elicitation_callback", &self.elicitation_callback.is_some())
             .field("continue_on_error", &self.continue_on_error)
+            .field("startup_timeout", &self.startup_timeout)
             .field("log_handler", &self.log_handler.is_some())
             .finish()
     }
@@ -177,6 +185,7 @@ struct Settings {
     progress_callback: Option<McpProgressCallback>,
     elicitation_callback: Option<Arc<dyn ElicitationCallback>>,
     continue_on_error: bool,
+    startup_timeout: Duration,
     log_handler: Option<McpLogHandler>,
     disable_mcp_instrumentation: bool,
     trace_carrier: TraceCarrierFn,
@@ -324,14 +333,14 @@ async fn race<T>(
     }
 }
 
-fn validate_timeout(timeout: Option<Duration>) -> std::result::Result<(), McpError> {
+pub(crate) fn validate_timeout(timeout: Option<Duration>, name: &str) -> std::result::Result<(), McpError> {
     let Some(timeout) = timeout else {
         return Ok(());
     };
     let millis = timeout.as_millis();
     if millis == 0 || millis > MAX_TIMER_DELAY_MS || timeout.subsec_nanos() % 1_000_000 != 0 {
         return Err(McpError::other(format!(
-            "MCP call timeout must be a positive safe integer no greater than {MAX_TIMER_DELAY_MS}"
+            "{name} must be a positive safe integer no greater than {MAX_TIMER_DELAY_MS}"
         )));
     }
     Ok(())
@@ -470,7 +479,9 @@ impl McpClient {
     /// # Errors
     ///
     /// Both or neither of `transport` and `url`; `auth`, `auth_provider` or `headers` without
-    /// `url`; both `auth` and `auth_provider`; an invalid URL or header.
+    /// `url`; both `auth` and `auth_provider`; an invalid URL or header; a `startup_timeout`
+    /// that is zero, not a whole number of milliseconds, or over the timer cap (as the per-call
+    /// timeout).
     pub fn new(config: McpClientConfig) -> Result<Self> {
         Self::with_trace_carrier(config, current_trace_carrier)
     }
@@ -482,6 +493,7 @@ impl McpClient {
     }
 
     pub(crate) fn with_trace_carrier(config: McpClientConfig, trace_carrier: TraceCarrierFn) -> Result<Self> {
+        validate_timeout(config.options.startup_timeout, "MCP startup timeout")?;
         let transport = resolve_transport(&config)?;
         Ok(Self::from_parts(transport, config.options, trace_carrier))
     }
@@ -502,6 +514,7 @@ impl McpClient {
             progress_callback: options.progress_callback,
             elicitation_callback: options.elicitation_callback,
             continue_on_error: options.continue_on_error,
+            startup_timeout: options.startup_timeout.unwrap_or(DEFAULT_STARTUP_TIMEOUT),
             log_handler: options.log_handler,
             disable_mcp_instrumentation: options.disable_mcp_instrumentation,
             trace_carrier,
@@ -1018,7 +1031,7 @@ impl McpClient {
     /// Arguments that are not a JSON object, an invalid timeout, a failed connection, a
     /// protocol error from the server, a timeout or the cancellation.
     pub async fn call_tool(&self, tool: &McpTool, args: JsonValue, options: McpCallToolOptions) -> Result<JsonValue> {
-        validate_timeout(options.timeout)?;
+        validate_timeout(options.timeout, "MCP call timeout")?;
         let signal = options.cancel_signal.as_ref();
         let (peer, router) = self.live_connection(signal).await?;
         let params = self.prepare_tool_call(tool, args)?;
@@ -1250,7 +1263,15 @@ async fn run_connect(inner: &Arc<Inner>, reconnect: bool) -> std::result::Result
     if reconnect {
         close_previous(inner, generation).await?;
     }
-    let established = establish(inner).await;
+    // Dropping a timed-out attempt is safe: rmcp's child-process transport kills the spawned
+    // server on drop, and HTTP transports close their streams.
+    let established = match tokio::time::timeout(inner.settings.startup_timeout, establish(inner)).await {
+        Ok(established) => established,
+        Err(_) => Err(McpError::startup_timeout(
+            inner.settings.name.as_str(),
+            inner.settings.startup_timeout,
+        )),
+    };
     let (result, stale) = store_connection(inner, generation, established);
     if let Some(service) = stale {
         let _ = service.cancel().await;
