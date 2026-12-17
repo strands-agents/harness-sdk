@@ -127,6 +127,8 @@ function openDialog(
     this.open = false
   }
   const revealed: string[] = []
+  const searches: { term: string; clickedFilter?: string }[] = []
+  document.addEventListener('strands:search', (event) => searches.push((event as CustomEvent).detail))
   window.Element.prototype.scrollIntoView = function (this: HTMLElement) {
     revealed.push(this.dataset.searchOption ?? this.dataset.searchLanguage ?? '')
   }
@@ -143,6 +145,7 @@ function openDialog(
   return {
     ...fake,
     revealed,
+    searches,
     one,
     type: async (term: string) => {
       input.value = term
@@ -227,6 +230,20 @@ describe('site search dialog', () => {
     await dialog.type('agent')
     await dialog.type('agents')
     expect(dialog.revealed).toEqual(['Harness + SDK', 'Python'])
+  })
+
+  it('names the clicked filter in the search event, for analytics', async () => {
+    const dialog = openDialog('/docs/user-guide/sdk/tools/', { language: 'python' })
+    await dialog.type('agent')
+    dialog.calls.at(-1)!.answer()
+    await settle()
+    await dialog.click('[data-search-language=""]')
+    dialog.calls.at(-1)!.answer()
+    await settle()
+    await dialog.click('[data-search-option="Box"]')
+    dialog.calls.at(-1)!.answer()
+    await settle()
+    expect(dialog.searches.map((search) => search.clickedFilter)).toEqual([undefined, 'All languages', 'Box'])
   })
 
   it('selects only the clicked product and hides the language group', async () => {

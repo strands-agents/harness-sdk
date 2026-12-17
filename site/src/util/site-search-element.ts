@@ -160,7 +160,8 @@ export function defineSiteSearch(
       for (const filter of this.#languageFilters) {
         filter.addEventListener('click', () => {
           this.#languageChosen = true
-          this.#selectLanguage(filter.dataset.searchLanguage || undefined)
+          const language = filter.dataset.searchLanguage || undefined
+          this.#selectLanguage(language, language ?? 'All languages')
         })
       }
       this.#more.addEventListener('click', () => this.#showMore())
@@ -213,7 +214,7 @@ export function defineSiteSearch(
       for (const option of this.#options) option.button.setAttribute('aria-pressed', String(option === selected))
       this.#languageGroup.hidden = !selected.hasLanguages
       this.#revealSelected()
-      this.#run()
+      this.#run(selected.label)
     }
 
     /** Scrolls each phone filter row so its selected filter shows; the sidebar already shows them all. */
@@ -230,15 +231,17 @@ export function defineSiteSearch(
       if (language !== this.#language) this.#selectLanguage(language)
     }
 
-    #selectLanguage(language: string | undefined) {
+    /** `clicked` names the filter the reader clicked, when the change came from one. */
+    #selectLanguage(language: string | undefined, clicked?: string) {
       this.#language = language
       for (const filter of this.#languageFilters) {
         filter.setAttribute('aria-pressed', String((filter.dataset.searchLanguage || undefined) === language))
       }
-      this.#run()
+      this.#run(clicked)
     }
 
-    async #run() {
+    /** Searches the current input; `clickedFilter` names the filter click that started it, if any. */
+    async #run(clickedFilter?: string) {
       const generation = ++this.#generation
       const isCurrent = () => generation === this.#generation
       const term = this.#input.value.trim()
@@ -274,7 +277,7 @@ export function defineSiteSearch(
           unfilteredCount: search.unfilteredResultCount,
           language: typeof filters.language === 'string' ? filters.language : undefined,
         })
-        const detail = { term, resultCount: search.results.length, filters: filterLabels(filters) }
+        const detail = { term, resultCount: search.results.length, filters: filterLabels(filters), clickedFilter }
         this.#doc.dispatchEvent(new win.CustomEvent('strands:search', { detail }))
       } catch {
         if (isCurrent()) this.#fail()
