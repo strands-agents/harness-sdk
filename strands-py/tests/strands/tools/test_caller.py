@@ -129,6 +129,22 @@ async def test_agent_tool_invoke_async_returns_the_last_value_a_streaming_tool_y
 
 
 @pytest.mark.asyncio
+async def test_agent_tool_invoke_async_calls_an_agent_tool_twice_in_a_row():
+    reply = {"role": "assistant", "content": [{"text": "tall"}]}
+    inner = Agent(
+        name="inner", description="Knows tigers.", model=MockedModelProvider([reply, reply]), callback_handler=None
+    )
+    agent = Agent(tools=[inner.as_tool()], callback_handler=None)
+
+    tru_results = [
+        await agent.tool.inner.invoke_async(input="first"),
+        await agent.tool.inner.invoke_async(input="again"),
+    ]
+
+    assert [result["status"] for result in tru_results] == ["success", "success"]
+
+
+@pytest.mark.asyncio
 async def test_agent_tool_stream_async(randint, model, streaming_tool):
     agent = Agent(model=model, tools=[streaming_tool])
     conversation_manager_spy = unittest.mock.Mock(wraps=agent.conversation_manager)

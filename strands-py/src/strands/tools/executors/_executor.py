@@ -723,8 +723,10 @@ async def _run_tool(
             invocation_context=ctx.invocation_context,
         )
     stream_kwargs = {**extra_kwargs, "_tool_context": tool_context} if tool_context is not None else extra_kwargs
+    tool_stream: Any = None
     try:
-        async for event in ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs):
+        tool_stream = ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs)
+        async for event in tool_stream:
             if isinstance(event, ToolInterruptEvent):
                 yield event
                 return
@@ -758,6 +760,8 @@ async def _run_tool(
             exception=error,
         )
         return
+    finally:
+        await _close_tool_stream(tool_stream)
 
     # Non-SDK tool: no ToolResultEvent was emitted, so the last raw value is the result.
     # A tool that streamed nothing at all has no result — surface an error result rather
@@ -772,6 +776,16 @@ async def _run_tool(
         )
         return
     yield ToolResultEvent(cast(ToolResult, last_raw_event))
+
+
+async def _close_tool_stream(tool_stream: Any) -> None:
+    """Close a tool's stream so its cleanup, such as an agent-as-tool releasing its agent, runs now.
+
+    Left open, the stream's ``finally`` runs only when the generator is garbage-collected.
+    """
+    aclose = getattr(tool_stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
 
 
 @dataclass
