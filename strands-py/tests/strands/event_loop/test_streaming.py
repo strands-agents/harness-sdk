@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import inspect
 import threading
@@ -1321,6 +1322,46 @@ async def test_process_stream_adds_the_usage_once_when_the_consumer_stops(agener
     await stream.aclose()
 
     assert invocation_context.usage == {"turns_taken": 0, "inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
+
+
+@pytest.mark.asyncio
+async def test_process_stream_closes_the_model_stream_when_cancelled():
+    closed = asyncio.Event()
+
+    async def chunks():
+        try:
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "x"}, "contentBlockIndex": 0}}
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    signal = threading.Event()
+    stream = strands.event_loop.streaming.process_stream(chunks(), cancel_signal=signal)
+    await anext(stream)
+    signal.set()
+    event = await anext(stream)
+
+    assert event.stop_reason == "cancelled"
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_process_stream_closes_the_model_stream_when_the_consumer_stops():
+    closed = asyncio.Event()
+
+    async def chunks():
+        try:
+            yield {"messageStart": {"role": "assistant"}}
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    stream = strands.event_loop.streaming.process_stream(chunks())
+    await anext(stream)
+    await stream.aclose()
+
+    assert closed.is_set()
 
 
 @pytest.mark.asyncio

@@ -684,8 +684,10 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ### MCP tool-list changes
 
-- Difference: Tools a server adds or removes after a `list_changed` notification reach the agent's registry before its
-  next model call; strands-ts swaps them in as soon as the refresh completes
+- Difference: A refresh that completes while the agent is idle reaches the registry at the agent's next `&mut` use: a
+  model call, a direct tool call (`agent.tool(..)`) or `tool_registry_mut()`. Until then `tools()` and `tool_registry()`
+  list the old tools; strands-ts swaps a refresh in at once, so `agent.tools` sees it while idle. During an invocation
+  both apply it before the next model call or when the invocation ends
 - Reason: The registry is owned by the agent behind `&mut`; a notification task queues the change instead
 - Wire impact: None
 

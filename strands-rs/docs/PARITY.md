@@ -403,6 +403,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Cycle durations use tokio's paused clock.
   - The memory flush case observes the flush through a store that saves raw messages on a 5-turn trigger, so only the
     flush writes.
+  - The three user-role `toolUse` cases added after the pin
+    ([#6844](https://github.com/strands-agents/harness-sdk/pull/6844)) are ported
+    (`rejects_a_tool_use_block_in_a_user_prompt_without_breaking_later_calls`,
+    `does_not_run_or_repair_a_preseeded_user_tool_use`,
+    `accepts_assistant_tool_use_paired_with_a_user_tool_result_in_prompt_history`) and not counted until the pin moves;
+    its graph and swarm cases wait for multi-agent orchestration.
   - The invalid-limit table ports its zero rows; negative, NaN and Infinity are unrepresentable in `u64`.
   - Not ported: "prevents parallel invocations" and the unrecognized limit keys (compile errors: `&mut self` and a
     closed `InvokeLimits` struct), the checkpoint case (checkpointing comes later,
@@ -676,7 +682,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The callback's return value is checked as JSON, media as the tool result content it becomes.
   - Rust adds the full-retrieval cap and input validation through the tool.
   - The two stored-audio cases TS added after the pin ([#6873](https://github.com/strands-agents/harness-sdk/pull/6873))
-    are ported (`refuses_stored_audio_a_tool_result_cannot_carry`) and not counted until the pin moves
+    are ported (`refuses_stored_audio_a_tool_result_cannot_carry`), as are the two window-note cases from
+    [#5694](https://github.com/strands-agents/harness-sdk/pull/5694)
+    (`adds_the_window_note_when_a_tool_result_ends_with_a_window_notice`,
+    `adds_no_window_note_to_a_span_ending_in_a_window_notice`); none are counted until the pin moves
 
 ### `src/context-manager/strategies/__tests__/offload-strategy.test.ts`
 
@@ -743,9 +752,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: none
 - Ported / total: out of scope
-- Gaps: `ContextOffloader` comes later
-  ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)). Its `search.ts`, which
-  `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust tests
+- Gaps:
+  - `ContextOffloader` comes later
+    ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)).
+  - Its `search.ts`, which `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust
+    tests, including the `window notice` cases of `search.test.ts` TS added after the pin
+    ([#5694](https://github.com/strands-agents/harness-sdk/pull/5694))
 
 ### `src/background-tasks/__tests__/background-tasks.test.ts`
 
@@ -1768,6 +1780,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     test), and `telemetry-disabled.test.node.ts` in `strands/src/telemetry/tests/telemetry_disabled.rs` (4 / 5; the env
     comes through an injected lookup and the meter cases pass the provider in place of the global one).
   - Not ported: "exports no decision span when STRANDS_OTEL_DISABLED is set" (decision models come later)
+  - The usage cases TS added after the pin ([#6539](https://github.com/strands-agents/harness-sdk/pull/6539),
+    [#6564](https://github.com/strands-agents/harness-sdk/pull/6564)) are ported (`usage_on_model_spans_only`,
+    `latest_invocation_tokens`; their warnings are read from `SpanCapture::warnings`) and not counted until the pin
+    moves, except "leaves usage off the multi-agent and node spans" (Graph and Swarm come later); Rust adds the opt-in
+    on an agent stream dropped after its model call
 
 ### `src/telemetry/__tests__/local-trace.test.ts`
 
@@ -1872,7 +1889,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-interventions/cedar/__tests__/cedar.test.node.ts`
 
 - Rust tests: `strands/src/vended_interventions/cedar/tests.rs`
-- Ported / total: 42 / 42
+- Ported / total: 44 / 44
 - Gaps:
   - Invocation-state values are typed extensions (`UserId`, `Environment`).
   - Reload tests use a temp dir instead of the fixtures dir.
