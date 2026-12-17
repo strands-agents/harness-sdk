@@ -1795,8 +1795,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The usage cases TS added after the pin ([#6539](https://github.com/strands-agents/harness-sdk/pull/6539),
     [#6564](https://github.com/strands-agents/harness-sdk/pull/6564)) are ported (`usage_on_model_spans_only`,
     `latest_invocation_tokens`; their warnings are read from `SpanCapture::warnings`) and not counted until the pin
-    moves, except "leaves usage off the multi-agent and node spans" (Graph and Swarm come later); Rust adds the opt-in
-    on an agent stream dropped after its model call
+    moves, except "leaves usage off the multi-agent and node spans" (Graph and Swarm come later)
 
 ### `src/telemetry/__tests__/local-trace.test.ts`
 
@@ -1862,6 +1861,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     with either executor, content kept out of `fmt` span fields and concurrent tool traces in call order
     (`strands/src/telemetry/tests/agent_local.rs`), and `TracerGuard::try_init_subscriber`
     (`strands/tests/telemetry_subscriber.rs`)
+  - "passes the usage of each invocation to endAgentSpan alongside the accumulated usage", added after the pin
+    ([#6564](https://github.com/strands-agents/harness-sdk/pull/6564)), checks the agent span of each invocation with
+    and without the opt-in and is not counted until the pin moves; Rust adds the opt-in on an agent stream dropped
+    after its model call
 
 ### `src/interventions/__tests__/registry.test.ts`
 
@@ -2214,6 +2217,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     usage and concurrent agents.
   - The same assertions run through the SDK's layer into an in-memory exporter in `agent.tracer.test.node.ts` and
     `tracer.test.node.ts` (ported above); a one-to-one port of this file is a follow-up
+  - "counts each model call once across the trace with gen_ai_usage_on_model_spans_only", added after the pin
+    ([#6539](https://github.com/strands-agents/harness-sdk/pull/6539)), is ported in
+    `strands/src/telemetry/tests/agent.rs` and not counted until the pin moves
 
 ### `test/integ/tools/{bash,file-editor}.test.node.ts`, `test/integ/tools/{http-request,notebook}.test.ts`
 
