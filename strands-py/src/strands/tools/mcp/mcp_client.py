@@ -113,6 +113,9 @@ from .mcp_tasks import (
 )
 from .mcp_types import MCPClientCredentials, MCPToolResult, MCPTransport, ToolsChanged
 
+if sys.version_info < (3, 11):
+    from exceptiongroup import BaseExceptionGroup  # type: ignore[import-not-found]  # installed by anyio on 3.10
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -143,8 +146,8 @@ class _MCPConnectionClosedError(RuntimeError):
 
 def _sole_error(error: BaseException) -> BaseException:
     """Unwrap exception groups holding exactly one exception, as task groups raise them, to that exception."""
-    while len(getattr(error, "exceptions", ())) == 1:
-        error = error.exceptions[0]  # type: ignore[attr-defined]
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
     return error
 
 
