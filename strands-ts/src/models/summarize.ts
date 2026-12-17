@@ -15,12 +15,13 @@ const SUMMARY_STOP_REASONS = new Set<StopReason>(['endTurn', 'maxTokens', 'stopS
 // The request can carry the caller's own persona and tools, so every request opens with this, whatever the
 // caller's instructions say. It opens with STOP: without it, some models (Gemini) answer with a tool call instead.
 // It joins the last user turn, so it asks to be left out of the summary, which can otherwise report the STOP as the
-// user's request and lead the agent to quit the task.
+// user's request and lead the agent to quit the task. It names tool results because, without that, gpt-4o
+// sometimes reports the last tool call as rejected and drops its result.
 /** @internal */
 export const SUMMARIZE_GUARD =
   'STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be ' +
-  'rejected. Your only task now is to summarize everything above. This summarize request is not part of the ' +
-  'conversation: leave it out of the summary.'
+  'rejected. Your only task now is to summarize everything above, including the results of any tool calls. This ' +
+  'summarize request is not part of the conversation: leave it out of the summary.'
 
 /** @internal */
 export const DEFAULT_SUMMARIZE_INSTRUCTIONS =
@@ -80,6 +81,7 @@ export async function summarizeWithStream(
     ...retryOptions,
     ...(options?.toolSpecs?.length ? { toolSpecs: options.toolSpecs } : {}),
     ...(options?.deferredTools?.size ? { deferredTools: options.deferredTools } : {}),
+    ...(options?.toolSearch && { toolSearch: options.toolSearch }),
   }
 
   let { stopReason, reply, usage } = await streamSummary(model, request, streamOptions)

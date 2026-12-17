@@ -1223,6 +1223,26 @@ async fn protects_first_n_messages_from_trimming() {
     );
 }
 
+#[tokio::test]
+async fn keeps_pinning_until_the_history_holds_pin_first_messages() {
+    let manager = pinning(2, 2);
+    let mut agent = agent_with(vec![user("first")]);
+
+    // Proactive compression can reduce before the history holds pin_first messages.
+    reduce(&manager, &mut agent, None).await;
+
+    agent.messages_mut().extend([
+        assistant("second"),
+        user("third"),
+        assistant("fourth"),
+        user("fifth"),
+        assistant("sixth"),
+    ]);
+    manager.apply_management(agent.messages_mut());
+
+    assert_eq!(texts(agent.messages()), ["first", "second", "fifth", "sixth"]);
+}
+
 #[test]
 fn returns_false_when_all_messages_in_trim_range_are_protected() {
     let mut messages = alternating(4);
@@ -1528,6 +1548,47 @@ async fn returns_false_when_all_messages_in_summary_range_are_protected() {
     });
     let mut agent = agent_with_aux(alternating(10), &aux);
     assert!(!reduce(&manager, &mut agent, Some(overflow())).await);
+}
+
+#[tokio::test]
+async fn keeps_pinning_until_the_summarizing_history_holds_pin_first_messages() {
+    let aux = MockModel::new().with_turn("Summary");
+    let manager = summarizing(SummarizingConversationManagerConfig {
+        summary_ratio: Some(0.5),
+        preserve_recent_messages: Some(1),
+        pin_first: Some(4),
+        ..Default::default()
+    });
+    let messages = alternating(10);
+    let mut agent = agent_with_aux(messages[..3].to_vec(), &aux);
+
+    // All three messages get pinned, which leaves nothing to summarize.
+    assert!(!reduce(&manager, &mut agent, None).await);
+
+    agent.messages_mut().extend_from_slice(&messages[3..]);
+    reduce(&manager, &mut agent, None).await;
+
+    assert_eq!(
+        texts(agent.messages()),
+        [
+            "Message 1",
+            "Message 2",
+            "Message 3",
+            "Message 4",
+            "Summary",
+            "Message 6",
+            "Message 7",
+            "Message 8",
+            "Message 9",
+            "Message 10"
+        ]
+    );
+    assert_eq!(
+        (0..5)
+            .map(|index| is_pinned(agent.messages(), index))
+            .collect::<Vec<_>>(),
+        [true, true, true, true, false]
+    );
 }
 
 #[tokio::test]
