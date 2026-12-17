@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SDK_LANGUAGES } from '../src/config/languages'
 import {
   ALL_SEARCH_OPTION,
@@ -100,5 +100,18 @@ describe('defaultSearchOption', () => {
 
   it('starts on All on a page without a product', () => {
     expect(defaultSearchOption([])).toBe(ALL_SEARCH_OPTION)
+  })
+})
+
+describe('under a non-root site base', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('strips the base before reading changelog and blog paths', () => {
+    vi.stubEnv('BASE_URL', '/pr-cms-42/')
+    expect(pageSearchProducts('/pr-cms-42/changelog/sdk/python/')).toEqual(['Harness SDK'])
+    expect(pageSearchLanguages('/pr-cms-42/changelog/sdk/python/')).toEqual(['Python'])
+    expect(pageSearchProducts('/pr-cms-42/blog/launch/', ['box'])).toEqual([BLOG_SEARCH_PRODUCT, 'Box'])
   })
 })

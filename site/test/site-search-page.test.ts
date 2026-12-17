@@ -33,6 +33,11 @@ describe('site search on built pages', () => {
     expect(facets('/blog/strands-box-cli/').product).toEqual(['Blog', 'Box'])
   })
 
+  it('tags pages with the languages their frontmatter documents', () => {
+    expect(facets('/docs/user-guide/migrate/strands-agents-tools/').language).toEqual(['Python'])
+    expect(facets('/docs/user-guide/shell/security/').language).toEqual(['Python', 'TypeScript'])
+  })
+
   it('starts the dialog on one entry for the page', () => {
     expect(selectedOptions('/docs/user-guide/sdk/tools/')).toEqual(['Harness + SDK'])
     expect(selectedOptions('/docs/user-guide/box/how-box-works/')).toEqual(['Box'])

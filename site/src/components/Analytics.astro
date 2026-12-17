@@ -220,7 +220,10 @@
     var searchTimeout = null
 
     // SiteSearch.astro dispatches strands:search after each completed search, with its filters. The
-    // 800ms debounce reports the term the user settled on, not every keystroke.
+    // 800ms debounce reports the term the user settled on; any new input, clearing included, cancels it.
+    document.addEventListener('input', function (e) {
+      if (e.target && e.target.matches && e.target.matches('[data-search-input]')) clearTimeout(searchTimeout)
+    })
     document.addEventListener('strands:search', function (e) {
       clearTimeout(searchTimeout)
       searchTimeout = setTimeout(function () {
