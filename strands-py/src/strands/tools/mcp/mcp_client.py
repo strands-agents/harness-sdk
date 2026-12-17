@@ -141,6 +141,13 @@ class _MCPConnectionClosedError(RuntimeError):
     """Raised internally when the session's event loop closed before an MCP call completed."""
 
 
+def _sole_error(error: BaseException) -> BaseException:
+    """Unwrap exception groups holding exactly one exception, as task groups raise them, to that exception."""
+    while len(getattr(error, "exceptions", ())) == 1:
+        error = error.exceptions[0]  # type: ignore[attr-defined]
+    return error
+
+
 def _fail_pending_call(future: "futures.Future[Any]") -> None:
     """Fail a call whose event loop stopped before finishing it, so its caller does not wait forever."""
     if not future.done():
@@ -407,7 +414,8 @@ class MCPClient(ToolProvider):
                 Mutually exclusive with `transport_callable`.
             headers: HTTP headers to include on every request to the server. Requires `url`.
             auth: Client credentials for OAuth machine-to-machine (client_credentials grant)
-                authentication. Requires `url`. Mutually exclusive with `auth_provider`.
+                authentication. Requires `url`. Mutually exclusive with `auth_provider`. The token
+                endpoint must be https, or http on a loopback host.
             auth_provider: Custom `httpx.Auth` for advanced auth flows, passed through to the
                 streamable HTTP transport. Requires `url`. Mutually exclusive with `auth`.
             startup_timeout: Timeout after which MCP server initialization should be cancelled.
@@ -582,7 +590,7 @@ class MCPClient(ToolProvider):
             logger.exception("client failed to initialize")
             # Pass None for exc_type, exc_val, exc_tb since this isn't a context manager exit
             self.stop(None, None, None)
-            raise MCPClientInitializationError(f"the client initialization failed: {e}") from e
+            raise MCPClientInitializationError(f"the client initialization failed: {_sole_error(e)}") from e
         return self
 
     @property
