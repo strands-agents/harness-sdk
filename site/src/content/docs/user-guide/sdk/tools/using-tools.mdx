@@ -240,7 +240,7 @@ Note `agent.tool` (singular) is the direct-call accessor; `agent.tools` (plural)
 
 The accessor resolves names by exact match first, then with underscores substituted for hyphens, then case-insensitively. `agent.tool.read_all` resolves to a tool registered as `read-all`. Calling a name that doesn't resolve throws `ToolNotFoundError`.
 
-By default, direct calls are recorded in the agent's message history. Pass `{ recordDirectToolCall: false }` to skip recording. This is required when calling tools during an active agent invocation (otherwise `ConcurrentInvocationError` is thrown), and useful for side-effect tools whose output should stay out of conversation context.
+By default, direct calls are recorded in the agent's message history. Pass `{ recordDirectToolCall: false }` to skip recording. This is required when calling tools during an active agent invocation (otherwise `ConcurrentInvocationError` is thrown, unless the agent uses `concurrentInvocationMode: 'unsafeReentrant'`), and useful for side-effect tools whose output should stay out of conversation context.
 </Tab>
 <Tab label="Rust">
 

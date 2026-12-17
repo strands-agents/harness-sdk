@@ -526,9 +526,17 @@ Sometimes more than one request targets the same agent instance at once: a retri
   </Tab>
   <Tab label="TypeScript">
 
-  Invoking an agent that is already running throws `ConcurrentInvocationError`.
-  Use a separate agent per task for independent parallel work, and handle retry
-  deduplication in the application.
+  To retry work on the same agent, pass the same string token to `invoke()` or `stream()`,
+  for example `agent.invoke("Process order 1234", { idempotencyToken: "order-1234" })`.
+  While that request is running, a matching call receives its final result or error.
+  A duplicate stream yields only the final result event. If the original stream closes before producing
+  a result, waiting callers receive `IdempotencyAbortedError`. After the request ends, you can reuse its token.
+
+  By default (`concurrentInvocationMode: 'throw'`), any other overlapping call throws `ConcurrentInvocationError`.
+  To allow calls to run at the same time, construct the agent with `new Agent({ concurrentInvocationMode: 'unsafeReentrant' })`.
+  This mode ignores tokens. Overlapping calls share conversation history and cancellation state,
+  so a call that starts while a cancelled call is still running starts cancelled.
+  Use separate agent instances for independent conversations.
   </Tab>
   <Tab label="Rust">
 

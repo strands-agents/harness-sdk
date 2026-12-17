@@ -8,7 +8,7 @@ import { logger } from '../../logging/logger.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { collectGenerator, TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { createMockTool, createRandomTool } from '../../__fixtures__/tool-helpers.js'
-import { ConcurrentInvocationError } from '../../errors.js'
+import { ConcurrentInvocationError, IdempotencyAbortedError } from '../../errors.js'
 import {
   MaxTokensError,
   TextBlock,
@@ -37,6 +37,7 @@ import {
   BeforeInvocationEvent,
   BeforeModelCallEvent,
   BeforeToolsEvent,
+  InitializedEvent,
   InterruptEvent,
   MessageAddedEvent,
 } from '../../hooks/events.js'
@@ -1154,6 +1155,139 @@ describe('Agent', () => {
 
       await expect(invokePromise2).rejects.toThrow(ConcurrentInvocationError)
       await expect(invokePromise1).resolves.toBeDefined()
+    })
+
+    it('shares the running result across invoke and stream and releases the token afterward', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'First' })
+        .addTurn({ type: 'textBlock', text: 'Next' })
+      const agent = new Agent({ model })
+      const options = { idempotencyToken: 'order-123' }
+      const primary = agent.stream('Process order', options)
+      await primary.next()
+      await expect(agent.invoke('Another order', { idempotencyToken: 'other' })).rejects.toThrow(
+        ConcurrentInvocationError
+      )
+      const retry = agent.invoke('Process order', options)
+      const streamRetry = collectGenerator(agent.stream('Process order', options))
+
+      const { result } = await collectGenerator(primary)
+      expect(await retry).toBe(result)
+      const duplicate = await streamRetry
+      expect(duplicate.result).toBe(result)
+      expect(duplicate.items).toEqual([
+        expect.objectContaining({ type: 'agentResultEvent', result, invocationContext: result.invocationContext }),
+      ])
+      expect(model.callCount).toBe(1)
+      await agent.invoke('Next order', options)
+      expect(model.callCount).toBe(2)
+    })
+
+    it('propagates the original error to retries', async () => {
+      const failure = new Error('Request failed')
+      const model = new MockMessageModel().addTurn(failure).addTurn({ type: 'textBlock', text: 'Recovered' })
+      const agent = new Agent({ model })
+      const options = { idempotencyToken: 'retry' }
+      const [original, retry] = await Promise.all(
+        [agent.invoke('First', options), agent.invoke('Retry', options)].map((call) =>
+          call.catch((error: unknown) => error)
+        )
+      )
+      expect(original).toMatchObject({ cause: failure })
+      expect(retry).toBe(original)
+      await expect(agent.invoke('Retry', options)).resolves.toBeDefined()
+    })
+
+    it('validates and exposes the concurrent invocation mode', () => {
+      const model = new MockMessageModel()
+      expect(new Agent({ model }).concurrentInvocationMode).toBe('throw')
+      expect(new Agent({ model, concurrentInvocationMode: 'unsafeReentrant' }).concurrentInvocationMode).toBe(
+        'unsafeReentrant'
+      )
+      expect(() => new Agent({ model, concurrentInvocationMode: 'unsafe_reentrant' as never })).toThrow(TypeError)
+    })
+
+    it('shares the result of an invocation a hook denies', async () => {
+      const agent = new Agent({ model: new MockMessageModel() })
+      agent.addHook(BeforeInvocationEvent, (event) => {
+        event.cancel = 'Denied'
+      })
+      const options = { idempotencyToken: 'denied' }
+      const original = agent.invoke('First', options)
+      const retry = agent.invoke('Retry', options)
+      expect(await retry).toBe(await original)
+    })
+
+    it('rejects waiters when a stream closes before producing a result', async () => {
+      const agent = new Agent({ model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Recovered' }) })
+      const options = { idempotencyToken: 'abandoned' }
+      const primary = agent.stream('First', options)
+      await primary.next()
+      const rejection = expect(agent.invoke('Retry', options)).rejects.toThrow(IdempotencyAbortedError)
+      for await (const _event of primary) break
+      await rejection
+      await expect(agent.invoke('Retry again', options)).resolves.toBeDefined()
+    })
+
+    it('keeps the result when a consumer stops at the final event', async () => {
+      const agent = new Agent({ model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Complete' }) })
+      const options = { idempotencyToken: 'completed' }
+      const primary = agent.stream('First', options)
+      await primary.next()
+      const retry = agent.invoke('Retry', options)
+      for await (const event of primary) {
+        if (event.type === 'agentResultEvent') {
+          expect(event.result.stopReason).toBe('endTurn')
+          break
+        }
+      }
+      expect((await retry).stopReason).toBe('endTurn')
+    })
+
+    it('admits overlapping calls with the same token in unsafeReentrant mode and initializes once', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'First' })
+        .addTurn({ type: 'textBlock', text: 'Second' })
+      const agent = new Agent({ model, concurrentInvocationMode: 'unsafeReentrant' })
+      const initialized = vi.fn()
+      agent.addHook(InitializedEvent, initialized)
+      const options = { idempotencyToken: 'shared' }
+      const first = agent.stream('First', options)
+      const second = agent.stream('Second', options)
+      await Promise.all([first.next(), second.next()])
+      expect(initialized).toHaveBeenCalledTimes(1)
+      await collectGenerator(first)
+      expect(agent.isInvoking).toBe(true)
+      await collectGenerator(second)
+      expect(agent.isInvoking).toBe(false)
+      expect(model.callCount).toBe(2)
+    })
+
+    it('keeps cancellation active until the last overlapping invocation exits', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Next' })
+      const agent = new Agent({ model, concurrentInvocationMode: 'unsafeReentrant' })
+      const controller = new AbortController()
+      const first = agent.stream('First', { cancelSignal: controller.signal })
+      const second = agent.stream('Second')
+      await first.next()
+      await second.next()
+      controller.abort()
+      expect((await collectGenerator(first)).result.stopReason).toBe('cancelled')
+      expect(agent.cancelSignal.aborted).toBe(true)
+      expect((await collectGenerator(second)).result.stopReason).toBe('cancelled')
+      expect((await agent.invoke('Next')).stopReason).toBe('endTurn')
+    })
+
+    it('ends a cancelled unsafe invocation even when a hook requests another pass', async () => {
+      const agent = new Agent({ model: new MockMessageModel(), concurrentInvocationMode: 'unsafeReentrant' })
+      let passes = 0
+      agent.addHook(BeforeInvocationEvent, () => agent.cancel())
+      agent.addHook(AfterInvocationEvent, (event) => {
+        passes++
+        if (passes < 3) event.resume = 'Continue'
+      })
+      expect((await agent.invoke('First')).stopReason).toBe('cancelled')
+      expect(passes).toBe(1)
     })
 
     it('allows sequential invocations after lock is released', async () => {
