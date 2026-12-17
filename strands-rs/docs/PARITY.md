@@ -580,14 +580,18 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests: `strands/src/conversation_manager/tests.rs`
 - Ported / total: 65 / 65
 - Gaps: Private helpers are crate-internal functions. Lengths count `char`s, not UTF-16 units. Cases that compare a TS
-  array with itself by reference compare roles and texts
+  array with itself by reference compare roles and texts. The pin-until-full case TS added after the pin
+  ([#6874](https://github.com/strands-agents/harness-sdk/pull/6874)) is ported
+  (`keeps_pinning_until_the_history_holds_pin_first_messages`) and not counted until the pin moves
 
 ### `src/conversation-manager/__tests__/summarizing-conversation-manager.test.ts`
 
 - Rust tests: `strands/src/conversation_manager/tests.rs`
 - Ported / total: 19 / 20
 - Gaps: "wraps non-Error throw values" is JS-only (Rust errors are values). Rust adds a failed summary replacing the
-  loop error during overflow recovery
+  loop error during overflow recovery. The pin-until-full case TS added after the pin
+  ([#6874](https://github.com/strands-agents/harness-sdk/pull/6874)) is ported
+  (`keeps_pinning_until_the_summarizing_history_holds_pin_first_messages`) and not counted until the pin moves
 
 ### `src/conversation-manager/__tests__/context-compression.test.ts`
 
@@ -731,7 +735,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   `strands/src/context_manager/context_manager/tests.rs` (the `load_tools` registration cases)
 - Ported / total: 19 / 19
 - Gaps: The resolved conversation manager is checked by name, plugin registration through the registry's names. Rust
-  adds that `Disabled` is accepted with a stateful model, as TS `false` is
+  adds that `Disabled` is accepted with a stateful model, as TS `false` is. The two eager-media cases TS added after the
+  pin ([#6206](https://github.com/strands-agents/harness-sdk/pull/6206)) are one looped test
+  (`sends_the_model_a_new_tool_image_when_targeting_all_tools_or_a_named_tool`), not counted until the pin moves
 
 ### `src/vended-plugins/context-offloader/**`
 
@@ -753,7 +759,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     result counts as cancelled only after the task's own signal fired (DIVERGENCES).
   - `expect.poll` waits by yielding to the runtime.
   - Rust adds a delegation tool staying in the foreground with the selector stripped (the TS delegation routing case
-    runs with background tasks on), and two tasks waiting on interrupts with the same name
+    runs with background tasks on), and two tasks waiting on interrupts with the same name.
+  - "rejects the management tool name $toolName when another tool has it", added after the pin
+    ([#6385](https://github.com/strands-agents/harness-sdk/pull/6385)), is ported (one loop test over both rows; the
+    message names `manage_tool_name`, DIVERGENCES.md) and not counted until the pin moves
 
 ### `src/context-manager/__tests__/archive.test.ts`
 
@@ -1558,7 +1567,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/vended_tools/edit.rs`
 - Ported / total: 13 / 13
-- Gaps: The exploding agent sandbox is a recording sandbox that fails every read
+- Gaps: The exploding agent sandbox is a recording sandbox that fails every read. The 14 `line endings` cases TS added after the pin
+  ([#5915](https://github.com/strands-agents/harness-sdk/pull/5915)) are ported (`host::line_endings`) and not counted until the pin
+  moves; Rust adds `steps_over_multibyte_characters_before_a_crlf_match` (the scan steps by character, not UTF-16 unit)
 
 ### `src/vended-tools/file-editor/__tests__/file-editor.test.node.ts`
 
