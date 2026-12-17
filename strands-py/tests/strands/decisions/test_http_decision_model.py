@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import quote, unquote_plus
 
 import boto3
+import botocore.auth
 import httpx
 import pytest
 from botocore.credentials import Credentials, RefreshableCredentials
@@ -83,6 +84,7 @@ def _expected_authorization(
 ) -> str:
     """Signs the sent request again, independently of botocore; a match proves what was sent is what was signed."""
     amz_date = request.headers["x-amz-date"]
+    # Only the unsignable headers the tests send; the full set is _UNSIGNABLE_HEADERS.
     unsigned = ("authorization", "content-length", "connection", "user-agent")
     names = sorted(name for name in request.headers.keys() if name not in unsigned)
     canonical_headers = "".join(f"{name}:{request.headers[name].strip()}\n" for name in names)
@@ -131,7 +133,11 @@ class _ResetStream(httpx.AsyncByteStream):
 
 @pytest.fixture
 def frozen_signing_time() -> Iterator[None]:
-    with unittest.mock.patch("botocore.auth.get_current_datetime", return_value=_SIGNING_TIME):
+    if hasattr(botocore.auth, "get_current_datetime"):
+        clock = unittest.mock.patch("botocore.auth.get_current_datetime", return_value=_SIGNING_TIME)
+    else:  # Older botocore, such as the 1.29.0 that pyproject.toml allows, calls utcnow() directly.
+        clock = unittest.mock.patch("botocore.auth.datetime.datetime", **{"utcnow.return_value": _SIGNING_TIME})
+    with clock:
         yield
 
 
@@ -708,7 +714,8 @@ class TestSigV4Auth:
 
         assert captured[0].headers["connection"] == "keep-alive"
         assert "user-agent" in captured[0].headers
-        assert "proxy-authorization" in captured[0].headers
+        for name in ("proxy-authorization", "sec-fetch-mode", "te", "from"):
+            assert name in captured[0].headers
         assert (
             "SignedHeaders=accept;accept-encoding;content-type;host;x-amz-content-sha256;x-amz-date;"
             "x-amz-security-token, "
