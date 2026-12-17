@@ -247,8 +247,9 @@ export interface SearchResultBlockData {
 /**
  * A search result, such as a retrieved passage, that the model can cite. A tool result or a user message can hold it.
  *
- * Only `BedrockModel` sends search results; other providers omit them. Bedrock rejects a tool result that mixes them with other block types, and a
- * conversation that enables citations on some search results but not on others.
+ * Only `BedrockModel` sends search results; other providers omit them and log a warning. Bedrock rejects a tool result
+ * that mixes them with other block types, and a conversation that enables citations on some search results but not on
+ * others.
  *
  * @example
  * ```typescript

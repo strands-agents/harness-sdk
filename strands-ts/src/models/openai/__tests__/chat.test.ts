@@ -15,6 +15,7 @@ import {
   OffloadedBlock,
   UnknownBlock,
 } from '../../../types/messages.js'
+import { SearchResultBlock } from '../../../types/citations.js'
 import type { SystemContentBlock } from '../../../types/messages.js'
 import type { ModelStreamEvent } from '../../streaming.js'
 import type { OpenAIChatConfig } from '../types.js'
@@ -2225,6 +2226,47 @@ describe('OpenAIModel', () => {
   })
 
   describe('unknown blocks in messages', () => {
+    it('skips a search result in a user message and a tool result with a warning', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const captured: { request: any } = { request: null }
+      const provider = new OpenAIModel({ api: 'chat', client: createMockClientWithCapture(captured) })
+      const searchResult = new SearchResultBlock({
+        source: 'https://example.com/kb/returns',
+        title: 'Return policy',
+        content: [{ text: 'Opened items can be returned within 14 days.' }],
+      })
+
+      await collectIterator(
+        provider.stream([
+          new Message({
+            role: 'assistant',
+            content: [new ToolUseBlock({ name: 'search', toolUseId: 'tu1', input: {} })],
+          }),
+          new Message({
+            role: 'user',
+            content: [
+              new ToolResultBlock({
+                toolUseId: 'tu1',
+                status: 'success',
+                content: [new TextBlock('done'), searchResult],
+              }),
+              new TextBlock('hello'),
+              searchResult,
+            ],
+          }),
+        ])
+      )
+
+      expect(captured.request!.messages.slice(1)).toEqual([
+        { role: 'tool', tool_call_id: 'tu1', content: 'done' },
+        { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      ])
+      expect(warnSpy.mock.calls).toEqual([
+        ['block_type=<searchResultBlock> | unsupported content type in openai user message | skipping'],
+        ['block_type=<searchResultBlock> | search results not supported in openai tool results, skipping'],
+      ])
+    })
+
     it('skips unknown blocks in user and assistant messages, without a warning', async () => {
       using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
       const captured: { request: any } = { request: null }
