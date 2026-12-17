@@ -21,7 +21,9 @@ import { MockPlugin } from '../../__fixtures__/mock-plugin.js'
 import { collectIterator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
 import { expectAgentResult } from '../../__fixtures__/agent-helpers.js'
-import { Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
+import { InterruptResponseContent } from '../../types/interrupt.js'
+import type { InterruptState } from '../../interrupt.js'
 import type { Plugin } from '../../plugins/plugin.js'
 import type { LocalAgent } from '../../types/agent.js'
 import type { Tool } from '../../tools/tool.js'
@@ -1332,6 +1334,336 @@ describe('Agent Hooks Integration', () => {
         })
       )
       expect(model.callCount).toBe(1)
+    })
+  })
+
+  describe('AfterToolsEvent hook error handling', () => {
+    it('persists completed tool results when an AfterToolsEvent hook throws', async () => {
+      // Guards against losing completed tool results and re-running side-effectful tools on resume (#7080).
+      let toolCalls = 0
+      const sideEffectTool = createMockTool('sideEffectTool', (context) => {
+        toolCalls++
+        return new ToolResultBlock({
+          toolUseId: context.toolUse.toolUseId,
+          status: 'success',
+          content: [new TextBlock('completed')],
+        })
+      })
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'sideEffectTool', toolUseId: 't1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const agent = new Agent({ model, tools: [sideEffectTool], printer: false })
+
+      // AfterToolsEvent runs callbacks in reverse order, so the mutation and endTurn run before the throw.
+      const removeThrowingHook = agent.addHook(AfterToolsEvent, () => {
+        throw new Error('after tools hook failed')
+      })
+      agent.addHook(AfterToolsEvent, (event) => {
+        const resultBlock = event.message.content[0] as ToolResultBlock
+        event.message.content[0] = new ToolResultBlock({
+          toolUseId: resultBlock.toolUseId,
+          status: resultBlock.status,
+          content: [new TextBlock('mutated')],
+        })
+        event.endTurn = true
+      })
+
+      await expect(agent.invoke('run the tool')).rejects.toThrow('after tools hook failed')
+
+      const expectedPersistedMessages = [
+        new Message({
+          role: 'user',
+          content: [new TextBlock('run the tool')],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ name: 'sideEffectTool', toolUseId: 't1', input: {} })],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't1',
+              status: 'success',
+              content: [new TextBlock('mutated')],
+            }),
+          ],
+          trackingId: anyTrackingId,
+        }),
+      ]
+      expect(agent.messages).toEqual(expectedPersistedMessages)
+      expect(toolCalls).toBe(1)
+
+      removeThrowingHook()
+      const resumed = await agent.invoke([])
+      expect(resumed.stopReason).toBe('endTurn')
+      expect(resumed.toString()).toBe('done')
+      expect(toolCalls).toBe(1)
+      expect(agent.messages).toEqual([
+        ...expectedPersistedMessages,
+        new Message({
+          role: 'assistant',
+          content: [new TextBlock('done')],
+          trackingId: anyTrackingId,
+        }),
+      ])
+    })
+
+    it('does not append incomplete tool results when the tool batch fails and an AfterToolsEvent hook throws', async () => {
+      const emptyToolUseModel = new MockMessageModel().addTurn([], { stopReason: 'toolUse' })
+      const emptyAgent = new Agent({ model: emptyToolUseModel, printer: false })
+      emptyAgent.addHook(AfterToolsEvent, () => {
+        throw new Error('after tools hook failed')
+      })
+
+      await expect(emptyAgent.invoke('run empty tool use')).rejects.toThrow('after tools hook failed')
+      expect(emptyAgent.messages).toEqual([
+        new Message({
+          role: 'user',
+          content: [new TextBlock('run empty tool use')],
+          trackingId: anyTrackingId,
+        }),
+      ])
+
+      const tool = createMockTool(
+        'sideEffectTool',
+        (context) =>
+          new ToolResultBlock({
+            toolUseId: context.toolUse.toolUseId,
+            status: 'success',
+            content: [new TextBlock('completed')],
+          })
+      )
+      const failingHookModel = new MockMessageModel().addTurn({
+        type: 'toolUseBlock',
+        name: 'sideEffectTool',
+        toolUseId: 't1',
+        input: {},
+      })
+      const failingHookAgent = new Agent({ model: failingHookModel, tools: [tool], printer: false })
+      failingHookAgent.addHook(AfterToolCallEvent, () => {
+        throw new Error('after tool hook failed')
+      })
+      failingHookAgent.addHook(AfterToolsEvent, () => {
+        throw new Error('after tools hook failed')
+      })
+
+      await expect(failingHookAgent.invoke('run failing tool hook')).rejects.toThrow('after tools hook failed')
+      expect(failingHookAgent.messages).toEqual([
+        new Message({
+          role: 'user',
+          content: [new TextBlock('run failing tool hook')],
+          trackingId: anyTrackingId,
+        }),
+      ])
+    })
+
+    it('preserves pending interrupt state without appending messages when an AfterToolsEvent hook throws', async () => {
+      let sideEffectCalls = 0
+      const sideEffectTool = createMockTool('sideEffectTool', (context) => {
+        sideEffectCalls++
+        return new ToolResultBlock({
+          toolUseId: context.toolUse.toolUseId,
+          status: 'success',
+          content: [new TextBlock('tool1 done')],
+        })
+      })
+      const approvalTool = createMockTool('approvalTool', (context) => {
+        const response = context.interrupt<string>({ name: 'approval', reason: 'Approve?' })
+        return new ToolResultBlock({
+          toolUseId: context.toolUse.toolUseId,
+          status: 'success',
+          content: [new TextBlock(`approved:${response}`)],
+        })
+      })
+      const model = new MockMessageModel()
+        .addTurn([
+          { type: 'toolUseBlock', name: 'sideEffectTool', toolUseId: 't1', input: {} },
+          { type: 'toolUseBlock', name: 'approvalTool', toolUseId: 't2', input: {} },
+        ])
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const agent = new Agent({ model, tools: [sideEffectTool, approvalTool], printer: false })
+
+      const removeThrowingHook = agent.addHook(AfterToolsEvent, () => {
+        throw new Error('after tools hook failed')
+      })
+
+      await expect(agent.invoke('run tools')).rejects.toThrow('after tools hook failed')
+      expect(sideEffectCalls).toBe(1)
+      expect(agent.messages).toEqual([
+        new Message({
+          role: 'user',
+          content: [new TextBlock('run tools')],
+          trackingId: anyTrackingId,
+        }),
+      ])
+
+      const interruptState = (agent as unknown as { _interruptState: InterruptState })._interruptState
+      expect(interruptState.activated).toBe(true)
+      const unanswered = interruptState.getUnansweredInterrupts()
+      expect(unanswered).toHaveLength(1)
+
+      removeThrowingHook()
+      const resumed = await agent.invoke([
+        new InterruptResponseContent({ interruptId: unanswered[0]!.id, response: 'yes' }),
+      ])
+      expect(resumed.stopReason).toBe('endTurn')
+      expect(resumed.toString()).toBe('done')
+      expect(sideEffectCalls).toBe(1)
+      expect(agent.messages).toEqual([
+        new Message({
+          role: 'user',
+          content: [new TextBlock('run tools')],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'assistant',
+          content: [
+            new ToolUseBlock({ name: 'sideEffectTool', toolUseId: 't1', input: {} }),
+            new ToolUseBlock({ name: 'approvalTool', toolUseId: 't2', input: {} }),
+          ],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('tool1 done')] }),
+            new ToolResultBlock({ toolUseId: 't2', status: 'success', content: [new TextBlock('approved:yes')] }),
+          ],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'assistant',
+          content: [new TextBlock('done')],
+          trackingId: anyTrackingId,
+        }),
+      ])
+    })
+
+    it('deactivates resumed interrupt state and persists results when an AfterToolsEvent hook throws after resume', async () => {
+      let toolCalls = 0
+      const approvalTool = createMockTool('approvalTool', (context) => {
+        const response = context.interrupt<string>({ name: 'approval' })
+        toolCalls++
+        return new ToolResultBlock({
+          toolUseId: context.toolUse.toolUseId,
+          status: 'success',
+          content: [new TextBlock(`approved:${response}`)],
+        })
+      })
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'approvalTool', toolUseId: 't1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const agent = new Agent({ model, tools: [approvalTool], printer: false })
+
+      const interrupted = await agent.invoke('run tool')
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(toolCalls).toBe(0)
+
+      const removeThrowingHook = agent.addHook(AfterToolsEvent, () => {
+        throw new Error('after tools hook failed')
+      })
+
+      await expect(
+        agent.invoke([new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'yes' })])
+      ).rejects.toThrow('after tools hook failed')
+      expect(toolCalls).toBe(1)
+      expect(agent.messages).toHaveLength(3)
+
+      removeThrowingHook()
+      const resumed = await agent.invoke([])
+      expect(resumed.stopReason).toBe('endTurn')
+      expect(resumed.toString()).toBe('done')
+      expect(toolCalls).toBe(1)
+    })
+
+    it('keeps the AfterToolsEvent error primary and persists both messages when a MessageAddedEvent hook also throws', async () => {
+      let toolCalls = 0
+      const sideEffectTool = createMockTool('sideEffectTool', (context) => {
+        toolCalls++
+        return new ToolResultBlock({
+          toolUseId: context.toolUse.toolUseId,
+          status: 'success',
+          content: [new TextBlock('completed')],
+        })
+      })
+      const model = new MockMessageModel().addTurn({
+        type: 'toolUseBlock',
+        name: 'sideEffectTool',
+        toolUseId: 't1',
+        input: {},
+      })
+      const agent = new Agent({ model, tools: [sideEffectTool], printer: false })
+
+      agent.addHook(AfterToolsEvent, () => {
+        throw new Error('after tools hook failed')
+      })
+      const seenRoles: string[] = []
+      agent.addHook(MessageAddedEvent, (event) => {
+        seenRoles.push(event.message.role)
+        const isToolTurnMessage = event.message.content.some(
+          (block) => block.type === 'toolUseBlock' || block.type === 'toolResultBlock'
+        )
+        if (isToolTurnMessage) {
+          throw new Error('message added hook failed')
+        }
+      })
+
+      await expect(agent.invoke('run the tool')).rejects.toThrow('after tools hook failed')
+      expect(toolCalls).toBe(1)
+      expect(seenRoles).toEqual(['user', 'assistant', 'user'])
+      expect(agent.messages).toEqual([
+        new Message({
+          role: 'user',
+          content: [new TextBlock('run the tool')],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ name: 'sideEffectTool', toolUseId: 't1', input: {} })],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't1',
+              status: 'success',
+              content: [new TextBlock('completed')],
+            }),
+          ],
+          trackingId: anyTrackingId,
+        }),
+      ])
+    })
+
+    it('propagates a MessageAddedEvent error unchanged when AfterToolsEvent succeeds', async () => {
+      const tool = createMockTool(
+        'sideEffectTool',
+        (context) =>
+          new ToolResultBlock({
+            toolUseId: context.toolUse.toolUseId,
+            status: 'success',
+            content: [new TextBlock('completed')],
+          })
+      )
+      const model = new MockMessageModel().addTurn({
+        type: 'toolUseBlock',
+        name: 'sideEffectTool',
+        toolUseId: 't1',
+        input: {},
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+
+      agent.addHook(MessageAddedEvent, (event) => {
+        if (event.message.content.some((block) => block.type === 'toolResultBlock')) {
+          throw new Error('message added hook failed')
+        }
+      })
+
+      await expect(agent.invoke('run the tool')).rejects.toThrow('message added hook failed')
     })
   })
 

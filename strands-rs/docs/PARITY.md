@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 307 (242 unit, 65 integ) |
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
-| Ported cases | 4575 (4527 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
+| TS cases in in-scope rows | 5566 (5285 unit, 281 integ) |
+| Ported cases | 4581 (4533 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5539 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -492,7 +492,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.hook.test.ts`
 
 - Rust tests: `strands/tests/agent_hooks.rs`
-- Ported / total: 69 / 70
+- Ported / total: 75 / 76
 - Gaps: "receives no events when passed via non-existent hooks config field": `AgentConfig` has no `hooks` field
   (compile-time). Event equality is checked through each event's stream record and `Arc::ptr_eq` for tools; failing
   tools return `ToolError` results (`Error: ` prefix)
