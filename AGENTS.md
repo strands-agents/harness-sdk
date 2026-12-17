@@ -101,8 +101,8 @@ _concepts and names_, not identical code.
     add the matching name in the other.
   - **Some differences are deliberate.** Each port lists its user-visible differences from TypeScript in its
     `docs/DIVERGENCES.md` (`strands-py/`, `strands-rs/`). Check it before changing a port to match TypeScript: removing
-    a listed difference is a behavior change, not a parity fix, so say so in the PR and remove the row in the same
-    change. Record a new user-visible difference there, and keep its row short: what differs, why it stays, and, if
+    a listed difference is a behavior change, not a parity fix, so say so in the PR and remove the entry in the same
+    change. Record a new user-visible difference there, and keep its entry short: what differs, why it stays, and, if
     there is one, how to get the other behavior. Link the PR or issue for history.
 - **Auxiliary model calls resolve through `agent.aux_model` / `agent.auxModel`**: any SDK component that makes its own
   model call outside the main agent loop (summarization, memory extraction, classification, judging, steering, web
@@ -197,7 +197,7 @@ for the setting it touches:
 
 Flag the change at the level that fits, whatever the PR's title or "Type of Change" says:
 
-- **Critical** when it reverses a `team/DECISIONS.md` entry or removes a `docs/DIVERGENCES.md` row: name the record,
+- **Critical** when it reverses a `team/DECISIONS.md` entry or removes a `docs/DIVERGENCES.md` entry: name the record,
   ask whether the reversal is intended, and say it needs `api/needs-review` and an updated record.
 - **Important** when no record covers it and `team/COMPATIBILITY.md` doesn't list it as non-breaking: ask the author to
   say in the PR whether it's breaking and why, and escalate to Critical if it is.
