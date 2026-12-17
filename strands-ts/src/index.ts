@@ -45,6 +45,7 @@ export {
   ConcurrentInvocationError,
   ModelThrottledError,
   ModelNetworkError,
+  DecisionProviderResponseError,
   ToolValidationError,
   StructuredOutputError,
   ToolNotFoundError,

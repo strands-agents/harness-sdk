@@ -322,6 +322,107 @@ mod invoke {
     }
 
     #[tokio::test]
+    async fn rejects_a_tool_use_block_in_a_user_prompt_without_breaking_later_calls() {
+        let tool_use = json!({"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}});
+        let prompts: Vec<InvokeArgs> = vec![
+            blocks(json!([tool_use])).into(),
+            vec![message(json!({"role": "user", "content": [tool_use]}))].into(),
+        ];
+        for prompt in prompts {
+            let calls = Arc::new(Mutex::new(0));
+            let model = text_model(&["world!"]);
+            let history = vec![
+                message(json!({"role": "user", "content": [{"text": "earlier"}]})),
+                message(
+                    json!({"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]}),
+                ),
+            ];
+            let mut agent = Agent::builder()
+                .model(model.clone())
+                .tools([counting_tool("probe", &calls)])
+                .messages(history.clone())
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let error = agent.invoke(prompt).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "User messages cannot contain 'toolUse' content blocks."
+            );
+            assert_eq!(*calls.lock().unwrap(), 0);
+            assert!(model.requests().is_empty());
+            assert_eq!(agent.messages(), &history[..]);
+            assert_eq!(agent.invoke("hello").await.unwrap().to_string(), "world!");
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_run_or_repair_a_preseeded_user_tool_use() {
+        let prompts: Vec<InvokeArgs> = vec![Vec::<ContentBlock>::new().into(), "hello".into()];
+        for prompt in prompts {
+            let calls = Arc::new(Mutex::new(0));
+            let model = text_model(&["from-model"]);
+            let mut agent = Agent::builder()
+                .model(model.clone())
+                .tools([counting_tool("probe", &calls)])
+                .messages(vec![message(
+                    json!({"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}),
+                )])
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let result = agent.invoke(prompt).await.unwrap();
+
+            assert_eq!(result.to_string(), "from-model");
+            assert_eq!(model.requests().len(), 1);
+            assert_eq!(*calls.lock().unwrap(), 0);
+            assert!(
+                !agent
+                    .messages()
+                    .iter()
+                    .flat_map(|message| &message.content)
+                    .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_assistant_tool_use_paired_with_a_user_tool_result_in_prompt_history() {
+        let calls = Arc::new(Mutex::new(0));
+        let model = text_model(&["continued"]);
+        let mut agent = agent_with_tools(model.clone(), [counting_tool("probe", &calls)]);
+
+        let result = agent
+            .invoke(vec![
+                message(json!({"role": "user", "content": [{"text": "earlier"}]})),
+                message(json!({"role": "assistant", "content": [{"toolUse": {"toolUseId": "h1", "name": "probe", "input": {}}}]})),
+                message(json!({"role": "user", "content": [{"toolResult": {"toolUseId": "h1", "status": "success", "content": [{"text": "1"}]}}]})),
+                message(json!({"role": "user", "content": [{"text": "now summarize"}]})),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(result.to_string(), "continued");
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(*calls.lock().unwrap(), 0);
+    }
+
+    fn counting_tool(name: &str, calls: &Arc<Mutex<u32>>) -> MockTool {
+        let calls = Arc::clone(calls);
+        MockTool::new(name, move |context| {
+            *calls.lock().unwrap() += 1;
+            ToolResultBlock::success(
+                context.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("ran")],
+            )
+            .into()
+        })
+    }
+
+    #[tokio::test]
     async fn accepts_a_prompt_with_some_non_blank_content() {
         let prompts = [
             blocks(json!([{"text": "hello"}, {"text": ""}])),
@@ -954,7 +1055,6 @@ mod multimodal_input {
     fn every_block_type() -> JsonValue {
         json!([
             {"text": "Text content"},
-            {"toolUse": {"name": "tool1", "toolUseId": "id-1", "input": {"key": "value"}}},
             {"toolResult": {"toolUseId": "id-1", "status": "success", "content": [{"text": "Result"}, {"json": {"result": 42}}]}},
             {"reasoning": {"text": "My reasoning"}},
             {"cachePoint": {"cacheType": "default"}},
@@ -969,7 +1069,7 @@ mod multimodal_input {
     #[tokio::test]
     async fn supports_all_content_block_types() {
         let content = blocks(every_block_type());
-        assert_eq!(content.len(), 10);
+        assert_eq!(content.len(), 9);
         assert!(
             content.iter().all(|block| !matches!(block, ContentBlock::Unknown(_))),
             "{content:?}"
@@ -994,11 +1094,18 @@ mod multimodal_input {
         agent.invoke(blocks(every_block_type())).await.unwrap();
         let user = &agent.messages()[0];
         assert_eq!(user.role, Role::User);
-        assert_eq!(user.content.len(), 10);
+        assert_eq!(user.content, blocks(every_block_type()));
         assert_eq!(user.content[0], ContentBlock::text("Text content"));
         assert_eq!(
             user.content[1],
-            ToolUseBlock::new("tool1", "id-1", json!({"key": "value"})).into()
+            ToolResultBlock::success(
+                "id-1",
+                vec![
+                    ToolResultContent::text("Result"),
+                    ToolResultContent::json(json!({"result": 42}))
+                ]
+            )
+            .into()
         );
     }
 

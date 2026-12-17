@@ -591,6 +591,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private readonly _interventionRegistry: InterventionRegistry
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
+  private _applyMcpRefreshes: () => void = () => {}
   private _initialized: boolean
   private _isInvoking: boolean = false
   private _directToolCalls: number = 0
@@ -927,6 +928,20 @@ export class Agent implements LocalAgent, InvokableAgent {
     const preMcpToolNames = new Set(this._toolRegistry.list().map((tool) => tool.name))
     // The client's own list of old names includes tools this agent skipped, so track what was registered.
     const registeredByClient = this._mcpClients.map(() => [] as McpTool[])
+    // While invoking, refreshes wait for the next model call so a turn's hooks, request and tool calls see one list.
+    const refreshedByClient: (McpTool[] | undefined)[] = this._mcpClients.map(() => undefined)
+    this._applyMcpRefreshes = (): void => {
+      for (const [index, refreshed] of refreshedByClient.entries()) {
+        if (!refreshed) continue
+        refreshedByClient[index] = undefined
+        registeredByClient[index] = this._replaceMcpTools(
+          this._mcpClients[index]!,
+          registeredByClient[index]!,
+          refreshed,
+          this._findMcpInsertAnchor(index, registeredByClient, preMcpToolNames)
+        )
+      }
+    }
     const initializationByClient = this._mcpClients.map(() => ({
       pending: undefined as McpTool[] | undefined,
       refreshVersion: 0,
@@ -944,12 +959,8 @@ export class Agent implements LocalAgent, InvokableAgent {
             initialization.refreshVersion += 1
             return
           }
-          registeredByClient[index] = this._replaceMcpTools(
-            client,
-            registeredByClient[index]!,
-            newTools,
-            this._findMcpInsertAnchor(index, registeredByClient, preMcpToolNames)
-          )
+          refreshedByClient[index] = newTools
+          if (!this._isInvoking) this._applyMcpRefreshes()
         }
         initialization.listingVersion = initialization.refreshVersion
         return client.listTools()
@@ -1564,6 +1575,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       // Reset here, after AgentResultEvent, so consumers can still read cancelSignal on it.
       this.resetCancelState()
       this._isInvoking = false
+      this._applyMcpRefreshes()
     }
   }
 
@@ -2675,6 +2687,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     while (true) {
       // An abort during retry backoff must stop before another model attempt begins.
       this._throwIfCancelled()
+      this._applyMcpRefreshes()
       const selectedModel = this._modelForAttempt(invocationState)
       let projectedInputTokens: number | undefined
       try {

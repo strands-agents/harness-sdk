@@ -69,8 +69,11 @@ def _direct_tool_call_scope(agent: "Agent | BidiAgent", *, record: bool) -> Iter
     if isinstance(agent, Agent):
         agent._enter_invocation(direct_tool_call=True)
     try:
+        # The name is resolved by the caller and looked up again by the executor; both must see one tool list.
+        agent.tool_registry._hold_provider_refreshes()
         yield
     finally:
+        agent.tool_registry._release_provider_refreshes()
         if isinstance(agent, Agent):
             agent._exit_invocation(direct_tool_call=True)
             if acquired_lock:
