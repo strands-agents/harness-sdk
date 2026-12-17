@@ -41,7 +41,9 @@ so both are `false`. `capabilities.forcedToolChoice` is also `false` for Claude 
 forced tool choice: a forced call skips thinking, so its structured output uses native output instead. That makes the
 entry a choice, not a fact about the model; #6236 has the measurements and what would let it go back to `true`.
 `capabilities.deferredToolLoading` is `native` where the model vendor's own API defers tool schemas, which only a
-provider that sends the deferral flag acts on, and `unsupported` for a model that can't take a deferred tool as a stub
+provider that sends the deferral flag acts on (for OpenAI models, the Responses API's tool search, which the SDKs'
+OpenAI provider uses only on `api.openai.com`, where it was measured; GPT-5.4 nano rejects it), and `unsupported` for a
+model that can't take a deferred tool as a stub
 (name and description with an open schema), such as one that constrains its tool calls to the stub's schema and sends
 `{}`; every other model gets stubs. Mark a model `unsupported` after a live run shows stubs fail where full specs work.
 A model that can't be run is marked with its family when other models in the family failed that way.

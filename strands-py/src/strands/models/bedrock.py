@@ -30,7 +30,6 @@ from ..tools.structured_output.structured_output_utils import _output_json_schem
 from ..types.content import (
     CachePoint,
     ContentBlock,
-    Message,
     Messages,
     ReasoningContentBlock,
     ReasoningProviderData,
@@ -54,7 +53,7 @@ from ._cache_points import (
     step_back_over_documents,
 )
 from ._defaults import resolve_config_metadata, resolve_max_tokens
-from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo, _accepts_mime_type
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
@@ -62,7 +61,7 @@ from ._native_output import (
     to_native_output_schema,
     unsupported_mechanisms,
 )
-from ._strict_schema import ensure_strict_json_schema
+from ._strict_schema import ensure_strict_json_schema, find_unsupported_strict_keywords
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
@@ -392,6 +391,20 @@ def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:
     return {**request, "additionalModelRequestFields": {**fields, "anthropic_beta": betas, "thinking": thinking}}
 
 
+def _strict_input_schema(tool_name: str, input_schema: dict[str, Any]) -> dict[str, Any]:
+    """Return the strict-mode copy of a tool's input schema, warning when it keeps keywords strict mode rejects."""
+    strict_schema = ensure_strict_json_schema(input_schema)
+    unsupported = find_unsupported_strict_keywords(strict_schema)
+    if unsupported:
+        # Caller depth varies, so stacklevel=1 pins dedup to this line (once per tool and keyword set).
+        warnings.warn(
+            f"tool=<{tool_name}>, keywords=<{','.join(unsupported)}> | tool schema uses keywords bedrock strict mode"
+            " rejects, request may fail",
+            stacklevel=1,
+        )
+    return strict_schema
+
+
 def _is_cache_points_refusal(error: ClientError) -> bool:
     """Whether Converse refused the request because the model takes no cache points at all."""
     details = error.response.get("Error", {})
@@ -510,11 +523,17 @@ class BedrockModel(Model):
             strict_tools: Flag to enable structured output enforcement on tool definitions.
                 When True, adds strict: true to each tool spec and automatically injects
                 "additionalProperties": false into all object types in tool input schemas.
+                Numeric, length and array size bounds (minimum/maximum, exclusiveMinimum/exclusiveMaximum,
+                multipleOf, minLength/maxLength, maxItems, minItems above 1) are moved into the
+                field's description in the copy sent to Bedrock. A @tool function still enforces the bounds
+                declared with Field(...), on a parameter or inside a Pydantic model it takes, when it validates
+                its input. Bounds that only a JSON schema carries, such as a tool's explicit inputSchema or an
+                MCP tool's schema, are not validated by the SDK, so for those they become a hint to the model.
                 Bedrock's strict mode compiles tool schemas into a constrained-decoding grammar and
-                restricts which JSON Schema features tool input schemas may use (for example, "oneOf"
-                is unsupported and optional parameters are capped across all tools in the request).
-                A schema that uses an unsupported feature fails at request time with a
-                ValidationException.
+                restricts which other JSON Schema features tool input schemas may use (for example, "oneOf"
+                and tuples via "prefixItems" are unsupported and optional parameters are capped across all
+                tools in the request). A schema that uses an unsupported feature fails at request time with a
+                ValidationException; the SDK warns first for "prefixItems" or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)
@@ -636,26 +655,34 @@ class BedrockModel(Model):
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Reports server-side summary as off, how Converse caches the model, and the reasoning it takes back.
+        """Reports server-side summary as off, Converse caching, reasoning, and text document aliases.
 
         Claude-signed reasoning is taken back on a Claude model id, and on a model id that names no vendor, such as an
         application inference profile ARN. Reasoning produced through such an id is not tagged, so it is not kept from
-        other vendors. A ``model_info`` override still wins over all of these.
+        other vendors. JSON and XML documents are accepted whenever the model accepts plain text because Converse
+        receives them with the ``txt`` format. A ``model_info`` override still wins over all of these.
         """
         # A foundation-model or system profile ARN ends in a vendor-qualified id; an application profile's does not.
         model_id = self.config.get("model_id")
         names_no_vendor = isinstance(model_id, str) and "." not in model_id.rsplit("/", 1)[-1]
-        reasoning = ModelCapabilities(
-            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None
-        )
         info = super().model_info
+        accepted_mime_types = info.capabilities.accepted_mime_types
+        accepted_mime_types_with_text_aliases = (
+            tuple(dict.fromkeys((*accepted_mime_types, "application/json", "application/xml")))
+            if accepted_mime_types is not None and _accepts_mime_type(info, "text/plain")
+            else None
+        )
+        capabilities = ModelCapabilities(
+            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None,
+            accepted_mime_types=accepted_mime_types_with_text_aliases,
+        )
         return ModelInfo.merge(
             info,
             SERVER_SIDE_SUMMARY_OFF,
             None
             if self._takes_gpt_cache_points(info)
             else _converse_cache_model_info(str(self.config.get("model_id", ""))),
-            ModelInfo(capabilities=reasoning),
+            ModelInfo(capabilities=capabilities),
             self.config.get("model_info"),
         )
 
@@ -828,7 +855,11 @@ class BedrockModel(Model):
                                         "name": tool_spec["name"],
                                         "description": tool_spec["description"],
                                         "inputSchema": (
-                                            {"json": ensure_strict_json_schema(tool_spec["inputSchema"]["json"])}
+                                            {
+                                                "json": _strict_input_schema(
+                                                    tool_spec["name"], tool_spec["inputSchema"]["json"]
+                                                )
+                                            }
                                             if self.config.get("strict_tools")
                                             else tool_spec["inputSchema"]
                                         ),
@@ -1326,9 +1357,8 @@ class BedrockModel(Model):
         Returns:
             Index of the last user message with text/image content, or None if not found
         """
-        idx: int
-        msg: Message
-        for idx, msg in reversed(list(enumerate(messages))):
+        for idx in reversed(range(len(messages))):
+            msg = messages[idx]
             if msg["role"] == "user" and any("text" in cb or "image" in cb for cb in msg.get("content", [])):
                 return idx
         return None
@@ -1671,7 +1701,7 @@ class BedrockModel(Model):
             if "name" in document:
                 result["name"] = document["name"]
             if "format" in document:
-                result["format"] = document["format"]
+                result["format"] = "txt" if document["format"] in ("json", "xml") else document["format"]
 
             # Handle source - supports bytes or location
             if "source" in document:
