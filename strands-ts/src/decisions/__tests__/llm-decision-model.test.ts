@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
+import { StructuredOutputError } from '../../errors.js'
 import { BedrockModel } from '../../models/bedrock.js'
 import { Model } from '../../models/model.js'
 import { STRUCTURED_OUTPUT_TOOL_NAME } from '../../tools/structured-output-tool.js'
@@ -260,9 +261,9 @@ describe('LLMDecisionModel', () => {
       const model = textModel('I refuse')
       const decision = new LLMDecisionModel({ model })
 
-      await expect(decision.ask('x', { q: { question: 'bool?', choices: 'boolean' } })).rejects.toThrow(
-        /no structured answers/
-      )
+      const pending = decision.ask('x', { q: { question: 'bool?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(StructuredOutputError)
+      await expect(pending).rejects.toThrow(/no structured answers/)
     })
 
     it('rejects an empty question map before calling the model', async () => {
@@ -366,16 +367,18 @@ describe('LLMDecisionModel', () => {
       const decision = new LLMDecisionModel({ model })
       const questions = Object.fromEntries([[id, { question: 'ok?', choices: 'boolean' } satisfies Question]])
 
-      await expect(decision.ask('x', questions)).rejects.toThrow(`omitted answer for question id=<${id}>`)
+      const pending = decision.ask('x', questions)
+      await expect(pending).rejects.toBeInstanceOf(StructuredOutputError)
+      await expect(pending).rejects.toThrow(`omitted answer for question id=<${id}>`)
     })
 
     it('throws when the model returns an unknown option', async () => {
       const model = toolUseModel({ color: 'purple' })
       const decision = new LLMDecisionModel({ model })
 
-      await expect(decision.ask('x', { color: { question: 'c?', choices: ['red', 'green'] } })).rejects.toThrow(
-        /invalid answer set/
-      )
+      const pending = decision.ask('x', { color: { question: 'c?', choices: ['red', 'green'] } })
+      await expect(pending).rejects.toBeInstanceOf(StructuredOutputError)
+      await expect(pending).rejects.toThrow(/invalid answer set/)
     })
   })
 

@@ -185,7 +185,10 @@ pub(crate) struct StartAgentSpanOptions<'a> {
 pub(crate) struct EndAgentSpanOptions<'a> {
     pub(crate) response: Option<&'a Message>,
     pub(crate) error: Option<SpanError>,
+    /// Token usage accumulated across every invocation of the agent.
     pub(crate) accumulated_usage: Option<Usage>,
+    /// Token usage of this invocation only, reported when `gen_ai_use_latest_invocation_tokens` is set.
+    pub(crate) latest_invocation_usage: Option<Usage>,
     pub(crate) stop_reason: Option<&'a str>,
 }
 
@@ -214,9 +217,12 @@ pub(crate) struct EndToolCallSpanOptions<'a> {
     pub(crate) error: Option<SpanError>,
 }
 
+/// A span with an empty field per attribute, or a disabled span when telemetry is `$disabled`, so
+/// the caller's span stays current.
 macro_rules! gen_ai_span {
-    ($parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
+    ($disabled:expr, $parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
         match $parent {
+            _ if $disabled => Span::none(),
             Some(parent) => tracing::info_span!(
                 target: TARGET, parent: &parent, $name,
                 "otel.name" = Empty, "otel.status_code" = Empty, "otel.status_description" = Empty,
@@ -234,9 +240,9 @@ macro_rules! gen_ai_span {
 }
 
 macro_rules! usage_fields {
-    ($parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
+    ($disabled:expr, $parent:expr, $name:literal $(, $field:literal)* $(,)?) => {
         gen_ai_span!(
-            $parent, $name,
+            $disabled, $parent, $name,
             "gen_ai.usage.prompt_tokens", "gen_ai.usage.input_tokens", "gen_ai.usage.completion_tokens",
             "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens", "gen_ai.usage.cache_read.input_tokens",
             "gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cache_creation.input_tokens",
@@ -271,6 +277,12 @@ impl Tracer {
         baggage_attributes: BTreeMap<String, String>,
     ) -> Self {
         Self::with_settings(TracerSettings::from_env(), trace_attributes, baggage_attributes)
+    }
+
+    /// A tracer with default settings that doesn't read the environment, for the placeholder
+    /// `Agent::new` replaces, so environment warnings log once per agent.
+    pub(crate) fn unconfigured() -> Self {
+        Self::with_settings(TracerSettings::default(), BTreeMap::new(), BTreeMap::new())
     }
 
     pub(crate) fn with_settings(
@@ -344,6 +356,7 @@ impl Tracer {
             state.current_cycle = None;
         }
         let span = usage_fields!(
+            self.settings.disabled,
             None::<Span>,
             "invoke_agent",
             "gen_ai.operation.name",
@@ -411,7 +424,12 @@ impl Tracer {
             state.tool_order.clear();
             (state.agent_span.clone(), state.generation, cycle)
         };
-        let span = gen_ai_span!(parent, "execute_agent_loop_cycle", "agent_loop.cycle_id");
+        let span = gen_ai_span!(
+            self.settings.disabled,
+            parent,
+            "execute_agent_loop_cycle",
+            "agent_loop.cycle_id"
+        );
         if !span.is_disabled() {
             let mut attributes = Attributes::new();
             attributes.set("agent_loop.cycle_id", cycle_id);
@@ -432,6 +450,7 @@ impl Tracer {
     pub(crate) fn start_model_invoke_span(self: &Arc<Self>, options: StartModelInvokeSpanOptions<'_>) -> ModelSpan {
         let (parent, trace) = self.child_trace(AgentTrace::start("stream_messages"));
         let span = usage_fields!(
+            self.settings.disabled,
             parent,
             "chat",
             "gen_ai.operation.name",
@@ -465,6 +484,7 @@ impl Tracer {
         trace.metadata.insert("toolName".to_owned(), json!(tool.name));
         let (parent, trace) = self.child_trace(trace);
         let span = gen_ai_span!(
+            self.settings.disabled,
             parent,
             "execute_tool",
             "gen_ai.operation.name",
@@ -649,8 +669,20 @@ impl Tracer {
             return;
         }
         let mut attributes = Attributes::new();
-        if let Some(usage) = &options.accumulated_usage {
-            self.usage_attributes(&mut attributes, usage);
+        if let Some(accumulated) = options.accumulated_usage
+            && !self.settings.usage_on_model_spans_only
+        {
+            let usage = if self.settings.use_latest_invocation_tokens {
+                options.latest_invocation_usage.unwrap_or_else(|| {
+                    tracing::warn!(
+                        "latest_invocation_usage is None despite gen_ai_use_latest_invocation_tokens being set"
+                    );
+                    Usage::default()
+                })
+            } else {
+                accumulated
+            };
+            self.usage_attributes(&mut attributes, &usage);
         }
         if self.settings.is_langfuse {
             attributes.set("langfuse.observation.type", "span");
@@ -818,8 +850,8 @@ impl Tracer {
     }
 }
 
-/// An open `invoke_agent` span; dropping it, as a consumer that stops early does, ends it with the
-/// accumulated usage only.
+/// An open `invoke_agent` span; dropping it, as a consumer that stops early does, ends it without a
+/// response.
 pub(crate) struct AgentSpan {
     tracer: Arc<Tracer>,
     span: Option<Span>,
@@ -827,7 +859,8 @@ pub(crate) struct AgentSpan {
 }
 
 impl AgentSpan {
-    /// Reads the accumulated usage from `meter` when the span ends without one.
+    /// Reads the accumulated and latest invocation usage from `meter` when the span ends without
+    /// usage.
     pub(crate) fn with_meter(mut self, meter: Arc<Mutex<super::Meter>>) -> Self {
         self.meter = Some(meter);
         self
@@ -842,15 +875,14 @@ impl AgentSpan {
         let Some(span) = self.span.take() else {
             return;
         };
-        if options.accumulated_usage.is_none()
+        if (options.accumulated_usage.is_none() || options.latest_invocation_usage.is_none())
             && let Some(meter) = &self.meter
         {
-            let usage = meter
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .metrics()
-                .accumulated_usage;
-            options.accumulated_usage = Some(usage);
+            let metrics = meter.lock().unwrap_or_else(PoisonError::into_inner).metrics();
+            options.accumulated_usage.get_or_insert(metrics.accumulated_usage);
+            if options.latest_invocation_usage.is_none() {
+                options.latest_invocation_usage = metrics.latest_agent_invocation().map(|invocation| invocation.usage);
+            }
         }
         self.tracer.end_agent_span(&span, options);
     }
