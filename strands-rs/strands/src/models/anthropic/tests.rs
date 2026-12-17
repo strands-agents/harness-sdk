@@ -22,7 +22,7 @@ use super::*;
 use crate::logging::forget_warning;
 use crate::models::AggregatedEvent;
 use crate::models::StreamAggregatedResult;
-use crate::test_support::{capture_logs, record_logs};
+use crate::test_support::{capture_logs, record_logs, thinking_history};
 use crate::types::ToolSpec;
 
 type Events = Vec<std::result::Result<JsonValue, HttpError>>;
@@ -995,6 +995,11 @@ mod stale_thinking_recovery {
         json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}})
     }
 
+    /// A request replaying a thinking block signed `sig`.
+    fn replaying() -> ModelRequest {
+        request(thinking_history("sig"))
+    }
+
     fn adaptive() -> JsonValue {
         json!({"thinking": {"type": "adaptive"}})
     }
@@ -1031,7 +1036,7 @@ mod stale_thinking_recovery {
                 .build(),
         );
 
-        let events = collect(&provider, hi()).await.unwrap();
+        let events = collect(&provider, replaying()).await.unwrap();
 
         assert_eq!(
             events[0],
@@ -1047,10 +1052,21 @@ mod stale_thinking_recovery {
             ]
         );
 
-        collect(&provider, hi()).await.unwrap();
+        collect(&provider, replaying()).await.unwrap();
 
         assert_eq!(client.calls(), 3);
         assert_eq!(sent(&client)[2], (drop_block_thinking(), expected_beta));
+
+        // A history without the stale blocks, like another conversation's or a compacted one, goes
+        // out unchanged.
+        collect(&provider, request(thinking_history("other-sig")))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            sent(&client)[3],
+            (json!({"type": "adaptive"}), Some("other-beta".to_owned()))
+        );
     }
 
     #[tokio::test]
@@ -1076,7 +1092,7 @@ mod stale_thinking_recovery {
                 .build_options();
             let provider = built_model(&client, options, None);
 
-            collect(&provider, hi()).await.unwrap();
+            collect(&provider, replaying()).await.unwrap();
 
             assert_eq!(
                 sent(&client).last().unwrap().1,
@@ -1090,13 +1106,13 @@ mod stale_thinking_recovery {
     async fn maps_a_throttle_and_a_context_window_overflow_on_the_retry_to_their_sdk_errors() {
         let client = rejecting_once(binding_error, Some(|| api_error(429, "Rate limit exceeded")));
         let provider = model(&client, config().model_id("m1").params(adaptive()).build());
-        let error = collect(&provider, hi()).await.unwrap_err();
+        let error = collect(&provider, replaying()).await.unwrap_err();
         assert!(matches!(error, Error::ModelThrottled(_)), "{error:?}");
         assert_eq!(client.calls(), 2);
 
         let client = rejecting_once(binding_error, Some(|| api_error(400, "prompt is too long")));
         let provider = model(&client, config().model_id("m1").params(adaptive()).build());
-        let error = collect(&provider, hi()).await.unwrap_err();
+        let error = collect(&provider, replaying()).await.unwrap_err();
         assert!(matches!(error, Error::ContextWindowOverflow(_)), "{error:?}");
         assert_eq!(client.calls(), 2);
     }
@@ -1106,7 +1122,7 @@ mod stale_thinking_recovery {
         let client = rejecting_once(binding_error, Some(binding_error));
         let provider = model(&client, config().model_id("m1").params(adaptive()).build());
 
-        let error = collect(&provider, hi()).await.unwrap_err();
+        let error = collect(&provider, replaying()).await.unwrap_err();
 
         assert!(error.to_string().contains("bound to a different conversation"));
         assert_eq!(client.calls(), 2);
@@ -1118,7 +1134,7 @@ mod stale_thinking_recovery {
                 ToolSpec::new("calc", "Calculator").with_input_schema(json!({"type": "object", "properties": {}})),
             ],
             tool_choice: Some(ToolChoice::Any),
-            ..hi()
+            ..replaying()
         }
     }
 
@@ -1126,7 +1142,12 @@ mod stale_thinking_recovery {
     async fn re_throws_the_binding_error_with_name() {
         let caller_set =
             json!({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}});
-        for (params, request) in [(Some(caller_set), hi()), (None, forced())] {
+        let cases = [
+            ("a caller-set block_binding", Some(caller_set), replaying()),
+            ("a forced tool and no thinking config", None, forced()),
+            ("no replayed thinking block", Some(adaptive()), hi()),
+        ];
+        for (name, params, request) in cases {
             let client = rejecting_once(binding_error, None);
             let provider = model(
                 &client,
@@ -1139,8 +1160,11 @@ mod stale_thinking_recovery {
 
             let error = collect(&provider, request).await.unwrap_err();
 
-            assert!(error.to_string().contains("bound to a different conversation"));
-            assert_eq!(client.calls(), 1);
+            assert!(
+                error.to_string().contains("bound to a different conversation"),
+                "{name}"
+            );
+            assert_eq!(client.calls(), 1, "{name}");
         }
     }
 
@@ -1149,8 +1173,8 @@ mod stale_thinking_recovery {
         let client = rejecting_once(binding_error, None);
         let provider = model(&client, config().model_id("m1").build());
 
-        collect(&provider, hi()).await.unwrap();
-        collect(&provider, hi()).await.unwrap();
+        collect(&provider, replaying()).await.unwrap();
+        collect(&provider, replaying()).await.unwrap();
         collect(&provider, forced()).await.unwrap();
 
         let beta = Some("thinking-binding-controls-2026-08-01".to_owned());
@@ -1173,11 +1197,34 @@ mod stale_thinking_recovery {
         );
         let provider = model(&client, config().model_id("m1").temperature(0.2).build());
 
-        let error = collect(&provider, hi()).await.unwrap_err();
+        let error = collect(&provider, replaying()).await.unwrap_err();
         assert!(error.to_string().contains("temperature"), "{error}");
-        collect(&provider, hi()).await.unwrap();
+        collect(&provider, replaying()).await.unwrap();
 
         assert_eq!(sent(&client).last().unwrap().0, JsonValue::Null);
+    }
+
+    #[tokio::test]
+    async fn keeps_drop_block_on_when_the_retry_fails_after_streaming() {
+        let message_start = || Ok(json!({"type": "message_start", "message": {"role": "assistant", "usage": {}}}));
+        let client = MockClient::new(move |call| match call {
+            0 => vec![Err(binding_error())],
+            1 => vec![message_start(), Err(api_error(500, "connection reset"))],
+            _ => vec![message_start()],
+        });
+        let provider = model(&client, config().model_id("m1").params(adaptive()).build());
+
+        let error = collect(&provider, replaying()).await.unwrap_err();
+        assert!(error.to_string().contains("connection reset"), "{error}");
+        collect(&provider, replaying()).await.unwrap();
+
+        assert_eq!(
+            sent(&client).last().unwrap(),
+            &(
+                drop_block_thinking(),
+                Some("thinking-binding-controls-2026-08-01".to_owned())
+            )
+        );
     }
 
     #[tokio::test]
@@ -1185,7 +1232,7 @@ mod stale_thinking_recovery {
         let client = rejecting_once(|| api_error(500, BINDING_MESSAGE), None);
         let provider = model(&client, config().model_id("m1").params(adaptive()).build());
 
-        let error = collect(&provider, hi()).await.unwrap_err();
+        let error = collect(&provider, replaying()).await.unwrap_err();
 
         assert!(error.to_string().contains("bound to a different conversation"));
         assert_eq!(client.calls(), 1);
@@ -1195,10 +1242,10 @@ mod stale_thinking_recovery {
     async fn stops_dropping_stale_thinking_after_the_model_changes() {
         let client = rejecting_once(binding_error, None);
         let provider = model(&client, config().model_id("m1").params(adaptive()).build());
-        collect(&provider, hi()).await.unwrap();
+        collect(&provider, replaying()).await.unwrap();
 
         provider.update_config(config().model_id("m2").build()).unwrap();
-        collect(&provider, hi()).await.unwrap();
+        collect(&provider, replaying()).await.unwrap();
 
         assert_eq!(sent(&client).last().unwrap(), &(json!({"type": "adaptive"}), None));
     }
@@ -1332,8 +1379,12 @@ mod structured_output_enforcement {
         ]);
         let params = json!({"thinking": {"type": "adaptive"}});
         let provider = model(&client, config().model_id("so-binding").params(params).build());
+        let request = ModelRequest {
+            messages: thinking_history("sig"),
+            ..structured(schema())
+        };
 
-        collect(&provider, structured(schema())).await.unwrap();
+        collect(&provider, request).await.unwrap();
 
         let sent: Vec<(&str, bool)> = client
             .requests()

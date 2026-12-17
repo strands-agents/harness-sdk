@@ -262,7 +262,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The three `requestMetadata` cases of [#2338](https://github.com/strands-agents/harness-sdk/pull/2338) are ported in
     `bedrock/tests/format.rs` and not counted until the pin moves; the unset and empty cases are one test, and Rust adds
     `additional_args` overriding `request_metadata` and the option set through the model builder
-    (`bedrock/tests/config.rs`)
+    (`bedrock/tests/config.rs`).
+  - The `drop_block` cases of [#6825](https://github.com/strands-agents/harness-sdk/pull/6825), after the pin, are
+    ported in `bedrock/tests/stream.rs` and not counted until the pin moves: the retry cases replay a signed thinking
+    block, a history with another signature goes out unchanged after the retry, and "no replayed thinking block" is a
+    row of `re_throws_the_binding_error_with_name`; the two `thinking-binding.test.ts` cases it adds are in
+    `thinking_binding.rs`
 
 ### `src/models/__tests__/bedrock-cache.test.ts`
 
@@ -1049,7 +1054,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - "raises the system cache point to a longer messagesTTL behind it", added after the pin by
     [#6890](https://github.com/strands-agents/harness-sdk/pull/6890), is ported in `anthropic/tests/caching.rs` and not
     counted until the pin moves, as are the two cache point limit cases of
-    [#6917](https://github.com/strands-agents/harness-sdk/pull/6917)
+    [#6917](https://github.com/strands-agents/harness-sdk/pull/6917).
+  - The `drop_block` cases of [#6825](https://github.com/strands-agents/harness-sdk/pull/6825), after the pin, are
+    ported in `anthropic/tests.rs` and `anthropic/tests/summary.rs` and not counted until the pin moves: the retry cases
+    replay a signed thinking block, a history with another signature goes out unchanged after the retry, and "no
+    replayed thinking block" is a row of `re_throws_the_binding_error_with_name`; "keeps drop_block on when the retry
+    fails after streaming" and "drops stale thinking in the compaction request after a binding error" are ported as well
 
 ### `@anthropic-ai/sdk` / `openai` transport (`client.ts`, `core/error.ts`, `core/streaming.ts`; no strands-ts spec)
 

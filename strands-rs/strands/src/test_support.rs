@@ -130,3 +130,23 @@ pub(crate) fn local_agent() -> crate::agent::LocalAgent {
 pub(crate) fn tool_agent() -> crate::agent::ToolAgent {
     local_agent().tool_agent()
 }
+
+/// A history whose assistant turn replays a thinking block signed with `signature`.
+#[cfg(any(feature = "bedrock", feature = "anthropic"))]
+pub(crate) fn thinking_history(signature: &str) -> Vec<crate::types::Message> {
+    use crate::types::{Message, ReasoningBlock, Role, TextBlock};
+    vec![
+        Message::user("Hi"),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ReasoningBlock::new()
+                    .with_text("thought")
+                    .with_signature(signature)
+                    .into(),
+                TextBlock::new("Hello").into(),
+            ],
+        ),
+        Message::user("Again"),
+    ]
+}
