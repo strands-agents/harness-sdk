@@ -132,7 +132,8 @@ class HttpDecisionModel(DecisionModel):
                 Defaults to ``60``. A given ``http_client``'s own timeouts still apply within it.
             http_client: ``httpx.AsyncClient`` used to send the request; the caller owns and closes
                 it. Its own headers, params, cookies, and timeouts apply, and ``auth`` sees them.
-                When omitted, a client is created per request.
+                Its ``follow_redirects`` is ignored: a redirect always fails. When omitted, a client
+                is created per request.
 
         Raises:
             ValueError: If the endpoint, headers, timeout, or confidence threshold is invalid, or
@@ -224,9 +225,14 @@ class HttpDecisionModel(DecisionModel):
                 response = await client.send(request, follow_redirects=False)
 
         if 300 <= response.status_code < 400:
+            ignored = (
+                " (redirects are never followed, even when http_client sets follow_redirects=True)"
+                if self._http_client is not None and self._http_client.follow_redirects
+                else ""
+            )
             raise httpx.HTTPStatusError(
                 f"{_PROVIDER_NAME} decision request failed: redirected (HTTP {response.status_code}): "
-                "set the endpoint to the redirect target",
+                f"set the endpoint to the redirect target{ignored}",
                 request=request,
                 response=response,
             )

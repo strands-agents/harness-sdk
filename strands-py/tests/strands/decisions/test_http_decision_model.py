@@ -610,8 +610,12 @@ class TestRedirects:
             http_client=_client(handler, follow_redirects=True),
         )
 
-        with pytest.raises(httpx.HTTPStatusError, match="redirected \\(HTTP 302\\): set the endpoint to the redirect"):
+        with pytest.raises(httpx.HTTPStatusError) as caught:
             await decision.ask("state", _QUESTIONS)
+        assert str(caught.value) == (
+            "http decision request failed: redirected (HTTP 302): set the endpoint to the redirect target "
+            "(redirects are never followed, even when http_client sets follow_redirects=True)"
+        )
         assert received == []
 
 
