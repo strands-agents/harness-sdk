@@ -678,7 +678,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The callback's return value is checked as JSON, media as the tool result content it becomes.
   - Rust adds the full-retrieval cap and input validation through the tool.
   - The two stored-audio cases TS added after the pin ([#6873](https://github.com/strands-agents/harness-sdk/pull/6873))
-    are ported (`refuses_stored_audio_a_tool_result_cannot_carry`) and not counted until the pin moves
+    are ported (`refuses_stored_audio_a_tool_result_cannot_carry`), as are the two window-note cases from
+    [#5694](https://github.com/strands-agents/harness-sdk/pull/5694)
+    (`adds_the_window_note_when_a_tool_result_ends_with_a_window_notice`,
+    `adds_no_window_note_to_a_span_ending_in_a_window_notice`); none are counted until the pin moves
 
 ### `src/context-manager/strategies/__tests__/offload-strategy.test.ts`
 
@@ -745,9 +748,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: none
 - Ported / total: out of scope
-- Gaps: `ContextOffloader` comes later
-  ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)). Its `search.ts`, which
-  `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust tests
+- Gaps:
+  - `ContextOffloader` comes later
+    ([RFC: context manager](../../team/designs/0022-rust-sdk.md#decision-context-manager)).
+  - Its `search.ts`, which `retrieve_context` uses, is ported in `strands/src/context_manager/search.rs` with Rust
+    tests, including the `window notice` cases of `search.test.ts` TS added after the pin
+    ([#5694](https://github.com/strands-agents/harness-sdk/pull/5694))
 
 ### `src/background-tasks/__tests__/background-tasks.test.ts`
 

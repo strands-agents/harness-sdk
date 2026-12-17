@@ -233,7 +233,9 @@ fn search_entries(entries: &[ArchiveEntry], search: &SearchInput, max_chars: usi
             "cannot search non-text content. Omit pattern/line_range to retrieve full content.",
         ));
     };
-    search_content(&text, search, max_chars)
+    // A removed span joins many messages, so its last line says nothing about the whole reference.
+    let detect_window_notice = !entries.iter().any(|entry| matches!(entry, ArchiveEntry::Messages(_)));
+    search_content(&text, search, max_chars, detect_window_notice)
 }
 
 /// Resolves a reference to its stored entries. An id (a tool result's `toolUseId`, or
