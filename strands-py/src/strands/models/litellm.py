@@ -39,7 +39,7 @@ from ._cache_points import (
 from ._model_info import ModelCapabilities, ModelInfo, lookup_model, lookup_model_info
 from ._validation import _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, CacheConfig
-from .openai import OpenAIModel
+from .openai import OpenAIModel, _repeated_json_document
 
 logger = logging.getLogger(__name__)
 
@@ -659,14 +659,24 @@ class LiteLLMModel(OpenAIModel):
         if not response.choices:
             raise ValueError("No choices found in response")
 
-        choice = response.choices[0]
+        content = response.choices[0].message.content
+        document_count = 1
         try:
-            # Parse the message content as JSON
-            tool_call_data = json.loads(choice.message.content)
+            try:
+                tool_call_data = json.loads(content)
+            except json.JSONDecodeError:
+                repeated = _repeated_json_document(content)
+                if repeated is None:
+                    raise
+                document, document_count = repeated
+                tool_call_data = json.loads(document)
             # Instantiate the output model with the parsed data
-            return output_model(**tool_call_data)
-        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            parsed = output_model(**tool_call_data)
+        except (json.JSONDecodeError, TypeError, ValueError, RecursionError) as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
+        if document_count > 1:
+            logger.warning("document_count=<%d> | LiteLLM returned the structured output repeated", document_count)
+        return parsed
 
     async def _structured_output_using_tool(
         self, output_model: type[T], prompt: Messages, system_prompt: str | None = None
