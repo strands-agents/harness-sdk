@@ -2226,6 +2226,28 @@ describe('OpenAIModel', () => {
   })
 
   describe('unknown blocks in messages', () => {
+    it('skips unknown blocks in user and assistant messages, without a warning', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const unknownBlock = new UnknownBlock({ futureBlock: { value: 1 } })
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('Hello'), unknownBlock] }),
+        new Message({ role: 'assistant', content: [new TextBlock('Hi'), unknownBlock] }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(captured.request!.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
+        { role: 'assistant', content: 'Hi' },
+      ])
+      expect(warnSpy).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('search result blocks', () => {
     it('skips a search result in a user message and a tool result with a warning', async () => {
       using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
       const captured: { request: any } = { request: null }
@@ -2265,26 +2287,6 @@ describe('OpenAIModel', () => {
         ['block_type=<searchResultBlock> | unsupported content type in openai user message | skipping'],
         ['block_type=<searchResultBlock> | search results not supported in openai tool results, skipping'],
       ])
-    })
-
-    it('skips unknown blocks in user and assistant messages, without a warning', async () => {
-      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-      const captured: { request: any } = { request: null }
-      const mockClient = createMockClientWithCapture(captured)
-      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
-      const unknownBlock = new UnknownBlock({ futureBlock: { value: 1 } })
-      const messages = [
-        new Message({ role: 'user', content: [new TextBlock('Hello'), unknownBlock] }),
-        new Message({ role: 'assistant', content: [new TextBlock('Hi'), unknownBlock] }),
-      ]
-
-      await collectIterator(provider.stream(messages))
-
-      expect(captured.request!.messages).toEqual([
-        { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
-        { role: 'assistant', content: 'Hi' },
-      ])
-      expect(warnSpy).not.toHaveBeenCalled()
     })
   })
 

@@ -1857,10 +1857,8 @@ describe('AnthropicModel', () => {
           { type: 'tool_result', tool_use_id: 't1', content: 'result', is_error: false },
           { type: 'text', text: 'hello' },
         ])
-        expect(warnSpy).toHaveBeenCalledTimes(2)
-        expect(warnSpy).toHaveBeenCalledWith(
-          'block_type=<searchResultBlock> | search results not supported by anthropic, skipping'
-        )
+        const warning = 'block_type=<searchResultBlock> | search results not supported by anthropic, skipping'
+        expect(warnSpy.mock.calls).toEqual([[warning], [warning]])
       })
 
       it('skips video block inside tool result with warning', async () => {
