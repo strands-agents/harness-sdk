@@ -202,6 +202,43 @@ export const write = tool({
   },
 })
 
+const LINE_BREAK = /\r?\n/g
+
+// Match line breaks as LF or CRLF without compiling a potentially large old_str into a RegExp.
+function matchEnd(content: string, end: number, rest: string[]): number {
+  for (const line of rest) {
+    if (content.startsWith('\r\n', end)) end++
+    if (content[end] !== '\n' || !content.startsWith(line, end + 1)) return -1
+    end += 1 + line.length
+  }
+  return end
+}
+
+function findUniqueMatch(content: string, oldStr: string, path: string): [number, number] {
+  const [first = '', ...rest] = oldStr.split(LINE_BREAK)
+  let match: [number, number] | undefined
+  let occurrences = 0
+  let start = content.indexOf(first)
+  // When old_str starts with a line break, indexOf('') also matches at the end of the file.
+  while (start !== -1 && start < content.length) {
+    const end = matchEnd(content, start + first.length, rest)
+    if (end !== -1) {
+      match ??= [start, end]
+      occurrences++
+    }
+    start = content.indexOf(first, end === -1 ? start + 1 : end)
+  }
+  if (!match) throw new Error(`old_str did not appear verbatim in ${path}.`)
+  if (occurrences > 1) throw new Error(`old_str appears ${occurrences} times in ${path}; make it unique.`)
+  return match
+}
+
+function lineEndingAt(content: string, index: number): string {
+  let newline = content.indexOf('\n', index)
+  if (newline === -1) newline = content.lastIndexOf('\n')
+  return newline > 0 && content[newline - 1] === '\r' ? '\r\n' : '\n'
+}
+
 export const edit = tool({
   name: 'edit',
   description: 'Replace an exact string in a file. `old_str` must appear exactly once.',
@@ -218,20 +255,9 @@ export const edit = tool({
       throw new Error('old_str must not be empty.')
     }
     const content = await sandbox.readText(input.path)
-
-    const occurrences = content.split(input.old_str).length - 1
-    if (occurrences === 0) {
-      throw new Error(`old_str did not appear verbatim in ${input.path}.`)
-    }
-    if (occurrences > 1) {
-      throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
-    }
-
-    // Function replacer so `$$`, `$&`, `$``, and `$'` in new_str are inserted literally.
-    await sandbox.writeText(
-      input.path,
-      content.replace(input.old_str, () => input.new_str)
-    )
+    const [start, end] = findUniqueMatch(content, input.old_str, input.path)
+    const replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
+    await sandbox.writeText(input.path, content.slice(0, start) + replacement + content.slice(end))
     return `Edited ${input.path}.`
   },
 })

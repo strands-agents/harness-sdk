@@ -156,6 +156,29 @@ describe('read/write/edit', () => {
     expect(readFileSync(path, 'utf8')).toBe('first\r\n$$\\r\\n$&\r\nlast\r\n')
   })
 
+  // https://github.com/strands-agents/harness-sdk/issues/5790
+  it('matches LF across CRLF and preserves line endings outside the edit', async () => {
+    const path = join(dir, 'mixed.txt')
+    writeFileSync(path, 'head\none\r\ntwo\r\ntail\n')
+    await edit.invoke({ path, old_str: 'one\ntwo', new_str: 'ONE\nTWO' }, ctx())
+    expect(readFileSync(path, 'utf8')).toBe('head\nONE\r\nTWO\r\ntail\n')
+  })
+
+  it('uses the preceding line ending when expanding an unterminated last line', async () => {
+    const path = join(dir, 'crlf.txt')
+    writeFileSync(path, 'head\r\nlast')
+    await edit.invoke({ path, old_str: 'last', new_str: 'one\ntwo' }, ctx())
+    expect(readFileSync(path, 'utf8')).toBe('head\r\none\r\ntwo')
+  })
+
+  it('rejects a match repeated with different line endings without editing either copy', async () => {
+    const path = join(dir, 'mixed.txt')
+    const content = 'one\r\ntwo\r\none\ntwo\n'
+    writeFileSync(path, content)
+    await expect(edit.invoke({ path, old_str: 'one\ntwo', new_str: 'x' }, ctx())).rejects.toThrow('appears 2 times')
+    expect(readFileSync(path, 'utf8')).toBe(content)
+  })
+
   it('returns an ImageBlock for an image extension', async () => {
     const path = join(dir, 'pic.png')
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
