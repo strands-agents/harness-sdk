@@ -1504,6 +1504,7 @@ mod web_fetch_summarizer_on_a_repointed_endpoint {
 mod refusal_fallback {
     use super::*;
 
+    #[cfg(feature = "bedrock")]
     fn routed_ids(source: &ModelSource) -> Vec<String> {
         let ModelSource::Router(router) = source else {
             panic!("expected a router")
