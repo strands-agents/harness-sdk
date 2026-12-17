@@ -1086,7 +1086,7 @@ mod default_effort {
             ("bedrock/openai.gpt-5.6-cyber", "/reasoning/effort", "high"),
             ("bedrock/openai.gpt-oss-120b-1:0", "/reasoning_effort", "medium"),
             ("bedrock/qwen.qwen3-32b-v1:0", "/reasoning_effort", "high"),
-            ("bedrock/us.xai.grok-4", "/reasoning_effort", "high"),
+            ("bedrock/us.xai.grok-4.7", "/reasoning_effort", "high"),
             ("bedrock/us.amazon.ergo-1.0", "/reasoning/effort", "medium"),
             ("anthropic/claude-opus-5", "/output_config/effort", "high"),
             ("anthropic/claude-opus-5-5", "/output_config/effort", "medium"),
