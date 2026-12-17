@@ -6,9 +6,10 @@ import logging
 import os
 import uuid
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any, Literal
 
-from strands import Agent, BackgroundTasksConfig, ModelRetryStrategy
+from strands import Agent, BackgroundTasksConfig
 from strands.context_manager import ContextManager
 from strands.memory import MemoryManager
 from strands.models import Model, ModelRouter
@@ -26,6 +27,7 @@ from strands_harness.memory import resolve_memory
 from strands_harness.models import (
     _supports_media,
     _web_search_kind,
+    _with_refusal_fallback,
     resolve_model,
     resolve_web_fetch_model,
 )
@@ -256,6 +258,7 @@ def create_harness(
     builtin_tools: Sequence[BuiltinToolName] | BuiltinToolsConfig | None = None,
     background_tasks: bool | BackgroundTasksConfig | None = None,
     caching: Literal["auto"] | bool | None = _UNSET,
+    refusal_fallback: bool = defaults.DEFAULT_REFUSAL_FALLBACK,
     context_manager: ContextManagerOption = defaults.DEFAULT_CONTEXT_MANAGER,
     session: bool | SessionConfig | SessionManager | None = True,
     skills: bool | SkillSources | AgentSkills | None = True,
@@ -269,7 +272,7 @@ def create_harness(
     Every default is overridable, and the return value is a plain ``strands.Agent`` that can
     be modified further after construction. Any keyword accepted by ``Agent`` may be passed
     through ``agent_kwargs``; an explicit SDK value there (``session_manager``, ``memory_manager``,
-    ``system_prompt``, ``retry_strategy``, ...) always beats the harness sugar it corresponds to.
+    ``system_prompt``, ...) always beats the harness sugar it corresponds to.
 
     Args:
         model: A ``Model`` or ``ModelRouter`` instance, a ``"provider/name"`` string (e.g.
@@ -347,6 +350,9 @@ def create_harness(
             enabling caching (``"auto"`` or ``True``) on a provider without it raises; on a pre-built
             ``Model`` instance it is ignored with a warning (configure it on the instance). Any other
             value raises.
+        refusal_fallback: Answer with a fallback model when a safety filter stops a response. On by default for
+            ``bedrock`` and ``anthropic`` strings and the default model; ``False`` turns it off. Not applied to a
+            ``Model`` or ``ModelRouter`` instance. A ``subagent`` child inherits the setting.
         context_manager: The SDK's ``Agent(context_manager=)`` option: ``"auto"`` (the default) or
             ``"agentic"`` for an SDK preset, a ``ContextManagerConfig`` dict or a ``ContextManager``
             instance for a custom pipeline, or ``False``/``None`` to disable it. The presets offload
@@ -415,19 +421,18 @@ def create_harness(
     if caching_explicit:
         _check_caching(caching)
     caching_on = bool(defaults.DEFAULT_CACHING) if not caching_explicit else bool(caching)
-    resolved_model = resolve_model(
-        model,
-        defaults.DEFAULT_MODEL,
-        effort,
+    resolve = partial(
+        resolve_model,
+        default=defaults.DEFAULT_MODEL,
+        effort=effort,
         web_search=web_search == "native",
         caching=caching_on,
         caching_explicit=caching_explicit,
     )
+    resolved_model = _with_refusal_fallback(model, resolve) if refusal_fallback else resolve(model)
 
     if "system_prompt" not in agent_kwargs:
         agent_kwargs["system_prompt"] = build_system_prompt(instructions)
-    if "retry_strategy" not in agent_kwargs:
-        agent_kwargs["retry_strategy"] = ModelRetryStrategy(refusal_retries=defaults.DEFAULT_REFUSAL_RETRIES)
 
     consumer_plugins = list(plugins or [])
     # Hooks and the sandbox stay in agent_kwargs (the harness adds none) but are forwarded so subagent children
@@ -454,6 +459,7 @@ def create_harness(
         "model": model,
         "effort": effort,
         "caching": caching,
+        "refusal_fallback": refusal_fallback,
         "context_manager": context_manager,
         "builtin_tools": enabled_tools,
         "background_tasks": background_tasks,

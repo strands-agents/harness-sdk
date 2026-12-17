@@ -72,6 +72,7 @@ pub(crate) fn harness_agent_options_from_config_with_env(
     set_mcp_servers(&mut options, &config.mcp_servers, &paths)?;
     options.builtin_tools = builtin_tools_option(&config.builtin_tools);
     options.caching = (!config.caching).then_some(false);
+    options.refusal_fallback = (!config.refusal_fallback).then_some(false);
     options.context_manager = Some(match config.context_manager {
         HarnessConfigContextManager::Agentic => ContextManagerStrategy::Agentic,
         HarnessConfigContextManager::Off => ContextManagerStrategy::Disabled,

@@ -27,6 +27,7 @@ describe('HarnessAgentConfig', () => {
       effort: 'high',
       builtinTools: { '*': false, read: true, web_fetch: { model: 'openai/gpt-5-mini' } },
       caching: false,
+      refusalFallback: false,
       contextManager: 'agentic',
       session: { id: 'review' },
       skills: false,
@@ -61,6 +62,13 @@ describe('HarnessAgentConfig', () => {
     const options = await harnessAgentOptionsFromConfig(DEFAULT_HARNESS_AGENT_CONFIG)
     expect(options).not.toHaveProperty('builtinTools')
     expect(options).not.toHaveProperty('caching')
+    expect(options).not.toHaveProperty('refusalFallback')
+  })
+
+  it('should forward a disabled refusal fallback as off', async () => {
+    const config = defineHarnessAgentConfig({ refusalFallback: false })
+
+    await expect(harnessAgentOptionsFromConfig(config)).resolves.toMatchObject({ refusalFallback: false })
   })
 
   it('forwards a disabled session as off', async () => {

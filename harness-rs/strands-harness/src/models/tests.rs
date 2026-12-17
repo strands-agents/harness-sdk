@@ -1500,3 +1500,93 @@ mod web_fetch_summarizer_on_a_repointed_endpoint {
         );
     }
 }
+
+mod refusal_fallback {
+    use super::*;
+
+    fn routed_ids(source: &ModelSource) -> Vec<String> {
+        let ModelSource::Router(router) = source else {
+            panic!("expected a router")
+        };
+        router
+            .candidates()
+            .iter()
+            .map(|candidate| match candidate.model() {
+                CandidateModel::Model(model) => model.model_id().unwrap_or_default(),
+                _ => panic!("expected a model candidate"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn should_name_the_refusal_fallback_when_the_model_has_one() {
+        for (spec, fallback) in [
+            (DEFAULT_MODEL, "bedrock/global.anthropic.claude-opus-4-8"),
+            (
+                "bedrock/us.anthropic.claude-fable-5-2",
+                "bedrock/us.anthropic.claude-opus-4-8",
+            ),
+            ("jp.anthropic.claude-opus-5-5", "bedrock/jp.anthropic.claude-opus-4-8"),
+            (
+                "bedrock/eu.anthropic.claude-sonnet-5-5",
+                "bedrock/eu.anthropic.claude-sonnet-5",
+            ),
+            ("anthropic/claude-opus-5", "anthropic/claude-opus-4-8"),
+        ] {
+            assert_eq!(
+                refusal_fallback_spec(spec, &offline_env()).as_deref(),
+                Some(fallback),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_name_no_refusal_fallback_when_the_model_has_none() {
+        for spec in [
+            "bedrock/global.anthropic.claude-haiku-5-5",
+            "bedrock/global.anthropic.claude-opus-4-8",
+            "bedrock/anthropic.claude-opus-5-5",
+            "bedrock/apac.anthropic.claude-opus-5-5",
+            "bedrock/jp.anthropic.claude-sonnet-5-5",
+            "openai/gpt-5.6-luna",
+        ] {
+            assert_eq!(refusal_fallback_spec(spec, &offline_env()), None, "{spec}");
+        }
+    }
+
+    #[test]
+    fn should_name_no_anthropic_fallback_when_anthropic_base_url_repoints_the_provider() {
+        let env = env(&[("ANTHROPIC_BASE_URL", "https://example.invalid/anthropic")]);
+        assert_eq!(refusal_fallback_spec("anthropic/claude-opus-5-5", &env), None);
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[test]
+    fn should_route_the_default_model_to_its_refusal_fallback_when_resolved() {
+        let resolved = resolve_model(None, DEFAULT_MODEL, ModelRequest::default(), &offline_env()).unwrap();
+
+        let routed = with_refusal_fallback(resolved, ModelRequest::default(), &offline_env()).unwrap();
+
+        assert_eq!(
+            routed_ids(&routed.source),
+            ["global.anthropic.claude-opus-5-5", "global.anthropic.claude-opus-4-8"]
+        );
+        assert!(format!("{:?}", routed.source).contains("switch_on_refusal: true"));
+        assert_eq!(routed.plan.unwrap().model_id, "global.anthropic.claude-opus-5-5");
+    }
+
+    #[test]
+    fn should_pass_a_model_instance_through_when_refusal_fallback_is_on() {
+        let instance = mock("global.anthropic.claude-opus-5-5");
+        let source = ModelSource::Model(Arc::clone(&instance));
+        let resolved = resolve_model(Some(&source), DEFAULT_MODEL, ModelRequest::default(), &offline_env()).unwrap();
+
+        let routed = with_refusal_fallback(resolved, ModelRequest::default(), &offline_env()).unwrap();
+
+        let ModelSource::Model(model) = routed.source else {
+            panic!("expected the instance")
+        };
+        assert!(Arc::ptr_eq(&model, &instance));
+    }
+}

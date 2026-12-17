@@ -10,6 +10,8 @@ export const DEFAULT_CONTEXT_MANAGER = 'auto'
 
 export const DEFAULT_CACHING = 'auto'
 
+export const DEFAULT_REFUSAL_FALLBACK = true
+
 export const DEFAULT_BUILTIN_TOOLS = [
   'shell',
   'read',
@@ -25,8 +27,6 @@ export const DEFAULT_BUILTIN_TOOLS = [
 export const DEFAULT_BUILTIN_PLUGINS = ['environment'] as const
 
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 2
-
-export const DEFAULT_REFUSAL_RETRIES = 3
 
 export const DEFAULT_SESSION = true
 

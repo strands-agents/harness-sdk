@@ -76,4 +76,18 @@ fn sdk_effort() -> strands::Result<()> {
     Ok(())
 }
 
+async fn harness_refusal_fallback() -> strands::Result<()> {
+    // --8<-- [start:harness_refusal_fallback]
+    use strands_harness::{HarnessAgentOptions, create_harness};
+
+    let _agent = create_harness(
+        HarnessAgentOptions::builder()
+            .refusal_fallback(false)
+            .build(),
+    )
+    .await?;
+    // --8<-- [end:harness_refusal_fallback]
+    Ok(())
+}
+
 fn main() {}

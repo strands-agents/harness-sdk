@@ -10,6 +10,8 @@ DEFAULT_CONTEXT_MANAGER = "auto"
 
 DEFAULT_CACHING = "auto"
 
+DEFAULT_REFUSAL_FALLBACK = True
+
 BUILTIN_TOOL_NAMES: tuple[BuiltinToolName, ...] = (
     "shell",
     "read",
@@ -32,8 +34,6 @@ DEFAULT_BUILTIN_PLUGINS: tuple[BuiltinPluginName, ...] = ("environment",)
 """Built-in plugins enabled when ``builtin_plugins`` is omitted (``todos`` is opt-in)."""
 
 DEFAULT_SUBAGENT_MAX_DEPTH = 2
-
-DEFAULT_REFUSAL_RETRIES = 3
 
 DEFAULT_SESSION_DIR = "./.agent/sessions"
 

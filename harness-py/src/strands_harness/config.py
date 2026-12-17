@@ -57,6 +57,7 @@ DEFAULT_HARNESS_AGENT_CONFIG: dict[str, Any] = {
     "mcpServers": {},
     "builtinTools": list(defaults.DEFAULT_BUILTIN_TOOLS),
     "caching": True,
+    "refusalFallback": defaults.DEFAULT_REFUSAL_FALLBACK,
     "contextManager": defaults.DEFAULT_CONTEXT_MANAGER,
     "session": True,
     "skills": True,
@@ -159,6 +160,8 @@ def harness_agent_kwargs_from_config(value: object, base_dir: str | Path = ".") 
         kwargs["builtin_tools"] = builtin_tools
     if not config["caching"]:
         kwargs["caching"] = False
+    if not config["refusalFallback"]:
+        kwargs["refusal_fallback"] = False
     if config["builtinPlugins"] != list(defaults.DEFAULT_BUILTIN_PLUGINS):
         kwargs["builtin_plugins"] = config["builtinPlugins"]
     if config["description"]:
@@ -416,6 +419,7 @@ class _HarnessAgentConfig(_Model):
         (dict, _BuiltinToolsMap),
     )
     caching: bool
+    refusal_fallback: bool
     context_manager: _one_of(
         "Input should be one of 'auto', 'agentic', 'off'; false; or a config object",
         (str, Annotated[Literal["auto", "agentic", "off"], AfterValidator(_off_is_false)]),

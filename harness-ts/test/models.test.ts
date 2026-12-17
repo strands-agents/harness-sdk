@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  resolveAgentModel,
   resolveModel,
   resolveWebFetchModel,
   supportsMedia,
@@ -1213,5 +1214,70 @@ describe('web_fetch summarizer on a repointed endpoint', () => {
     process.env.ANTHROPIC_BASE_URL = 'https://example.invalid/anthropic'
     const model = await resolveWebFetchModel('bedrock/global.anthropic.claude-opus-4-8', undefined)
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
+  })
+})
+
+describe('resolveAgentModel', () => {
+  const settings = {
+    effort: 'auto',
+    webSearch: false,
+    caching: false,
+    cachingExplicit: false,
+    refusalFallback: true,
+  } as const
+
+  const candidateIds = (model: Model | ModelRouter): string[] =>
+    (model instanceof ModelRouter ? model.candidates.map(({ model: candidate }) => candidate) : [model]).map((each) =>
+      String(each.getConfig().modelId)
+    )
+
+  it.each([
+    [undefined, 'global.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-4-8'],
+    ['bedrock/us.anthropic.claude-fable-5-2', 'us.anthropic.claude-fable-5-2', 'us.anthropic.claude-opus-4-8'],
+    ['jp.anthropic.claude-opus-5-5', 'jp.anthropic.claude-opus-5-5', 'jp.anthropic.claude-opus-4-8'],
+    ['bedrock/eu.anthropic.claude-sonnet-5-5', 'eu.anthropic.claude-sonnet-5-5', 'eu.anthropic.claude-sonnet-5'],
+    ['anthropic/claude-opus-5', 'claude-opus-5', 'claude-opus-4-8'],
+  ])('should route %s to its refusal fallback', async (spec, primary, fallback) => {
+    const model = await resolveAgentModel(spec, settings)
+
+    expect(model).toBeInstanceOf(ModelRouter)
+    expect(candidateIds(model)).toStrictEqual([primary, fallback])
+  })
+
+  it.each([
+    'bedrock/global.anthropic.claude-haiku-5-5',
+    'bedrock/global.anthropic.claude-opus-4-8',
+    'bedrock/anthropic.claude-opus-5-5',
+    'bedrock/apac.anthropic.claude-opus-5-5',
+    'bedrock/jp.anthropic.claude-sonnet-5-5',
+    'openai/gpt-5.6-luna',
+  ])('should run %s alone when it has no refusal fallback', async (spec) => {
+    expect(await resolveAgentModel(spec, settings)).not.toBeInstanceOf(ModelRouter)
+  })
+
+  it('should run the model alone when refusalFallback is false', async () => {
+    expect(await resolveAgentModel(undefined, { ...settings, refusalFallback: false })).not.toBeInstanceOf(ModelRouter)
+  })
+
+  it('should run an Anthropic model alone when ANTHROPIC_BASE_URL repoints the provider', async () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://example.invalid/anthropic')
+
+    expect(await resolveAgentModel('anthropic/claude-opus-5-5', settings)).not.toBeInstanceOf(ModelRouter)
+  })
+
+  it('should pass a Model instance through without a fallback', async () => {
+    const instance = new BedrockModel({ modelId: 'global.anthropic.claude-opus-5-5' })
+
+    expect(await resolveAgentModel(instance, settings)).toBe(instance)
+  })
+
+  it('should give the fallback the same effort as the primary model', async () => {
+    const model = await resolveAgentModel(undefined, { ...settings, effort: 'low' })
+
+    const efforts = (model as ModelRouter).candidates.map(
+      ({ model: candidate }) =>
+        (candidate.getConfig().params as { output_config: { effort: string } }).output_config.effort
+    )
+    expect(efforts).toStrictEqual(['low', 'low'])
   })
 })

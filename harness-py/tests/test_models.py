@@ -14,6 +14,7 @@ from strands_harness.defaults import DEFAULT_EFFORT
 from strands_harness.models import (
     _claude_extended_thinking,
     _supports_media,
+    _with_refusal_fallback,
     resolve_model,
     supports_thinking,
     supports_web_search,
@@ -1079,3 +1080,63 @@ def test_supports_media_is_false_for_grok_on_bedrock_converse():
     claude = BedrockModel(model_id="global.anthropic.claude-opus-4-8")
     assert _supports_media(grok) is False
     assert _supports_media(ModelRouter([claude, grok])) is False
+
+
+def _resolve_with_refusal_fallback(model, effort="auto"):
+    return _with_refusal_fallback(model, lambda spec: resolve_model(spec, defaults.DEFAULT_MODEL, effort))
+
+
+def _model_ids(model):
+    candidates = [candidate.model for candidate in model.candidates] if isinstance(model, ModelRouter) else [model]
+    return [candidate.config["model_id"] for candidate in candidates]
+
+
+@pytest.mark.parametrize(
+    ("spec", "primary", "fallback"),
+    [
+        (None, "global.anthropic.claude-opus-5-5", "global.anthropic.claude-opus-4-8"),
+        ("bedrock/us.anthropic.claude-fable-5-2", "us.anthropic.claude-fable-5-2", "us.anthropic.claude-opus-4-8"),
+        ("jp.anthropic.claude-opus-5-5", "jp.anthropic.claude-opus-5-5", "jp.anthropic.claude-opus-4-8"),
+        ("bedrock/eu.anthropic.claude-sonnet-5-5", "eu.anthropic.claude-sonnet-5-5", "eu.anthropic.claude-sonnet-5"),
+        ("anthropic/claude-opus-5", "claude-opus-5", "claude-opus-4-8"),
+    ],
+)
+def test_should_route_to_the_refusal_fallback_when_the_model_has_one(spec, primary, fallback):
+    model = _resolve_with_refusal_fallback(spec)
+
+    assert isinstance(model, ModelRouter)
+    assert _model_ids(model) == [primary, fallback]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "bedrock/global.anthropic.claude-haiku-5-5",
+        "bedrock/global.anthropic.claude-opus-4-8",
+        "bedrock/anthropic.claude-opus-5-5",
+        "bedrock/apac.anthropic.claude-opus-5-5",
+        "bedrock/jp.anthropic.claude-sonnet-5-5",
+        "openai/gpt-5.6-luna",
+    ],
+)
+def test_should_run_the_model_alone_when_it_has_no_refusal_fallback(spec):
+    assert not isinstance(_resolve_with_refusal_fallback(spec), ModelRouter)
+
+
+def test_should_run_an_anthropic_model_alone_when_anthropic_base_url_repoints_the_provider(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://example.invalid/anthropic")
+
+    assert not isinstance(_resolve_with_refusal_fallback("anthropic/claude-opus-5-5"), ModelRouter)
+
+
+def test_should_pass_a_model_instance_through_when_refusal_fallback_is_on():
+    instance = BedrockModel(model_id="global.anthropic.claude-opus-5-5")
+
+    assert _resolve_with_refusal_fallback(instance) is instance
+
+
+def test_should_give_the_refusal_fallback_the_same_effort_when_effort_is_set():
+    model = _resolve_with_refusal_fallback(None, effort="low")
+
+    efforts = [candidate.model.config["params"]["output_config"]["effort"] for candidate in model.candidates]
+    assert efforts == ["low", "low"]

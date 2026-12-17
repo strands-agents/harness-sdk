@@ -70,6 +70,7 @@ fn normalizes_the_complete_portable_definition() {
         "effort": "high",
         "builtinTools": { "*": false, "read": true, "web_fetch": { "model": "openai/gpt-5-mini" } },
         "caching": false,
+        "refusalFallback": false,
         "contextManager": "agentic",
         "session": { "id": "review" },
         "skills": false,
@@ -106,6 +107,7 @@ fn serializes_the_defaults_with_the_ts_keys_in_order() {
             "mcpServers": {},
             "builtinTools": ["shell", "read", "write", "edit", "web_fetch", "web_search", "programmatic_tool_caller", "subagent"],
             "caching": true,
+            "refusalFallback": true,
             "contextManager": "auto",
             "session": true,
             "skills": true,
@@ -123,7 +125,7 @@ fn serializes_the_defaults_with_the_ts_keys_in_order() {
     );
     let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
     assert_eq!(keys[0], "name");
-    assert_eq!(keys[23], "agentConfig");
+    assert_eq!(keys[24], "agentConfig");
 }
 
 #[test]
@@ -149,6 +151,13 @@ fn maps_defaults_through_the_same_contract_create_harness_consumes() {
     assert!(matches!(options.skills, Some(SkillsOption::Default)));
     assert!(options.builtin_tools.is_none());
     assert!(options.caching.is_none());
+    assert!(options.refusal_fallback.is_none());
+}
+
+#[test]
+fn should_forward_a_disabled_refusal_fallback_when_the_config_turns_it_off() {
+    let options = options_at(&config(json!({ "refusalFallback": false })), "/project").unwrap();
+    assert_eq!(options.refusal_fallback, Some(false));
 }
 
 #[test]

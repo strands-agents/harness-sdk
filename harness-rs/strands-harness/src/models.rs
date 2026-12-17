@@ -21,7 +21,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use strands::ModelSource;
 use strands::models::Model;
-use strands::models::routing::CandidateModel;
+use strands::models::routing::{CandidateModel, ModelRouter, ModelRouterOptions};
 
 use crate::defaults::DEFAULT_MODEL;
 use crate::env::Env;
@@ -45,6 +45,22 @@ const CUSTOM_ENDPOINT_VARS: [(Provider, &str); 2] = [
     (Provider::Anthropic, "ANTHROPIC_BASE_URL"),
     (Provider::OpenAI, "OPENAI_BASE_URL"),
 ];
+
+const REFUSAL_FALLBACK_MODELS: [(&str, &str); 6] = [
+    ("claude-fable-5", "claude-opus-4-8"),
+    ("claude-fable-5-1", "claude-opus-4-8"),
+    ("claude-fable-5-2", "claude-opus-4-8"),
+    ("claude-opus-5", "claude-opus-4-8"),
+    ("claude-opus-5-5", "claude-opus-4-8"),
+    ("claude-sonnet-5-5", "claude-sonnet-5"),
+];
+
+const BEDROCK_REFUSAL_FALLBACK_PREFIXES: [(&str, &[&str]); 2] = [
+    ("claude-opus-4-8", &["global.", "us.", "eu.", "jp.", "au."]),
+    ("claude-sonnet-5", &["global.", "us.", "eu.", "au."]),
+];
+
+const BEDROCK_ANTHROPIC_PREFIX: &str = "anthropic.";
 
 const BEDROCK_REGION_PREFIXES: [&str; 6] = ["global.", "apac.", "us.", "eu.", "au.", "jp."];
 const BEDROCK_GPT_PREFIXES: [&str; 4] = [
@@ -777,6 +793,62 @@ pub(crate) fn resolve_model(
         source: ModelSource::Model(built),
         plan: Some(plan),
     })
+}
+
+pub(crate) fn with_refusal_fallback(
+    resolved: ResolvedModel,
+    request: ModelRequest,
+    env: &Env,
+) -> strands::Result<ResolvedModel> {
+    let Some(fallback) = resolved
+        .plan
+        .as_ref()
+        .and_then(|plan| refusal_fallback_spec(&plan.spec, env))
+    else {
+        return Ok(resolved);
+    };
+    let replacement = build_model(&plan_model(&fallback, request, env)?, env)?;
+    let router = ModelRouter::new(
+        [concrete(resolved.source)?, replacement],
+        ModelRouterOptions {
+            switch_on_refusal: true,
+            ..ModelRouterOptions::default()
+        },
+    )?;
+    Ok(ResolvedModel {
+        source: ModelSource::Router(router),
+        plan: resolved.plan,
+    })
+}
+
+fn refusal_fallback_spec(spec: &str, env: &Env) -> Option<String> {
+    let (provider_name, name) = split_provider(spec);
+    match provider_of(provider_name, spec).ok()? {
+        Provider::Anthropic => {
+            let fallback = refusal_fallback_model(name)?;
+            let repointed = CUSTOM_ENDPOINT_VARS
+                .iter()
+                .any(|(provider, var)| *provider == Provider::Anthropic && env.get(var).is_some());
+            (!repointed).then(|| format!("{provider_name}/{fallback}"))
+        }
+        Provider::Bedrock => {
+            let family = bedrock_family(name);
+            let geo_prefix = &name[..name.len() - family.len()];
+            let fallback = refusal_fallback_model(family.strip_prefix(BEDROCK_ANTHROPIC_PREFIX)?)?;
+            BEDROCK_REFUSAL_FALLBACK_PREFIXES
+                .iter()
+                .any(|(model, prefixes)| *model == fallback && prefixes.contains(&geo_prefix))
+                .then(|| format!("{provider_name}/{geo_prefix}{BEDROCK_ANTHROPIC_PREFIX}{fallback}"))
+        }
+        _ => None,
+    }
+}
+
+fn refusal_fallback_model(name: &str) -> Option<&'static str> {
+    REFUSAL_FALLBACK_MODELS
+        .iter()
+        .find(|(model, _)| *model == name)
+        .map(|(_, fallback)| *fallback)
 }
 
 fn concrete(source: ModelSource) -> strands::Result<Arc<dyn Model>> {

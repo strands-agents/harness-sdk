@@ -21,20 +21,20 @@ use strands::telemetry::AttributeValue;
 use strands::tools::{Tool, ToolExecutorStrategy, ToolSource};
 use strands::types::{JsonObject, JsonSchema, Message, SystemPrompt, Toggle};
 use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig, SkillSource};
-use strands::{Agent, AgentConfig, DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, ModelSource};
+use strands::{Agent, AgentConfig, ModelSource};
 
 use crate::builtin_tools::{
     WebSearchMode, build_builtin_tools, resolve_builtin_tools, web_search_explicit, web_search_mode,
 };
 use crate::config::BuiltinPluginName;
 use crate::defaults::{
-    DEFAULT_BUILTIN_PLUGINS, DEFAULT_MODEL, DEFAULT_REFUSAL_RETRIES, DEFAULT_SESSION_DIR, DEFAULT_SKILLS_DIR,
+    DEFAULT_BUILTIN_PLUGINS, DEFAULT_MODEL, DEFAULT_REFUSAL_FALLBACK, DEFAULT_SESSION_DIR, DEFAULT_SKILLS_DIR,
 };
 use crate::env::Env;
 use crate::factory::{BUILTIN_TOOL_FACTORY, BuiltinToolFactory, ENVIRONMENT_PLUGIN_NAME};
 use crate::interventions::{InterventionsOption, resolve_interventions};
 use crate::memory::{ResolveMemoryOptions, resolve_memory};
-use crate::models::{ModelPlan, ModelRequest, resolve_model};
+use crate::models::{ModelPlan, ModelRequest, resolve_model, with_refusal_fallback};
 use crate::prompt::build_system_prompt;
 use crate::telemetry::setup_telemetry;
 use crate::types::{
@@ -282,6 +282,10 @@ pub struct HarnessAgentOptions {
     /// request, which fails on a model that cannot cache; `Some(false)` turns off what the harness
     /// configures. Not applied to a model instance or router (an explicit request warns).
     pub caching: Option<bool>,
+    /// Answer with a fallback model when a safety filter stops a response; on by default for
+    /// `bedrock` and `anthropic` strings and the default model. `Some(false)` turns it off. Not
+    /// applied to a model instance or router. A `subagent` child inherits this.
+    pub refusal_fallback: Option<bool>,
     /// SDK context management: [`ContextManagerStrategy::Auto`] (the default) or `Agentic`
     /// selects an SDK strategy, an instance is used as is, and `Disabled` turns it off.
     #[builder(into)]
@@ -325,8 +329,7 @@ pub struct HarnessAgentOptions {
     pub model_state: Option<JsonObject>,
     /// See [`AgentConfig::printer`].
     pub printer: Option<bool>,
-    /// See [`AgentConfig::retry_strategy`]. Unset, the harness uses the SDK's default strategy with
-    /// three refusal retries.
+    /// See [`AgentConfig::retry_strategy`].
     pub retry_strategy: Option<Vec<RetryStrategy>>,
     /// See [`AgentConfig::structured_output_schema`].
     pub structured_output_schema: Option<JsonSchema>,
@@ -408,6 +411,7 @@ pub(crate) struct ParentConfig {
     /// The parent's resolved record, with `web_search` adjusted for the child's model.
     pub(crate) builtin_tools: BuiltinToolsConfig,
     pub(crate) caching: Option<bool>,
+    pub(crate) refusal_fallback: Option<bool>,
     pub(crate) builtin_plugins: Option<Vec<BuiltinPluginName>>,
     pub(crate) plugins: Vec<Arc<dyn Plugin>>,
     pub(crate) interventions: Option<InterventionsOption>,
@@ -425,6 +429,7 @@ impl ParentConfig {
             builtin_tools: Some(BuiltinToolsOption::Mapping(self.builtin_tools.clone())),
             background_tasks: self.background_tasks.clone(),
             caching: self.caching,
+            refusal_fallback: self.refusal_fallback,
             context_manager: self.context_manager.clone(),
             session: Some(SessionOption::Off),
             skills: self.skills.clone(),
@@ -435,13 +440,6 @@ impl ParentConfig {
             ..Default::default()
         }
     }
-}
-
-fn default_retry_strategy() -> strands::Result<Vec<RetryStrategy>> {
-    let options = DefaultModelRetryStrategyOptions::builder()
-        .refusal_retries(DEFAULT_REFUSAL_RETRIES)
-        .build();
-    Ok(vec![RetryStrategy::model(DefaultModelRetryStrategy::new(options)?)])
 }
 
 /// Sanitizes a session id to `[a-z0-9_-]`.
@@ -765,6 +763,7 @@ pub(crate) async fn assemble_with(
         builtin_tools,
         background_tasks,
         caching,
+        refusal_fallback,
         context_manager,
         session,
         skills,
@@ -808,6 +807,11 @@ pub(crate) async fn assemble_with(
         caching_explicit: caching.is_some(),
     };
     let resolved_model = resolve_model(model.as_ref(), DEFAULT_MODEL, request, env)?;
+    let resolved_model = if refusal_fallback.unwrap_or(DEFAULT_REFUSAL_FALLBACK) {
+        with_refusal_fallback(resolved_model, request, env)?
+    } else {
+        resolved_model
+    };
     let system_prompt = system_prompt.or_else(|| Some(build_system_prompt(instructions.as_deref(), &[]).into()));
 
     let consumer = with_mcp_servers(tools, mcp_servers).await?;
@@ -835,6 +839,7 @@ pub(crate) async fn assemble_with(
         tools: consumer.clone(),
         builtin_tools: forwarded,
         caching,
+        refusal_fallback,
         builtin_plugins: builtin_plugins.clone(),
         plugins: consumer_plugins.clone(),
         interventions: interventions.clone(),
@@ -951,10 +956,7 @@ pub(crate) async fn assemble_with(
         app_state,
         model_state,
         printer,
-        retry_strategy: Some(match retry_strategy {
-            Some(retry_strategy) => retry_strategy,
-            None => default_retry_strategy()?,
-        }),
+        retry_strategy,
         structured_output_schema,
         name,
         description,

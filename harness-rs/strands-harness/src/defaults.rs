@@ -9,10 +9,10 @@ pub(crate) const DEFAULT_MODEL: &str = "bedrock/global.anthropic.claude-opus-5-5
 /// How many levels of delegation a `subagent` child may itself open when `maxDepth` is unset.
 pub(crate) const DEFAULT_SUBAGENT_MAX_DEPTH: usize = 2;
 
-pub(crate) const DEFAULT_REFUSAL_RETRIES: u32 = 3;
-
 /// The reasoning effort when `effort` is unset.
 pub(crate) const DEFAULT_EFFORT: Effort = Effort::Auto;
+
+pub(crate) const DEFAULT_REFUSAL_FALLBACK: bool = true;
 
 /// The built-in tools enabled when `builtin_tools` is unset, in canonical order.
 pub(crate) const DEFAULT_BUILTIN_TOOLS: [BuiltinToolName; 8] = [

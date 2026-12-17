@@ -10,7 +10,6 @@ import {
   Agent,
   type AgentConfig,
   type BackgroundTasksConfig,
-  DefaultModelRetryStrategy,
   FileStorage as SessionFileStorage,
   InitializedEvent,
   McpClient,
@@ -42,8 +41,7 @@ import {
   DEFAULT_CONTEXT_MANAGER,
   DEFAULT_EFFORT,
   DEFAULT_MEMORY,
-  DEFAULT_MODEL,
-  DEFAULT_REFUSAL_RETRIES,
+  DEFAULT_REFUSAL_FALLBACK,
   DEFAULT_SESSION,
   DEFAULT_SESSION_DIR,
   DEFAULT_SKILLS,
@@ -51,7 +49,7 @@ import {
 } from './defaults.js'
 import { type InterventionsOption, resolveInterventions } from './interventions.js'
 import { resolveMemory } from './memory.js'
-import { resolveModel } from './models.js'
+import { resolveAgentModel } from './models.js'
 import { buildSystemPrompt } from './prompt.js'
 import { setupTelemetry } from './telemetry.js'
 import type { BuiltinPluginName, BuiltinToolName } from './config.js'
@@ -150,6 +148,7 @@ export interface HarnessAgentOptions extends Omit<
    * instance.
    */
   caching?: 'auto' | boolean | null
+  refusalFallback?: boolean
   /**
    * SDK context management: `'auto'` (the default) or `'agentic'` selects an SDK-managed strategy,
    * a `ContextManager` instance is used as-is, and `false`/`null` disables it. The presets offload
@@ -391,13 +390,13 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     builtinTools,
     backgroundTasks,
     caching,
+    refusalFallback = DEFAULT_REFUSAL_FALLBACK,
     contextManager: contextManagerOption = DEFAULT_CONTEXT_MANAGER,
     session = DEFAULT_SESSION,
     skills = DEFAULT_SKILLS,
     memory = DEFAULT_MEMORY,
     builtinPlugins,
     interventions,
-    retryStrategy = new DefaultModelRetryStrategy({ refusalRetries: DEFAULT_REFUSAL_RETRIES }),
     ...agentConfig
   } = options
 
@@ -413,14 +412,13 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
   // instance warns instead, since the option cannot be applied to a pre-built model).
   const cachingExplicit = caching !== undefined
   const cachingOn = cachingExplicit ? Boolean(caching) : Boolean(DEFAULT_CACHING)
-  const resolvedModel = await resolveModel(
-    model,
-    DEFAULT_MODEL,
+  const resolvedModel = await resolveAgentModel(model, {
     effort,
-    webSearch === 'native',
-    cachingOn,
-    cachingExplicit
-  )
+    webSearch: webSearch === 'native',
+    caching: cachingOn,
+    cachingExplicit,
+    refusalFallback,
+  })
 
   if (agentConfig.systemPrompt === undefined) {
     agentConfig.systemPrompt = buildSystemPrompt(instructions)
@@ -447,6 +445,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
   }
   const parentConfig: HarnessAgentOptions = {
     effort,
+    refusalFallback,
     contextManager: contextManagerOption,
     skills,
     memory: memoryInstance ? false : memory,
@@ -558,7 +557,6 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     ...(storage !== undefined && { storage }),
     ...(memoryManager !== undefined && { memoryManager }),
     interventions: resolvedInterventions,
-    retryStrategy,
   })
   if (agentConfig.sandbox) {
     // The SDK registers sandbox tools lazily in initialize(), so dedupe once that has run.
