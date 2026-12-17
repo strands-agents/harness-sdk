@@ -116,8 +116,14 @@ class JSONSerializableDict:
             ValueError: If value is not JSON serializable
         """
         try:
-            json.dumps(value)
-        except (TypeError, ValueError) as e:
+            # `allow_nan=False` because `json.dumps` otherwise writes the bare `NaN` and `Infinity`
+            # tokens, which are not valid JSON. Accepting them here lets a value that no strict
+            # parser (including the TypeScript SDK's `JSON.parse`) can read back into agent state,
+            # and from there into a persisted session snapshot.
+            json.dumps(value, allow_nan=False)
+        except ValueError as e:
+            raise ValueError(f"Value is not JSON serializable: {e}") from e
+        except TypeError as e:
             raise ValueError(
                 f"Value is not JSON serializable: {type(value).__name__}. "
                 f"Only JSON-compatible types (str, int, float, bool, list, dict, None) are allowed."
