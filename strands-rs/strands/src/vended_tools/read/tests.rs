@@ -474,3 +474,22 @@ fn explicit_description_wins() {
     let tool = make_read(MakeReadOptions::builder().media(false).description("Custom.").build());
     assert_eq!(tool.description(), "Custom.");
 }
+
+#[test]
+fn moves_the_offset_and_limit_bounds_into_their_descriptions() {
+    let strict = crate::models::strict_schema::ensure_strict_json_schema(&read().tool_spec().input_schema.unwrap());
+    assert_eq!(
+        strict["properties"]["offset"],
+        json!({
+            "type": "integer",
+            "description": "1-indexed line to start from. Defaults to the first line. Text files only.\n\n{minimum: 1}"
+        })
+    );
+    assert_eq!(
+        strict["properties"]["limit"],
+        json!({
+            "type": "integer",
+            "description": "Maximum number of lines to return. Defaults to 2000. Text files only.\n\n{minimum: 1}"
+        })
+    );
+}

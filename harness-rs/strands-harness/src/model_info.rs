@@ -69,14 +69,27 @@ fn strip_version_suffix(model_id: &str) -> &str {
     if is_version { head } else { model_id }
 }
 
-/// Strips a trailing snapshot date (`-20260401`, `@20251001`).
+/// Strips a trailing snapshot date (`-20260401`, `@20251001`, `-2026-03-05`).
 fn strip_date_suffix(model_id: &str) -> &str {
     let bytes = model_id.as_bytes();
-    let Some(start) = bytes.len().checked_sub(9) else {
-        return model_id;
-    };
-    let dated = matches!(bytes[start], b'-' | b'@') && bytes[start + 1..].iter().all(u8::is_ascii_digit);
-    if dated { &model_id[..start] } else { model_id }
+    // `d` is one ASCII digit.
+    for shape in [&b"dddddddd"[..], b"dddd-dd-dd"] {
+        let Some(start) = bytes.len().checked_sub(shape.len() + 1) else {
+            continue;
+        };
+        let dated = matches!(bytes[start], b'-' | b'@')
+            && bytes[start + 1..].iter().zip(shape).all(|(byte, want)| {
+                if *want == b'd' {
+                    byte.is_ascii_digit()
+                } else {
+                    byte == want
+                }
+            });
+        if dated {
+            return &model_id[..start];
+        }
+    }
+    model_id
 }
 
 /// The model's entry, matched by the SDK's rule (version suffix, date, leading segments); empty
