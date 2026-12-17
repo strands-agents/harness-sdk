@@ -429,9 +429,10 @@ The harness ships two built-in feature plugins. `environment` is on by default; 
   stays on plan through longer tasks. The list lives in agent state, never in durable history.
   Because it re-injects on every turn, it costs tokens and breaks the cached prefix on providers
   without explicit cache points — enable it where the task tracking earns that.
-- **`environment`** injects a short context block before each turn: the platform, current date,
-  working directory, the project's `AGENTS.md` contents, and links to other `AGENTS.md`/`README.md`
-  files a couple of levels down (links, not contents, so the block stays small). Everything is read
+- **`environment`** adds the static working environment to the system prompt (the platform, working
+  directory, the project's `AGENTS.md` contents, and links to other `AGENTS.md`/`README.md` files a
+  couple of levels down — links, not contents, so the prompt stays small) where prompt caching can
+  reuse it across turns, and injects only the current date before each user turn. Everything is read
   through the agent's sandbox, so it works whether the agent runs locally, in Docker, or over SSH.
 
 `builtin_plugins` selects these by name, the same way `builtin_tools` does: pass a subset, or
