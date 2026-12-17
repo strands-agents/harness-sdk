@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 216 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5545 (5264 unit, 281 integ) |
-| Ported cases | 4534 (4487 unit, 47 integ) |
+| Ported cases | 4552 (4505 unit, 47 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5528 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -683,21 +683,19 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/conversation-manager/__tests__/sliding-window-conversation-manager.test.ts`
 
 - Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 65 / 66
+- Ported / total: 66 / 66
 - Gaps:
   - Private helpers are crate-internal functions.
   - Lengths count `char`s, not UTF-16 units.
   - Cases that compare a TS array with itself by reference compare roles and texts.
-  - Not ported yet: "keeps pinning until the history holds pinFirst messages"
 
 ### `src/conversation-manager/__tests__/summarizing-conversation-manager.test.ts`
 
 - Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 19 / 21
+- Ported / total: 20 / 21
 - Gaps:
   - "wraps non-Error throw values" is JS-only (Rust errors are values).
   - Rust adds a failed summary replacing the loop error during overflow recovery.
-  - Not ported yet: "keeps pinning until the history holds pinFirst messages"
 
 ### `src/conversation-manager/__tests__/context-compression.test.ts`
 
@@ -882,14 +880,15 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/context_manager/context_manager/agent_tests.rs`,
   `strands/src/context_manager/context_manager/tests.rs` (the `load_tools` registration cases)
-- Ported / total: 19 / 21
+- Ported / total: 20 / 21
 - Gaps:
   - The resolved conversation manager is checked by name, plugin registration through the registry's names.
   - "rejects an agent tool named %s, the loader of %s" ports its `load_tools` row
     (`rejects_an_agent_tool_named_load_tools_when_it_defers_tools`); Rust has no `search_tools`.
   - Rust adds that `Disabled` is accepted with a stateful model, as TS `false` is.
-  - Not ported yet: "runs an agent tool named %s, which is not the loader of %s", "sends the model a new tool image
-    when targeting $name"
+  - The eager-media `it.each` table is one looped test
+    (`sends_the_model_a_new_tool_image_when_targeting_all_tools_or_a_named_tool`).
+  - Not ported yet: "runs an agent tool named %s, which is not the loader of %s"
 
 ### `src/agent/__tests__/agent.conversation-manager-deprecation.test.ts`
 
@@ -909,7 +908,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/background-tasks/__tests__/background-tasks.test.ts`
 
 - Rust tests: `strands/src/background_tasks/tests.rs`
-- Ported / total: 19 / 22
+- Ported / total: 20 / 22
 - Gaps:
   - "finishes as cancelled whenever cancel lands while interrupt responses are applied" lands the cancel from the
     `BeforeInvocationEvent` and `BeforeModelCallEvent` hooks of the resumed invocation instead of after 1 to 40
@@ -921,7 +920,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - `expect.poll` waits by yielding to the runtime.
   - Rust adds a delegation tool staying in the foreground with the selector stripped (the TS delegation routing case
     runs with background tasks on).
-  - Not ported yet: "rejects the management tool name $toolName when another tool has it"
+  - "rejects the management tool name $toolName when another tool has it" is one test looping over both rows
+    (`rejects_the_management_tool_name_when_another_tool_has_it`); its message names `manage_tool_name`
+    (DIVERGENCES).
 
 ### `src/context-manager/__tests__/archive.test.ts`
 
@@ -1838,10 +1839,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-tools/edit/__tests__/edit.test.node.ts`
 
 - Rust tests: `strands/src/vended_tools/edit.rs`
-- Ported / total: 13 / 30
+- Ported / total: 27 / 30
 - Gaps:
-  - Not ported yet: the 14 `line endings` cases ("matches a multiline old_str against a CRLF file" to "matches a long
-    old_str").
+  - The 14 `line endings` cases are in `host::line_endings`; Rust adds
+    `steps_over_multibyte_characters_before_a_crlf_match` (the scan steps by character, not UTF-16 unit).
   - Not ported: "bound sandbox does not require context", "unbound sandbox requires context" and "validates the path
     before requiring context" (a Rust tool always has a context).
   - The exploding agent sandbox is a recording sandbox that fails every read

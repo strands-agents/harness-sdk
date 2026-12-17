@@ -404,6 +404,23 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: A tokio task would otherwise keep the tool, model and plugins alive after the agent is gone
 - Wire impact: Cancelled tasks are persisted in app state as TS persists a cancel
 
+### Management tool name
+
+- Difference: The management tool defaults to `manage_background_task`; strands-ts and strands-py default to
+  `strands_manage_background_task`. `manage_tool_name` sets either name
+- Reason: The harnesses use `manage_background_task` ([#6528](https://github.com/strands-agents/harness-sdk/pull/6528)),
+  and strands-harness gets it from this default instead of setting it; the TS and Python SDKs keep the old default so
+  existing sessions don't break
+- Wire impact: The name is written into conversation history and completion records, so a session saved by a default TS
+  or Python SDK agent needs `manage_tool_name: Some("strands_manage_background_task")` to resume in Rust
+
+### Background tasks option names in messages
+
+- Difference: The error for a management tool name that another tool already has names the Rust field:
+  `manage_tool_name=<lookup> | tool already registered`; TS writes `manageToolName=<lookup>`
+- Reason: The Rust option is `BackgroundTasksConfig::manage_tool_name`
+- Wire impact: None: message text only
+
 ## Interventions
 
 ### HITL classifier failure log
