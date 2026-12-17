@@ -626,6 +626,19 @@ async def test_structured_output_invalid_content_raises(litellm_acompletion, mod
 
 
 @pytest.mark.asyncio
+async def test_structured_output_deeply_nested_document_raises(litellm_acompletion, model, test_output_model_cls):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    document = "[" * 100_000 + "]" * 100_000
+    litellm_acompletion.return_value = _response_schema_response(f"{document}\n{document}")
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model") as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
+@pytest.mark.asyncio
 async def test_structured_output_repeated_document_too_deep_to_compare_raises(
     litellm_acompletion, model, test_output_model_cls
 ):

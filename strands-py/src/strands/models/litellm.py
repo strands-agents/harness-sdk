@@ -672,7 +672,7 @@ class LiteLLMModel(OpenAIModel):
                 tool_call_data = json.loads(document)
             # Instantiate the output model with the parsed data
             parsed = output_model(**tool_call_data)
-        except (json.JSONDecodeError, TypeError, ValueError) as e:
+        except (json.JSONDecodeError, TypeError, ValueError, RecursionError) as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
         if document_count > 1:
             logger.warning("document_count=<%d> | LiteLLM returned the structured output repeated", document_count)
