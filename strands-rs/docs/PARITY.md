@@ -1879,7 +1879,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-interventions/cedar/__tests__/cedar.test.node.ts`
 
 - Rust tests: `strands/src/vended_interventions/cedar/tests.rs`
-- Ported / total: 42 / 42
+- Ported / total: 44 / 44
 - Gaps:
   - Invocation-state values are typed extensions (`UserId`, `Environment`).
   - Reload tests use a temp dir instead of the fixtures dir.
