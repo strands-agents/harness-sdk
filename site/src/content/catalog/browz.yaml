@@ -1,0 +1,9 @@
+name: Browz
+description: Give Python Strands agents a browser of their own through the Browz MCP server, each task in a separate, throwaway or persistent Browz profile.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/gobrowz/browz-agent-recipes
+docsUrl: https://gobrowz.com/integrations/ai-agents/strands-agents
+maintainedBy: partner
+addedDate: 2026-12-09
