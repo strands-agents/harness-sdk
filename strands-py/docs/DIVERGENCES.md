@@ -81,3 +81,16 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   - If a plugin can't do it today, the plugin interface should fill that gap
     ([#3163](https://github.com/strands-agents/harness-sdk/issues/3163#issuecomment-7783032737))
 - Wire impact: None
+
+## MCP
+
+### Tool-list refresh during a direct tool call
+
+- Difference: `agent.tool.X()` holds MCP tool-list refreshes until it returns, so `agent.tool_names` read during the
+  call (from the tool or another thread) shows the list the call started with. The refresh applies when the call ends
+  if the agent is idle; if an invocation is running, at its next model call after the direct call returns, or when the
+  invocation ends. strands-ts applies a refresh at once while idle, including during a direct tool call
+- Reason: Python resolves the tool name and the executor then looks the tool up again, so a refresh between the two
+  could make the call fail with an unknown tool ([#7146](https://github.com/strands-agents/harness-sdk/pull/7146)).
+  strands-ts resolves the tool object once. No way to get the strands-ts behavior
+- Wire impact: None
