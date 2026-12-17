@@ -10,6 +10,7 @@ import {
   Agent,
   type AgentConfig,
   type BackgroundTasksConfig,
+  DefaultModelRetryStrategy,
   FileStorage as SessionFileStorage,
   InitializedEvent,
   McpClient,
@@ -42,6 +43,7 @@ import {
   DEFAULT_EFFORT,
   DEFAULT_MEMORY,
   DEFAULT_MODEL,
+  DEFAULT_REFUSAL_RETRIES,
   DEFAULT_SESSION,
   DEFAULT_SESSION_DIR,
   DEFAULT_SKILLS,
@@ -395,6 +397,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     memory = DEFAULT_MEMORY,
     builtinPlugins,
     interventions,
+    retryStrategy = new DefaultModelRetryStrategy({ refusalRetries: DEFAULT_REFUSAL_RETRIES }),
     ...agentConfig
   } = options
 
@@ -555,6 +558,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     ...(storage !== undefined && { storage }),
     ...(memoryManager !== undefined && { memoryManager }),
     interventions: resolvedInterventions,
+    retryStrategy,
   })
   if (agentConfig.sandbox) {
     // The SDK registers sandbox tools lazily in initialize(), so dedupe once that has run.

@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from strands import Agent, BackgroundTasksConfig
+from strands import Agent, BackgroundTasksConfig, ModelRetryStrategy
 from strands.context_manager import ContextManager
 from strands.memory import MemoryManager
 from strands.models import Model, ModelRouter
@@ -269,7 +269,7 @@ def create_harness(
     Every default is overridable, and the return value is a plain ``strands.Agent`` that can
     be modified further after construction. Any keyword accepted by ``Agent`` may be passed
     through ``agent_kwargs``; an explicit SDK value there (``session_manager``, ``memory_manager``,
-    ``system_prompt``, ...) always beats the harness sugar it corresponds to.
+    ``system_prompt``, ``retry_strategy``, ...) always beats the harness sugar it corresponds to.
 
     Args:
         model: A ``Model`` or ``ModelRouter`` instance, a ``"provider/name"`` string (e.g.
@@ -426,6 +426,8 @@ def create_harness(
 
     if "system_prompt" not in agent_kwargs:
         agent_kwargs["system_prompt"] = build_system_prompt(instructions)
+    if "retry_strategy" not in agent_kwargs:
+        agent_kwargs["retry_strategy"] = ModelRetryStrategy(refusal_retries=defaults.DEFAULT_REFUSAL_RETRIES)
 
     consumer_plugins = list(plugins or [])
     # Hooks and the sandbox stay in agent_kwargs (the harness adds none) but are forwarded so subagent children

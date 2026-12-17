@@ -9,6 +9,7 @@ import {
   type BackgroundTasksConfig,
   type BaseModelConfig,
   BeforeModelCallEvent,
+  DefaultModelRetryStrategy,
   FileStorage as SessionFileStorage,
   type InterventionHandler,
   McpClient,
@@ -161,6 +162,35 @@ class RetrievingModel extends Model {
     yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: JSON.stringify(input) } }
     yield { type: 'modelContentBlockStopEvent' }
     yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+  }
+}
+
+class RefusingModel extends Model {
+  calls = 0
+  private readonly _refusals: number
+  private _config: BaseModelConfig = { modelId: 'refusing-model', contextWindowLimit: 1_000_000 }
+
+  constructor(refusals: number) {
+    super()
+    this._refusals = refusals
+  }
+
+  updateConfig(modelConfig: BaseModelConfig): void {
+    this._config = { ...this._config, ...modelConfig }
+  }
+
+  getConfig(): BaseModelConfig {
+    return this._config
+  }
+
+  async *stream(): AsyncGenerator<ModelStreamEvent> {
+    this.calls += 1
+    const refused = this.calls <= this._refusals
+    yield { type: 'modelMessageStartEvent', role: 'assistant' }
+    yield { type: 'modelContentBlockStartEvent' }
+    yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: refused ? 'half an ans' : 'done' } }
+    yield { type: 'modelContentBlockStopEvent' }
+    yield { type: 'modelMessageStopEvent', stopReason: refused ? 'refusal' : 'endTurn' }
   }
 }
 
@@ -725,6 +755,43 @@ describe('createHarness', () => {
       throw new Error('Stop before calling the model')
     })
     await expect(agent.invoke('Remember the checkpoint')).rejects.toThrow('Stop before calling the model')
+  })
+
+  describe('when a safety filter stops the model response', () => {
+    const invokeRefusing = async (
+      refusals: number,
+      options: HarnessAgentOptions = {}
+    ): Promise<{ stopReason: string; modelCalls: number }> => {
+      const model = new RefusingModel(refusals)
+      const agent = await createHarness({
+        model,
+        builtinTools: [],
+        builtinPlugins: [],
+        contextManager: false,
+        memory: false,
+        skills: false,
+        session: false,
+        printer: false,
+        ...options,
+      })
+      const { stopReason } = await agent.invoke('hi')
+      return { stopReason, modelCalls: model.calls }
+    }
+
+    it('should answer from a retry when the first response is refused', async () => {
+      expect(await invokeRefusing(1)).toStrictEqual({ stopReason: 'endTurn', modelCalls: 2 })
+    })
+
+    it('should stop with the refusal when three retries are refused too', async () => {
+      expect(await invokeRefusing(10)).toStrictEqual({ stopReason: 'refusal', modelCalls: 4 })
+    })
+
+    it.each([
+      ['null', null],
+      ['a strategy without refusal retries', new DefaultModelRetryStrategy()],
+    ])('should not retry the refusal when retryStrategy is %s', async (_label, retryStrategy) => {
+      expect(await invokeRefusing(1, { retryStrategy })).toStrictEqual({ stopReason: 'refusal', modelCalls: 1 })
+    })
   })
 
   it('rejects an empty session id', async () => {

@@ -33,6 +33,8 @@ DEFAULT_BUILTIN_PLUGINS: tuple[BuiltinPluginName, ...] = ("environment",)
 
 DEFAULT_SUBAGENT_MAX_DEPTH = 2
 
+DEFAULT_REFUSAL_RETRIES = 3
+
 DEFAULT_SESSION_DIR = "./.agent/sessions"
 
 DEFAULT_SKILLS_DIR = "./.agent/skills"

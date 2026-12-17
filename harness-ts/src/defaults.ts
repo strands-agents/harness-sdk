@@ -26,6 +26,8 @@ export const DEFAULT_BUILTIN_PLUGINS = ['environment'] as const
 
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 2
 
+export const DEFAULT_REFUSAL_RETRIES = 3
+
 export const DEFAULT_SESSION = true
 
 export const DEFAULT_SESSION_DIR = './.agent/sessions'

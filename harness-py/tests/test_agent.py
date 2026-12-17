@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import boto3
 import pytest
-from strands import Agent, BackgroundTasksConfig, tool
+from strands import Agent, BackgroundTasksConfig, ModelRetryStrategy, tool
 from strands.agent.conversation_manager import NullConversationManager
 from strands.context_manager import ContextManager
 from strands.hooks import BeforeModelCallEvent, BeforeToolCallEvent, HookProvider, HookRegistry
@@ -23,7 +23,7 @@ from strands.vended_tools.shell import make_shell
 
 from strands_harness import BUILTIN_TOOL_NAMES, HARNESS_CONTRACT, create_harness
 from strands_harness import agent as agent_module
-from strands_harness.defaults import DEFAULT_BUILTIN_TOOLS, DEFAULT_SUBAGENT_MAX_DEPTH
+from strands_harness.defaults import DEFAULT_BUILTIN_TOOLS, DEFAULT_REFUSAL_RETRIES, DEFAULT_SUBAGENT_MAX_DEPTH
 from strands_harness.models import resolve_web_fetch_model
 from strands_harness.options import _memory_config, _normalize_builtin_tools
 from strands_harness.tools.subagent import build_default_subagent
@@ -1483,6 +1483,37 @@ class _ScriptedModel(Model):
         yield {"messageStop": {"stopReason": turn.get("stop", "end_turn")}}
 
 
+def _invoke_refusing(refusals: int, **kwargs) -> tuple[str, int]:
+    model = _ScriptedModel([{"text": "half an ans", "stop": "refusal"}] * refusals + [{"text": "done"}])
+    agent = create_harness(
+        model=model,
+        builtin_tools=[],
+        builtin_plugins=[],
+        context_manager=None,
+        memory=False,
+        skills=False,
+        session=False,
+        callback_handler=None,
+        **kwargs,
+    )
+    result = agent("hi")
+    return result.stop_reason, refusals + 1 - len(model.turns)
+
+
+@pytest.mark.parametrize(
+    ("refusals", "kwargs", "expected"),
+    [
+        (1, {}, ("end_turn", 2)),
+        (10, {}, ("refusal", 4)),
+        (1, {"retry_strategy": None}, ("refusal", 1)),
+        (1, {"retry_strategy": ModelRetryStrategy()}, ("refusal", 1)),
+    ],
+    ids=["answers from a retry", "stops after three retries", "retries off", "explicit strategy wins"],
+)
+def test_harness_retries_a_refused_response_three_times_unless_the_retry_strategy_is_given(refusals, kwargs, expected):
+    assert _invoke_refusing(refusals, **kwargs) == expected
+
+
 class _ConfirmDangerousAction(HookProvider):
     def register_hooks(self, registry: HookRegistry, **kwargs) -> None:
         registry.add_callback(BeforeToolCallEvent, self._confirm)
@@ -1546,7 +1577,7 @@ def test_subagent_child_interrupt_surfaces_on_the_parent_and_resumes():
 
 def test_subagent_content_filtered_child_is_a_tool_error():
     # Pins the strands-agents>=1.65.0 floor: older SDKs report a filtered child as success.
-    parent, _ = _delegating_harness([{"text": "partial", "stop": "content_filtered"}])
+    parent, _ = _delegating_harness([{"text": "partial", "stop": "content_filtered"}] * (1 + DEFAULT_REFUSAL_RETRIES))
     parent("go")
     assert parent.messages[-2]["content"] == _subagent_result(
         "error", "Subagent stopped before finishing (stop_reason=content_filtered).\n\nPartial output:\npartial"

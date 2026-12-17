@@ -16,7 +16,7 @@ use strands::storage::InMemoryStorage;
 use strands::testing::{MockModel, MockTurn};
 use strands::tools::FunctionTool;
 use strands::types::{ContentBlock, ToolUseBlock};
-use strands::{InvokeLimits, InvokeOptions, async_trait};
+use strands::{InvokeLimits, InvokeOptions, StopReason, async_trait};
 
 use super::*;
 use crate::builtin_tools::{child_options, delegable, subagent_tool_options};
@@ -1961,3 +1961,35 @@ mod connected_mcp_delegates;
 #[cfg(feature = "openai")]
 mod openai_cache;
 mod subagent_tool;
+
+#[tokio::test]
+async fn should_retry_a_refused_response_three_times_unless_the_retry_strategy_is_given() {
+    let cases = [
+        (1, None, StopReason::EndTurn, 2),
+        (10, None, StopReason::Refusal, 4),
+        (1, Some(Vec::new()), StopReason::Refusal, 1),
+    ];
+    for (refusals, retry_strategy, stop_reason, model_calls) in cases {
+        let model = (0..refusals)
+            .fold(MockModel::new(), |model, _| {
+                model.with_turn(MockTurn::text("half an ans").with_stop_reason(StopReason::Refusal))
+            })
+            .with_turn(MockTurn::text("done"));
+        let options = HarnessAgentOptions {
+            model: Some(model.clone().into()),
+            builtin_tools: Some(BuiltinToolsOption::List(Vec::new())),
+            builtin_plugins: Some(Vec::new()),
+            context_manager: Some(ContextManagerStrategy::Disabled),
+            retry_strategy,
+            ..quiet()
+        };
+        let mut agent = create_harness_boxed(options, offline_env()).await.unwrap();
+
+        let result = agent.invoke("hi").await.unwrap();
+
+        assert_eq!(
+            (result.stop_reason(), model.requests().len()),
+            (stop_reason, model_calls)
+        );
+    }
+}

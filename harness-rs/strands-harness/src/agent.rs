@@ -21,13 +21,15 @@ use strands::telemetry::AttributeValue;
 use strands::tools::{Tool, ToolExecutorStrategy, ToolSource};
 use strands::types::{JsonObject, JsonSchema, Message, SystemPrompt, Toggle};
 use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig, SkillSource};
-use strands::{Agent, AgentConfig, ModelSource};
+use strands::{Agent, AgentConfig, DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, ModelSource};
 
 use crate::builtin_tools::{
     WebSearchMode, build_builtin_tools, resolve_builtin_tools, web_search_explicit, web_search_mode,
 };
 use crate::config::BuiltinPluginName;
-use crate::defaults::{DEFAULT_BUILTIN_PLUGINS, DEFAULT_MODEL, DEFAULT_SESSION_DIR, DEFAULT_SKILLS_DIR};
+use crate::defaults::{
+    DEFAULT_BUILTIN_PLUGINS, DEFAULT_MODEL, DEFAULT_REFUSAL_RETRIES, DEFAULT_SESSION_DIR, DEFAULT_SKILLS_DIR,
+};
 use crate::env::Env;
 use crate::factory::{BUILTIN_TOOL_FACTORY, BuiltinToolFactory, ENVIRONMENT_PLUGIN_NAME};
 use crate::interventions::{InterventionsOption, resolve_interventions};
@@ -323,7 +325,8 @@ pub struct HarnessAgentOptions {
     pub model_state: Option<JsonObject>,
     /// See [`AgentConfig::printer`].
     pub printer: Option<bool>,
-    /// See [`AgentConfig::retry_strategy`].
+    /// See [`AgentConfig::retry_strategy`]. Unset, the harness uses the SDK's default strategy with
+    /// three refusal retries.
     pub retry_strategy: Option<Vec<RetryStrategy>>,
     /// See [`AgentConfig::structured_output_schema`].
     pub structured_output_schema: Option<JsonSchema>,
@@ -432,6 +435,13 @@ impl ParentConfig {
             ..Default::default()
         }
     }
+}
+
+fn default_retry_strategy() -> strands::Result<Vec<RetryStrategy>> {
+    let options = DefaultModelRetryStrategyOptions::builder()
+        .refusal_retries(DEFAULT_REFUSAL_RETRIES)
+        .build();
+    Ok(vec![RetryStrategy::model(DefaultModelRetryStrategy::new(options)?)])
 }
 
 /// Sanitizes a session id to `[a-z0-9_-]`.
@@ -941,7 +951,10 @@ pub(crate) async fn assemble_with(
         app_state,
         model_state,
         printer,
-        retry_strategy,
+        retry_strategy: Some(match retry_strategy {
+            Some(retry_strategy) => retry_strategy,
+            None => default_retry_strategy()?,
+        }),
         structured_output_schema,
         name,
         description,

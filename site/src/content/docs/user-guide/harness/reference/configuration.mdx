@@ -152,6 +152,12 @@ For example, a supplied system prompt replaces `instructions`, and a supplied me
 manager replaces `memory`. See
 [compose with the Strands Harness SDK](../../composing-with-sdk/).
 
+The retry strategy has a harness default too: the SDK's default strategy with three
+refusal retries. When a safety filter stops a model response, the harness calls the
+model again, up to three times, before it stops with that stop reason. Pass your own
+strategy to change this, or turn retries off as the SDK does. See
+[retrying safety filter stops](../../../sdk/agents/retry-strategies/#retrying-safety-filter-stops).
+
 ## Exported building blocks
 
 <Tabs>
