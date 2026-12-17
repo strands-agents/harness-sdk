@@ -90,6 +90,11 @@ def make_edit(
             raise ValueError(f"old_str appears {len(matches)} times in {path}; make it unique.")
         match = matches[0]
         replacement = _LINE_BREAK.sub(_line_ending_at(content, match.start()), new_str)
+        if replacement == match.group() and new_str != old_str:
+            raise ValueError(
+                f"new_str differs from old_str only in line endings, and edit keeps the file's line endings, so "
+                f"{path} is unchanged. Use write to change line endings."
+            )
         await active.write_text(path, content[: match.start()] + replacement + content[match.end() :])
         return f"Edited {path}."
 

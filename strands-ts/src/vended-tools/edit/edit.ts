@@ -110,6 +110,12 @@ export function makeEdit(
         throw new Error(`old_str appears ${matches.length} times in ${input.path}; make it unique.`)
       const [start, end] = match
       const replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
+      if (replacement === content.slice(start, end) && input.new_str !== input.old_str) {
+        throw new Error(
+          "new_str differs from old_str only in line endings, and edit keeps the file's line endings, so " +
+            `${input.path} is unchanged. Use write to change line endings.`
+        )
+      }
       await sandbox.writeText(input.path, content.slice(0, start) + replacement + content.slice(end))
       return `Edited ${input.path}.`
     },
