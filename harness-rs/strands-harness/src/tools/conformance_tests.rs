@@ -1,5 +1,6 @@
 //! Checks every harness tool's spec against the shared cross-SDK fixture
-//! `strands-rs/conformance/fixtures/harness_tools.json` byte for byte.
+//! `strands-rs/conformance/fixtures/harness_tools.json` byte for byte, except the documented
+//! `web_fetch` redirect sentence (`harness-rs/docs/DIVERGENCES.md`).
 
 use std::sync::Arc;
 
@@ -14,6 +15,10 @@ use super::programmatic_tool_caller::{
 use super::web_fetch::{WebFetchConfig, web_fetch_tool};
 use super::web_search::{SearchBackend, SearchResult, WebSearchError, search_tool};
 use crate::factory::{BUILTIN_TOOL_FACTORY, SubagentToolOptions};
+
+/// The Rust `web_fetch` reports redirects; harness-ts follows them and says so after this point.
+const WEB_FETCH_REDIRECTS: &str =
+    " Redirects are not followed; the result names the target so it can be fetched with a new call.";
 
 fn fixtures() -> Vec<(String, String)> {
     let path = concat!(
@@ -78,6 +83,14 @@ fn harness_tool_specs_match_the_ts_fixture() {
     assert_eq!(cases.len(), 9);
     for (name, json) in cases {
         let spec = serde_json::to_string(&tool(&name).tool_spec()).unwrap();
+        if name == "web_fetch" {
+            let mut expected: JsonValue = serde_json::from_str(&json).unwrap();
+            let ts = expected["description"].as_str().unwrap();
+            let shared = ts.split(" Redirects are").next().unwrap();
+            expected["description"] = format!("{shared}{WEB_FETCH_REDIRECTS}").into();
+            assert_eq!(spec, serde_json::to_string(&expected).unwrap(), "{name}");
+            continue;
+        }
         assert_eq!(spec, json, "{name}");
     }
 }
