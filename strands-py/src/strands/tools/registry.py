@@ -414,6 +414,12 @@ class ToolRegistry:
             except Exception:
                 logger.warning("failed to apply provider tool refreshes", exc_info=True)
 
+    def _apply_provider_refreshes_before_model_call(self) -> None:
+        """Apply held refreshes before a model call, unless a direct tool call on another thread also holds them."""
+        with self._lock:
+            if self._refresh_holds <= 1:
+                self._apply_provider_refreshes()
+
     def _apply_provider_refreshes(self) -> None:
         """Swap in refreshed provider tools, keeping each provider's position in the tool order.
 

@@ -6,6 +6,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 
 from strands import Agent, tool
+from strands.hooks import BeforeModelCallEvent
 from strands.tools import ToolProvider
 from strands.tools.mcp import MCPClient
 from strands.tools.registry import ToolRegistry
@@ -495,6 +496,62 @@ def test_direct_tool_call_keeps_the_tool_it_resolved_when_a_refresh_lands_mid_ca
 
     assert result == {"toolUseId": ANY, "status": "success", "content": [{"text": "a-ran"}]}
     assert agent.tool_names == []
+
+
+def test_model_call_does_not_apply_a_refresh_under_a_direct_tool_call_on_another_thread():
+    """Test that an invocation reaching its next model call leaves a refresh held by a direct call on another thread."""
+    resolved = threading.Event()
+    reached_next_model_call = threading.Event()
+    direct_results = []
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a-ran"
+
+    client = _mcp_client_with_tools([mcp_a])
+
+    @tool
+    def gate() -> str:
+        """Start a direct call to mcp_a on another thread, then let the server drop mcp_a."""
+        worker = threading.Thread(target=lambda: direct_results.append(agent.tool.mcp_a(record_direct_tool_call=False)))
+        worker.start()
+        assert resolved.wait(timeout=10)
+        client._tools_changed_listeners[agent.tool_registry._registry_id](["mcp_a"], [])
+        return "gated"
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "gate", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[client, gate], callback_handler=None)
+    resolve = agent.tool._find_normalized_tool_name
+
+    def resolve_then_wait(name):
+        resolved_name = resolve(name)
+        resolved.set()
+        assert reached_next_model_call.wait(timeout=10)
+        return resolved_name
+
+    agent.tool._find_normalized_tool_name = resolve_then_wait
+    calls = []
+
+    def before_model_call(event):
+        calls.append(event)
+        if len(calls) == 2:
+            reached_next_model_call.set()
+            # The direct call now looks its tool up; wait for it so the refresh apply below cannot race the assert.
+            while not direct_results:
+                threading.Event().wait(0.01)
+
+    agent.hooks.add_callback(BeforeModelCallEvent, before_model_call)
+
+    agent("go")
+
+    assert direct_results == [{"toolUseId": ANY, "status": "success", "content": [{"text": "a-ran"}]}]
+    assert agent.tool_names == ["gate"]
 
 
 def _fail_the_next_apply(registry):
