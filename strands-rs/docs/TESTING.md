@@ -6,8 +6,9 @@ Every in-scope TS `it(...)` has a Rust test with the same intent; [PARITY.md](PA
 ## Layout
 
 - Unit tests live in their own file, mirroring TS `__tests__/` next to the module: `foo.rs` ends with
-  `#[cfg(test)] mod tests;` and the tests go in `foo/tests.rs`, not in an inline `mod tests { ... }` block. Move an
-  existing inline module in its own PR. The test module's doc comment names the TS spec file it ports.
+  `#[cfg(test)] mod tests;` and the tests go in `foo/tests.rs`, not in an inline `mod tests { ... }` block. Do not
+  add to or edit an existing inline module. If a change needs to, first move the whole module to `foo/tests.rs` in a PR
+  of its own, then build the change on that branch. The test module's doc comment names the TS spec file it ports.
 - Each test keeps the snake_case form of the TS `it(...)` title. Where a `describe` nests, prefix with the describe stem
   only when needed to disambiguate.
 - Cross-module behaviour (agent loop with tools, hooks and plugins) goes in `strands/tests/`.
