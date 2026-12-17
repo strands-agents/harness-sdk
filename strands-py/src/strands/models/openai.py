@@ -125,6 +125,21 @@ def _repeated_json_document(content: str) -> tuple[str, int] | None:
     return (first, len(documents)) if repeated else None
 
 
+def _load_json_allowing_repeats(content: str) -> tuple[Any, int]:
+    """Return json.loads(content) and 1, or one copy and the count if content is one document repeated.
+
+    Raises the original JSONDecodeError otherwise.
+    """
+    try:
+        return json.loads(content), 1
+    except json.JSONDecodeError:
+        repeated = _repeated_json_document(content)
+        if repeated is None:
+            raise
+        document, document_count = repeated
+        return json.loads(document), document_count
+
+
 def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
     """Parse the content behind a top-level ``json_invalid`` error if it is one document repeated.
 
