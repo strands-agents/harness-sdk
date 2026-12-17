@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { InMemoryTransport } from '@modelcontextprotocol/client'
 import { McpServer } from '@modelcontextprotocol/server'
+import { propagation, trace, TraceFlags, type SpanContext } from '@opentelemetry/api'
 import { z } from 'zod'
 import { McpClient, type McpClientOptions, type McpProgress } from '../client.js'
 
@@ -77,4 +78,63 @@ describe('McpClient progress over a real transport', () => {
 
     expect(result.content[0]!.text).toBe('done without token')
   }, 15000)
+})
+
+describe('McpClient trace context over a real transport with strict input schema', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('delivers traceparent in params._meta without violating strict additionalProperties: false schema', async () => {
+    const traceparent = '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01'
+    vi.spyOn(trace, 'getSpan').mockReturnValue({
+      spanContext: () =>
+        ({
+          traceId: '1234567890abcdef1234567890abcdef',
+          spanId: '1234567890abcdef',
+          traceFlags: TraceFlags.SAMPLED,
+        }) as SpanContext,
+    } as unknown as ReturnType<typeof trace.getSpan>)
+    vi.spyOn(propagation, 'inject').mockImplementation((_ctx, carrier) => {
+      if (carrier && typeof carrier === 'object') {
+        ;(carrier as Record<string, string>).traceparent = traceparent
+      }
+    })
+
+    let receivedArgs: Record<string, unknown> | undefined
+    let receivedMeta: Record<string, unknown> | undefined
+
+    const server = new McpServer({ name: 'strict-schema-server', version: '1.0.0' })
+    server.registerTool(
+      'add',
+      {
+        description: 'Adds two numbers under a closed schema',
+        inputSchema: z.strictObject({ a: z.number(), b: z.number() }),
+      },
+      async (args, extra) => {
+        receivedArgs = args
+        receivedMeta = (extra as unknown as { mcpReq: { _meta?: Record<string, unknown> } }).mcpReq._meta
+        return { content: [{ type: 'text', text: String(args.a + args.b) }] }
+      }
+    )
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    const client = new McpClient({ transport: clientTransport })
+    try {
+      const tools = await client.listTools()
+      const result = (await client.callTool(tools[0]!, { a: 2, b: 3 })) as {
+        isError?: boolean
+        content: { text: string }[]
+      }
+
+      expect(result.isError).not.toBe(true)
+      expect(result.content[0]!.text).toBe('5')
+      expect(receivedArgs).toStrictEqual({ a: 2, b: 3 })
+      expect(receivedMeta).toMatchObject({ traceparent })
+    } finally {
+      await client.disconnect()
+      await server.close()
+    }
+  })
 })

@@ -6,6 +6,7 @@ import {
   SERVER_INFO_META_KEY,
   SdkErrorCode,
 } from '@modelcontextprotocol/client'
+import { propagation, trace, TraceFlags, type SpanContext } from '@opentelemetry/api'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { McpClient, McpTaskCancelledError, McpTaskFailedError, type TasksConfig } from '../client.js'
@@ -611,6 +612,36 @@ describe('McpClient SEP-2663 task execution', () => {
     await expect(client.callTool(tool, { value: 1 })).resolves.toEqual({
       content: [{ type: 'text', text: 'direct answer' }],
     })
+  })
+
+  it('propagates traceparent in params._meta instead of arguments for modern task calls and submitTool', async () => {
+    const traceparent = '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01'
+    vi.spyOn(trace, 'getSpan').mockReturnValue({
+      spanContext: () =>
+        ({
+          traceId: '1234567890abcdef1234567890abcdef',
+          spanId: '1234567890abcdef',
+          traceFlags: TraceFlags.SAMPLED,
+        }) as SpanContext,
+    } as unknown as ReturnType<typeof trace.getSpan>)
+    vi.spyOn(propagation, 'inject').mockImplementation((_ctx, carrier) => {
+      if (carrier && typeof carrier === 'object') {
+        ;(carrier as Record<string, string>).traceparent = traceparent
+      }
+    })
+
+    const { client, server, tool } = await modernHarness()
+    server.handle('tools/call', () => directResult('traced'))
+
+    await client.callTool(tool, { value: 1 })
+    await client.submitTool(tool, { value: 2 })
+
+    const calls = server.requests('tools/call')
+    expect(calls).toHaveLength(2)
+    expect(requestParams(calls[0]!).arguments).toStrictEqual({ value: 1 })
+    expect(requestMeta(calls[0]!)).toMatchObject({ traceparent })
+    expect(requestParams(calls[1]!).arguments).toStrictEqual({ value: 2 })
+    expect(requestMeta(calls[1]!)).toMatchObject({ traceparent })
   })
 
   it('warns once when a progress callback is set on a task-routed call', async () => {
