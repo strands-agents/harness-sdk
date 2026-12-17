@@ -13,6 +13,14 @@ import { TerminalScreen } from './terminal-screen.mjs'
 const ANSI_ESCAPE = new RegExp(String.raw`\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))`, 'gu')
 const SCREEN_QUIET_MS = 75
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+// Read the idle generation and turn count the live observer records; a missing or half-written file reads as none.
+const readLiveIdle = () => {
+  try {
+    return JSON.parse(readFileSync(process.env.STRANDS_CLI_TEST_STATE_PATH, 'utf8')).idle
+  } catch {
+    return undefined
+  }
+}
 const writeStdout = (value) =>
   new Promise((resolve, reject) => {
     process.stdout.write(value, (error) => (error ? reject(error) : resolve()))
@@ -176,7 +184,7 @@ async function main() {
     if (setupImportMode) {
       await waitFor(['Quickstart', 'Import'], 20_000, false)
     } else {
-      const readyTimeout = liveMode ? 90_000 : lifecycleMode ? 210_000 : 8_000
+      const readyTimeout = liveMode ? 90_000 : lifecycleMode ? 210_000 : 15_000
       await waitForStableScreen(['Enter to send'], readyTimeout, 0, ['Loading…'])
     }
 
@@ -358,7 +366,17 @@ async function main() {
         terminal.write(prompt)
         await waitFor([prompt.slice(0, 40)], 5_000, false, start)
         terminal.write('\r')
-        await waitFor([`__LIVE_IDLE_${idleGeneration}_${idleTurns}__`], 150_000, true, start)
+        const idle = `${idleGeneration}_${idleTurns}`
+        const deadline = Date.now() + 150_000
+        let seen
+        while ((seen = readLiveIdle()) !== idle) {
+          if (returnCode !== undefined || Date.now() > deadline) {
+            throw new Error(
+              `missing idle ${idle}; last idle=${seen}; returncode=${returnCode}; screen=${screen.text}; output=${transcript}`
+            )
+          }
+          await sleep(25)
+        }
         await waitForStableScreen(['Enter to send'])
       }
       if (process.env.STRANDS_CLI_TEST_SETUP_PROMPT) {

@@ -3,13 +3,20 @@ import stringWidth from 'string-width'
 
 import type { ChatDetailPanel, ChatPermissionPanel, ChatSnapshot } from './chat/controller.js'
 import type { ChatEntry } from '../agent/types.js'
-import type { BackgroundAgentActivity } from '../agent/background.js'
+import { isBackgroundTaskTool, type BackgroundAgentActivity } from '../agent/background.js'
 import { DEFAULT_CHAT_SETTINGS, type ThemeColors } from './chat/types.js'
 import { modelDisplayName } from '../model/metadata.js'
 import { escapePermissionText } from './chat/panel-state.js'
 import { FILE_TOOLS } from '../agent/permission-rules.js'
 import { permissionModeDisplayLabel } from './permission-options.js'
-import { expandTabs, graphemes, normalizeDetailText, sanitizeTerminalText, wrapCells } from '../terminal/text.js'
+import {
+  expandTabs,
+  graphemes,
+  normalizeDetailText,
+  sanitizeTerminalText,
+  wrapCells,
+  wrapWords,
+} from '../terminal/text.js'
 import {
   COMPOSER_RESOURCE_PANEL_HEIGHT,
   COMPOSER_EXPANDED_PANEL_HEIGHT,
@@ -17,6 +24,7 @@ import {
   permissionPanelLayout,
   permissionPreviewCapacity,
 } from './interaction.js'
+import { isOnScreenQuestionTool } from './chat/state.js'
 import { getTheme } from './theme.js'
 import { isRecord } from '../values.js'
 
@@ -135,7 +143,10 @@ export function detailLines(
   })
   const body = panel.activity
     ? activityDetailLines(panel.activity, width, palette)
-    : wrapCells(normalizeDetailText(panel.body ?? ''), Math.max(1, width)).map((text) => ({ text }))
+    : (panel.wrapWords
+        ? wrapWords(panel.body ?? '', width)
+        : wrapCells(normalizeDetailText(panel.body ?? ''), Math.max(1, width))
+      ).map((text) => ({ text }))
   return metadata.length > 0 ? [...metadata, { text: '' }, ...body] : body
 }
 
@@ -308,7 +319,12 @@ export function metadataPlacements(
   const pathMinimumStart = modelText ? stringWidth(modelText) + separatorWidth : 0
   const pathMaximumEnd = Math.max(0, available - settingsWidth - separatorWidth)
   const pathText = truncateText(
-    sanitizeTerminalText(snapshot.runtime.cwd),
+    sanitizeTerminalText(
+      snapshot.runtime.devWorkspace
+        ? (snapshot.runtime.reloadStatus ??
+            `dev · ${snapshot.runtime.agent} · ${snapshot.runtime.sourceWatching ? 'watching files' : 'watch off'}`)
+        : snapshot.runtime.cwd
+    ),
     Math.max(0, pathMaximumEnd - pathMinimumStart),
     true
   )
@@ -422,7 +438,11 @@ const TOOL_ACTIONS: Readonly<Record<string, string>> = {
   shell: 'Shell',
   skills: 'Skills',
   strands_config: 'Strands Config',
-  strands_manage_background_task: 'Background tasks',
+  strands_dev_confirm: 'Ask',
+  strands_dev_multi_select: 'Ask',
+  strands_dev_number_input: 'Ask',
+  strands_dev_optimization_plan: 'Optimization plan',
+  strands_dev_single_select: 'Ask',
   todo_write: 'Update tasks',
   web_fetch: 'Fetch',
   web_search: 'Search',
@@ -431,11 +451,12 @@ const TOOL_ACTIONS: Readonly<Record<string, string>> = {
 
 export function toolAction(name: string, input?: JSONValue): string {
   const key = name.replaceAll('-', '_').toLowerCase()
-  if (key === 'strands_manage_background_task' && isRecord(input)) {
-    const action = input.mode ?? input.action
+  if (isBackgroundTaskTool(key)) {
+    const action = isRecord(input) ? (input.mode ?? input.action) : undefined
     if (action === 'list') return 'List background tasks'
     if (action === 'get') return 'Read background task'
     if (action === 'cancel') return 'Cancel background task'
+    return 'Background tasks'
   }
   return Object.hasOwn(TOOL_ACTIONS, key) ? TOOL_ACTIONS[key]! : name
 }
@@ -473,6 +494,10 @@ export function summarizeToolInput(name: string, input: JSONValue): string {
         return summary
       }
     }
+    if (isOnScreenQuestionTool(normalizedName)) {
+      // The component on screen already shows the fields, so only the question is worth a line.
+      return truncateText(typeof input.question === 'string' ? input.question : 'a setup question', 160)
+    }
     if (normalizedName === 'subagent') {
       return truncateText(typeof input.task === 'string' ? input.task : '', 160)
     }
@@ -496,7 +521,7 @@ export function summarizeToolInput(name: string, input: JSONValue): string {
       typeof input.action === 'string' ? input.action : typeof input.mode === 'string' ? input.mode : undefined
     const taskId =
       typeof input.task_id === 'string' ? input.task_id : typeof input.taskId === 'string' ? input.taskId : undefined
-    if (normalizedName === 'strands_manage_background_task') {
+    if (isBackgroundTaskTool(normalizedName)) {
       return truncateText(taskId ?? '', 160)
     }
     if (action || taskId) {

@@ -20,6 +20,7 @@ sdk-typescript
 docs/api-reference/
 __*__/
 .build
+public/docs/api/rust/reference/
 
 mise.toml
 *.log

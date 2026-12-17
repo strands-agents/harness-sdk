@@ -1,4 +1,4 @@
-import type { Sdk } from './changelog'
+import { changelogProductPath, type Sdk } from './changelog'
 
 export interface LegalLink {
   label: string
@@ -17,6 +17,7 @@ export const PRODUCT_ISSUE_REPOSITORY: Record<string, string> = {
   'Harness SDK': 'harness-sdk',
   Shell: 'shell',
   Box: 'box',
+  Stash: 'stash',
   Evals: 'evals',
   Decider: 'strands-labs/strands-decider',
 }
@@ -40,8 +41,9 @@ export function documentationIssueHref(repository: string, pageUrl: string): str
   return `https://github.com/${repositoryPath}/issues/new?${params}`
 }
 
+/** `baseHref` is the changelog root with the site base, e.g. `/changelog/`. */
 export function changelogHrefForProduct(baseHref: string, sdk: Sdk | null | undefined): string {
-  return sdk ? `${baseHref}?${new URLSearchParams({ sdk })}` : baseHref
+  return sdk ? baseHref + changelogProductPath(sdk).slice('/changelog/'.length) : baseHref
 }
 
 // Shared by the homepage footer and the compact docs footer.

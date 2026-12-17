@@ -69,9 +69,13 @@ export type {
   StopReason,
   TextBlockData,
   OffloadedBlockData,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolBlockData,
   ToolUseBlockData,
   ToolResultBlockData,
   ReasoningBlockData,
+  ProviderData,
+  ReasoningProviderData,
   CachePointBlockData,
   GuardContentBlockData,
   SummaryBlockData,
@@ -95,6 +99,8 @@ export type {
 export {
   TextBlock,
   OffloadedBlock,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolBlock,
   ToolUseBlock,
   ToolResultBlock,
   ReasoningBlock,
@@ -134,6 +140,7 @@ export type {
   AudioSourceData,
   AudioBlockData,
   ImageFormat,
+  ImageDetail,
   ImageSource,
   ImageSourceData,
   ImageBlockData,
@@ -185,6 +192,8 @@ export type {
   ToolUseInputDelta,
   ReasoningContentDelta,
   CitationsDelta,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolDelta,
   ContentBlockDelta,
   ModelContentBlockDeltaEventData,
   ModelMessageStopEventData,
@@ -372,6 +381,7 @@ export {
   type McpServerConfig,
   type SerializableMcpToolFilters,
   McpClient,
+  McpStartupTimeoutError,
   McpTaskCancelledError,
   McpTaskFailedError,
 } from './mcp/index.js'

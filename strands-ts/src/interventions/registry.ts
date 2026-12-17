@@ -111,7 +111,7 @@ export class InterventionRegistry {
           const result = event.interrupt<JSONValue>({
             name: handlerName,
             reason: action.prompt,
-            ...(action.response !== undefined && { response: action.response }),
+            ...(Object.hasOwn(action, 'response') && action.response !== undefined && { response: action.response }),
           })
           const check = action.evaluate ?? defaultEvaluate
           if (!check(result)) {

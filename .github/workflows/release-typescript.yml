@@ -472,8 +472,7 @@ jobs:
             || echo "::warning::Failed to dispatch changelog sync for $NEW_TAG; the daily cron will backstop."
           {
             echo "### Next steps"
-            echo "1. Merge the [changelog PR](https://github.com/strands-agents/harness-sdk/pulls?q=is%3Apr+is%3Aopen+head%3Achangelog%2Fsync) once the sync opens or updates it (a few minutes)."
-            echo "2. Run **Docs: Deploy to GitHub Pages**. It fails until step 1 is done."
+            echo "Run **Docs: Deploy to GitHub Pages** to publish the docs. It syncs this release's changelog first."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ── Publish to npm ─────────────────────────────────────────────────────
