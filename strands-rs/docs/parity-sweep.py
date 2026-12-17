@@ -36,7 +36,7 @@ BEGIN = "<!-- parity-sweep:begin -->"
 END = "<!-- parity-sweep:end -->"
 SPEC_RE = re.compile(r"\.(test|test\.node|test\.browser|test-d)\.ts$")
 CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(<.*>)?(\([^)]*\))?)*\s*[(`]")
-COUNT_RE = re.compile(r"(\d+) / (\d+)( \(\+\d+ / \d+ `it\.each`\))?")
+COUNT_RE = re.compile(r"(\d+) / (\d+)(?: \(\+(\d+) / (\d+) `it\.each`\))?")
 ITEM_RE = re.compile(r"^( *)- (.*)$")
 FIELDS = ("Rust tests", "Ported / total", "Gaps")
 TOKEN_RE = re.compile(r"`([^`]+)`")
@@ -156,7 +156,8 @@ def sweep(ts_root, parity_text):
         status = cells[2]
         count = COUNT_RE.fullmatch(status)
         if count:
-            if int(count.group(1)) > int(count.group(2)):
+            pairs = [(count.group(1), count.group(2)), (count.group(3) or 0, count.group(4) or 0)]
+            if any(int(ported) > int(total) for ported, total in pairs):
                 problems.append(f"line {number}: ported is above total: {status}")
             kind = "integ" if all(spec.startswith("test/") for spec in resolved) else "unit"
             declared[kind][0] += int(count.group(1))
