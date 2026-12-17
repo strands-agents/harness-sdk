@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { InvocationContextImpl } from '../../agent/invocation-context.js'
-import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+} from '../../errors.js'
 import { DocumentBlock, ImageBlock, VideoBlock } from '../../types/media.js'
 import { GuardContentBlock, JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import { DecisionModel } from '../decision-model.js'
@@ -116,7 +121,9 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
       const decision = create({ apiKey: 'test-key', fetch: fakeFetch(responseBody({})) })
       const questions = Object.fromEntries([[id, { question: 'ok?', choices: 'boolean' } satisfies Question]])
 
-      await expect(decision.ask('state', questions)).rejects.toThrow(`omitted answer for question id=<${id}>`)
+      const pending = decision.ask('state', questions)
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(`omitted answer for question id=<${id}>`)
     })
 
     it('maps questions and returns typed answers with confidence metadata', async () => {
@@ -736,9 +743,9 @@ describe('DecisionsAPIDecisionModel', () => {
         fetch: fakeFetch({ code, message: 'request rejected' }),
       })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
-        `error code ${String(code)}: request rejected`
-      )
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(`error code ${String(code)}: request rejected`)
     })
 
     it.each([
@@ -747,7 +754,9 @@ describe('DecisionsAPIDecisionModel', () => {
     ])('rejects the malformed envelope $payload', async ({ payload, message }) => {
       const decision = new DecisionsAPIDecisionModel({ apiKey: 'test-key', fetch: fakeFetch(payload) })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(message)
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(message)
     })
 
     it('maps an enveloped HTTP 401 to an HTTP failure rather than an envelope error', async () => {
