@@ -95,8 +95,8 @@ mod tests;
 pub(crate) use baggage::{in_current_context, with_baggage};
 #[cfg(feature = "otel")]
 pub use config::{
-    BaggageKeyPredicate, BaggageKeyPredicates, BaggageProcessor, MeterConfig, MeterGuard, TelemetryExporters,
-    TracerConfig, TracerGuard, get_meter, get_tracer, setup_meter, setup_tracer,
+    BaggageKeyPredicate, BaggageKeyPredicates, BaggageProcessor, MeterConfig, MeterGuard, MeterView,
+    TelemetryExporters, TracerConfig, TracerGuard, get_meter, get_tracer, setup_meter, setup_tracer,
 };
 pub use meter::{AgentLoopMetricsData, AgentMetrics, InvocationMetricsData, ToolMetricsData, ToolUsage};
 pub(crate) use meter::{Cycle, Meter};

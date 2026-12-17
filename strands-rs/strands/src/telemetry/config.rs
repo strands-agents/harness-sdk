@@ -10,7 +10,7 @@ use opentelemetry::propagation::TextMapCompositePropagator;
 use opentelemetry::trace::{Span as _, TracerProvider as _};
 use opentelemetry::{Context, KeyValue, global};
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::metrics::SdkMeterProvider;
+use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
 use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
 use opentelemetry_sdk::resource::TelemetryResourceDetector;
 use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider, Span, SpanData, SpanProcessor};
@@ -162,14 +162,24 @@ pub struct TracerConfig {
     pub baggage_processor: Option<BaggageProcessor>,
 }
 
+crate::callback::callback! {
+    /// A view for the provider [`setup_meter`] builds (`ViewOptions`): maps an instrument to the
+    /// stream it should produce, or `None` to leave it unchanged.
+    pub struct MeterView(Fn(&Instrument) -> Option<Stream>);
+}
+
 /// Configuration for [`setup_meter`] (`MeterConfig`).
 #[derive(Debug, Clone, Default, bon::Builder)]
 pub struct MeterConfig {
-    /// A provider the caller built; it is registered as is and `exporters` is ignored.
+    /// A provider the caller built; it is registered as is and `exporters` and `views` are
+    /// ignored.
     pub provider: Option<SdkMeterProvider>,
     /// The exporters (periodic readers) of the provider the SDK builds.
     #[builder(default)]
     pub exporters: TelemetryExporters,
+    /// Views of the provider the SDK builds, e.g. to rename, re-aggregate or drop instruments.
+    #[builder(default)]
+    pub views: Vec<MeterView>,
 }
 
 /// The tracer provider [`setup_tracer`] registered. Dropping the guard flushes the provider;
@@ -489,8 +499,13 @@ pub(crate) fn install_meter(
         });
     }
     let provider = match config.provider {
-        Some(provider) => provider,
-        None => build_meter_provider(config.exporters, env)?,
+        Some(provider) => {
+            if !config.views.is_empty() {
+                tracing::warn!("views=<ignored> | custom provider is owned by the caller, pass views to its builder");
+            }
+            provider
+        }
+        None => build_meter_provider(config.exporters, config.views, env)?,
     };
     let registration = register(&mut slot, &provider);
     Ok(InstalledMeter {
@@ -542,8 +557,15 @@ fn build_tracer_provider(
     Ok(builder.build())
 }
 
-fn build_meter_provider(exporters: TelemetryExporters, env: EnvLookup<'_>) -> Result<SdkMeterProvider> {
+fn build_meter_provider(
+    exporters: TelemetryExporters,
+    views: Vec<MeterView>,
+    env: EnvLookup<'_>,
+) -> Result<SdkMeterProvider> {
     let mut builder = SdkMeterProvider::builder().with_resource(otel_resource(env));
+    for view in views {
+        builder = builder.with_view(move |instrument| view(instrument));
+    }
     for kind in exporter_kinds(exporters) {
         builder = match kind {
             ExporterKind::Otlp => builder.with_periodic_exporter(

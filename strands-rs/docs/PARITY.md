@@ -1812,6 +1812,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Baggage processor rows run `BaggageSpanProcessor` on an SDK provider.
   - Not ported: "throws when its package is absent" (no optional package in Rust).
   - Rust adds percent-decoded `OTEL_RESOURCE_ATTRIBUTES`
+  - The two views cases TS added after the pin for #6973 are ported and not counted until the pin moves:
+    "forwards views to the MeterProvider it builds" counts view consultations at instrument creation
+    (`applies_views_to_the_sdk_built_meter_provider`; Rust views are closures, so there are no constructor options
+    to assert) and "ignores views with a warning when a custom provider is passed" is
+    `ignores_views_with_a_warning_with_a_custom_meter_provider`
 
 ### `src/telemetry/__tests__/json.test.ts`
 
