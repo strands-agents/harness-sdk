@@ -38,6 +38,20 @@ def _line_ending_at(content: str, index: int) -> str:
     return "\r\n" if newline > 0 and content[newline - 1] == "\r" else "\n"
 
 
+def _find_matches(content: str, old_str: str) -> list[tuple[int, int]]:
+    """Return the ``(start, end)`` spans where ``old_str`` appears in ``content``, overlapping ones included.
+
+    Each line break in ``old_str`` matches LF or CRLF. The lookahead also counts matches that share text.
+    """
+    pattern = r"\r?\n".join(re.escape(line) for line in _LINE_BREAK.split(old_str))
+    spans: list[tuple[int, int]] = []
+    for found in re.finditer(f"(?=({pattern}))", content):
+        # An old_str that starts with a line break matches a CRLF from its "\r" and again from its "\n".
+        if not spans or found.end(1) != spans[-1][1]:
+            spans.append((found.start(), found.end(1)))
+    return spans
+
+
 def make_edit(
     *,
     sandbox: Sandbox | None = None,
@@ -82,15 +96,14 @@ def make_edit(
         active = sandbox if sandbox is not None else tool_context.agent.sandbox
 
         content = await active.read_text(path)
-        pattern = r"\r?\n".join(re.escape(line) for line in _LINE_BREAK.split(old_str))
-        matches = list(re.finditer(pattern, content))
+        matches = _find_matches(content, old_str)
         if not matches:
             raise ValueError(f"old_str did not appear verbatim in {path}.")
         if len(matches) > 1:
             raise ValueError(f"old_str appears {len(matches)} times in {path}; make it unique.")
-        match = matches[0]
-        replacement = _LINE_BREAK.sub(_line_ending_at(content, match.start()), new_str)
-        await active.write_text(path, content[: match.start()] + replacement + content[match.end() :])
+        start, end = matches[0]
+        replacement = _LINE_BREAK.sub(_line_ending_at(content, start), new_str)
+        await active.write_text(path, content[:start] + replacement + content[end:])
         return f"Edited {path}."
 
     return edit_tool

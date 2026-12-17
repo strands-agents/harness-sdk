@@ -213,7 +213,8 @@ def _build_str_replace_result(
 
     replacement = new_str or ""
 
-    occurrences = original_content.count(old_str)
+    # str.count skips overlapping matches, which would let an ambiguous old_str through.
+    occurrences = len(re.findall(f"(?={re.escape(old_str)})", original_content))
     if occurrences == 0:
         raise ValueError(f"No replacement was performed, old_str `{old_str}` did not appear verbatim in {file_path}.")
     if occurrences > 1:
