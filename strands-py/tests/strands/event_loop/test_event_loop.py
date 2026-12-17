@@ -3079,3 +3079,57 @@ async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_fini
     tru_completed = agent._interrupt_state.pending_tool_execution.completed_tool_results
     exp_completed = [CANCEL_BATCH_RESULT_MESSAGE["content"][0]["toolResult"]]
     assert tru_completed == exp_completed
+
+
+@pytest.mark.asyncio
+async def test_stream_async_early_aclose_finalizes_nested_generators_and_spans():
+    """Closing Agent.stream_async early must finalize nested async generators and end cycle/model spans."""
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    inner_finalized = False
+    created_spans = []
+
+    class _EarlyCloseModel(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            nonlocal inner_finalized
+            try:
+                yield {"messageStart": {"role": "assistant"}}
+                yield {"contentBlockStart": {"start": {}}}
+                yield {"contentBlockDelta": {"delta": {"text": "hello"}}}
+                yield {"contentBlockDelta": {"delta": {"text": " world"}}}
+                yield {"contentBlockStop": {}}
+                yield {"messageStop": {"stopReason": "end_turn"}}
+            finally:
+                inner_finalized = True
+
+    agent = strands.Agent(model=_EarlyCloseModel([]), callback_handler=None)
+
+    tracer = strands.event_loop.event_loop.get_tracer()
+    orig_start_cycle = tracer.start_event_loop_cycle_span
+    orig_start_model = tracer.start_model_invoke_span
+
+    def record_cycle_span(*args, **kwargs):
+        span = orig_start_cycle(*args, **kwargs)
+        created_spans.append(span)
+        return span
+
+    def record_model_span(*args, **kwargs):
+        span = orig_start_model(*args, **kwargs)
+        created_spans.append(span)
+        return span
+
+    with (
+        unittest.mock.patch.object(tracer, "start_event_loop_cycle_span", side_effect=record_cycle_span),
+        unittest.mock.patch.object(tracer, "start_model_invoke_span", side_effect=record_model_span),
+    ):
+        stream = agent.stream_async("hi")
+        try:
+            async for event in stream:
+                if "data" in event:
+                    break
+        finally:
+            await stream.aclose()
+
+    assert inner_finalized is True
+    assert len(created_spans) >= 2
+    assert all(not span.is_recording() for span in created_spans if span is not None)
