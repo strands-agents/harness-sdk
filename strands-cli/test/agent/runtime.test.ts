@@ -103,8 +103,11 @@ afterEach(async () => {
 
 describe('interactiveBackgroundTasks', () => {
   it('uses detached mode so background work does not hold the composer', () => {
-    expect(interactiveBackgroundTasks({})).toEqual({ waitForCompletion: false })
-    expect(interactiveBackgroundTasks({ backgroundTasks: true })).toEqual({ waitForCompletion: false })
+    expect(interactiveBackgroundTasks({})).toEqual({ maxConcurrency: 10, waitForCompletion: false })
+    expect(interactiveBackgroundTasks({ backgroundTasks: true })).toEqual({
+      maxConcurrency: 10,
+      waitForCompletion: false,
+    })
   })
 
   it('preserves custom policy and disables background waiting for interactive use', () => {
@@ -116,6 +119,7 @@ describe('interactiveBackgroundTasks', () => {
     })
     expect(configured.waitForCompletion).toBe(true)
     expect(interactiveBackgroundTasks({ backgroundTasks: { never: ['*'] } })).toEqual({
+      maxConcurrency: 10,
       never: ['*'],
       waitForCompletion: false,
     })

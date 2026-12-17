@@ -424,6 +424,8 @@ interface StoredBackgroundTask {
   lastUpdatedAt?: string
 }
 
+export const PARALLEL_BACKGROUND_TASKS = 10
+
 export function interactiveBackgroundTasks(
   options: HarnessAgentOptions
 ): Exclude<HarnessAgentOptions['backgroundTasks'], undefined> {
@@ -431,7 +433,11 @@ export function interactiveBackgroundTasks(
   if (configured === false) {
     return false
   }
-  return { ...(configured === true ? {} : configured), waitForCompletion: false }
+  return {
+    maxConcurrency: PARALLEL_BACKGROUND_TASKS,
+    ...(configured === true ? {} : configured),
+    waitForCompletion: false,
+  }
 }
 
 export function hasReadyBackgroundResults(agent: Agent): boolean {

@@ -58,6 +58,7 @@ import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../../agent/
 import type { McpServerInfo } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
 import { peerMessagePrompt, type PeerMessage } from '../../agent/messaging.js'
+import { PARALLEL_BACKGROUND_TASKS } from '../../agent/background.js'
 import { modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
@@ -3372,12 +3373,12 @@ function skillInvocationPrompt(activation: SkillActivation, displayPrompt: strin
 function zergRushPrompt(displayPrompt: string): string {
   return [
     ZERG_RUSH_OPEN,
-    'The user typed /zerg to rush the task after the command with a swarm of cheap, fast subagents.',
-    'They want the swarm even when you could do the task alone, so do not skip it because the task is small.',
-    'Split the task into as many small, independent pieces as it has. Start one subagent for each piece in this turn, so they all run at once.',
+    `The user typed /zerg to rush the task after the command with a swarm of ${PARALLEL_BACKGROUND_TASKS} cheap, fast subagents.`,
+    `Start exactly ${PARALLEL_BACKGROUND_TASKS} subagents, all in one response in this turn, so they run at once. The number is the point of /zerg: do not start fewer, even when the task is small or you could do it alone.`,
+    `Split the task into ${PARALLEL_BACKGROUND_TASKS} small pieces. If it has fewer natural pieces, split pieces into parts, or have the extra units redo a piece independently so you can cross-check their answers.`,
     'Keep each unit cheap and fast: give it a fresh context and only the tools its piece needs, and ask it for a short report.',
-    'The units do not coordinate with each other. When their reports arrive, merge them into one result.',
-    'Do the task yourself only if you have no subagent tool or the task is a single step, and say why.',
+    'The units do not coordinate with each other. When their reports arrive, merge them into one result and note where the cross-checks disagree.',
+    'Do the task yourself only if you have no subagent tool, and say why.',
     ZERG_RUSH_CLOSE,
     '',
     displayPrompt,
