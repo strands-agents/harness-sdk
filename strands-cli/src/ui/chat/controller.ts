@@ -3374,8 +3374,9 @@ function zergRushPrompt(displayPrompt: string): string {
   return [
     ZERG_RUSH_OPEN,
     `The user typed /zerg to rush the task after the command with a swarm of ${PARALLEL_BACKGROUND_TASKS} cheap, fast subagents.`,
-    `Start exactly ${PARALLEL_BACKGROUND_TASKS} subagents, all in one response in this turn, so they run at once. The number is the point of /zerg: do not start fewer, even when the task is small or you could do it alone.`,
-    `Split the task into ${PARALLEL_BACKGROUND_TASKS} small pieces. If it has fewer natural pieces, split pieces into parts, or have the extra units redo a piece independently so you can cross-check their answers.`,
+    'If you need to see what the task covers before you split it, such as which files exist, take a quick look first.',
+    `Then start exactly ${PARALLEL_BACKGROUND_TASKS} subagents, all in one response, so they run at once. The number is the point of /zerg: do not start fewer, even when the task is small or you could do it alone.`,
+    `Give every unit real work. Split the task into ${PARALLEL_BACKGROUND_TASKS} small pieces. If it has fewer natural pieces, split pieces into parts, or have the extra units redo a piece independently so you can cross-check their answers.`,
     'Keep each unit cheap and fast: give it a fresh context and only the tools its piece needs, and ask it for a short report.',
     'The units do not coordinate with each other. When their reports arrive, merge them into one result and note where the cross-checks disagree.',
     'Do the task yourself only if you have no subagent tool, and say why.',
