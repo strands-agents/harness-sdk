@@ -8,14 +8,19 @@ use serde_json::json;
 
 use crate::agent::{InvocationState, LocalAgent};
 use crate::error::{BoxError, Result};
-use crate::hooks::{AfterModelCallEvent, BeforeToolCallEvent, ModelStopResponse};
+use crate::hooks::{AfterModelCallEvent, AfterToolCallEvent, BeforeToolCallEvent, ModelStopResponse};
 use crate::interventions::{InterventionAction, InterventionHandler};
 use crate::test_support::local_agent;
 use crate::testing::MockModel;
-use crate::types::{ContentBlock, JsonValue, Message, Role, StopReason, ToolUse};
+use crate::types::{ContentBlock, JsonValue, Message, Role, StopReason, ToolResultBlock, ToolResultContent, ToolUse};
 
-use super::handlers::{ModelSteeringAction, SteeringHandler, ToolSteeringAction};
-use super::providers::{SteeringContextData, SteeringContextProvider};
+use super::handlers::{
+    DefaultPromptBuilder, LLMSteeringHandler, LLMSteeringHandlerConfig, ModelSteeringAction, PromptBuilder,
+    SteeringHandler, ToolSteeringAction,
+};
+use super::providers::{
+    LedgerToolCallStatus, SteeringContextData, SteeringContextProvider, ToolLedgerProvider, ToolLedgerProviderConfig,
+};
 
 #[derive(Default)]
 struct CountingProvider {
@@ -251,4 +256,163 @@ async fn init_agent_propagates_provider_errors() {
     let mut agent = local_agent();
     let result = handler.init_agent(&mut agent).await;
     assert!(result.is_err(), "expected observe_agent failure to propagate");
+}
+
+fn after_tool_event(
+    agent: &crate::agent::ToolAgent,
+    id: &str,
+    status: crate::types::ToolResultStatus,
+) -> AfterToolCallEvent {
+    AfterToolCallEvent::new(
+        agent.clone(),
+        InvocationState::new(),
+        ToolUse::new("sample", id, json!({"arg": 1})),
+        None,
+        ToolResultBlock::new(id, status, vec![ToolResultContent::text("done")]),
+    )
+}
+
+fn before_tool_event(agent: &crate::agent::ToolAgent, id: &str) -> BeforeToolCallEvent {
+    BeforeToolCallEvent::new(
+        agent.clone(),
+        InvocationState::new(),
+        ToolUse::new("sample", id, json!({"arg": 1})),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn tool_ledger_records_pending_then_settles_on_after() {
+    let ledger = ToolLedgerProvider::new();
+    let mut agent = local_agent();
+    ledger.observe_agent(&mut agent).await.unwrap();
+
+    let tool_agent = agent.tool_agent();
+    let mut before = before_tool_event(&tool_agent, "t-1");
+    agent.hooks().invoke(&mut before).await.unwrap();
+
+    let calls = ledger.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "t-1");
+    assert_eq!(calls[0].name, "sample");
+    assert_eq!(calls[0].status, LedgerToolCallStatus::Pending);
+    assert!(calls[0].end_time.is_none());
+
+    let mut after = after_tool_event(&tool_agent, "t-1", crate::types::ToolResultStatus::Success);
+    agent.hooks().invoke(&mut after).await.unwrap();
+
+    let calls = ledger.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].status, LedgerToolCallStatus::Success);
+    assert!(calls[0].end_time.is_some());
+    assert!(calls[0].result.is_some());
+    assert!(calls[0].error.is_none());
+}
+
+#[tokio::test]
+async fn tool_ledger_marks_errors_from_after_event() {
+    let ledger = ToolLedgerProvider::new();
+    let mut agent = local_agent();
+    ledger.observe_agent(&mut agent).await.unwrap();
+    let tool_agent = agent.tool_agent();
+
+    let mut before = before_tool_event(&tool_agent, "t-err");
+    agent.hooks().invoke(&mut before).await.unwrap();
+    let mut after = after_tool_event(&tool_agent, "t-err", crate::types::ToolResultStatus::Error);
+    agent.hooks().invoke(&mut after).await.unwrap();
+
+    let calls = ledger.calls();
+    assert_eq!(calls[0].status, LedgerToolCallStatus::Error);
+}
+
+#[tokio::test]
+async fn tool_ledger_caps_entries_to_max() {
+    let ledger = ToolLedgerProvider::with_config(ToolLedgerProviderConfig {
+        max_entries: 2,
+        ..Default::default()
+    });
+    let mut agent = local_agent();
+    ledger.observe_agent(&mut agent).await.unwrap();
+    let tool_agent = agent.tool_agent();
+
+    for index in 0..4 {
+        let id = format!("t-{index}");
+        let mut before = before_tool_event(&tool_agent, &id);
+        agent.hooks().invoke(&mut before).await.unwrap();
+    }
+
+    let calls = ledger.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].id, "t-2");
+    assert_eq!(calls[1].id, "t-3");
+}
+
+#[test]
+fn tool_ledger_context_snapshot_has_calls_field() {
+    let ledger = ToolLedgerProvider::new();
+    let data = ledger.context();
+    assert_eq!(data.r#type, "toolLedger");
+    assert!(data.fields.contains_key("calls"));
+    assert!(data.fields["calls"].is_array());
+}
+
+#[test]
+fn tool_ledger_default_name_matches_ts() {
+    assert_eq!(ToolLedgerProvider::new().name(), "strands:steering:toolLedger");
+}
+
+#[test]
+fn default_prompt_builder_emits_three_blocks_with_cache_point() {
+    let context = vec![SteeringContextData::new("toolLedger").with_field("calls", JsonValue::Array(Vec::new()))];
+    let tool_use = ToolUse::new("shell", "t-1", json!({"cmd": "ls"}));
+    let blocks = DefaultPromptBuilder.build(&context, Some(&tool_use));
+
+    assert_eq!(blocks.len(), 3);
+    assert!(matches!(blocks[0], ContentBlock::Text(_)));
+    assert!(matches!(blocks[1], ContentBlock::CachePoint(_)));
+    assert!(matches!(blocks[2], ContentBlock::Text(_)));
+
+    let instructions = blocks[0].as_text().unwrap();
+    assert!(instructions.contains("STEERING AGENT"));
+    assert!(instructions.contains("Understanding Ledger Tool States"));
+
+    let dynamic = blocks[2].as_text().unwrap();
+    assert!(dynamic.contains("<tool_call_data>"));
+    assert!(dynamic.contains("\"shell\""));
+    assert!(dynamic.contains("<context>"));
+}
+
+#[test]
+fn default_prompt_builder_without_tool_use_uses_generic_wording() {
+    let blocks = DefaultPromptBuilder.build(&[], None);
+    let instructions = blocks[0].as_text().unwrap();
+    assert!(instructions.contains("evaluates a action"));
+    assert!(!instructions.contains("Understanding Ledger Tool States"));
+    let dynamic = blocks[2].as_text().unwrap();
+    assert!(dynamic.contains("No context available"));
+    assert!(dynamic.contains("General evaluation"));
+}
+
+#[test]
+fn llm_steering_handler_defaults_to_tool_ledger_provider() {
+    let handler = LLMSteeringHandler::new(LLMSteeringHandlerConfig {
+        system_prompt: "You guide tool use.".into(),
+        ..Default::default()
+    });
+    assert_eq!(SteeringHandler::name(&handler), "strands:llm-steering-handler");
+    let providers = handler.context_providers();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0].name(), "strands:steering:toolLedger");
+}
+
+#[test]
+fn llm_steering_handler_takes_a_custom_name_and_empty_providers() {
+    let handler = LLMSteeringHandler::new(LLMSteeringHandlerConfig {
+        system_prompt: "x".into(),
+        name: Some("custom-steering".into()),
+        context_providers: Some(Vec::new()),
+        ..Default::default()
+    });
+    assert_eq!(SteeringHandler::name(&handler), "custom-steering");
+    assert!(handler.context_providers().is_empty());
 }
