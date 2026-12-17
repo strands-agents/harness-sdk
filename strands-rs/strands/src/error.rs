@@ -295,6 +295,20 @@ source_error!(
     ModelNetworkError
 );
 
+/// Returns `true` when any error in `error`'s source chain is `std::io::ErrorKind::ConnectionRefused`.
+pub(crate) fn is_connection_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(err) = current {
+        if let Some(io_err) = err.downcast_ref::<std::io::Error>()
+            && io_err.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return true;
+        }
+        current = err.source();
+    }
+    false
+}
+
 message_error!(
     /// A value contains data that cannot be serialized to JSON (`JsonValidationError`).
     JsonValidationError

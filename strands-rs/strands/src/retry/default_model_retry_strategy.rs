@@ -122,10 +122,17 @@ impl DefaultModelRetryStrategy {
         self.max_attempts
     }
 
-    /// Whether the default classifier retries `error`: a throttle or a network failure.
+    /// Whether the default classifier retries `error`: a throttle or a transient network failure.
+    ///
+    /// Connection-refused errors (`io::ErrorKind::ConnectionRefused`) are not retried by default
+    /// because an unreachable local or down port will fail immediately on every attempt.
     #[must_use]
     pub fn is_default_retryable(error: &Error) -> bool {
-        matches!(error, Error::ModelThrottled(_) | Error::ModelNetwork(_))
+        match error {
+            Error::ModelThrottled(_) => true,
+            Error::ModelNetwork(network) => !crate::error::is_connection_refused(network),
+            _ => false,
+        }
     }
 
     /// Whether `error` is retried: the configured classifier, or the default one.
@@ -532,5 +539,25 @@ mod tests {
             panic!("expected a retry");
         };
         assert!(wait <= Duration::from_secs(4));
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_connection_refused_model_network_error() {
+        let refused: Error = ModelNetworkError::new("Connection error (http://127.0.0.1:9/v1): connection refused.")
+            .with_source(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+            .into();
+        assert!(!DefaultModelRetryStrategy::is_default_retryable(&refused));
+        let strategy = DefaultModelRetryStrategy::default();
+        let context = ModelRetryContext::new(&refused, 1);
+        assert_eq!(
+            strategy.compute_retry_decision(&context).await.unwrap(),
+            RetryDecision::NoRetry
+        );
+
+        // Transient network errors (e.g. connection reset) remain retryable.
+        let reset: Error = ModelNetworkError::new("Connection error (http://127.0.0.1:8080/v1).")
+            .with_source(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+            .into();
+        assert!(DefaultModelRetryStrategy::is_default_retryable(&reset));
     }
 }

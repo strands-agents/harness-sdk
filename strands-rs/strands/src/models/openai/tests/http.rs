@@ -292,7 +292,10 @@ async fn maps_a_dropped_connection_to_model_network_error_after_retries() {
     let sleeper = Arc::new(RecordingSleeper::default());
     let error = collect_error(&retrying_model(&server, &sleeper, OpenAIApi::Responses), hi()).await;
     assert!(matches!(error, Error::ModelNetwork(_)), "{error:?}");
-    assert_eq!(error.to_string(), "Connection error.");
+    assert_eq!(
+        error.to_string(),
+        format!("Connection error ({}/responses).", server.url())
+    );
     assert_eq!(server.requests().len(), 3);
 }
 
