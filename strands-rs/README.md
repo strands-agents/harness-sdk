@@ -41,6 +41,10 @@ cargo add strands
 cargo add tokio --features macros,rt-multi-thread
 ```
 
+> **Note:** The official crates on crates.io are [`strands`](https://crates.io/crates/strands) and
+> [`strands-harness`](https://crates.io/crates/strands-harness) (`strands-agents` on crates.io is an unrelated
+> third-party crate).
+
 | Directory | Contents |
 |---|---|
 | [`strands/`](strands) | The `strands` crate: the agent loop, model providers, tools, hooks, sessions, MCP and telemetry |
