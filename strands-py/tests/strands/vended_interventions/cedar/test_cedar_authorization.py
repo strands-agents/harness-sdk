@@ -7,6 +7,13 @@ import pytest
 
 from strands.vended_interventions.cedar import CedarAuthorization
 
+try:
+    from cedar_mcp_schema_generator import generate_schema_or_raise  # noqa: F401
+
+    HAS_SCHEMA_GENERATOR = True
+except ImportError:
+    HAS_SCHEMA_GENERATOR = False
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -729,3 +736,46 @@ class TestNamespace:
                 namespace='Evil"Namespace',
                 policies="permit(principal, action, resource);",
             )
+
+    @pytest.mark.skipif(not HAS_SCHEMA_GENERATOR, reason="cedar-policy-mcp-schema-generator not installed")
+    def test_namespaced_tools_autogen_schema_validates(self):
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            }
+        ]
+        cedar = CedarAuthorization(
+            namespace="MyApp",
+            policies='permit(principal, action == MyApp::Action::"search", resource);',
+            tools=tools,
+            entities=[{"uid": {"type": "MyApp::Resource", "id": "default"}, "attrs": {}, "parents": []}],
+        )
+        result = cedar.before_tool_call(_make_event("search", tool_input={"query": "test"}))
+        assert result.type == "proceed"
+
+    @pytest.mark.skipif(not HAS_SCHEMA_GENERATOR, reason="cedar-policy-mcp-schema-generator not installed")
+    def test_reload_threads_namespace_through_tools_schema(self, tmp_path):
+        policy_file = tmp_path / "policies.cedar"
+        policy_file.write_text('permit(principal, action == MyApp::Action::"search", resource);')
+
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+            }
+        ]
+        cedar = CedarAuthorization(
+            namespace="MyApp",
+            policies=str(policy_file),
+            tools=tools,
+            entities=[{"uid": {"type": "MyApp::Resource", "id": "default"}, "attrs": {}, "parents": []}],
+        )
+
+        policy_file.write_text('permit(principal, action == MyApp::Action::"deleet", resource);')
+        with pytest.raises(ValueError, match="deleet"):
+            cedar.reload()
