@@ -166,7 +166,7 @@ def render(header, rows, layout):
     level = layout.level
     group_value = None
     for row in rows:
-        cells = dict(zip(header, row))
+        cells = dict(zip(header, row, strict=False))
         if layout.group:
             if cells[layout.group] != group_value:
                 group_value = cells[layout.group]
@@ -192,7 +192,7 @@ def render_bullets(header, rows, layout):
     lead, *rest = [name for name in header if name != layout.group]
     group_value = None
     for row in rows:
-        cells = dict(zip(header, row))
+        cells = dict(zip(header, row, strict=False))
         if cells[layout.group] != group_value:
             group_value = cells[layout.group]
             out += ([""] if out[-1:] != [""] else []) + ["#" * layout.level + " " + group_value, ""]
@@ -309,12 +309,13 @@ def convert(relative, text):
         raise SystemExit(f"{relative}: {len(rows)} rows became {len(back)} sections")
     differences = [
         f"  table:    {old_cell}\n  sections: {new_cell}"
-        for old, new in zip(rows, back)
-        for old_cell, new_cell in zip(old, new)
+        for old, new in zip(rows, back, strict=True)
+        for old_cell, new_cell in zip(old, new, strict=False)
         if old_cell != new_cell
     ]
     if differences:
-        raise SystemExit(f"{relative}: {len(differences)} cell(s) differ after the round trip\n" + "\n".join(differences))
+        summary = f"{relative}: {len(differences)} cell(s) differ after the round trip"
+        raise SystemExit(summary + "\n" + "\n".join(differences))
     before, after = lines[:start], lines[end:]
     while after and not after[0].strip():
         after = after[1:]
