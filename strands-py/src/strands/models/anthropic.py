@@ -51,6 +51,7 @@ from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
     structured_output_mechanisms,
+    to_native_output_schema,
     unsupported_mechanisms,
 )
 from ._summarize import SummarizeResult, _sum_usage
@@ -189,13 +190,13 @@ _SENDABLE_MIME_TYPES = (
 )
 
 # Anthropic document sources accept only pdf (base64) and plain text; these formats are delivered as text.
-_TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
+_TEXT_FILE_FORMATS = frozenset({"csv", "html", "json", "md", "txt", "xml"})
 
 # Anthropic accepts ``cache_control`` on these block types only; any other block is rejected.
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
 _CACHEABLE_BLOCK_TYPES = frozenset({"document", "image", "text", "tool_result", "tool_use"})
 
-# The anthropic SDK added the output_config request parameter in 0.77.0, after transform_schema (0.75.0).
+# The anthropic SDK added the output_config request parameter in 0.77.0.
 _SDK_SUPPORTS_NATIVE_OUTPUT = tuple(int(part) for part in re.findall(r"\d+", anthropic.__version__)[:2]) >= (0, 77)
 
 # anthropic 1.0 removed the sampling parameters from the messages method signatures, so they travel in
@@ -257,7 +258,7 @@ def _with_native_output(
     """
     if mechanism != "native" or structured_output_model is None:
         return request
-    schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
 
@@ -418,20 +419,23 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
-        ``accepted_mime_types`` keeps only the media types this provider sends. ``temporary_messages``
-        follows the model id, not the client, so it is also on through the Bedrock and Vertex clients. If those reject
-        the turn-scoped system messages, set
+        ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
+        accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
+        Bedrock and Vertex clients. If those reject the turn-scoped system messages, set
         ``model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))``.
         See :attr:`strands.models.Model.model_info`.
         """
         shared = lookup_model_info(self.config.get("model_id"))
         capabilities = shared.capabilities
+        accepted_mime_types = tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t))
+        if _accepts_mime_type(shared, "text/plain"):
+            accepted_mime_types += ("application/json", "application/xml")
         return ModelInfo.merge(
             super().model_info,
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
-                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                    accepted_mime_types=accepted_mime_types,
                     # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
                     reasoning_provider="anthropic",
                 )
@@ -771,11 +775,11 @@ class AnthropicModel(Model):
         if not cache_config:
             return messages, None
 
-        if cache_config.strategy not in ("auto", "anthropic"):
+        strategy: str = cache_config.strategy
+        if strategy not in ("auto", "anthropic"):
             # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct strategy value).
             warnings.warn(
-                f"cache_config.strategy={cache_config.strategy!r} is an unknown cache strategy;"
-                " prompt caching is disabled",
+                f"cache_config.strategy={strategy!r} is an unknown cache strategy; prompt caching is disabled",
                 stacklevel=1,
             )
             return messages, None
