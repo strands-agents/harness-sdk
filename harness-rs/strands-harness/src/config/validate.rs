@@ -26,7 +26,7 @@ const OBJECT: &str = "must be an object.";
 const NO_DUPLICATES: &str = "must not contain duplicates.";
 
 /// The top-level keys, in schema order.
-const CONFIG_KEYS: [&str; 24] = [
+const CONFIG_KEYS: [&str; 25] = [
     "name",
     "description",
     "instructions",
@@ -38,6 +38,7 @@ const CONFIG_KEYS: [&str; 24] = [
     "mcpServers",
     "builtinTools",
     "caching",
+    "refusalFallback",
     "contextManager",
     "session",
     "skills",
@@ -822,6 +823,8 @@ fn parse(issues: &mut Issues, object: &JsonObject) -> HarnessAgentConfig {
     let builtin_tools = builtin_tools(issues, &path, value);
     let (path, value) = field("caching");
     let caching = bool_or_default(issues, &path, value, true);
+    let (path, value) = field("refusalFallback");
+    let refusal_fallback = bool_or_default(issues, &path, value, true);
     let (path, value) = field("contextManager");
     let context_manager = context_manager(issues, &path, value);
     let (path, value) = field("session");
@@ -860,6 +863,7 @@ fn parse(issues: &mut Issues, object: &JsonObject) -> HarnessAgentConfig {
         mcp_servers,
         builtin_tools,
         caching,
+        refusal_fallback,
         context_manager,
         session,
         skills,

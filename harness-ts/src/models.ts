@@ -82,6 +82,22 @@ const BEDROCK_WEB_FETCH_FAMILY_MODELS: Record<string, string> = {
   'mistral.': 'mistral.mistral-small-2402-v1:0',
 }
 
+const REFUSAL_FALLBACK_MODELS: Record<string, string> = {
+  'claude-fable-5': 'claude-opus-4-8',
+  'claude-fable-5-1': 'claude-opus-4-8',
+  'claude-fable-5-2': 'claude-opus-4-8',
+  'claude-opus-5': 'claude-opus-4-8',
+  'claude-opus-5-5': 'claude-opus-4-8',
+  'claude-sonnet-5-5': 'claude-sonnet-5',
+}
+
+const BEDROCK_REFUSAL_FALLBACK_PREFIXES: Record<string, readonly string[]> = {
+  'claude-opus-4-8': ['global.', 'us.', 'eu.', 'jp.', 'au.'],
+  'claude-sonnet-5': ['global.', 'us.', 'eu.', 'au.'],
+}
+
+const BEDROCK_ANTHROPIC_PREFIX = 'anthropic.'
+
 // Reasoning levels each provider's API accepts. `'off'` is the harness's spelling of a provider's
 // "none" where it has one (OpenAI, Bedrock GPT and Qwen) and omits the reasoning field elsewhere.
 // The harness validates against the resolved provider's set so an unsupported level fails here rather
@@ -580,6 +596,53 @@ export async function resolveModel(
     level = resolveEffort(effort, defaultEffort(name, levels, provider.recommended), levels, `model ${name}`)
   }
   return provider.build(name, level, nativeSearch, caching && provider.caching && !unsupportedCaching)
+}
+
+export interface AgentModelSettings {
+  readonly effort: Effort
+  readonly webSearch: boolean
+  readonly caching: boolean
+  readonly cachingExplicit: boolean
+  readonly refusalFallback: boolean
+}
+
+export const resolveAgentModel = async (
+  model: Model | ModelRouter | string | undefined,
+  { effort, webSearch, caching, cachingExplicit, refusalFallback }: AgentModelSettings
+): Promise<Model | ModelRouter> => {
+  const resolve = (spec: Model | ModelRouter | string | undefined): Promise<Model | ModelRouter> =>
+    resolveModel(spec, DEFAULT_MODEL, effort, webSearch, caching, cachingExplicit)
+  const spec = model ?? DEFAULT_MODEL
+  const fallback = refusalFallback && typeof spec === 'string' ? refusalFallbackSpec(spec) : undefined
+  if (fallback === undefined) {
+    return resolve(spec)
+  }
+  const [primary, replacement] = await Promise.all([resolve(spec), resolve(fallback)])
+  return new ModelRouter([concreteModel(primary), concreteModel(replacement)], { switchOnRefusal: true })
+}
+
+const refusalFallbackSpec = (spec: string): string | undefined => {
+  const [providerName, name] = splitProvider(spec)
+  if (providerName === 'anthropic') {
+    const fallback = REFUSAL_FALLBACK_MODELS[name]
+    return fallback === undefined || usesCustomEndpoint(providerName) ? undefined : `${providerName}/${fallback}`
+  }
+  if (providerName !== 'bedrock') {
+    return undefined
+  }
+  const family = bedrockFamily(name)
+  const geoPrefix = name.slice(0, name.length - family.length)
+  const fallback = family.startsWith(BEDROCK_ANTHROPIC_PREFIX)
+    ? REFUSAL_FALLBACK_MODELS[family.slice(BEDROCK_ANTHROPIC_PREFIX.length)]
+    : undefined
+  return fallback !== undefined && BEDROCK_REFUSAL_FALLBACK_PREFIXES[fallback]?.includes(geoPrefix)
+    ? `${providerName}/${geoPrefix}${BEDROCK_ANTHROPIC_PREFIX}${fallback}`
+    : undefined
+}
+
+const usesCustomEndpoint = (providerName: string): boolean => {
+  const variable = CUSTOM_ENDPOINT_VARS[providerName]
+  return variable !== undefined && Boolean(process.env[variable])
 }
 
 /**

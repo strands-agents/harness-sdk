@@ -33,6 +33,7 @@ def test_config_round_trips_complete_definition():
             "effort": "high",
             "builtinTools": {"web_search": False, "web_fetch": {"model": "openai/gpt-5-mini"}},
             "caching": False,
+            "refusalFallback": False,
             "contextManager": "agentic",
             "session": {"id": "review", "dir": "./sessions"},
             "skills": ["./skills", "https://example.com/skills.git"],
@@ -136,6 +137,7 @@ def test_config_every_create_harness_parameter_has_a_bridge_key_or_is_factory_on
         "effort": "effort",
         "builtin_tools": "builtinTools",
         "caching": "caching",
+        "refusal_fallback": "refusalFallback",
         "context_manager": "contextManager",
         "session": "session",
         "skills": "skills",
@@ -155,6 +157,14 @@ def test_config_every_create_harness_parameter_has_a_bridge_key_or_is_factory_on
     assert {"tools", "plugins", "mcpServers", "name", "description", "sandbox", "agentConfig"} <= set(
         DEFAULT_HARNESS_AGENT_CONFIG
     )
+
+
+def test_should_forward_a_disabled_refusal_fallback_when_the_config_turns_it_off(tmp_path):
+    config = define_harness_agent_config({"refusalFallback": False})
+
+    kwargs = harness_agent_kwargs_from_config(config, tmp_path)
+
+    assert kwargs["refusal_fallback"] is False
 
 
 def test_config_forwards_session_off(tmp_path):

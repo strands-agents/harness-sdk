@@ -18,13 +18,13 @@
  *
  * The API is provisional and may change before it is finalized.
  */
-import { CancelledError, JsonValidationError, normalizeError } from '../../errors.js'
+import { CancelledError, JsonValidationError, ModelRefusalError, normalizeError } from '../../errors.js'
 import { AfterInvocationEvent, AfterModelCallEvent, BeforeInvocationEvent } from '../../hooks/events.js'
 import { HookOrder } from '../../hooks/types.js'
 import { logger } from '../../logging/logger.js'
 import { InvokeModelStage } from '../../middleware/stages.js'
 import { Model } from '../model.js'
-import { cloneSystemPrompt, type Message, type SystemPrompt } from '../../types/messages.js'
+import { cloneSystemPrompt, REFUSAL_STOP_REASONS, type Message, type SystemPrompt } from '../../types/messages.js'
 import { deepCopy, deepCopyWithValidation, type JSONValue } from '../../types/json.js'
 import { createAuxiliaryInvocationContext, type InvocationContext } from '../../agent/invocation-context.js'
 import type { InvokeModelContext } from '../../middleware/stages.js'
@@ -88,6 +88,7 @@ export interface ModelRouterOptions {
   readonly strategy?: RoutingStrategy
   /** Maximum successful candidate switches per invocation. */
   readonly maxSwitches?: number
+  readonly switchOnRefusal?: boolean
 }
 
 /** Per-invocation candidate, attempt history, and switch accounting. */
@@ -117,6 +118,8 @@ let nextObjectId = 1
  *
  * The default {@link FallbackStrategy} prefers the candidate with the fewest recorded failures and
  * breaks ties by declaration order. `maxSwitches` bounds successful candidate changes per invocation.
+ * With `switchOnRefusal`, a response a safety filter stopped counts as a failed call, and the refusing
+ * candidate is left out of the agent's later routing until every candidate has refused.
  *
  * @example
  * ```typescript
@@ -132,6 +135,8 @@ export class ModelRouter implements Plugin {
   private readonly _candidates: readonly RoutingCandidate[]
   private readonly _strategy: RoutingStrategy
   private readonly _maxSwitches?: number
+  private readonly _switchOnRefusal: boolean
+  private readonly _refusedBy = new WeakMap<LocalAgent, ReadonlySet<RoutingCandidate>>()
   private readonly _attachedAgents = new WeakSet<LocalAgent>()
   private readonly _initializedAgents = new WeakSet<LocalAgent>()
 
@@ -159,6 +164,7 @@ export class ModelRouter implements Plugin {
     this._candidates = Object.freeze(candidates)
     this._strategy = options.strategy ?? new FallbackStrategy()
     if (options.maxSwitches !== undefined) this._maxSwitches = options.maxSwitches
+    this._switchOnRefusal = options.switchOnRefusal ?? false
   }
 
   /** Normalized candidates in declaration order. */
@@ -168,8 +174,7 @@ export class ModelRouter implements Plugin {
 
   /** First declared candidate resolved without consulting a strategy. */
   get defaultModel(): Model {
-    const model = this._candidates[0]!.model
-    return model instanceof ModelRouter ? model.defaultModel : model
+    return concreteModel(this._candidates[0]!)
   }
 
   /**
@@ -222,12 +227,15 @@ export class ModelRouter implements Plugin {
   private async _selectionMiddleware(context: InvokeModelContext): Promise<InvokeModelContext> {
     let state = this._getState(context.agent, context.invocationState)
     if (state === undefined) {
-      const routingContext = this._routingContext(
-        [...context.messages],
-        context.systemPrompt,
-        [...context.toolSpecs],
-        context.invocationState,
-        context.invocationContext
+      const routingContext = this._withoutRefused(
+        context.agent,
+        this._routingContext(
+          [...context.messages],
+          context.systemPrompt,
+          [...context.toolSpecs],
+          context.invocationState,
+          context.invocationContext
+        )
       )
       state = await this._openAndCache(context.agent, context.invocationState, routingContext)
     }
@@ -255,8 +263,8 @@ export class ModelRouter implements Plugin {
   private async _open(context: RoutingContext): Promise<readonly [RoutingCandidate, Model]> {
     const candidate = await this._ask(context)
     if (candidate === undefined) {
-      const fallback = this._candidates[0]!
-      const model = this.defaultModel
+      const fallback = context.candidates[0]!
+      const model = concreteModel(fallback)
       logger.info(
         `strategy=<${this._strategyName}>, candidate=<${candidateLabel(fallback)}>, model=<${modelLabel(model)}> | strategy declined the opening choice, using the default model`
       )
@@ -325,21 +333,50 @@ export class ModelRouter implements Plugin {
     if (state === undefined) return
 
     if (event.error instanceof CancelledError) return
-    if (event.stopData !== undefined) {
+    const refusal = this._refusal(event)
+    if (event.stopData !== undefined && refusal === undefined) {
       state.attempts.push(makeAttempt(state.candidate))
       // The candidate that succeeded opens the next round, counting as used like any opening choice.
       state.switchedTo = new Set([state.candidate])
       return
     }
-    if (event.retry || event.error === undefined) return
+    const failure = event.error ?? refusal
+    if (event.retry || failure === undefined) return
 
-    state.attempts.push(makeAttempt(state.candidate, event.error))
+    state.attempts.push(makeAttempt(state.candidate, failure))
+    if (refusal !== undefined) this._excludeRefused(event.agent, state.candidate)
     if (this._maxSwitches !== undefined && state.switches >= this._maxSwitches) {
       logger.warn(`maxSwitches=<${this._maxSwitches}> | switch cap reached, leaving the error to surface`)
       return
     }
 
-    if (await this._advance(event, state)) event.retry = true
+    if (await this._advance(event, state, failure)) event.retry = true
+  }
+
+  private _refusal(event: AfterModelCallEvent): ModelRefusalError | undefined {
+    const stopReason = event.stopData?.stopReason
+    if (!this._switchOnRefusal || stopReason === undefined || !REFUSAL_STOP_REASONS.has(stopReason)) return undefined
+    return new ModelRefusalError(stopReason)
+  }
+
+  private _excludeRefused(agent: LocalAgent, candidate: RoutingCandidate): void {
+    const refused = new Set(this._refusedBy.get(agent)).add(candidate)
+    if (refused.size < this._candidates.length) {
+      logger.info(
+        `candidate=<${candidateLabel(candidate)}> | safety filter stopped the response, leaving the candidate out of this agent's later routing`
+      )
+      this._refusedBy.set(agent, refused)
+      return
+    }
+    logger.info('every candidate was refused, routing among all candidates again')
+    this._refusedBy.delete(agent)
+  }
+
+  private _withoutRefused(agent: LocalAgent, context: RoutingContext): RoutingContext {
+    const refused = this._refusedBy.get(agent)
+    if (refused === undefined) return context
+    const candidates = Object.freeze(this._candidates.filter((candidate) => !refused.has(candidate)))
+    return Object.freeze({ ...context, candidates })
   }
 
   /**
@@ -351,15 +388,18 @@ export class ModelRouter implements Plugin {
    * more. Each pass either switches or consumes a slot, so the round stays bounded by the candidate
    * count.
    */
-  private async _advance(event: AfterModelCallEvent, state: RoutingState): Promise<boolean> {
+  private async _advance(event: AfterModelCallEvent, state: RoutingState, failure: Error): Promise<boolean> {
     while (true) {
-      const context = this._routingContext(
-        event.agent.messages,
-        event.agent.systemPrompt,
-        event.agent.toolRegistry.toolSpecs(),
-        event.invocationState,
-        event.invocationContext,
-        state.attempts
+      const context = this._withoutRefused(
+        event.agent,
+        this._routingContext(
+          event.agent.messages,
+          event.agent.systemPrompt,
+          event.agent.toolRegistry.toolSpecs(),
+          event.invocationState,
+          event.invocationContext,
+          state.attempts
+        )
       )
 
       let candidate: RoutingCandidate | undefined
@@ -397,7 +437,7 @@ export class ModelRouter implements Plugin {
       }
 
       logger.info(
-        `from_candidate=<${candidateLabel(state.candidate)}>, to_candidate=<${candidateLabel(candidate)}>, error=<${event.error?.constructor.name}> | model call failed, switching candidate`
+        `from_candidate=<${candidateLabel(state.candidate)}>, to_candidate=<${candidateLabel(candidate)}>, error=<${failure.constructor.name}> | model call failed, switching candidate`
       )
       state.candidate = candidate
       state.model = model
@@ -466,6 +506,10 @@ export class ModelRouter implements Plugin {
 /** Freeze a routing attempt, omitting `exception` for a success. */
 function makeAttempt(candidate: RoutingCandidate, exception?: Error): RoutingAttempt {
   return Object.freeze({ candidate, ...(exception !== undefined && { exception }) })
+}
+
+function concreteModel(candidate: RoutingCandidate): Model {
+  return candidate.model instanceof ModelRouter ? candidate.model.defaultModel : candidate.model
 }
 
 /** Return a stable identity number for the object, minting one on first use. */

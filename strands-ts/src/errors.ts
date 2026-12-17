@@ -5,7 +5,7 @@
  * during agent execution and model provider interactions.
  */
 
-import type { Message } from './types/messages.js'
+import type { Message, StopReason } from './types/messages.js'
 import type { JSONValue } from './types/json.js'
 
 /**
@@ -152,6 +152,16 @@ export class ModelNetworkError extends ModelError {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'ModelNetworkError'
+  }
+}
+
+export class ModelRefusalError extends ModelError {
+  readonly stopReason: StopReason
+
+  constructor(stopReason: StopReason) {
+    super(`a safety filter stopped the model response (stop reason: ${stopReason})`)
+    this.name = 'ModelRefusalError'
+    this.stopReason = stopReason
   }
 }
 

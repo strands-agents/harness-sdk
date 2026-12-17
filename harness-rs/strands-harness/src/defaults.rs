@@ -12,6 +12,8 @@ pub(crate) const DEFAULT_SUBAGENT_MAX_DEPTH: usize = 2;
 /// The reasoning effort when `effort` is unset.
 pub(crate) const DEFAULT_EFFORT: Effort = Effort::Auto;
 
+pub(crate) const DEFAULT_REFUSAL_FALLBACK: bool = true;
+
 /// The built-in tools enabled when `builtin_tools` is unset, in canonical order.
 pub(crate) const DEFAULT_BUILTIN_TOOLS: [BuiltinToolName; 8] = [
     BuiltinToolName::Shell,

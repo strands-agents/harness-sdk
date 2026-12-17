@@ -597,6 +597,9 @@ pub struct HarnessAgentConfig {
     /// Prompt caching.
     #[builder(default = true)]
     pub caching: bool,
+    /// Answer with another model when a safety filter stops a response.
+    #[builder(default = true)]
+    pub refusal_fallback: bool,
     /// SDK context management.
     #[builder(default = HarnessConfigContextManager::Auto)]
     pub context_manager: HarnessConfigContextManager,

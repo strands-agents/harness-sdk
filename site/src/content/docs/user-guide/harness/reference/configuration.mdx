@@ -29,6 +29,7 @@ configure and tools guides.
     | `builtin_tools` | `shell`, `read`, `write`, `edit`, `web_fetch`, `web_search`, `programmatic_tool_caller`, `subagent` | Built-in tools to enable, or `[]` for none. |
     | `builtin_tools={"web_fetch": {"model": ...}}` | provider default | The summarizer model `web_fetch` runs on. See [web access](../../tools/web-access/). |
     | `caching` | `"auto"` (on) | Prompt caching where the provider supports it; off disables what the harness configures. |
+    | `refusal_fallback` | `True` | Answers with a fallback model when a safety filter stops a response. Ignored for a model instance or router. See [safety filter fallback](../../configure/model/#fall-back-when-a-safety-filter-stops-a-response). |
     | `context_manager` | `"auto"` | `"auto"`, `"agentic"`, or off. Enables context management and offloading. |
     | `session={"id": ...}` | generated id | Persists and resumes a conversation by id. |
     | `session={"dir": ...}` | `./.agent/sessions` | Where session state and offloaded artifacts live. |
@@ -52,6 +53,7 @@ configure and tools guides.
     | `builtinTools` | `shell`, `read`, `write`, `edit`, `web_fetch`, `web_search`, `programmatic_tool_caller`, `subagent` | Built-in tools to enable, or `[]` for none. |
     | `builtinTools: { web_fetch: { model } }` | provider default | The summarizer model `web_fetch` runs on. See [web access](../../tools/web-access/). |
     | `caching` | `'auto'` (on) | Prompt caching where the provider supports it; off disables what the harness configures. |
+    | `refusalFallback` | `true` | Answers with a fallback model when a safety filter stops a response. Ignored for a model instance or router. See [safety filter fallback](../../configure/model/#fall-back-when-a-safety-filter-stops-a-response). |
     | `contextManager` | `'auto'` | `'auto'`, `'agentic'`, or off. Enables context management and offloading. |
     | `session: { id }` | generated id | Persists and resumes a conversation by id. |
     | `session: { dir }` | `./.agent/sessions` | Where session state and offloaded artifacts live. |
@@ -75,6 +77,7 @@ configure and tools guides.
     | `.builtin_tools(...)` | `Shell`, `Read`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `ProgrammaticToolCaller`, `Subagent` | A list pins the enabled tools; `BuiltinToolsConfig` edits the defaults. |
     | `BuiltinToolsConfig::web_fetch` | provider default | The summarizer model `web_fetch` runs on. See [web access](../../tools/web-access/). |
     | `.caching(...)` | on | Prompt caching where the provider supports it; `false` disables what the harness configures. |
+    | `.refusal_fallback(...)` | on | Answers with a fallback model when a safety filter stops a response; `false` turns it off. Ignored for a model instance or router. See [safety filter fallback](../../configure/model/#fall-back-when-a-safety-filter-stops-a-response). |
     | `.context_manager(...)` | `ContextManagerStrategy::Auto` | Context-management strategy. |
     | `.session(...)` | generated id | Persists a conversation under `./.agent/sessions`; `false` disables it. |
     | `SessionConfig::dir(...)` | `./.agent/sessions` | Where session state and offloaded artifacts live. |

@@ -93,6 +93,22 @@ _BEDROCK_WEB_FETCH_FAMILY_MODELS = {
     "mistral.": "mistral.mistral-small-2402-v1:0",
 }
 
+_REFUSAL_FALLBACK_MODELS = {
+    "claude-fable-5": "claude-opus-4-8",
+    "claude-fable-5-1": "claude-opus-4-8",
+    "claude-fable-5-2": "claude-opus-4-8",
+    "claude-opus-5": "claude-opus-4-8",
+    "claude-opus-5-5": "claude-opus-4-8",
+    "claude-sonnet-5-5": "claude-sonnet-5",
+}
+
+_BEDROCK_REFUSAL_FALLBACK_PREFIXES = {
+    "claude-opus-4-8": ("global.", "us.", "eu.", "jp.", "au."),
+    "claude-sonnet-5": ("global.", "us.", "eu.", "au."),
+}
+
+_BEDROCK_ANTHROPIC_PREFIX = "anthropic."
+
 
 # Reasoning levels each provider's API accepts. The harness validates against the resolved
 # provider's set so an unsupported level fails here rather than as a request error.
@@ -717,3 +733,38 @@ def resolve_web_fetch_model(
 
 def _concrete_model(model: Model | ModelRouter) -> Model:
     return model.default_model if isinstance(model, ModelRouter) else model
+
+
+def _with_refusal_fallback(
+    model: Model | ModelRouter | str | None, resolve: Callable[[Model | ModelRouter | str], Model | ModelRouter]
+) -> Model | ModelRouter:
+    spec = defaults.DEFAULT_MODEL if model is None else model
+    fallback = _refusal_fallback_spec(spec) if isinstance(spec, str) else None
+    primary = resolve(spec)
+    if fallback is None:
+        return primary
+    return ModelRouter(models=[_concrete_model(primary), _concrete_model(resolve(fallback))], switch_on_refusal=True)
+
+
+def _refusal_fallback_spec(spec: str) -> str | None:
+    provider_name, name = _split_provider(spec)
+    if provider_name == "anthropic":
+        fallback = _REFUSAL_FALLBACK_MODELS.get(name)
+        return None if fallback is None or _uses_custom_endpoint(provider_name) else f"{provider_name}/{fallback}"
+    if provider_name != "bedrock":
+        return None
+    family = _bedrock_family(name)
+    geo_prefix = name[: len(name) - len(family)]
+    fallback = (
+        _REFUSAL_FALLBACK_MODELS.get(family.removeprefix(_BEDROCK_ANTHROPIC_PREFIX))
+        if family.startswith(_BEDROCK_ANTHROPIC_PREFIX)
+        else None
+    )
+    if fallback is None or geo_prefix not in _BEDROCK_REFUSAL_FALLBACK_PREFIXES.get(fallback, ()):
+        return None
+    return f"{provider_name}/{geo_prefix}{_BEDROCK_ANTHROPIC_PREFIX}{fallback}"
+
+
+def _uses_custom_endpoint(provider_name: str) -> bool:
+    variable = _CUSTOM_ENDPOINT_VARS.get(provider_name)
+    return variable is not None and bool(os.environ.get(variable))

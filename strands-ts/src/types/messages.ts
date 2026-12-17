@@ -1164,6 +1164,8 @@ export type StopReason =
   | 'modelContextWindowExceeded'
   | (string & {}) // Allow any string while preserving autocomplete for known values
 
+export const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
+
 /**
  * Stop reasons for a call that stopped because a limit ({@link InvokeOptions.limits}) was reached.
  *

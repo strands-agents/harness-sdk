@@ -1961,3 +1961,54 @@ mod connected_mcp_delegates;
 #[cfg(feature = "openai")]
 mod openai_cache;
 mod subagent_tool;
+
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn should_route_the_default_model_to_its_refusal_fallback_when_assembled() {
+    let assembly = assembled(quiet()).await;
+
+    let Some(ModelSource::Router(router)) = &assembly.config.model else {
+        panic!("expected a router")
+    };
+    let ids: Vec<Option<String>> = router
+        .candidates()
+        .iter()
+        .map(|candidate| match candidate.model() {
+            strands::models::routing::CandidateModel::Model(model) => model.model_id(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            Some("global.anthropic.claude-opus-5-5".to_owned()),
+            Some("global.anthropic.claude-opus-4-8".to_owned())
+        ]
+    );
+    Agent::new(assembly.config).unwrap();
+}
+
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn should_run_the_default_model_alone_when_refusal_fallback_is_off() {
+    let assembly = assembled(HarnessAgentOptions {
+        refusal_fallback: Some(false),
+        ..quiet()
+    })
+    .await;
+
+    assert!(matches!(assembly.config.model, Some(ModelSource::Model(_))));
+}
+
+#[tokio::test]
+async fn should_give_a_subagent_child_the_parent_refusal_fallback_setting() {
+    for setting in [None, Some(false)] {
+        let assembly = assembled(HarnessAgentOptions {
+            refusal_fallback: setting,
+            ..quiet_with_mock()
+        })
+        .await;
+
+        assert_eq!(assembly.parent.to_options().refusal_fallback, setting);
+    }
+}

@@ -1319,6 +1319,65 @@ describe('subagent delegate (built child)', () => {
   })
 })
 
+describe('when a safety filter stops the response', () => {
+  const PRIMARY = 'global.anthropic.claude-opus-5-5'
+  const FALLBACK = 'global.anthropic.claude-opus-4-8'
+  const QUIET: HarnessAgentOptions = {
+    builtinTools: [],
+    builtinPlugins: [],
+    contextManager: false,
+    memory: false,
+    skills: false,
+    session: false,
+    printer: false,
+  }
+
+  const refuseOnPrimary = async (): Promise<string[]> => {
+    const { AnthropicModel } = await import('@strands-agents/sdk/models/anthropic')
+    const calls: string[] = []
+    vi.spyOn(AnthropicModel.prototype, 'stream').mockImplementation(async function* (
+      this: InstanceType<typeof AnthropicModel>
+    ): AsyncGenerator<ModelStreamEvent> {
+      const modelId = String(this.getConfig().modelId)
+      calls.push(modelId)
+      yield { type: 'modelMessageStartEvent', role: 'assistant' }
+      yield { type: 'modelContentBlockStartEvent' }
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: `from ${modelId}` } }
+      yield { type: 'modelContentBlockStopEvent' }
+      yield { type: 'modelMessageStopEvent', stopReason: modelId === PRIMARY ? 'refusal' : 'endTurn' }
+    })
+    return calls
+  }
+
+  it.each([
+    [{}, ['endTurn', 'endTurn'], [PRIMARY, FALLBACK, FALLBACK]],
+    [{ refusalFallback: false }, ['refusal', 'refusal'], [PRIMARY, PRIMARY]],
+  ])('should route the default model with %j', async (options, stopReasons, models) => {
+    const calls = await refuseOnPrimary()
+    const agent = await createHarness({ ...QUIET, ...options })
+
+    const reasons = [(await agent.invoke('hi')).stopReason, (await agent.invoke('again')).stopReason]
+
+    expect({ reasons, calls }).toStrictEqual({ reasons: stopReasons, calls: models })
+  })
+
+  it.each([
+    [{}, [PRIMARY, FALLBACK]],
+    [{ refusalFallback: false }, [PRIMARY]],
+  ])('should build a subagent with the parent setting %j', async (options, models) => {
+    const calls = await refuseOnPrimary()
+    const parent = await createHarness({ ...QUIET, builtinTools: ['subagent'], ...options })
+    const subagentTool = parent.tools.find((t) => t.name === 'subagent') as unknown as {
+      _builder: (spec: AgentSpec) => Promise<Agent>
+    }
+    const child = await subagentTool._builder(new AgentSpec({ name: 'x' }))
+
+    await child.invoke('hi')
+
+    expect(calls).toStrictEqual(models)
+  })
+})
+
 describe('subagent selectable set', () => {
   it('keeps subagent (for sub-delegation) and drops web_search (resolved per model, not selected)', async () => {
     const agent = await createHarness()

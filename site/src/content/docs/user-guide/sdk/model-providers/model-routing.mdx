@@ -131,6 +131,51 @@ successful candidate
 changes during one invocation. The cap does not count retries of the same model.
 Omit it when the strategy should decide when routing stops.
 
+## Switch models when a safety filter stops a response
+
+A safety filter can stop a response with
+<Syntax py="refusal" ts="refusal" rs="StopReason::Refusal" /> or
+<Syntax py="content_filtered" ts="contentFiltered" rs="StopReason::ContentFiltered" />. Calling the same model
+again rarely helps, because the filter judges the whole conversation and each retry sends it again. Set
+<Syntax py="switch_on_refusal" ts="switchOnRefusal" rs="switch_on_refusal" /> to treat that stop as a failed
+call. The router drops the stopped response and asks its strategy for another candidate in the same turn.
+
+<Tabs>
+<Tab label="Python">
+```python
+from strands import Agent
+from strands.models import BedrockModel, ModelRouter
+
+router = ModelRouter(
+    models=[
+        BedrockModel(model_id="global.anthropic.claude-opus-5-5"),
+        BedrockModel(model_id="global.anthropic.claude-opus-4-8"),
+    ],
+    switch_on_refusal=True,
+)
+agent = Agent(model=router)
+```
+</Tab>
+<Tab label="TypeScript">
+```typescript
+--8<-- "user-guide/sdk/model-providers/model-routing_imports.ts:mr_fallback_imports"
+
+--8<-- "user-guide/sdk/model-providers/model-routing.ts:mr_refusal"
+```
+</Tab>
+<Tab label="Rust">
+```rust
+--8<-- "user-guide/sdk/model-providers/model-routing.rs:refusal"
+```
+</Tab>
+</Tabs>
+
+The candidate that refused stays out of that agent's later routing, so the next turns start on the replacement.
+When every candidate has refused, all of them are offered again. The strategy sees the stop as a failed attempt.
+Its error is `ModelRefusalException` in Python, `ModelRefusalError` in TypeScript, and a `RoutingFailure` named
+`ModelRefusalError` in Rust. The stopped response has already streamed, so a streaming consumer sees its partial output before the replacement's
+response.
+
 ## Route each request by content
 
 Use `ClassifierStrategy` when request complexity, domain, cost, or latency should

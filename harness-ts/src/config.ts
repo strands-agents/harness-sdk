@@ -33,6 +33,7 @@ import {
   DEFAULT_EFFORT,
   DEFAULT_MEMORY_DIR,
   DEFAULT_MODEL,
+  DEFAULT_REFUSAL_FALLBACK,
   DEFAULT_SESSION_DIR,
 } from './defaults.js'
 import { warnOnce } from './logging.js'
@@ -279,6 +280,7 @@ export interface HarnessAgentConfig {
   mcpServers: Record<string, unknown> | string
   builtinTools: readonly BuiltinToolName[] | HarnessConfigBuiltinTools
   caching: boolean
+  refusalFallback: boolean
   contextManager: HarnessConfigContextManager
   session: boolean | SessionConfig
   skills: boolean | string | readonly string[]
@@ -306,6 +308,7 @@ export const DEFAULT_HARNESS_AGENT_CONFIG: HarnessAgentConfig = {
   mcpServers: {},
   builtinTools: [...DEFAULT_BUILTIN_TOOLS],
   caching: true,
+  refusalFallback: DEFAULT_REFUSAL_FALLBACK,
   contextManager: DEFAULT_CONTEXT_MANAGER,
   session: true,
   skills: true,
@@ -382,6 +385,7 @@ export async function harnessAgentOptionsFromConfig(
     ...mcpServerOptions(config.mcpServers, baseDir),
     ...(builtinTools === undefined ? {} : { builtinTools }),
     ...(config.caching ? {} : { caching: false }),
+    ...(config.refusalFallback ? {} : { refusalFallback: false }),
     contextManager: config.contextManager,
     session: sessionOption(config.session, baseDir),
     skills: skillsOption(config.skills, baseDir),
@@ -745,6 +749,7 @@ const HarnessAgentConfigSchema = z.object({
     )
     .default(() => [...DEFAULT_BUILTIN_TOOLS]),
   caching: Bool.default(DEFAULT_HARNESS_AGENT_CONFIG.caching),
+  refusalFallback: Bool.default(DEFAULT_HARNESS_AGENT_CONFIG.refusalFallback),
   // JSON also accepts "off" as the spelling of `false`, matching the CLI flag and the Python loader.
   contextManager: z
     .union([z.enum(['auto', 'agentic', 'off']), z.literal(false)], {

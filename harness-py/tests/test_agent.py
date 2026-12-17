@@ -1551,3 +1551,65 @@ def test_subagent_content_filtered_child_is_a_tool_error():
     assert parent.messages[-2]["content"] == _subagent_result(
         "error", "Subagent stopped before finishing (stop_reason=content_filtered).\n\nPartial output:\npartial"
     )
+
+
+_PRIMARY = "global.anthropic.claude-opus-5-5"
+_FALLBACK = "global.anthropic.claude-opus-4-8"
+_QUIET = {
+    "builtin_tools": [],
+    "builtin_plugins": [],
+    "context_manager": False,
+    "memory": False,
+    "skills": False,
+    "session": False,
+    "callback_handler": None,
+}
+
+
+def _refuse_on_primary(monkeypatch):
+    from strands.models.anthropic import AnthropicModel
+
+    calls = []
+
+    async def stream(self, *args, **kwargs):
+        model_id = self.config["model_id"]
+        calls.append(model_id)
+        yield {"messageStart": {"role": "assistant"}}
+        yield {"contentBlockStart": {"start": {}}}
+        yield {"contentBlockDelta": {"delta": {"text": f"from {model_id}"}}}
+        yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": "refusal" if model_id == _PRIMARY else "end_turn"}}
+
+    monkeypatch.setattr(AnthropicModel, "stream", stream)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "stop_reasons", "models"),
+    [
+        ({}, ["end_turn", "end_turn"], [_PRIMARY, _FALLBACK, _FALLBACK]),
+        ({"refusal_fallback": False}, ["refusal", "refusal"], [_PRIMARY, _PRIMARY]),
+    ],
+)
+def test_should_route_the_default_model_when_a_safety_filter_stops_the_response(
+    monkeypatch, kwargs, stop_reasons, models
+):
+    calls = _refuse_on_primary(monkeypatch)
+    agent = create_harness(**_QUIET, **kwargs)
+
+    reasons = [agent("hi").stop_reason, agent("again").stop_reason]
+
+    assert (reasons, calls) == (stop_reasons, models)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "models"),
+    [({}, [_PRIMARY, _FALLBACK]), ({"refusal_fallback": False}, [_PRIMARY])],
+)
+def test_should_build_a_subagent_with_the_parent_refusal_fallback_when_it_delegates(monkeypatch, kwargs, models):
+    calls = _refuse_on_primary(monkeypatch)
+    child = _build_subagent_child(**{**_QUIET, "builtin_tools": ["subagent"], **kwargs})
+
+    child("hi")
+
+    assert calls == models

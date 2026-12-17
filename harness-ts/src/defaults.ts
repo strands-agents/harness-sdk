@@ -10,6 +10,8 @@ export const DEFAULT_CONTEXT_MANAGER = 'auto'
 
 export const DEFAULT_CACHING = 'auto'
 
+export const DEFAULT_REFUSAL_FALLBACK = true
+
 export const DEFAULT_BUILTIN_TOOLS = [
   'shell',
   'read',

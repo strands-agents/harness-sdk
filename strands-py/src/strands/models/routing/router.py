@@ -50,6 +50,7 @@ import copy
 import inspect
 import json
 import logging
+import weakref
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -59,6 +60,8 @@ from ...hooks.events import AfterInvocationEvent, AfterModelCallEvent, BeforeInv
 from ...hooks.registry import HookOrder
 from ...middleware.stages import InvokeModelStage
 from ...plugins.plugin import Plugin
+from ...types.event_loop import _REFUSAL_STOP_REASONS
+from ...types.exceptions import ModelRefusalException
 from ..model import Model
 from .fallback_strategy import FallbackStrategy
 from .strategy import RoutingAttempt, RoutingContext, RoutingStrategy
@@ -141,6 +144,7 @@ class ModelRouter(Plugin):
         *,
         strategy: RoutingStrategy | None = None,
         max_switches: int | None = None,
+        switch_on_refusal: bool = False,
     ) -> None:
         """Initialize the router.
 
@@ -157,6 +161,9 @@ class ModelRouter(Plugin):
                 asking and lets the error surface. Selection is asked once per invocation, but every
                 failed model call can switch, so an invocation running a long tool loop has many
                 chances to switch. Defaults to ``None``, leaving the stop decision to the strategy.
+            switch_on_refusal: Treat a response a safety filter stopped (``refusal`` or ``content_filtered``)
+                as a failed call, and leave the refusing candidate out of this agent's later routing until every
+                candidate has refused. Defaults to ``False``.
 
         Raises:
             TypeError: If ``models`` is not a sequence, a candidate is not a ``Model`` or
@@ -178,6 +185,8 @@ class ModelRouter(Plugin):
         self._candidates = normalized
         self._strategy: RoutingStrategy = strategy or FallbackStrategy()
         self._max_switches = max_switches
+        self._switch_on_refusal = switch_on_refusal
+        self._refused_by: weakref.WeakKeyDictionary[LocalAgent, frozenset[int]] = weakref.WeakKeyDictionary()
 
     # ---- Configuration ----
 
@@ -189,10 +198,7 @@ class ModelRouter(Plugin):
     @property
     def default_model(self) -> Model:
         """The first declared candidate resolved to a concrete model, without consulting a strategy."""
-        model = self._candidates[0].model
-        if isinstance(model, ModelRouter):
-            return model.default_model
-        return model
+        return _concrete_model(self._candidates[0])
 
     # ---- Agent integration ----
 
@@ -247,8 +253,8 @@ class ModelRouter(Plugin):
         """
         candidate = await self._ask(context)
         if candidate is None:
-            candidate = self._candidates[0]
-            model = self.default_model
+            candidate = context.candidates[0]
+            model = _concrete_model(candidate)
             logger.info(
                 "strategy=<%s>, candidate=<%s>, model=<%s> | strategy declined the opening choice, using the "
                 "default model",
@@ -296,12 +302,15 @@ class ModelRouter(Plugin):
             key = self._state_key(context.agent)
             state = _get_routing_state(context.invocation_state, key)
             if state is None:
-                routing_context = self._routing_context(
-                    context.messages,
-                    context.system_prompt,
-                    context.tool_specs,
-                    context.invocation_state,
-                    context.invocation_context,
+                routing_context = self._without_refused(
+                    context.agent,
+                    self._routing_context(
+                        context.messages,
+                        context.system_prompt,
+                        context.tool_specs,
+                        context.invocation_state,
+                        context.invocation_context,
+                    ),
                 )
                 candidate, model = await self._open(routing_context)
                 # The opening candidate counts as used for this round.
@@ -317,24 +326,59 @@ class ModelRouter(Plugin):
         state = _get_routing_state(event.invocation_state, self._state_key(event.agent))
         if state is None:
             return
-        if event.stop_response is not None:
+        refusal = self._refusal(event)
+        if event.stop_response is not None and refusal is None:
             state.attempts.append(RoutingAttempt(candidate=state.candidate))
             # The candidate that succeeded opens the next round, counting as used like any opening
             # choice.
             state.switched_to = {id(state.candidate)}
             return
-        if event.retry or event.exception is None:
+        failure = event.exception if event.exception is not None else refusal
+        if event.retry or failure is None:
             return
 
-        state.attempts.append(RoutingAttempt(candidate=state.candidate, exception=event.exception))
+        state.attempts.append(RoutingAttempt(candidate=state.candidate, exception=failure))
+        if refusal is not None:
+            self._exclude_refused(event.agent, state.candidate)
         if self._max_switches is not None and state.switches >= self._max_switches:
             logger.warning("max_switches=<%d> | switch cap reached, leaving the error to surface", self._max_switches)
             return
 
-        if await self._advance(event, state):
+        if await self._advance(event, state, failure):
             event.retry = True
 
-    async def _advance(self, event: AfterModelCallEvent, state: _RoutingState) -> bool:
+    def _refusal(self, event: AfterModelCallEvent) -> ModelRefusalException | None:
+        stop_response = event.stop_response
+        if not self._switch_on_refusal or stop_response is None:
+            return None
+        if stop_response.stop_reason not in _REFUSAL_STOP_REASONS:
+            return None
+        return ModelRefusalException(stop_response.stop_reason)
+
+    def _exclude_refused(self, agent: LocalAgent, candidate: RoutingCandidate) -> None:
+        refused = self._refused_by.get(agent, frozenset()) | {id(candidate)}
+        if len(refused) < len(self._candidates):
+            logger.info(
+                "candidate=<%s> | safety filter stopped the response, leaving the candidate out of this agent's "
+                "later routing",
+                _candidate_label(candidate),
+            )
+            self._refused_by[agent] = refused
+            return
+        logger.info("every candidate was refused, routing among all candidates again")
+        self._refused_by.pop(agent, None)
+
+    def _without_refused(self, agent: LocalAgent, context: RoutingContext) -> RoutingContext:
+        if not self._switch_on_refusal:
+            return context
+        refused = self._refused_by.get(agent)
+        if refused is None:
+            return context
+        return replace(
+            context, candidates=tuple(candidate for candidate in self._candidates if id(candidate) not in refused)
+        )
+
+    async def _advance(self, event: AfterModelCallEvent, state: _RoutingState, failure: Exception) -> bool:
         """Switch to the strategy's next candidate, returning whether the call should be retried.
 
         A usable new candidate is switched to. A strategy that raises, declines, or names a candidate the
@@ -344,8 +388,11 @@ class ModelRouter(Plugin):
         count.
         """
         while True:
-            routing_context = self._routing_context_from_agent(
-                event.agent, event.invocation_state, event.invocation_context, state.attempts
+            routing_context = self._without_refused(
+                event.agent,
+                self._routing_context_from_agent(
+                    event.agent, event.invocation_state, event.invocation_context, state.attempts
+                ),
             )
             try:
                 # Validated inside the try: a model error is already pending, so a broken answer must
@@ -388,7 +435,7 @@ class ModelRouter(Plugin):
                 "from_candidate=<%s>, to_candidate=<%s>, error=<%s> | model call failed, switching candidate",
                 _candidate_label(state.candidate),
                 _candidate_label(candidate),
-                type(event.exception).__name__,
+                type(failure).__name__,
             )
             state.candidate = candidate
             state.model = model
@@ -497,6 +544,13 @@ def _candidate_label(candidate: RoutingCandidate) -> str:
     if candidate.name:
         return candidate.name
     return _model_label(candidate.model) if isinstance(candidate.model, Model) else type(candidate.model).__name__
+
+
+def _concrete_model(candidate: RoutingCandidate) -> Model:
+    model = candidate.model
+    if isinstance(model, ModelRouter):
+        return model.default_model
+    return model
 
 
 def _get_routing_state(invocation_state: Mapping[str, Any], key: str) -> _RoutingState | None:

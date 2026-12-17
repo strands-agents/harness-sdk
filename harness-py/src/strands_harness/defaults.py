@@ -10,6 +10,8 @@ DEFAULT_CONTEXT_MANAGER = "auto"
 
 DEFAULT_CACHING = "auto"
 
+DEFAULT_REFUSAL_FALLBACK = True
+
 BUILTIN_TOOL_NAMES: tuple[BuiltinToolName, ...] = (
     "shell",
     "read",

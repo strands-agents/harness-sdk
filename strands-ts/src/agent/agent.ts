@@ -29,7 +29,7 @@ import { McpClient } from '../mcp/index.js'
 import type { McpTool } from '../tools/mcp-tool.js'
 import { isValidToolName, type Tool, type ToolContext } from '../tools/tool.js'
 import type { ToolChoice, ToolSpec } from '../tools/types.js'
-import { cloneSystemPrompt, systemPromptFromData } from '../types/messages.js'
+import { cloneSystemPrompt, REFUSAL_STOP_REASONS, systemPromptFromData } from '../types/messages.js'
 import { normalizeError, ConcurrentInvocationError } from '../errors.js'
 import { Model } from '../models/model.js'
 import { countRequestTokens, ModelProxy } from '../models/model-proxy.js'
@@ -421,8 +421,6 @@ const DEFAULT_AGENT_ID = 'agent'
 
 const refusedOutputPlaceholder = (stopReason: StopReason): string =>
   `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
-
-const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
 
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }

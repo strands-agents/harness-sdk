@@ -215,6 +215,52 @@ documents for your model.
 Reasoning does not apply to a pre-built `Model` instance: configure reasoning on the
 instance itself when you pass one.
 
+## Fall back when a safety filter stops a response
+
+A model's safety filter can stop a reply, even to a harmless request. Strands harness
+then asks a fallback model for the answer, and the agent keeps that model for its later
+turns. This is on by default when `model` is a `bedrock` or `anthropic` string, a bare
+Amazon Bedrock id, or left out:
+
+| Model | Fallback |
+|---|---|
+| Claude Fable 5, 5.1, and 5.2; Claude Opus 5 and 5.5 | Claude Opus 4.8 |
+| Claude Sonnet 5.5 | Claude Sonnet 5 |
+
+On Amazon Bedrock the fallback keeps the model's geographic prefix (`global.`, `us.`,
+`eu.`, `jp.`, or `au.`). When that prefix has no inference profile for the fallback, the
+model runs alone. The Anthropic provider skips the fallback when `ANTHROPIC_BASE_URL` is
+set. Other models, model instances, and routers run as given. A `subagent` child uses the
+same setting as its parent.
+
+Turn it off to keep every answer on the model you chose:
+
+<Tabs>
+  <Tab label="Python">
+    ```python
+    from strands_harness import create_harness
+
+    agent = create_harness(refusal_fallback=False)
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    import { createHarness } from '@strands-agents/harness'
+
+    const agent = await createHarness({ refusalFallback: false })
+    ```
+  </Tab>
+  <Tab label="Rust">
+    ```rust
+    --8<-- "user-guide/harness/configure/model.rs:harness_refusal_fallback"
+    ```
+  </Tab>
+</Tabs>
+
+To pick your own fallback models, pass a model router with the safety filter switch
+turned on. See
+[switch models when a safety filter stops a response](../../../sdk/model-providers/model-routing/#switch-models-when-a-safety-filter-stops-a-response).
+
 ## Note on web search and caching
 
 Two model-level features follow from the provider you pick.

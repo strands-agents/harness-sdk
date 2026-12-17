@@ -43,7 +43,8 @@ class RoutingContext:
     changes nothing outside the ask and their object identity is not stable across asks. One failure can
     bring more than one ask, so that copy is paid per ask rather than per failure. ``candidates``
     and the ``candidate`` on each ``RoutingAttempt`` are the router's own instances and are stable for the
-    router's lifetime, so a strategy may correlate attempts with candidates by identity.
+    router's lifetime, so a strategy may correlate attempts with candidates by identity. Under
+    ``switch_on_refusal``, ``candidates`` leaves out those that refused this agent.
 
     ``invocation_state`` is the live dict rather than a copy, and is read-only to a strategy: it is typed
     ``Mapping`` because writes would reach the agent's own state and the router's, which keeps its
