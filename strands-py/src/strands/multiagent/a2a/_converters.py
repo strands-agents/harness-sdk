@@ -24,7 +24,7 @@ from ...types.a2a import A2AResponse
 from ...types.agent import AgentInput
 from ...types.content import ContentBlock, Message
 from ...types.event_loop import StopReason
-from ...types.media import DocumentSource, ImageSource, VideoSource
+from ...types.media import AudioSource, DocumentSource, ImageSource, VideoSource
 
 # Mapping from A2A TaskState to Strands stop_reason
 _STATE_TO_STOP_REASON: dict[TaskState, StopReason] = {
@@ -90,8 +90,8 @@ def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
 def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[Part]:
     """Convert Strands ContentBlocks to A2A Parts.
 
-    Image, video and document blocks with a byte source become base64 file parts. Blocks of other types, and media
-    blocks with any other source, are skipped.
+    Image, video, audio and document blocks with a byte source become base64 file parts. Blocks of other types, and
+    media blocks with any other source, are skipped.
 
     Args:
         content_blocks: List of Strands content blocks.
@@ -111,6 +111,10 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
             file_part = _media_to_file_part("video", block["video"]["format"], block["video"]["source"])
             if file_part:
                 parts.append(file_part)
+        elif "audio" in block:
+            file_part = _media_to_file_part("audio", block["audio"]["format"], block["audio"]["source"])
+            if file_part:
+                parts.append(file_part)
         elif "document" in block:
             document = block["document"]
             file_part = _media_to_file_part("document", document["format"], document["source"], document.get("name"))
@@ -120,12 +124,15 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
 
 
 def _media_to_file_part(
-    kind: str, media_format: str, source: ImageSource | VideoSource | DocumentSource, name: str | None = None
+    kind: str,
+    media_format: str,
+    source: ImageSource | VideoSource | AudioSource | DocumentSource,
+    name: str | None = None,
 ) -> Part | None:
     """Convert a media format and source to an A2A file part.
 
     Args:
-        kind: Block kind ("image", "video" or "document").
+        kind: Block kind ("image", "video", "audio" or "document").
         media_format: Strands media format (e.g. "png", "pdf").
         source: The block's source.
         name: File name, set for documents.

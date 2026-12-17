@@ -51,6 +51,7 @@ from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
     structured_output_mechanisms,
+    to_native_output_schema,
     unsupported_mechanisms,
 )
 from ._summarize import SummarizeResult, _sum_usage
@@ -195,7 +196,7 @@ _TEXT_FILE_FORMATS = frozenset({"csv", "html", "json", "md", "txt", "xml"})
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
 _CACHEABLE_BLOCK_TYPES = frozenset({"document", "image", "text", "tool_result", "tool_use"})
 
-# The anthropic SDK added the output_config request parameter in 0.77.0, after transform_schema (0.75.0).
+# The anthropic SDK added the output_config request parameter in 0.77.0.
 _SDK_SUPPORTS_NATIVE_OUTPUT = tuple(int(part) for part in re.findall(r"\d+", anthropic.__version__)[:2]) >= (0, 77)
 
 # anthropic 1.0 removed the sampling parameters from the messages method signatures, so they travel in
@@ -257,7 +258,7 @@ def _with_native_output(
     """
     if mechanism != "native" or structured_output_model is None:
         return request
-    schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
 
@@ -774,11 +775,11 @@ class AnthropicModel(Model):
         if not cache_config:
             return messages, None
 
-        if cache_config.strategy not in ("auto", "anthropic"):
+        strategy: str = cache_config.strategy
+        if strategy not in ("auto", "anthropic"):
             # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct strategy value).
             warnings.warn(
-                f"cache_config.strategy={cache_config.strategy!r} is an unknown cache strategy;"
-                " prompt caching is disabled",
+                f"cache_config.strategy={strategy!r} is an unknown cache strategy; prompt caching is disabled",
                 stacklevel=1,
             )
             return messages, None
