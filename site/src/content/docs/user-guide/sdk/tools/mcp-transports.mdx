@@ -247,8 +247,7 @@ The client then requests tokens only through that authorization server and stops
 the MCP server points anywhere else. Without `issuer`, the credentials go to whichever
 authorization server the MCP server advertises, and `McpClient` logs a warning.
 The token endpoint must be `https` or on a loopback host (such as `localhost` or
-`127.0.0.1`), so the connect fails for an `http://` authorization server on any other
-host.
+`127.0.0.1`), so the connect fails when it is `http://` on any other host.
 </Tab>
 </Tabs>
 
