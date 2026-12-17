@@ -343,8 +343,8 @@ def test_responses_caches_the_system_prompt_on_gpt_6_2():
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
 @retry_on_flaky(
     "OpenAI web_search occasionally leaks raw internal citation markers in text without emitting "
-    "url_citation annotations.",
-    retry_on=["citationsContent"],
+    "url_citation annotations, or cites only pages other than strandsagents.com.",
+    retry_on=["citationsContent", "web_search cited no strandsagents.com URL"],
 )
 def test_responses_builtin_tool_web_search():
     """Test that web_search produces text with citation content."""
@@ -365,7 +365,9 @@ def test_responses_builtin_tool_web_search():
         host = urlparse(url).hostname or ""
         return host == "strandsagents.com" or host.endswith(".strandsagents.com")
 
-    assert any(_is_strands_host(c["location"]["web"]["url"]) for c in citations)
+    urls = [c["location"]["web"]["url"] for c in citations]
+    assert urls and all(urlparse(url).scheme in ("http", "https") for url in urls), f"malformed citation URLs: {urls}"
+    assert any(_is_strands_host(url) for url in urls), f"web_search cited no strandsagents.com URL: {urls}"
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
