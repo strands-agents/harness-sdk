@@ -6,11 +6,11 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`, strands-ts at the pin)
 | | Count |
 |---|---|
 | TS spec files | 286 (226 unit, 60 integ) |
-| In-scope spec files | 202 |
-| Out-of-scope spec files | 84 |
-| TS cases in in-scope rows | 5110 (4839 unit, 271 integ) |
-| Ported cases | 4409 (4362 unit, 47 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5033 |
+| In-scope spec files | 206 |
+| Out-of-scope spec files | 80 |
+| TS cases in in-scope rows | 5129 (4856 unit, 273 integ) |
+| Ported cases | 4428 (4379 unit, 49 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5050 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -217,7 +217,7 @@ Each row maps one TS spec file to the Rust test module that ports it. `Ported` c
 | `src/multiagent/__tests__/{events,graph,graph.invocation-context,graph.invocation-state,graph.tracer,interrupts,nodes,plugins,snapshot,state,swarm,swarm.invocation-context,swarm.invocation-state,swarm.tracer}.test.ts` | none | out of scope | Graph and Swarm (274 cases) come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)). `spec.test.ts` and the `AgentToolStreamer` cases of `agent-tool-streamer.test.ts`, which the subagent tool and agent-as-tool share, are ported above |
 | `src/vended-tools/a2a-client/__tests__/a2a-client.test.ts`, `src/vended-tools/graph/__tests__/graph.test.ts`, `src/vended-tools/swarm/__tests__/swarm.test.ts` | none | out of scope | The A2A, graph and swarm tools (45 cases) come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
 | `src/decisions/__tests__/{decision-model,llm-decision-model,sagemaker}.test.ts`, `llm-decision-model.tracing.test.node.ts`, `system-one-decision-models.test.node.ts` | none | out of scope | Decision models (57 cases) come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
-| `src/vended-interventions/steering/__tests__/{handler,llm,tool-ledger}.test.ts` | none | out of scope | Steering (16 cases) comes in a later v0.x release |
+| `src/vended-interventions/steering/__tests__/{handler,llm,tool-ledger}.test.ts` | `strands/src/vended_interventions/steering/tests.rs` | 17 / 17 | The two "confirm decision" resume cases (approved and denied) go through the shared intervention registry, so they are ported in `interventions/registry/tests.rs`; "siblings with distinct names can coexist on one agent" is covered by the registry's duplicate-name rejection and per-handler dispatch. Rust adds the typed `ToolSteeringAction`/`ModelSteeringAction` conversions, `init_agent` propagating a provider error, `ToolLedgerProvider`'s context snapshot shape, and the default `PromptBuilder`'s block layout with a cache point |
 | `src/vended-plugins/goal/__tests__/plugin.test.ts` | none | out of scope | `GoalLoop` (40 cases) comes in a later v0.x release |
 | `test/integ/agent.test.ts` | `strands/tests/live_bedrock.rs`, `live_anthropic.rs`, `live_openai.rs`, `live_bedrock_mantle.rs` (`#[ignore]`) | 2 / 18 | Live-model suite over every provider. Ported live: "handles tool invocation" (`live_agent_tool_round_trip` and its OpenAI and Mantle forms) and "handles tool use with thinking model" (`live_agent_thinking_with_tool_use`, Bedrock). Structured output, reasoning and image input run live at the model level in the provider files. Not ported live: metadata events through the stream, multi-turn history, the media, document, video and citation cases, `Message[]` input and built-in code execution; their request and response shapes are unit-tested per provider and the agent behaviour against `MockModel` in `agent.test.ts` |
 | `test/integ/agent-as-tool.test.ts`, `test/integ/agent.cancel.test.ts`, `test/integ/interrupt.test.ts`, `test/integ/session-manager.test.node.ts`, `test/integ/skills/agent-skills.test.node.ts` | none | 0 / 22 | Live-model suites. Covered against `MockModel` by `agent-as-tool.test.ts`, `agent.cancel.test.ts`, `agent.interrupt.test.ts`, `session-manager.test.ts` (plus the TS-written session tree in `tests/session_interop.rs`) and `agent-skills.test.node.ts`. The S3 session cases come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
@@ -236,7 +236,8 @@ Each row maps one TS spec file to the Rust test module that ports it. `Ported` c
 | `test/integ/environment.test.browser.ts` | none | out of scope | browser-only |
 | `test/integ/a2a/a2a-agent.test.ts`, `express-server.test.node.ts` | none | out of scope | A2A comes later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
 | `test/integ/multiagent/{graph,swarm}.test.ts`, `test/integ/multiagent/{interrupt-hook,interrupt-node,interrupt-session,session-manager}.test.node.ts` | none | out of scope | Graph and Swarm come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
-| `test/integ/agent.checkpoint.test.node.ts`, `test/integ/goal/goal.test.node.ts`, `test/integ/vended-interventions/steering/steering.test.node.ts` | none | out of scope | Checkpointing comes later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)); `GoalLoop` and steering come in a later v0.x release |
+| `test/integ/agent.checkpoint.test.node.ts`, `test/integ/goal/goal.test.node.ts` | none | out of scope | Checkpointing comes later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)); `GoalLoop` comes in a later v0.x release |
+| `test/integ/vended-interventions/steering/steering.test.node.ts` | `strands/tests/live_steering.rs` (`#[ignore]`, `live_*`) | 2 / 2 | A guide-based redirect from `send_email` to `send_notification` (`live_redirects_send_email_to_send_notification_via_guide`) and a `ToolLedgerProvider` capturing real tool calls on an agent run (`live_tool_ledger_captures_tool_calls_during_a_real_invocation`); gated behind feature `bedrock` |
 | `test/integ/decisions/decision-model.test.ts`, `test/integ/decisions/system-one-decision-models.test.node.ts` | none | out of scope | Decision models come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
 | `test/integ/memory/{bedrock-knowledge-base-memory-manager,bedrock-knowledge-base-store}.test.node.ts`, `test/integ/{qmd-search-strategy,s3-vector-search-strategy}.test.node.ts` | none | out of scope | The Bedrock knowledge base store, QMD and vector search come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
 | `test/integ/sandbox/{docker,ssh}.test.node.ts` | none | out of scope | Docker and SSH sandboxes come later ([RFC: sandbox seam](../../team/designs/0022-rust-sdk.md#decision-sandbox-seam)) |
