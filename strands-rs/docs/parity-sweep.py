@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Check that every strands-ts spec file at the pin has a section in PARITY.md.
+"""Check that every strands-ts spec file has a section in PARITY.md.
 
 Usage:
     python3 strands-rs/docs/parity-sweep.py [--ts-root DIR] [--write]
 
-`--ts-root` is a strands-ts checkout at the pinned baseline (default `/tmp/ts-spec/strands-ts`,
-or `$STRANDS_TS_ROOT`). The script reads files only. It prints the summary and every problem,
-and exits 1 when a spec has no section, a spec has more than one section, a section names a path
-that is not a spec, or an out-of-scope section gives no reason. `--write` replaces the block
-between the `parity-sweep` markers at the top of PARITY.md with the summary.
+`--ts-root` is a strands-ts tree (default: `strands-ts` in this checkout, or `$STRANDS_TS_ROOT`).
+The script reads files only. It prints the summary, then problems and warnings.
+
+Problems are mistakes in PARITY.md itself, and make it exit 1: a spec with more than one section,
+a malformed `Ported / total`, ported above total, or an out-of-scope section with no reason.
+Warnings are TS changes PARITY.md has not caught up with yet, and never fail the run, so a TS
+change does not block on Rust docs: a spec with no section, and a section naming a path that is
+no longer a spec. `--write` replaces the block between the `parity-sweep` markers at the top of
+PARITY.md with the summary.
 
 Section conventions: a `### ` heading, then `- Rust tests:`, `- Ported / total:` and `- Gaps:`
 bullets; a long `Gaps` value is nested bullets, one per sentence.
@@ -30,7 +34,7 @@ from pathlib import Path
 BEGIN = "<!-- parity-sweep:begin -->"
 END = "<!-- parity-sweep:end -->"
 SPEC_RE = re.compile(r"\.(test|test\.node|test\.browser|test-d)\.ts$")
-CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(\([^)]*\))?)*\s*[(`]")
+CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|skipIf|runIf)(<.*>)?(\([^)]*\))?)*\s*[(`]")
 COUNT_RE = re.compile(r"^(\d+) / (\d+)")
 ITEM_RE = re.compile(r"^( *)- (.*)$")
 FIELDS = ("Rust tests", "Ported / total", "Gaps")
@@ -132,6 +136,7 @@ def sweep(ts_root, parity_text):
     spec_set = set(specs)
     owners = {}
     problems = []
+    warnings = []
     in_scope_specs = set()
     out_of_scope_specs = set()
     declared = {"unit": [0, 0], "integ": [0, 0]}
@@ -142,12 +147,14 @@ def sweep(ts_root, parity_text):
             continue
         resolved, unknown = resolve(paths, spec_set)
         for path in unknown:
-            problems.append(f"line {number}: `{path}` is not a spec file at the pin")
+            warnings.append(f"line {number}: `{path}` is not a spec file")
         for spec in resolved:
             owners.setdefault(spec, []).append(number)
         status = cells[2]
         count = COUNT_RE.match(status)
         if count:
+            if int(count.group(1)) > int(count.group(2)):
+                problems.append(f"line {number}: ported is above total: {status}")
             kind = "integ" if all(spec.startswith("test/") for spec in resolved) else "unit"
             declared[kind][0] += int(count.group(1))
             declared[kind][1] += int(count.group(2))
@@ -163,14 +170,14 @@ def sweep(ts_root, parity_text):
     for spec in specs:
         lines = owners.get(spec)
         if not lines:
-            problems.append(f"`{spec}` has no section")
+            warnings.append(f"`{spec}` has no section")
         elif len(lines) > 1:
             problems.append(f"`{spec}` has {len(lines)} sections (lines {', '.join(map(str, lines))})")
     unit = [spec for spec in specs if spec.startswith("src/")]
     integ = [spec for spec in specs if spec.startswith("test/")]
     summary = [
         BEGIN,
-        "Sweep (`python3 strands-rs/docs/parity-sweep.py --write`, strands-ts at the pin):",
+        "Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):",
         "",
         "| | Count |",
         "|---|---|",
@@ -187,7 +194,7 @@ def sweep(ts_root, parity_text):
         "count once there, while row totals count the cases they generate where the porter expanded them.",
         END,
     ]
-    return "\n".join(summary), problems
+    return "\n".join(summary), problems, warnings
 
 
 def write_summary(parity_path, parity_text, summary):
@@ -203,17 +210,24 @@ def write_summary(parity_path, parity_text, summary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--ts-root", default=os.environ.get("STRANDS_TS_ROOT", "/tmp/ts-spec/strands-ts"))
-    parser.add_argument("--parity", default=str(Path(__file__).resolve().parent / "PARITY.md"))
+    here = Path(__file__).resolve().parent
+    parser.add_argument("--ts-root", default=os.environ.get("STRANDS_TS_ROOT", str(here.parents[1] / "strands-ts")))
+    parser.add_argument("--parity", default=str(here / "PARITY.md"))
     parser.add_argument("--write", action="store_true", help="update the summary block in PARITY.md")
     args = parser.parse_args()
     ts_root = Path(args.ts_root)
+    if not (ts_root / "src").is_dir():
+        parser.error(f"{ts_root} is not a strands-ts tree (no src/)")
     parity_path = Path(args.parity)
     parity_text = parity_path.read_text(encoding="utf-8")
-    summary, problems = sweep(ts_root, parity_text)
+    summary, problems, warnings = sweep(ts_root, parity_text)
     print(summary)
+    # In GitHub Actions, annotate the run so warnings show on the PR without failing it.
+    actions = os.environ.get("GITHUB_ACTIONS") == "true"
     for problem in problems:
-        print(f"problem: {problem}")
+        print(f"::error file=strands-rs/docs/PARITY.md::{problem}" if actions else f"problem: {problem}")
+    for warning in warnings:
+        print(f"::warning file=strands-rs/docs/PARITY.md::{warning}" if actions else f"warning: {warning}")
     if args.write:
         write_summary(parity_path, parity_text, summary)
     return 1 if problems else 0

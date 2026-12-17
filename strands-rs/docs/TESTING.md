@@ -1,6 +1,6 @@
 # Testing guidelines - Strands Rust SDK
 
-The TS test suites (`strands-ts/src/**/__tests__`, `harness-ts/test`) at the pinned baseline are the behavioural spec.
+The TS test suites (`strands-ts/src/**/__tests__`, `harness-ts/test`) in this checkout are the behavioural spec.
 Every in-scope TS `it(...)` has a Rust test with the same intent; [PARITY.md](PARITY.md) holds the map.
 
 ## Layout
@@ -61,11 +61,18 @@ python3 strands-rs/docs/parity-sweep.py --write    # check PARITY.md against the
 
 ## Parity map
 
-[PARITY.md](PARITY.md) has one section per strands-ts spec file at the pin, unit (`src/**/__tests__/`) and
+[PARITY.md](PARITY.md) has one section per strands-ts spec file, unit (`src/**/__tests__/`) and
 integration (`test/integ/`). A section's heading names its specs in backticks, and its `Ported / total` bullet either
 counts `ported / total` TS cases (an `it.each` table counts once unless the section says otherwise), with the reasons
 for each case not ported under `Gaps`, or says `out of scope` with the reason, linking the RFC decision
 (`team/designs/0022-rust-sdk.md`) where there is one. Write a long `Gaps` value as nested bullets, one per sentence.
-`parity-sweep.py` (Python 3, no network, reads a strands-ts tree at the pin, default `/tmp/ts-spec/strands-ts` or
-`$STRANDS_TS_ROOT`) fails when a spec has no section or two sections, and `--write` refreshes the totals at the top of
-the file.
+Counts follow strands-ts in the same checkout; there is no pinned TS commit. A PR that ports TS cases, or touches a
+section, recounts that section's `Ported / total` against TS on its base branch, so TS cases added since the section was
+last counted go into the total, and the ones still missing are listed under `Gaps` as `Not ported yet`. Don't add notes
+about cases being "not counted".
+
+`parity-sweep.py` (Python 3, no network, reads `strands-ts` in this checkout, or `--ts-root`/`$STRANDS_TS_ROOT`) fails
+on mistakes in PARITY.md (a spec with two sections, a malformed count, ported above total, an out-of-scope section with
+no reason) and warns about TS changes it hasn't caught up with (a new spec with no section, a section naming a removed
+spec). CI runs it on PRs that touch `strands-rs/docs/` or the strands-ts specs; the warnings show on the PR without
+failing it. `--write` refreshes the totals at the top of the file.
