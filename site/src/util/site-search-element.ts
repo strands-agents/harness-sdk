@@ -212,7 +212,15 @@ export function defineSiteSearch(
       this.#selected = selected
       for (const option of this.#options) option.button.setAttribute('aria-pressed', String(option === selected))
       this.#languageGroup.hidden = !selected.hasLanguages
+      this.#revealSelected()
       this.#run()
+    }
+
+    /** Scrolls each phone filter row so its selected filter shows; the sidebar already shows them all. */
+    #revealSelected() {
+      for (const filter of this.#dialog.querySelectorAll('.search-filter[aria-pressed="true"]')) {
+        filter.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
     }
 
     /** Selects the language the header's language toggle shows, if the page has one. */
@@ -235,7 +243,9 @@ export function defineSiteSearch(
       const isCurrent = () => generation === this.#generation
       const term = this.#input.value.trim()
       this.#more.hidden = true
+      const filtersShown = this.#dialog.hasAttribute('data-has-query')
       this.#dialog.toggleAttribute('data-has-query', term !== '')
+      if (term && !filtersShown) this.#revealSelected()
       this.#clearButton.hidden = term === ''
       if (!term) return this.#clear()
 

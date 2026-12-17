@@ -38,10 +38,10 @@ describe('filterLabels', () => {
 })
 
 describe('searchSummary', () => {
-  it('counts results', () => {
+  it('counts results, naming the language filter when one is applied', () => {
     expect(searchSummary({ term: 'agent', count: 1, unfilteredCount: 9 })).toBe('1 result for agent')
-    expect(searchSummary({ term: 'agent', count: 12, unfilteredCount: 90, language: 'Rust' })).toBe(
-      '12 results for agent'
+    expect(searchSummary({ term: 'ollama', count: 12, unfilteredCount: 90, language: 'TypeScript' })).toBe(
+      '12 TypeScript results for ollama'
     )
   })
 

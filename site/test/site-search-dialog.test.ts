@@ -126,6 +126,10 @@ function openDialog(
   window.HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
     this.open = false
   }
+  const revealed: string[] = []
+  window.Element.prototype.scrollIntoView = function (this: HTMLElement) {
+    revealed.push(this.dataset.searchOption ?? this.dataset.searchLanguage ?? '')
+  }
   if (language) document.documentElement.dataset.sdkLanguage = language
   const fake = fakePagefind(fakeOptions)
   defineSiteSearch(window as unknown as Window & typeof globalThis, {
@@ -138,6 +142,7 @@ function openDialog(
   const input = one<HTMLInputElement>('[data-search-input]')
   return {
     ...fake,
+    revealed,
     one,
     type: async (term: string) => {
       input.value = term
@@ -179,7 +184,7 @@ describe('site search dialog', () => {
     dialog.calls.at(-1)!.answer()
     await settle()
     expect(dialog.results()).toHaveLength(10)
-    expect(dialog.status()).toBe('17 results for agent')
+    expect(dialog.status()).toBe('17 Python results for agent')
     expect(dialog.count('Harness + SDK')).toBe('17')
     expect(dialog.count('Box')).toBe('5')
     expect(dialog.count('All')).toBe(String(PAGES.length))
@@ -213,6 +218,15 @@ describe('site search dialog', () => {
     await settle()
     expect(dialog.status()).toBe('21 results for new')
     expect(dialog.results().every((title) => title!.startsWith('new '))).toBe(true)
+  })
+
+  it('scrolls the selected filters into view once the filters show', async () => {
+    const dialog = openDialog('/docs/user-guide/sdk/tools/', { language: 'python' })
+    await settle()
+    expect(dialog.revealed).toEqual([])
+    await dialog.type('agent')
+    await dialog.type('agents')
+    expect(dialog.revealed).toEqual(['Harness + SDK', 'Python'])
   })
 
   it('selects only the clicked product and hides the language group', async () => {

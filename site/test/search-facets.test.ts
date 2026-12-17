@@ -50,7 +50,9 @@ describe('pageSearchProducts', () => {
     ['/changelog/sdk/python/', ['Harness SDK']],
     ['/changelog/box/v0.4.0/', ['Box']],
     ['/blog/', [BLOG_SEARCH_PRODUCT]],
-    ['/docs/integrations/tools/', []],
+    ['/docs/integrations/model-providers/cohere/', ['Harness SDK']],
+    ['/examples/python/agents-workflows/', ['Harness SDK']],
+    ['/docs/contribute/', []],
     ['/changelog/cli/', []],
   ])('tags %s with %j', (pathname, expected) => {
     expect(pageSearchProducts(pathname)).toEqual(expected)

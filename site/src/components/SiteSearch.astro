@@ -263,18 +263,19 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
     display: none;
   }
 
-  /* Phones: one swipeable row of filters above the results. Wider screens make it a sidebar. */
+  /* Phones: a swipeable row per filter group above the results. Wider screens make it a sidebar. */
   .search-filters {
     display: flex;
     flex: none;
+    flex-direction: column;
     gap: 0.25rem;
-    overflow-x: auto;
-    scrollbar-width: none;
   }
 
   .search-filter-group {
     display: flex;
     gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
   .search-filter-group[hidden] {
@@ -562,6 +563,7 @@ const languagesShown = options.some((option) => option.hasLanguages && option.la
     .search-filter-group {
       flex-direction: column;
       gap: 1px;
+      overflow: visible;
     }
 
     .search-filter-label {

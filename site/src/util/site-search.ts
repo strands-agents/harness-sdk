@@ -50,8 +50,8 @@ export function filterLabels(filters: PagefindFilters): string[] {
 }
 
 /**
- * The status line for a finished search. With no results, it names the language filter when one is
- * applied, since the dialog picks it from the header toggle rather than the reader picking it here.
+ * The status line for a finished search. It names the language filter whenever one is applied, since
+ * the dialog picks it from the header toggle rather than the reader picking it here.
  */
 export function searchSummary(summary: {
   term: string
@@ -60,7 +60,7 @@ export function searchSummary(summary: {
   language?: string | undefined
 }): string {
   const { term, count, unfilteredCount, language } = summary
-  if (count > 0) return `${count} ${count === 1 ? 'result' : 'results'} for ${term}`
+  if (count > 0) return `${count} ${language ? `${language} ` : ''}${count === 1 ? 'result' : 'results'} for ${term}`
   if (unfilteredCount === 0) return `No results for ${term}`
   if (language) return `No ${language} results for ${term}. Choose All languages to search every language.`
   if (unfilteredCount > 0) return `No results in the selected filters. Choose All to see ${unfilteredCount}.`
