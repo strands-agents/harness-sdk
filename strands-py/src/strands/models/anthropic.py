@@ -12,7 +12,8 @@ import re
 import threading
 import warnings
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse
@@ -70,7 +71,17 @@ from ._validation import (
     _warn_on_deprecated_cache_tools,
     validate_config_keys,
 )
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
+from .model import (
+    _CANCELLED,
+    BaseModelConfig,
+    CacheConfig,
+    CacheToolsConfig,
+    Model,
+    _await_unless_cancelled,
+    _Cancelled,
+    _Exhausted,
+    _read_unless_cancelled,
+)
 
 if TYPE_CHECKING:
     # AsyncAnthropicBedrockMantle needs anthropic>=0.91, so these are imported for typing only.
@@ -290,6 +301,31 @@ def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = Fal
         {**message, "content": content} if isinstance(message["content"], list) else message
         for message, content in zip(messages, limited[2:], strict=True)
     ]
+
+
+@asynccontextmanager
+async def _open_unless_cancelled(manager: Any, cancel_signal: threading.Event | None) -> AsyncIterator[Any]:
+    """Enter ``manager``, or yield ``_CANCELLED`` when the signal wins before the response arrives.
+
+    A signal that wins after a successful enter still runs the exit, which closes the HTTP response.
+    ``messages.stream()`` does not send until enter. Callers that see an already-set signal return before
+    calling it, so no request is created.
+
+    Args:
+        manager: Context manager returned by ``messages.stream()``.
+        cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
+
+    Yields:
+        The entered stream, or ``_CANCELLED`` when the signal won before enter completed.
+    """
+    stream = await _await_unless_cancelled(manager.__aenter__(), cancel_signal)
+    if isinstance(stream, _Cancelled):
+        yield _CANCELLED
+        return
+    try:
+        yield stream
+    finally:
+        await manager.__aexit__(None, None, None)
 
 
 class AnthropicModel(Model):
@@ -1348,6 +1384,7 @@ class AnthropicModel(Model):
         tool_choice: ToolChoice | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
         structured_output_model: type[BaseModel] | None = None,
+        cancel_signal: threading.Event | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream conversation with the Anthropic model.
@@ -1360,6 +1397,8 @@ class AnthropicModel(Model):
             system_prompt_content: Structured system prompt content blocks, which can carry a cache point.
             structured_output_model: Output model the call must produce; the request is then sent with the strongest
                 structured output mechanism the model supports.
+            cancel_signal: Event that aborts the request. Once it is set the stream stops waiting for the response
+                or its next event and ends, closing the HTTP response. A signal that is already set sends no request.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
@@ -1398,12 +1437,22 @@ class AnthropicModel(Model):
         retry_with_next_mechanism = False
         try:
             while True:
-                async with self.client.messages.stream(**request) as stream:
+                if cancel_signal is not None and cancel_signal.is_set():
+                    return
+                async with _open_unless_cancelled(self.client.messages.stream(**request), cancel_signal) as stream:
+                    if isinstance(stream, _Cancelled):
+                        return
                     logger.debug("got response from model")
                     server_tool_block_indexes: set[int] = set()
                     next_block_index = block_index_offset
                     stop_reason: str | None = None
-                    async for event in stream:
+                    events = aiter(stream)
+                    while True:
+                        event = await _read_unless_cancelled(events, cancel_signal)
+                        if isinstance(event, _Exhausted):
+                            break
+                        if isinstance(event, _Cancelled):
+                            return
                         if event.type not in AnthropicModel.EVENT_TYPES:
                             continue
                         if event.type == "message_start":
@@ -1433,12 +1482,15 @@ class AnthropicModel(Model):
 
                     message_snapshot = None
                     try:
-                        message_snapshot = await stream.get_final_message()
+                        snapshot = await _await_unless_cancelled(stream.get_final_message(), cancel_signal)
                     except AssertionError as e:
                         logger.warning(
                             "error=<%s> | failed to retrieve message snapshot, usage metadata unavailable", e
                         )
                     else:
+                        if isinstance(snapshot, _Cancelled):
+                            return
+                        message_snapshot = snapshot
                         for key, value in message_snapshot.usage.model_dump().items():
                             if isinstance(value, int):
                                 usage[key] = usage.get(key, 0) + value
@@ -1532,6 +1584,7 @@ class AnthropicModel(Model):
                     tool_choice=tool_choice,
                     system_prompt_content=system_prompt_content,
                     structured_output_model=structured_output_model,
+                    cancel_signal=cancel_signal,
                     **kwargs,
                 ):
                     yielded = True
@@ -1576,7 +1629,8 @@ class AnthropicModel(Model):
             system_prompt: The request's plain string system prompt.
             system_prompt_content: The request's structured system prompt.
             instructions: Summarization instructions replacing the API's own prompt.
-            cancel_signal: Event that aborts the base implementation's call.
+            cancel_signal: Event that aborts the compaction request and the base implementation's call. A cancel is
+                not a failed compaction.
             agent_metadata: Stable identity of the invoking agent, passed to the base implementation.
             **kwargs: Additional keyword arguments for future extensibility.
 
@@ -1596,14 +1650,20 @@ class AnthropicModel(Model):
             return await super().summarize(messages, **base_kwargs)
 
         try:
-            result = await self._compact(messages, tool_specs, system_prompt, system_prompt_content, instructions)
-        except anthropic.APIError as error:
-            logger.warning(
-                "model_id=<%s>, error=<%s> | compaction request failed | summarizing client-side",
-                self.config["model_id"],
-                error,
+            result = await self._compact(
+                messages, tool_specs, system_prompt, system_prompt_content, instructions, cancel_signal
             )
-            result = SummarizeResult()
+        except anthropic.APIError as error:
+            # A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+            if cancel_signal is not None and cancel_signal.is_set():
+                result = SummarizeResult()
+            else:
+                logger.warning(
+                    "model_id=<%s>, error=<%s> | compaction request failed | summarizing client-side",
+                    self.config["model_id"],
+                    error,
+                )
+                result = SummarizeResult()
         if result.content:
             return result
 
@@ -1617,8 +1677,11 @@ class AnthropicModel(Model):
         system_prompt: str | None,
         system_prompt_content: list[SystemContentBlock] | None,
         instructions: str | None,
+        cancel_signal: threading.Event | None = None,
     ) -> SummarizeResult:
         """Send ``messages`` as a compaction request; the result is empty when the response holds no compaction."""
+        if cancel_signal is not None and cancel_signal.is_set():
+            return SummarizeResult()
         request = self.format_request(messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content)
         # The API rejects these on a compaction request.
         request.pop("stop_sequences", None)
@@ -1628,8 +1691,13 @@ class AnthropicModel(Model):
         request = self._with_beta(request, COMPACTION_BETA)
 
         # The Bedrock/Vertex beta resources alias the first-party stream method, which mypy rejects as a self type.
-        async with self.client.beta.messages.stream(**request) as stream:  # type: ignore[misc]
-            response = cast(dict[str, Any], (await stream.get_final_message()).to_dict())
+        async with _open_unless_cancelled(self.client.beta.messages.stream(**request), cancel_signal) as stream:  # type: ignore[misc]
+            if isinstance(stream, _Cancelled):
+                return SummarizeResult()
+            final = await _await_unless_cancelled(stream.get_final_message(), cancel_signal)
+            if isinstance(final, _Cancelled):
+                return SummarizeResult()
+            response = cast(dict[str, Any], final.to_dict())
         usage = _format_compaction_usage(response["usage"]) if response.get("usage") else None
 
         block = next((block for block in response.get("content") or [] if block.get("type") == "compaction"), None)

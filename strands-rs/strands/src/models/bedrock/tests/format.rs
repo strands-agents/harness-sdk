@@ -709,6 +709,55 @@ async fn sends_guardrail_and_additional_args_keys_in_ts_order() {
     assert_eq!(transport.last()["modelId"], "override");
 }
 
+fn metadata(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn sends_request_metadata_when_configured() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    model
+        .update_config(BedrockModelConfig {
+            request_metadata: Some(metadata(&[("team", "orchestrator"), ("environment", "prod")])),
+            ..BedrockModelConfig::default()
+        })
+        .unwrap();
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        transport.last()["requestMetadata"],
+        json!({"team": "orchestrator", "environment": "prod"})
+    );
+}
+
+#[tokio::test]
+async fn omits_request_metadata_when_unset_or_empty() {
+    for request_metadata in [None, Some(metadata(&[]))] {
+        let (model, transport) = provider(BedrockModelConfig {
+            request_metadata: request_metadata.clone(),
+            ..BedrockModelConfig::default()
+        });
+        run(&model, request(hello(), Options::default())).await;
+        assert!(
+            transport.last().get("requestMetadata").is_none(),
+            "{request_metadata:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lets_additional_args_override_request_metadata() {
+    let (model, transport) = provider(BedrockModelConfig {
+        request_metadata: Some(metadata(&[("team", "a")])),
+        additional_args: Some(json!({"requestMetadata": {"team": "b"}})),
+        ..with_model_id("unknown.model-v1:0")
+    });
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(transport.last()["requestMetadata"], json!({"team": "b"}));
+}
+
 mod blocks {
     //! Guard content, media blocks in messages and tool results, citations content blocks and the
     //! tool result status setting.
@@ -1248,6 +1297,164 @@ mod blocks {
                     "modelId": model_id
                 }),
                 "{model_id}"
+            );
+        }
+    }
+}
+
+mod tool_json {
+    //! Tool use input and tool-result json as Converse takes them: json sent as text for Nova
+    //! (#1095), blank keys stripped (#5667) and non-object json wrapped under `$value` (#4923).
+
+    use serde_json::json;
+
+    use super::super::*;
+    use crate::types::{ToolResultBlock, ToolResultContent, ToolUseBlock};
+
+    async fn first_block(config: BedrockModelConfig, message: Message) -> JsonValue {
+        let (model, transport) = provider(config);
+        run(&model, request(vec![message], Options::default())).await;
+        transport.last()["messages"][0]["content"][0].clone()
+    }
+
+    async fn tool_result_content(config: BedrockModelConfig, content: Vec<ToolResultContent>) -> JsonValue {
+        let message = user(vec![ContentBlock::ToolResult(ToolResultBlock::success(
+            "tool-123", content,
+        ))]);
+        first_block(config, message).await["toolResult"]["content"].clone()
+    }
+
+    #[tokio::test]
+    async fn converts_json_blocks_for_nova_while_preserving_text_blocks() {
+        let content = vec![
+            ToolResultContent::text("Some text output"),
+            ToolResultContent::json(json!({"status": "ok"})),
+        ];
+        assert_eq!(
+            tool_result_content(with_model_id("amazon.nova-lite-v1:0"), content).await,
+            json!([{"text": "Some text output"}, {"text": "{\"status\":\"ok\"}"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn round_trips_nested_json_through_text_for_nova() {
+        let nested = json!({
+            "results": [{"id": 1, "data": {"nested": true}}, {"id": 2, "data": {"nested": false}}],
+            "metadata": {"total": 2},
+        });
+        let content = tool_result_content(
+            with_model_id("us.amazon.nova-pro-v1:0"),
+            vec![ToolResultContent::json(nested.clone())],
+        )
+        .await;
+        let text = content[0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<JsonValue>(text).unwrap(), nested);
+    }
+
+    #[tokio::test]
+    async fn converts_json_to_text_for_nova_variants_only() {
+        for model_id in [
+            "amazon.nova-pro-v1:0",
+            "us.amazon.nova-pro-v1:0",
+            "amazon.nova-lite-v1:0",
+            "amazon.nova-micro-v1:0",
+        ] {
+            assert_eq!(
+                tool_result_content(with_model_id(model_id), vec![ToolResultContent::json(json!({"a": 1}))]).await,
+                json!([{"text": "{\"a\":1}"}]),
+                "{model_id}"
+            );
+        }
+        for model_id in [
+            "global.anthropic.claude-sonnet-4-6",
+            "amazon.titan-text-v1",
+            "us.meta.llama3-1-70b-instruct-v1:0",
+        ] {
+            assert_eq!(
+                tool_result_content(with_model_id(model_id), vec![ToolResultContent::json(json!({"a": 1}))]).await,
+                json!([{"json": {"a": 1}}]),
+                "{model_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sends_non_object_json_as_text_for_nova_instead_of_wrapping_it() {
+        assert_eq!(
+            tool_result_content(
+                with_model_id("us.amazon.nova-pro-v1:0"),
+                vec![ToolResultContent::json(json!([1, 2]))]
+            )
+            .await,
+            json!([{"text": "[1,2]"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn strips_blank_keys_from_tool_use_input() {
+        let cases = [
+            (json!({"sql": "SELECT 1", "": null}), json!({"sql": "SELECT 1"})),
+            (
+                json!({"email": {"content": "<p>Hi</p>", "": null}}),
+                json!({"email": {"content": "<p>Hi</p>"}}),
+            ),
+            (json!({"a": 1, " ": "x", "\t": "y"}), json!({"a": 1})),
+            (
+                json!({"keep": {"nested": {"ok": true, "": false}}}),
+                json!({"keep": {"nested": {"ok": true}}}),
+            ),
+            (
+                json!({"list": [{"": 1, "v": 2}, {"  ": 3}]}),
+                json!({"list": [{"v": 2}, {}]}),
+            ),
+        ];
+        for (input, expected) in cases {
+            let message = assistant(vec![ContentBlock::ToolUse(ToolUseBlock::new(
+                "send_message",
+                "tool_001",
+                input.clone(),
+            ))]);
+            assert_eq!(
+                first_block(BedrockModelConfig::default(), message).await,
+                json!({"toolUse": {"toolUseId": "tool_001", "name": "send_message", "input": expected}}),
+                "{input}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strips_blank_keys_from_tool_result_json() {
+        let content = vec![ToolResultContent::json(
+            json!({"name": "widget", "": "x", "items": [{" ": 1, "id": 2}]}),
+        )];
+        assert_eq!(
+            tool_result_content(BedrockModelConfig::default(), content).await,
+            json!([{"json": {"name": "widget", "items": [{"id": 2}]}}])
+        );
+    }
+
+    #[tokio::test]
+    async fn wraps_non_object_tool_result_json_under_value() {
+        let cases = [
+            (json!([{"id": 1}, {"id": 2}]), json!({"$value": [{"id": 1}, {"id": 2}]})),
+            (json!([]), json!({"$value": []})),
+            (json!([{"id": 1, " ": "x"}]), json!({"$value": [{"id": 1}]})),
+            (json!(5), json!({"$value": 5})),
+            (json!(2.5), json!({"$value": 2.5})),
+            (json!("x"), json!({"$value": "x"})),
+            (json!(null), json!({"$value": null})),
+            (json!(true), json!({"$value": true})),
+            (json!({"key": "value"}), json!({"key": "value"})),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(
+                tool_result_content(
+                    BedrockModelConfig::default(),
+                    vec![ToolResultContent::json(value.clone())]
+                )
+                .await,
+                json!([{"json": expected}]),
+                "{value}"
             );
         }
     }
