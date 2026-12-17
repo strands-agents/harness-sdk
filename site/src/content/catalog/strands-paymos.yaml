@@ -1,0 +1,9 @@
+name: Paymos
+description: Custodial stablecoin and tokenized-gold payment tools for Strands Agents via the Paymos Merchant API.
+integrationType: tool
+languages:
+  python:
+    package: strands-paymos
+github: https://github.com/Paymos-labs/strands-paymos
+docsUrl: https://paymos.io/docs/server-sdks
+addedDate: 2026-12-10
