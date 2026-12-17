@@ -624,11 +624,12 @@ class MCPClient(ToolProvider):
     def on_tools_changed(self, callback: ToolsChanged | None) -> None:
         """Register or remove the tools-changed callback.
 
-        On a connection that negotiated MCP 2026-07-28, the `subscriptions/listen`
-        stream that makes the server publish list-changed notifications is opened
-        at session start only when a callback is registered, so a callback set
-        after `start()` receives nothing from such a server until the client is
-        restarted. Servers on earlier protocol versions push the notification
+        On a connection that negotiated MCP 2026-07-28, the server publishes
+        list-changed notifications only on a `subscriptions/listen` stream, which is
+        opened at session start only if a callback or an agent's listener is registered
+        by then. A callback set after `start()` therefore works at once when an agent
+        started the client, but otherwise receives nothing from such a server until the
+        client is restarted. Servers on earlier protocol versions push the notification
         unprompted, so a late-set callback works there immediately.
         """
         self._on_tools_changed = callback
