@@ -247,7 +247,7 @@ export interface SearchResultBlockData {
 /**
  * A search result, such as a retrieved passage, that the model can cite. A tool result or a user message can hold it.
  *
- * Only `BedrockModel` sends search results. Bedrock rejects a tool result that mixes them with other block types, and a
+ * Only `BedrockModel` sends search results; other providers omit them. Bedrock rejects a tool result that mixes them with other block types, and a
  * conversation that enables citations on some search results but not on others.
  *
  * @example
@@ -291,7 +291,7 @@ export class SearchResultBlock implements JSONSerializable<{ searchResult: Searc
     this.title = data.title
     this.content = data.content.map((block) => new TextBlock(block.text))
     if (data.citations !== undefined) {
-      this.citations = data.citations
+      this.citations = { enabled: data.citations.enabled }
     }
   }
 

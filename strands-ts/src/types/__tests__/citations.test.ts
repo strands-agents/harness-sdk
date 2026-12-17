@@ -127,6 +127,17 @@ describe('SearchResultBlock', () => {
     expect(new SearchResultBlock(searchResultData).toJSON()).toEqual({ searchResult: searchResultData })
   })
 
+  it('drops fields it does not know when parsed from saved data', () => {
+    const saved = {
+      ...searchResultData,
+      content: [{ text: 'Opened items: 14 days.', extraField: 'x' }],
+      citations: { enabled: true, extraField: 'x' },
+      metadata: { score: 0.9 },
+    }
+
+    expect(SearchResultBlock.fromJSON({ searchResult: saved }).toJSON()).toEqual({ searchResult: searchResultData })
+  })
+
   it('omits citations when they are not set', () => {
     const { citations: _citations, ...withoutCitations } = searchResultData
 
