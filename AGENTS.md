@@ -215,20 +215,12 @@ Matching another SDK is not a reason on its own; parity rules are under Cross-SD
 
 ### Private access across packages
 
-Check the diff for new code in one package that reaches into another package's private state (see
-"Don't reach into another package's private state" under Writing Code):
-
-- TypeScript: any access to a `_`-prefixed member of another package's object, however it is written (`obj._x`,
-  `obj['_x']`, `Reflect.get/set/defineProperty`, `as unknown as { _x }`, `as any`), `'_x' in obj`, and assignments to
-  another package's prototype;
-- Python: `getattr`, `setattr` or `hasattr` with a `"_…"` name, or `obj._x`, on another package's object, and imports
-  from any `_`-prefixed module path of another package (`strands._x`, `strands.types._x`, outside `strands-py`);
-- Rust: a `#[doc(hidden)]` item used from another crate, other than the `__private` paths that `strands-macros`
-  generates.
-
-Not findings: private access between modules of the same package, `this._x` or `self._x` on the package's own
-classes, protocol wire fields that start with `_` (ACP `_meta`), imports from an exported `/internal` entry point,
-tests, and existing usages.
+Check the diff for new code in one package that reads, sets or patches a private member of another package (see
+"Don't reach into another package's private state" under Writing Code), however it is written: an `_`-prefixed field
+or module, reflection, a type cast that exposes a private field, prototype patching, or a `#[doc(hidden)]` item. Not
+findings: private access within one package, a class's own members, protocol wire fields that start with `_` (ACP
+`_meta`), entry points a package exports for our own tooling or generated code (`@strands-agents/harness/internal`,
+the `__private` module `strands-macros` emits), tests, and existing usages.
 
 A new caller of an existing helper that does this counts too. Flag it as:
 
