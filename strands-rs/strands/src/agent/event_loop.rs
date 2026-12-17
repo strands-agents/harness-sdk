@@ -1524,6 +1524,16 @@ pub(crate) fn normalize_input(args: &InvokeArgs) -> Result<Vec<Message>> {
             "Input prompt is blank. Provide non-blank text or at least one non-text content block.",
         ));
     }
+    let user_tool_use = messages.iter().any(|message| {
+        message.role == Role::User
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse(_)))
+    });
+    if user_tool_use {
+        return Err(Error::other("User messages cannot contain 'toolUse' content blocks."));
+    }
     Ok(messages)
 }
 

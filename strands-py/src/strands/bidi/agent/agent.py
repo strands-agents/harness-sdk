@@ -410,8 +410,8 @@ class BidiAgent(LocalAgent):
                 - list: A non-empty list of strings, text or image blocks, or their dictionary forms
 
         Raises:
-            ConcurrencyException: If content blocks are sent from a MessageAddedEvent hook, or from a task the
-                hook starts, while the hook runs.
+            ConcurrencyException: If content blocks are sent from a MessageAddedEvent or MessageUpdatedEvent hook,
+                or from a task the hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
             ValueError: If the input list is empty or an input dictionary does not contain
@@ -729,4 +729,4 @@ class BidiAgent(LocalAgent):
                     raise RuntimeError(f"tracking_id=<{tracking_id}> | message not found in history")
                 logger.warning("tracking_id=<%s> | message not found in history", tracking_id)
                 return
-        await self.hooks.invoke_callbacks_async(MessageUpdatedEvent[LocalAgent](self, tracking_id, message))
+            await self.hooks.invoke_callbacks_async(MessageUpdatedEvent[LocalAgent](self, tracking_id, message))

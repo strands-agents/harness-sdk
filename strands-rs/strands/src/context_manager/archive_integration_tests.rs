@@ -332,9 +332,10 @@ async fn marks_removed_messages_with_an_offloaded_block_that_retrieves_them() {
         .when(utilization("50%"))
         .unwrap();
     assert!(apply(&strategy, &mut agent, Some(&archive), 0.9).await);
+    let reference = reference_of(agent.messages());
     let marker = ContentBlock::Text(TextBlock::offloaded(
-        "[Dropped: earlier messages, ~7 tokens] [ref: removed-m1]",
-        offloaded(OffloadMethod::Drop, Some("removed-m1"), 7),
+        format!("[Dropped: earlier messages, ~7 tokens] [ref: {reference}]"),
+        offloaded(OffloadMethod::Drop, Some(&reference), 7),
     ));
     let content: Vec<Vec<ContentBlock>> = agent.messages().iter().map(|message| message.content.clone()).collect();
     assert_eq!(
@@ -345,7 +346,7 @@ async fn marks_removed_messages_with_an_offloaded_block_that_retrieves_them() {
         ]
     );
     assert_eq!(
-        retrieved(&archive, "removed-m1").await,
+        retrieved(&archive, &reference).await,
         [
             ToolResultContent::text("\n---\n[assistant]"),
             ToolResultContent::text("first answer"),
@@ -354,12 +355,7 @@ async fn marks_removed_messages_with_an_offloaded_block_that_retrieves_them() {
             ToolResultContent::text("second question"),
         ]
     );
-    let matches = retrieve(
-        &archive,
-        json!({"reference": "removed-m1", "pattern": "second"}),
-        10_000,
-    )
-    .await;
+    let matches = retrieve(&archive, json!({"reference": reference, "pattern": "second"}), 10_000).await;
     assert!(matches.as_str().unwrap().contains("second question"));
 }
 
@@ -413,6 +409,7 @@ async fn a_server_side_summary_leaves_an_offloaded_block_that_retrieves_every_me
     assert!(apply(&summarize_messages(), &mut agent, Some(&archive), 0.9).await);
     // The placeholder follows the summary: a provider sending it as a compaction block rejects
     // content before one.
+    let reference = reference_of(agent.messages());
     let content: Vec<Vec<ContentBlock>> = agent.messages().iter().map(|message| message.content.clone()).collect();
     assert_eq!(
         content,
@@ -421,8 +418,8 @@ async fn a_server_side_summary_leaves_an_offloaded_block_that_retrieves_every_me
             vec![
                 compaction(),
                 ContentBlock::Text(TextBlock::offloaded(
-                    "[Summarized: earlier messages, ~11 tokens] [ref: removed-m0]",
-                    offloaded(OffloadMethod::Summarize, Some("removed-m0"), 11),
+                    format!("[Summarized: earlier messages, ~11 tokens] [ref: {reference}]"),
+                    offloaded(OffloadMethod::Summarize, Some(&reference), 11),
                 )),
             ],
             vec![ContentBlock::text("latest")],
@@ -435,7 +432,7 @@ async fn a_server_side_summary_leaves_an_offloaded_block_that_retrieves_every_me
             other => panic!("unexpected {other:?}"),
         })
         .collect();
-    assert_eq!(retrieved(&archive, "removed-m0").await, expected);
+    assert_eq!(retrieved(&archive, &reference).await, expected);
 }
 
 #[tokio::test]
@@ -491,6 +488,14 @@ fn tracked_conversation() -> Vec<Message> {
             text_message(role, text, &format!("m{index}"))
         })
         .collect()
+}
+
+/// The archive reference the history's marker carries.
+fn reference_of(messages: &[Message]) -> String {
+    marker_of(messages)
+        .offloaded
+        .and_then(|offloaded| offloaded.reference)
+        .expect("a marker with a reference")
 }
 
 fn marker_of(messages: &[Message]) -> TextBlock {
@@ -593,7 +598,7 @@ async fn message_level_marker_references_the_removed_messages() {
         let mut agent = agent(original.clone());
         apply(strategy.as_ref(), &mut agent, Some(&archive), 0.9).await;
         let marker = marker_of(agent.messages());
-        let reference = format!("removed-m{first}");
+        let reference = reference_of(agent.messages());
         // Merges move blocks between messages, so a message none of whose blocks are left was
         // removed.
         let kept: Vec<&ContentBlock> = agent.messages().iter().flat_map(|message| &message.content).collect();

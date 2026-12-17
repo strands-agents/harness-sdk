@@ -117,6 +117,11 @@ pub(crate) async fn retrieve_context(archive: &Archive, input: RetrievalInput, m
             "original content for reference {reference} is no longer available — do not retry."
         )));
     }
+    if entries.iter().any(entry_is_audio) {
+        return Err(Error::other(format!(
+            "content for reference {reference} is audio, which a tool result cannot carry"
+        )));
+    }
     let pattern = input.pattern.filter(|pattern| !pattern.is_empty());
     if pattern.is_none() && input.line_range.is_none() {
         return full_content(&entries, max_chars);
@@ -138,6 +143,12 @@ fn entry_is_offloaded(entry: &ArchiveEntry) -> bool {
         ArchiveEntry::Block(block) => is_offloaded(block),
         ArchiveEntry::Messages(_) => false,
     }
+}
+
+/// Whether the entry is an audio block, which no tool result content kind can carry: returning it
+/// would hand the model the block's JSON form, base64 bytes included, as text.
+fn entry_is_audio(entry: &ArchiveEntry) -> bool {
+    matches!(entry, ArchiveEntry::Block(ContentBlock::Audio(_)))
 }
 
 /// The stored content itself. Tool result items, and removed messages rendered as role markers and
@@ -226,7 +237,7 @@ fn search_entries(entries: &[ArchiveEntry], search: &SearchInput, max_chars: usi
 }
 
 /// Resolves a reference to its stored entries. An id (a tool result's `toolUseId`, or
-/// `removed-<trackingId>`) resolves to every entry keyed under it, in index order; otherwise the
+/// `removed-<uuid>`) resolves to every entry keyed under it, in index order; otherwise the
 /// reference is an exact key. Ids take precedence because a placeholder references a tool result by
 /// id, and an id may itself end like a key (`tool_1`).
 async fn resolve_reference(archive: &Archive, reference: &str) -> Result<Vec<ArchiveEntry>> {
