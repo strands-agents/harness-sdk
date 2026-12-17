@@ -314,3 +314,114 @@ async fn loads_a_snapshot_back_into_an_empty_archive() {
     assert_eq!(target.take_snapshot().await.unwrap(), entries);
     assert_eq!(target.storage_type_name(), "InMemoryStorage");
 }
+
+fn user_message(content: Vec<ContentBlock>) -> Message {
+    Message::new(Role::User, content).with_tracking_id("msg")
+}
+
+fn texts_result(tool_use_id: &str, texts: &[&str]) -> ContentBlock {
+    ContentBlock::ToolResult(ToolResultBlock::success(
+        tool_use_id,
+        texts.iter().map(|text| ToolResultContent::text(*text)).collect(),
+    ))
+}
+
+async fn snapshot(archive: &Archive) -> JsonValue {
+    JsonValue::Object(archive.take_snapshot().await.unwrap())
+}
+
+#[tokio::test]
+async fn redact_message_replaces_multi_block_text() {
+    let archive = archive();
+    let message = user_message(vec![ContentBlock::text("first"), ContentBlock::text("second")]);
+    archive.store_message(&message, None, None).await;
+    let other = Message::new(Role::User, vec![ContentBlock::text("keep")]).with_tracking_id("msg_other");
+    archive.store_message(&other, None, None).await;
+
+    let owner_ids = Archive::owner_ids_of(&message);
+    archive
+        .redact_message(&user_message(vec![ContentBlock::text("redacted")]), &owner_ids)
+        .await;
+
+    assert_eq!(
+        snapshot(&archive).await,
+        json!({"msg_0": {"text": "redacted"}, "msg_other_0": {"text": "keep"}})
+    );
+}
+
+#[tokio::test]
+async fn redact_message_removes_text_and_stale_tool_result_items() {
+    let archive = archive();
+    let message = user_message(vec![
+        ContentBlock::text("prompt"),
+        texts_result("tool-1", &["first", "second"]),
+    ]);
+    archive.store_message(&message, None, None).await;
+
+    let owner_ids = Archive::owner_ids_of(&message);
+    archive
+        .redact_message(&user_message(vec![texts_result("tool-1", &["redacted"])]), &owner_ids)
+        .await;
+
+    assert_eq!(snapshot(&archive).await, json!({"tool-1_0": {"text": "redacted"}}));
+}
+
+// The owner ids come from the pre-redaction message, so a redaction may drop the blocks they name.
+#[tokio::test]
+async fn redact_message_removes_tool_result_items_dropped_from_the_redacted_content() {
+    let archive = archive();
+    let message = user_message(vec![ContentBlock::text("prompt"), texts_result("tool-1", &["secret"])]);
+    archive.store_message(&message, None, None).await;
+
+    let owner_ids = Archive::owner_ids_of(&message);
+    archive
+        .redact_message(&user_message(vec![ContentBlock::text("redacted")]), &owner_ids)
+        .await;
+
+    assert_eq!(snapshot(&archive).await, json!({"msg_0": {"text": "redacted"}}));
+}
+
+/// A storage whose deletes fail, as a store outage would.
+#[derive(Default)]
+struct FailingDeletes {
+    inner: InMemoryStorage,
+}
+
+#[async_trait::async_trait]
+impl Storage for FailingDeletes {
+    async fn write(&self, key: &str, data: &[u8]) -> Result<()> {
+        self.inner.write(key, data).await
+    }
+
+    async fn read(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.inner.read(key).await
+    }
+
+    async fn delete(&self, _key: &str) -> Result<()> {
+        Err(crate::Error::other("storage unavailable"))
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        self.inner.list(prefix).await
+    }
+}
+
+#[tokio::test]
+async fn redact_message_stores_the_redacted_content_when_the_archive_delete_fails() {
+    let (logs, _guard) = crate::test_support::record_logs();
+    let archive = Archive::new(Arc::new(FailingDeletes::default()), "test-session", "test-agent").unwrap();
+    let message = user_message(vec![ContentBlock::text("first"), ContentBlock::text("second")]);
+    archive.store_message(&message, None, None).await;
+
+    let owner_ids = Archive::owner_ids_of(&message);
+    archive
+        .redact_message(&user_message(vec![ContentBlock::text("redacted")]), &owner_ids)
+        .await;
+
+    // The stale second block survives the failed delete, so the failure stays visible in the logs.
+    assert_eq!(
+        snapshot(&archive).await,
+        json!({"msg_0": {"text": "redacted"}, "msg_1": {"text": "second"}})
+    );
+    assert!(logs.text().contains("failed to delete archived blocks"));
+}

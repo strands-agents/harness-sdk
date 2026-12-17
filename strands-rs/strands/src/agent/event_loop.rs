@@ -21,6 +21,7 @@ use super::result::AgentResult;
 use super::stream::Emitter;
 use super::tool_pipeline::{LoopEvent, ToolCallPipeline};
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
+use crate::context_manager::Archive;
 use crate::error::{Error, Result};
 use crate::hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,
@@ -998,7 +999,7 @@ impl Agent {
                     self.emit(run, record, false).await;
                     if let Some(redaction) = &result.redaction {
                         let user_message = redaction.user_message.clone();
-                        self.redact_last_user_message(&user_message);
+                        self.redact_last_user_message(&user_message).await;
                     }
                     let mut stop_data = ModelStopResponse::new(result.message.clone(), result.stop_reason.clone());
                     stop_data.redaction.clone_from(&result.redaction);
@@ -1207,10 +1208,11 @@ impl Agent {
         Ok(known.saturating_add(estimate))
     }
 
-    /// Replaces the last user message after a guardrail redacted the input:
-    /// tool results keep their structure with the redaction text, other
-    /// content becomes the redaction text.
-    pub(crate) fn redact_last_user_message(&mut self, redact_message: &str) {
+    /// Replaces the last user message, in history and in the context-manager archive, after a
+    /// guardrail redacted the input: tool results keep their structure with the redaction text,
+    /// other content becomes the redaction text.
+    pub(crate) async fn redact_last_user_message(&mut self, redact_message: &str) {
+        let archive = self.local.context_archive().cloned();
         // Session managers and hooks may append non-user messages after the user turn.
         let Some(last_user) = self
             .local
@@ -1222,6 +1224,7 @@ impl Agent {
             tracing::warn!("received input redaction but no user message found | redaction skipped");
             return;
         };
+        let owner_ids = Archive::owner_ids_of(last_user);
         let mut redacted: Vec<ContentBlock> = last_user
             .content
             .iter()
@@ -1238,6 +1241,10 @@ impl Agent {
             redacted.push(ContentBlock::text(redact_message));
         }
         last_user.content = redacted;
+        if let Some(archive) = archive {
+            let redacted_message = last_user.clone();
+            archive.redact_message(&redacted_message, &owner_ids).await;
+        }
     }
 
     /// Fires `BeforeToolsEvent`, runs the batch and fires `AfterToolsEvent`.

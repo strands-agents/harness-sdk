@@ -220,6 +220,44 @@ impl Archive {
         }
     }
 
+    /// The ids a message's archived blocks are keyed under (`ownerIdsOf`): its tool result ids and
+    /// its tracking id. Redaction rewrites the content these ids come from, so read them before
+    /// redacting.
+    pub(crate) fn owner_ids_of(message: &Message) -> Vec<String> {
+        message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some(result.tool_use_id.clone()),
+                _ => None,
+            })
+            .chain([message.tracking_id().to_owned()])
+            .collect()
+    }
+
+    /// Replaces the blocks archived under `owner_ids` with the message's redacted content
+    /// (`redactMessage`). Best-effort: a storage failure is logged, not returned, so the caller can
+    /// still redact elsewhere.
+    pub(crate) async fn redact_message(&self, message: &Message, owner_ids: &[String]) {
+        for owner_id in owner_ids {
+            self.delete_owned_by(owner_id).await;
+        }
+        self.store_message(message, None, None).await;
+    }
+
+    async fn delete_owned_by(&self, owner_id: &str) {
+        let deleted: Result<()> = async {
+            for key in self.keys_of(owner_id).await? {
+                self.delete(&key).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = deleted {
+            tracing::warn!("owner_id=<{owner_id}>, error=<{error}> | failed to delete archived blocks");
+        }
+    }
+
     async fn store_tool_result(&self, block: &ToolResultBlock) {
         for (block_index, item) in block.content.iter().enumerate() {
             let stored = match encode(item) {
