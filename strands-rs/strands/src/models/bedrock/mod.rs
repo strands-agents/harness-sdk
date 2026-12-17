@@ -30,6 +30,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -46,7 +47,9 @@ use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountToken
 use super::model::{
     base_model_info, estimate_tokens, resolve_cache_sections, resolve_config_metadata, resolve_max_tokens,
 };
-use super::model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, server_side_summary_off};
+use super::model_info::{
+    DeferredToolLoading, ModelCapabilities, ModelInfo, accepts_mime_type, server_side_summary_off,
+};
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
 use super::streaming::{ANTHROPIC_REASONING_PROVIDER, ModelStreamEvent, tag_signed_reasoning};
 use crate::error::{ContextWindowOverflowError, Error, ModelError, Result};
@@ -222,8 +225,13 @@ pub struct BedrockModelConfig {
     pub additional_request_fields: Option<JsonValue>,
     /// Paths of extra response fields to return (`additionalModelResponseFieldPaths`).
     pub additional_response_field_paths: Option<Vec<String>>,
+    /// Key-value metadata attached to the request (`requestMetadata`) for cost tracking and
+    /// attribution. It appears in model invocation logs when invocation logging is on. Not sent
+    /// when empty. A `requestMetadata` key in [`additional_args`](Self::additional_args) replaces
+    /// this value.
+    pub request_metadata: Option<BTreeMap<String, String>>,
     /// Extra top-level Converse request fields, merged over the formatted request (for example
-    /// `requestMetadata`, `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
+    /// `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
     /// Converse API does not define are ignored with a warning.
     pub additional_args: Option<JsonValue>,
     /// Use ConverseStream (`true`, the default) or Converse (`false`).
@@ -265,6 +273,7 @@ impl BedrockModelConfig {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -285,6 +294,7 @@ impl BedrockModelConfig {
             &mut self.additional_response_field_paths,
             additional_response_field_paths,
         );
+        replace(&mut self.request_metadata, request_metadata);
         replace(&mut self.additional_args, additional_args);
         replace(&mut self.stream, stream);
         replace(&mut self.include_tool_result_status, include_tool_result_status);
@@ -393,6 +403,8 @@ pub struct BedrockModelOptions {
     pub additional_request_fields: Option<JsonValue>,
     /// [`BedrockModelConfig::additional_response_field_paths`].
     pub additional_response_field_paths: Option<Vec<String>>,
+    /// [`BedrockModelConfig::request_metadata`].
+    pub request_metadata: Option<BTreeMap<String, String>>,
     /// [`BedrockModelConfig::additional_args`].
     pub additional_args: Option<JsonValue>,
     /// [`BedrockModelConfig::stream`].
@@ -451,6 +463,7 @@ impl BedrockModelOptions {
             cache_config: self.cache_config.clone(),
             additional_request_fields: self.additional_request_fields.clone(),
             additional_response_field_paths: self.additional_response_field_paths.clone(),
+            request_metadata: self.request_metadata.clone(),
             additional_args: self.additional_args.clone(),
             stream: self.stream,
             include_tool_result_status: self.include_tool_result_status,
@@ -474,6 +487,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -492,6 +506,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             cache_config,
             additional_request_fields,
             additional_response_field_paths,
+            request_metadata,
             additional_args,
             stream,
             include_tool_result_status,
@@ -524,7 +539,8 @@ impl fmt::Debug for BedrockModelOptions {
 ///
 /// Supports streaming and non-streaming responses, tool use, reasoning, citations, documents and
 /// media, prompt caching ([`BedrockCacheConfig`]), guardrails ([`BedrockGuardrailConfig`]),
-/// native token counting and structured output.
+/// native token counting and structured output. JSON and XML document attachments are sent with
+/// the Converse `txt` format.
 ///
 /// Cheap to clone and to share as `Arc<dyn Model>`: clones share one configuration and one AWS
 /// client, so [`update_config`](Self::update_config) on any clone changes them all.
@@ -722,12 +738,34 @@ fn resolve_config(raw: &BedrockModelConfig) -> BedrockModelConfig {
     config
 }
 
-/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model
-/// where that differs from the shared info, and the user's override on top.
+/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model,
+/// the document MIME types it sends as text, and the user's override on top.
 fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
     let mut base = config.to_base();
     base.model_id
         .get_or_insert_with(|| MODEL_DEFAULTS.bedrock.model_id.to_owned());
+    let info = base_model_info(&base);
+    let accepted_mime_types_with_text_aliases = info
+        .capabilities
+        .accepted_mime_types
+        .as_ref()
+        .filter(|_| accepts_mime_type(&info, "text/plain"))
+        .map(|accepted| {
+            let mut accepted = accepted.clone();
+            for alias in ["application/json", "application/xml"] {
+                if !accepted.iter().any(|mime_type| mime_type.as_str() == alias) {
+                    accepted.push(alias.to_owned());
+                }
+            }
+            accepted
+        });
+    let text_aliases = accepted_mime_types_with_text_aliases.map(|accepted_mime_types| ModelInfo {
+        capabilities: ModelCapabilities {
+            accepted_mime_types: Some(accepted_mime_types),
+            ..ModelCapabilities::default()
+        },
+        ..ModelInfo::default()
+    });
     let caching = bedrock_cache_model_info(config.model_id_or_default());
     // Claude-signed reasoning is taken back on a Claude model id, and on one that names no vendor
     // (an application inference profile ARN); reasoning produced through the latter is not tagged,
@@ -748,10 +786,11 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
         ..ModelInfo::default()
     });
     ModelInfo::merge([
-        Some(&base_model_info(&base)),
+        Some(&info),
         Some(&server_side_summary_off()),
         caching.as_ref(),
         reasoning.as_ref(),
+        text_aliases.as_ref(),
         strict.as_ref(),
         config.model_info.as_ref(),
     ])

@@ -16,7 +16,7 @@ from typing import Any, Protocol, TypeVar, cast, get_args
 
 import openai
 from openai.types.chat.parsed_chat_completion import ParsedChatCompletion
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from typing_extensions import Unpack, override
 
 from ..agent.agent_metadata import AgentMetadata
@@ -95,6 +95,52 @@ def _apply_chat_completions_tools(client: Any, request: dict[str, Any]) -> ChatC
         )
         request["reasoning_effort"] = "none"
     return limit
+
+
+_JSON_WHITESPACE = " \t\n\r"
+
+
+def _repeated_json_document(content: str) -> tuple[str, int] | None:
+    """Return the first document and the count if content is one JSON document repeated, else None.
+
+    Chat Completions occasionally returns the structured output repeated.
+    """
+    decoder = json.JSONDecoder()
+    documents: list[Any] = []
+    first = ""
+    remaining = content.strip(_JSON_WHITESPACE)
+    while remaining:
+        try:
+            document, end = decoder.raw_decode(remaining)
+        except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
+            return None
+        first = first or remaining[:end]
+        documents.append(document)
+        remaining = remaining[end:].lstrip(_JSON_WHITESPACE)
+
+    try:
+        repeated = len(documents) > 1 and all(document == documents[0] for document in documents)
+    except RecursionError:
+        return None
+    return (first, len(documents)) if repeated else None
+
+
+def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
+    """Parse the content behind a top-level ``json_invalid`` error if it is one document repeated.
+
+    Raises the original error for anything else.
+    """
+    errors = error.errors()
+    content = errors[0].get("input") if len(errors) == 1 else None
+    if not isinstance(content, str) or errors[0]["type"] != "json_invalid" or errors[0]["loc"] != ():
+        raise error
+    repeated = _repeated_json_document(content)
+    if repeated is None:
+        raise error
+    document, document_count = repeated
+    parsed = output_model.model_validate_json(document)
+    logger.warning("document_count=<%d> | OpenAI returned the structured output repeated", document_count)
+    return parsed
 
 
 def _with_responses_hint(error: openai.BadRequestError, model_id: str) -> openai.BadRequestError:
@@ -1117,6 +1163,9 @@ class OpenAIModel(Model):
                     logger.warning("OpenAI threw context window overflow error")
                     raise ContextWindowOverflowException(str(error)) from error
                 raise
+            except ValidationError as error:
+                yield {"output": _parse_repeated_json(output_model, error)}
+                return
 
         parsed: T | None = None
         # Find the first choice with tool_calls
