@@ -247,12 +247,15 @@ mod resolve_model {
     }
 
     #[test]
-    fn resolves_astra_and_6_1_sol_effort_without_none() {
+    fn resolves_bedrock_gpt_effort_without_none() {
         for model_id in [
             "openai.gpt-6-astra",
             "global.openai.gpt-6-astra",
             "us.openai.gpt-6-astra",
             "us.openai.gpt-6.1-sol",
+            // Bedrock Converse rejects effort "none" for GPT-6.2 Astra and Sol (#6259).
+            "us.openai.gpt-6.2-astra",
+            "global.openai.gpt-6.2-sol",
         ] {
             let spec = format!("bedrock/{model_id}");
             for (effort, level) in [(Effort::Auto, "low"), (Effort::Low, "low"), (Effort::Max, "max")] {
@@ -494,6 +497,44 @@ mod resolve_model {
                 "{spec}"
             );
         }
+    }
+
+    // https://github.com/strands-agents/harness-sdk/issues/6557
+    #[test]
+    fn resolves_gpt_6_effort_without_none_or_minimal_on_openai() {
+        for model_id in [
+            "gpt-6.2-sol-healthcare",
+            "gpt-6.2-sol",
+            "gpt-6.1-sol-healthcare",
+            "gpt-6-astra-healthcare",
+        ] {
+            let spec = format!("openai/{model_id}");
+            for (effort, level) in [(Effort::Low, "low"), (Effort::Max, "max")] {
+                assert_eq!(
+                    plan(&spec, effort).params,
+                    Some(json!({ "reasoning": { "effort": level } })),
+                    "{spec}"
+                );
+            }
+            assert_eq!(plan(&spec, Effort::Off).params, None, "{spec}");
+            assert!(
+                error(&spec, Effort::Minimal)
+                    .contains("Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_none_and_minimal_for_default_openai_models() {
+        assert_eq!(
+            plan("openai/gpt-5.6-sol", Effort::Off).params,
+            Some(json!({ "reasoning": { "effort": "none" } }))
+        );
+        assert_eq!(
+            plan("openai/gpt-5.6-sol", Effort::Minimal).params,
+            Some(json!({ "reasoning": { "effort": "minimal" } }))
+        );
     }
 
     #[test]
