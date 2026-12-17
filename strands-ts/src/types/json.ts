@@ -68,7 +68,8 @@ export function deepCopy(value: unknown): JSONValue {
  * @param value - The value to copy
  * @param contextPath - Context path for error messages (e.g., 'initialState', 'value for key "config"')
  * @returns A deep copy of the value
- * @throws JsonValidationError if value contains functions, symbols, or undefined values
+ * @throws JsonValidationError if value contains functions, symbols, undefined values or
+ *   non-finite numbers
  */
 export function deepCopyWithValidation(value: unknown, contextPath: string = 'value'): JSONValue {
   const pathStack: { obj: object; path: string }[] = []
@@ -109,6 +110,14 @@ export function deepCopyWithValidation(value: unknown, contextPath: string = 'va
 
     if (val === undefined) {
       throw new JsonValidationError(`${currentPath} is undefined which cannot be serialized`)
+    }
+
+    // JSON.stringify writes NaN, Infinity and -Infinity as `null`, so without this check the value
+    // would be replaced by null and the caller would not learn that its data changed.
+    if (typeof val === 'number' && !Number.isFinite(val)) {
+      throw new JsonValidationError(
+        `${currentPath} is a non-finite number (NaN, Infinity or -Infinity) which cannot be serialized`
+      )
     }
 
     // Track path for nested objects/arrays
