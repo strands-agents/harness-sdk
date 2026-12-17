@@ -109,12 +109,19 @@ class EmptyToolUseException(RetryableModelException, ValueError):
     The reply is discarded. A retry re-asks the model without waiting for the backoff.
     """
 
-    def __init__(self) -> None:
-        """Initialize exception."""
-        super().__init__(
+    def __init__(
+        self,
+        message: str = (
             'Model returned stop_reason "tool_use" but the response contains no toolUse block. '
             "The reply was discarded rather than reported as a completed turn."
-        )
+        ),
+    ) -> None:
+        """Initialize exception.
+
+        Args:
+            message: The error message. The default describes the discarded reply.
+        """
+        super().__init__(message)
 
     @property
     def should_backoff(self) -> bool:
