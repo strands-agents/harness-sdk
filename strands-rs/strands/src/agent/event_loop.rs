@@ -140,6 +140,7 @@ impl Drop for InvocationGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.agent.abandon_invocation();
+            self.agent.mcp.apply_changes(self.agent.local.tool_registry_mut());
         }
     }
 }
@@ -160,6 +161,7 @@ impl Agent {
         guard.armed = false;
         guard.agent.in_flight = None;
         guard.agent.end_cancel_scope();
+        guard.agent.mcp.apply_changes(guard.agent.local.tool_registry_mut());
         result
     }
 
