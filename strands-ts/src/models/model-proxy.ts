@@ -8,9 +8,15 @@ import {
   type ContentBlock,
   type ToolResultContent,
 } from '../types/messages.js'
-import { LOAD_TOOLS_TOOL_NAME } from '../tools/load-tools.js'
+import { loaderFor } from '../tools/search-tools.js'
 import { latestUserIndex } from './model.js'
-import { hasToolReferences, withToolReferenceSchemas, withToolReferenceText } from './tool-references.js'
+import {
+  hasToolReferences,
+  stub,
+  withForeignServerToolLoads,
+  withToolReferenceSchemas,
+  withToolReferenceText,
+} from './tool-references.js'
 import type { ToolSpec } from '../tools/types.js'
 import type { CountTokensOptions, Model, StreamAggregatedResult, StreamOptions } from './model.js'
 import type { ModelStreamEvent, Usage } from './streaming.js'
@@ -34,9 +40,10 @@ import { logger } from '../logging/logger.js'
  *
  * Deferred tools take one of two paths, by the model's `modelInfo.capabilities.deferredToolLoading`. With `'native'`,
  * the call's `deferredTools` and every `ToolReferenceBlock` reach the provider as they are, and the provider sends them
- * its API's way. With `'stubs'`, each deferred spec becomes a stub: its name, its description with a pointer to
- * `load_tools`, and an open schema, so the model can call the tool before it loads the schema. Every model but
- * a `'native'` one gets each `ToolReferenceBlock` as the parameters of the call's tool with that name, in text.
+ * its API's way. With `'stubs'`, each deferred spec becomes a stub: its name, its description with a pointer to the
+ * call's loader (`load_tools`, or `search_tools` when the model searches), and an open schema, so the model can call
+ * the tool before it loads the schema. Every model but a `'native'` one gets each `ToolReferenceBlock` as the
+ * parameters of the call's tool with that name, in text.
  *
  * An image, document, video, or audio block whose MIME type the model's `modelInfo.capabilities.acceptedMimeTypes` leaves
  * out is sent as a text saying it was omitted, in a message or a tool result, so the model knows something was there
@@ -109,22 +116,30 @@ export class ModelProxy {
   }
 
   /**
-   * Delegates to the wrapped model's `countTokens` with the messages {@link streamAggregated} would send.
+   * Delegates to the wrapped model's `countTokens` with the messages and tool specs {@link streamAggregated} would send.
    *
    * @param messages - The messages to count
    * @param options - Optional system prompt and tool specs to count with them
    * @returns The wrapped model's count
    */
   countTokens(messages: Message[], options?: CountTokensOptions): Promise<number> {
-    return this._model.countTokens(...wellFormedRequest(this._prepare(messages, options?.toolSpecs).messages, options))
+    const prepared = this._prepare(messages, options?.toolSpecs).messages
+    const counted = this._withStubs(options)
+    // The stubs stand in for the deferred specs, so the model counts them as sent.
+    if (counted !== options && counted) delete counted.deferredTools
+    return this._model.countTokens(...wellFormedRequest(prepared, counted))
   }
 
   /** Sends each of the call's deferred specs as a stub with an open schema when the model takes stubs. */
-  private _withStubs(options: StreamOptions | undefined): StreamOptions | undefined {
+  private _withStubs<T extends CountTokensOptions>(options: T | undefined): T | undefined {
     const deferred = options?.deferredTools
     if (!deferred?.size || !options?.toolSpecs) return options
     if (this._model.modelInfo.capabilities?.deferredToolLoading !== 'stubs') return options
-    return { ...options, toolSpecs: options.toolSpecs.map((spec) => (deferred.has(spec.name) ? stub(spec) : spec)) }
+    const loader = loaderFor(options.toolSearch)
+    return {
+      ...options,
+      toolSpecs: options.toolSpecs.map((spec) => (deferred.has(spec.name) ? stub(spec, loader) : spec)),
+    }
   }
 
   /** Records the model and tools an agent's own call sends, before any stubs. */
@@ -134,13 +149,18 @@ export class ModelProxy {
     latestTools.set(this._agent, {
       toolSpecs: [...(options?.toolSpecs ?? [])],
       ...(options?.deferredTools && { deferredTools: options.deferredTools }),
+      ...(options?.toolSearch && { toolSearch: options.toolSearch }),
     })
   }
 
   private _prepare(messages: Message[], toolSpecs: ToolSpec[] = []): RenderedMessages {
     messages = withUnknownOnlyToolResultsFilled(
       this._withToolReferenceText(
-        this._withSummaryText(this._withUnacceptedMediaOmitted(this._withoutForeignReasoning(messages))),
+        withForeignServerToolLoads(
+          this._withSummaryText(this._withUnacceptedMediaOmitted(this._withoutForeignReasoning(messages))),
+          toolSpecs,
+          this._model.modelInfo
+        ),
         toolSpecs
       )
     )
@@ -237,19 +257,19 @@ export class ModelProxy {
  */
 export async function countRequestTokens(agent: LocalAgent, messages: Message[]): Promise<number> {
   const registered = agent.toolRegistry.toolSpecs()
-  const tools = agent.contextManager?.callTools(agent, registered, agent.model)
+  const tools = agent.contextManager?.callTools(agent, registered, agent.model, messages)
   const toolSpecs = tools?.toolSpecs ?? registered
-  const deferred = tools?.deferredTools
+  // The call's tools as the agent passes them; the proxy and the model reshape them as they would to send them.
   return new ModelProxy(agent.model).countTokens(withToolReferenceSchemas(messages, toolSpecs), {
     ...(agent.systemPrompt !== undefined && { systemPrompt: agent.systemPrompt }),
-    toolSpecs: deferred
-      ? toolSpecs.map((spec) => (deferred.has(spec.name) ? unloadedSpec(spec, agent.model) : spec))
-      : toolSpecs,
+    toolSpecs,
+    ...(tools?.deferredTools?.size && { deferredTools: tools.deferredTools }),
+    ...(tools?.toolSearch && { toolSearch: tools.toolSearch }),
   })
 }
 
 /** Each agent's latest model call tools, as the call passed them, before any stubs. */
-const latestTools = new WeakMap<LocalAgent, Pick<StreamOptions, 'toolSpecs' | 'deferredTools'>>()
+const latestTools = new WeakMap<LocalAgent, Pick<StreamOptions, 'toolSpecs' | 'deferredTools' | 'toolSearch'>>()
 
 /** Each agent's latest model call paired with `agent.model` at that call. */
 const latestModels = new WeakMap<LocalAgent, { model: Model; agentModel: Model }>()
@@ -261,7 +281,9 @@ const latestModels = new WeakMap<LocalAgent, { model: Model; agentModel: Model }
  * @returns The tools, or undefined before the agent's first model call
  * @internal
  */
-export function latestCallTools(agent: LocalAgent): Pick<StreamOptions, 'toolSpecs' | 'deferredTools'> | undefined {
+export function latestCallTools(
+  agent: LocalAgent
+): Pick<StreamOptions, 'toolSpecs' | 'deferredTools' | 'toolSearch'> | undefined {
   return latestTools.get(agent)
 }
 
@@ -276,19 +298,6 @@ export function latestCallModel(agent: LocalAgent): Model | undefined {
   const recorded = latestModels.get(agent)
   if (!recorded) return undefined
   return recorded.agentModel === agent.model ? recorded.model : undefined
-}
-
-const STUB_HINT = `Call ${LOAD_TOOLS_TOOL_NAME} with this name for its parameters first.`
-
-/** A deferred tool's spec as a model that takes stubs receives it: its name and description, and an open schema. */
-function stub(spec: ToolSpec): ToolSpec {
-  return { name: spec.name, description: `${spec.description}\n${STUB_HINT}`, inputSchema: { type: 'object' } }
-}
-
-/** A deferred tool's spec as the model sees it before loading it: a stub, or its name and description. */
-function unloadedSpec(spec: ToolSpec, model: Model): ToolSpec {
-  if (model.modelInfo.capabilities?.deferredToolLoading === 'stubs') return stub(spec)
-  return { name: spec.name, description: spec.description, inputSchema: { type: 'object' } }
 }
 
 interface RenderedMessages {

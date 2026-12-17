@@ -6,7 +6,16 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from a2a.types import DataPart, FilePart, InternalError, InvalidParamsError, TextPart, UnsupportedOperationError
+from a2a.types import (
+    DataPart,
+    FilePart,
+    FileWithBytes,
+    InternalError,
+    InvalidParamsError,
+    Part,
+    TextPart,
+    UnsupportedOperationError,
+)
 from a2a.utils.errors import ServerError
 
 from strands.agent.agent import Agent as SAAgent
@@ -154,6 +163,7 @@ def test_convert_unsupported_audio_file_part_to_document():
     [
         pytest.param({"image": {"format": "png", "source": {"bytes": VALID_PNG_BYTES}}}, id="image"),
         pytest.param({"video": {"format": "three_gp", "source": {"bytes": b"video"}}}, id="video"),
+        pytest.param({"audio": {"format": "mp3", "source": {"bytes": b"audio"}}}, id="audio"),
         pytest.param({"document": {"format": "pdf", "name": "report", "source": {"bytes": b"%PDF"}}}, id="document"),
     ],
 )
@@ -161,6 +171,30 @@ def test_convert_a2a_parts_from_client_media_blocks_round_trips(block):
     executor = StrandsA2AExecutor(MagicMock())
 
     assert executor._convert_a2a_parts_to_content_blocks(convert_content_blocks_to_parts([block])) == [block]
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "canonical_mime_type"),
+    [
+        ("audio/x-m4a", "audio/mp4"),
+        ("audio/x-wav", "audio/wav"),
+        ("audio/wave", "audio/wav"),
+    ],
+)
+def test_convert_audio_file_part_round_trips_with_canonical_mime_type(mime_type, canonical_mime_type):
+    executor = StrandsA2AExecutor(MagicMock())
+    part = Part(
+        FilePart(kind="file", file=FileWithBytes(bytes=base64.b64encode(b"audio").decode(), mime_type=mime_type))
+    )
+
+    assert convert_content_blocks_to_parts(executor._convert_a2a_parts_to_content_blocks([part])) == [
+        Part(
+            FilePart(
+                kind="file",
+                file=FileWithBytes(bytes=base64.b64encode(b"audio").decode(), mime_type=canonical_mime_type),
+            )
+        )
+    ]
 
 
 def test_get_file_format_from_mime_type():

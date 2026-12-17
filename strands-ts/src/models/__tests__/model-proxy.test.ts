@@ -13,6 +13,7 @@ import {
   InjectedBlock,
   Message,
   ReasoningBlock,
+  ServerToolBlock,
   SummaryBlock,
   TextBlock,
   ToolReferenceBlock,
@@ -690,6 +691,49 @@ describe('ModelProxy', () => {
 
     it('sends reasoning with provider data to a model that takes it back', async () => {
       expect(await sent(true)).toEqual([tagged, plain, new TextBlock('done')])
+    })
+  })
+
+  describe('server tool blocks', () => {
+    const shellSpec: ToolSpec = {
+      name: 'shell',
+      description: 'Run shell.',
+      inputSchema: { type: 'object', properties: {} },
+    }
+    const block = (loadedTools: string[]): ServerToolBlock =>
+      new ServerToolBlock({
+        loadedTools,
+        providerData: { provider: 'anthropic', modelId: 'claude-haiku-4-5', data: { type: 'tool_search_tool_result' } },
+      })
+    async function sent(content: ContentBlock[], capabilities: object): Promise<ContentBlock[]> {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      vi.spyOn(model, 'modelInfo', 'get').mockReturnValue({ capabilities })
+      const spy = vi.spyOn(model, 'streamAggregated')
+      const messages = [userMessage('go'), new Message({ role: 'assistant', content }), userMessage('next')]
+      await drain(new ModelProxy(model).streamAggregated(messages, { toolSpecs: [shellSpec] }))
+      return spy.mock.calls[0]![0][1]!.content
+    }
+
+    it('sends a block to a natively deferring model of the provider that wrote it', async () => {
+      const capabilities = { deferredToolLoading: 'native', reasoningProvider: 'anthropic' }
+      expect(await sent([block(['shell']), new TextBlock('done')], capabilities)).toEqual([
+        block(['shell']),
+        new TextBlock('done'),
+      ])
+    })
+
+    it.each([
+      ['a model that takes stubs', { deferredToolLoading: 'stubs', reasoningProvider: 'anthropic' }],
+      ["another provider's native model", { deferredToolLoading: 'native', reasoningProvider: 'openai_responses' }],
+    ])('sends the tools a block loaded as text to %s', async (_name, capabilities) => {
+      expect(await sent([block(['shell']), block([]), new TextBlock('done')], capabilities)).toEqual([
+        new TextBlock(`shell parameters: ${JSON.stringify(shellSpec.inputSchema)}`),
+        new TextBlock('done'),
+      ])
+    })
+
+    it('keeps a turn that held only a block that loaded nothing as blank text', async () => {
+      expect(await sent([block([])], { deferredToolLoading: 'stubs' })).toEqual([new TextBlock('[blank text]')])
     })
   })
 
