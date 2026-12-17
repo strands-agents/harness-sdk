@@ -148,7 +148,7 @@ export function makeGraph({
       const streamer = new AgentToolStreamer<MultiAgentResult>({
         interruptState: (toolContext.agent as unknown as { _interruptState?: InterruptState })._interruptState,
         toolUseId,
-        namespace: 'graph',
+        namespace: 'v1:graph',
         raiseUnfinished: true,
       })
       const { task, specs, edges } = resolveGraph(input, { axes, maxNodes, maxEdges })
@@ -174,7 +174,7 @@ export function makeGraph({
 
       // Stable ids let the stored turn be loaded into the graph rebuilt on resume.
       const graph = new Graph({
-        id: `graph:${encodeURIComponent(toolUseId)}`,
+        id: `${streamer.namespace}:${encodeURIComponent(toolUseId)}`,
         // Keyed by the model's node name, since an AgentNode otherwise takes its agent's id.
         nodes: agents.map((agent, index) => Object.assign(new AgentNode({ agent }), { id: specs[index]!.name! })),
         edges,

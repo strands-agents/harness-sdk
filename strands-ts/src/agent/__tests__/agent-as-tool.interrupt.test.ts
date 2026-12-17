@@ -12,7 +12,7 @@ import type { ToolContext } from '../../tools/tool.js'
 import type { JSONValue } from '../../types/json.js'
 
 const INNER_ID = 'tool:inner-1:confirm'
-const OUTER_ID = 'agent_as_tool:outer-1:tool:inner-1:confirm'
+const OUTER_ID = 'v1:agent_as_tool:outer-1:tool:inner-1:confirm'
 
 /** A sub-agent whose only tool asks for confirmation, and the orchestrator that calls it once. */
 function nested(
@@ -194,8 +194,8 @@ describe('AgentAsTool interrupts', () => {
     const stream = vi.spyOn(sub, 'stream')
     const tool = new AgentAsTool({ agent: sub, preserveContext: true })
 
-    const mine = `agent_as_tool:${encodeURIComponent('tool:123')}:interrupt-1`
-    const other = `agent_as_tool:${encodeURIComponent('tool:123:extra')}:interrupt-1`
+    const mine = `v1:agent_as_tool:${encodeURIComponent('tool:123')}:interrupt-1`
+    const other = `v1:agent_as_tool:${encodeURIComponent('tool:123:extra')}:interrupt-1`
     const parentState = new InterruptState()
     parentState.registerInterrupt(new Interrupt({ id: mine, name: 'confirm' }))
     parentState.registerInterrupt(new Interrupt({ id: other, name: 'confirm' }))
@@ -234,7 +234,7 @@ describe('AgentAsTool interrupts', () => {
 
   it('does not adopt an interrupt that belongs to another tool call', async () => {
     const { orch, sub, confirmedCount } = nested()
-    const foreign = 'agent_as_tool:tool-999:tool:inner-1:confirm'
+    const foreign = 'v1:agent_as_tool:tool-999:tool:inner-1:confirm'
     interruptState(orch).registerInterrupt(new Interrupt({ id: foreign, name: 'confirm' }))
     interruptState(orch).activate()
     interruptState(sub).registerInterrupt(new Interrupt({ id: 'stale', name: 'stale' }))
@@ -265,7 +265,7 @@ describe('AgentAsTool interrupts', () => {
   it('re-raises only the interrupts the stored turn still awaits', async () => {
     const { orch, sub } = nested()
     await orch.invoke('Test')
-    const finished = 'agent_as_tool:outer-1:tool:inner-0:earlier'
+    const finished = 'v1:agent_as_tool:outer-1:tool:inner-0:earlier'
     interruptState(orch).registerInterrupt(new Interrupt({ id: finished, name: 'earlier' }))
     const unloadable = sub.takeSnapshot({ preset: 'session' })
     storedTurns(orch)['outer-1'] = { ...unloadable, schemaVersion: '0.0' } as unknown as JSONValue
@@ -306,8 +306,8 @@ describe('AgentAsTool interrupts', () => {
 
     expect(result.stopReason).toBe('interrupt')
     expect(result.interrupts?.map((i) => i.id).sort()).toEqual([
-      'agent_as_tool:call-a:tool:a-inner:confirm',
-      'agent_as_tool:call-b:tool:b-inner:confirm',
+      'v1:agent_as_tool:call-a:tool:a-inner:confirm',
+      'v1:agent_as_tool:call-b:tool:b-inner:confirm',
     ])
   })
 })

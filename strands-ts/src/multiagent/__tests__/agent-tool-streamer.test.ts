@@ -275,6 +275,44 @@ describe('AgentToolStreamer', () => {
     expect(parentState.context[TURNS_KEY]).toEqual({})
   })
 
+  it.each([
+    ['a v1: interrupt', 'v1:test:t:approval', 'v1:test'],
+    ['an interrupt saved before the v1: namespace', 'test:t:approval', 'test'],
+  ])('resumes %s under the namespace it was saved with', async (_, id, namespace) => {
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    child._interruptState.registerInterrupt(new Interrupt({ id: 'approval', name: 'confirm' }))
+    child._interruptState.activate()
+    const parentState = new InterruptState()
+    parentState.registerInterrupt(new Interrupt({ id, name: 'confirm' }))
+    parentState.context[TURNS_KEY] = { t: child.takeSnapshot({ preset: 'session' }) as unknown as JSONValue }
+    parentState.activate()
+    parentState.resume([new InterruptResponseContent({ interruptId: id, response: 'approved' })])
+    const tool = new AgentToolStreamer<AgentResult>({
+      interruptState: parentState,
+      toolUseId: 't',
+      namespace: 'v1:test',
+    })
+
+    expect(tool.namespace).toBe(namespace)
+    expect(tool.isResuming()).toBe(true)
+    const responses = await tool.resume(
+      AGENT_ADAPTER,
+      new Agent({ model: new MockMessageModel(), printer: false }),
+      'x'
+    )
+
+    expect(responses).toEqual([new InterruptResponseContent({ interruptId: 'approval', response: 'approved' })])
+  })
+
+  it('uses the v1: namespace when an old-namespace interrupt is not being resumed', () => {
+    const parentState = new InterruptState()
+    parentState.registerInterrupt(new Interrupt({ id: 'test:t:approval', name: 'confirm' }))
+
+    const tool = new AgentToolStreamer({ interruptState: parentState, toolUseId: 't', namespace: 'v1:test' })
+
+    expect(tool.namespace).toBe('v1:test')
+  })
+
   // guards against a built-in toolUseId resolving to an Object.prototype member as the stored turn (#6903)
   it('resumes a built-in toolUseId with no stored turn as missing', async () => {
     const state = new InterruptState()

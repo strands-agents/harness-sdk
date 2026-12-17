@@ -663,7 +663,7 @@ describe('subagent tool', () => {
       const first = confirmingParent(storage, { asyncBuilder })
       const interrupted = await first.parent.invoke('go')
       const interruptId = interrupted.interrupts![0]!.id
-      expect(interruptId).toBe('subagent:t1:tool:c1:confirm')
+      expect(interruptId).toBe('v1:subagent:t1:tool:c1:confirm')
       expect(Object.keys(storedTurns(first.parent))).toEqual(['t1'])
 
       // Process boundary: every agent is rebuilt and only the session survives.
@@ -700,7 +700,7 @@ describe('subagent tool', () => {
 
     it('raises the interrupts again when none were answered', async () => {
       const state = new InterruptState()
-      state.registerInterrupt(new Interrupt({ id: 'subagent:t1:i1', name: 'confirm' }))
+      state.registerInterrupt(new Interrupt({ id: 'v1:subagent:t1:i1', name: 'confirm' }))
       state.activate()
       const parent = parentAgent()
       parent._interruptState = state
@@ -712,15 +712,17 @@ describe('subagent tool', () => {
       ).catch((caught: unknown) => caught)
 
       expect(error).toBeInstanceOf(InterruptError)
-      expect((error as InterruptError).interrupts.map((interrupt) => interrupt.id)).toEqual(['subagent:t1:i1'])
+      expect((error as InterruptError).interrupts.map((interrupt) => interrupt.id)).toEqual(['v1:subagent:t1:i1'])
     })
 
     it('returns an error when the interrupted child turn is not available', async () => {
       vi.spyOn(logger, 'error').mockImplementation(() => {})
       const parent = parentAgent()
-      parent._interruptState.registerInterrupt(new Interrupt({ id: 'subagent:t1:i1', name: 'confirm' }))
+      parent._interruptState.registerInterrupt(new Interrupt({ id: 'v1:subagent:t1:i1', name: 'confirm' }))
       parent._interruptState.activate()
-      parent._interruptState.resume([new InterruptResponseContent({ interruptId: 'subagent:t1:i1', response: 'yes' })])
+      parent._interruptState.resume([
+        new InterruptResponseContent({ interruptId: 'v1:subagent:t1:i1', response: 'yes' }),
+      ])
       const builder = (): Agent => new Agent({ model: new MockMessageModel(), printer: false })
 
       const { result } = await run(makeSubagent({ builder }), { task: 'x' }, { agent: parent })
@@ -761,7 +763,7 @@ describe('subagent tool', () => {
       const interrupted = await parent.invoke('go')
 
       expect(interrupted.stopReason).toBe('interrupt')
-      const interruptId = 'subagent:t1:tool:inner-1:confirm'
+      const interruptId = 'v1:subagent:t1:tool:inner-1:confirm'
       expect(interrupted.interrupts).toMatchObject([{ id: interruptId, name: 'confirm', reason: 'Please confirm' }])
 
       const result = await parent.invoke([new InterruptResponseContent({ interruptId, response: 'yes' })])
@@ -790,7 +792,39 @@ describe('subagent tool', () => {
       const parent = new Agent({ model, tools: [subagent, confirmTool], printer: false })
 
       const first = await parent.invoke('go')
-      expect(first.interrupts).toMatchObject([{ id: 'subagent:t1:tool:inner-1:confirm' }])
+      expect(first.interrupts).toMatchObject([{ id: 'v1:subagent:t1:tool:inner-1:confirm' }])
+
+      const second = await parent.invoke([
+        new InterruptResponseContent({ interruptId: 'v1:subagent:t1:tool:inner-1:confirm', response: 'A' }),
+      ])
+      expect(second.interrupts).toMatchObject([{ id: 'v1:subagent:t1:tool:inner-2:confirm' }])
+
+      const result = await parent.invoke([
+        new InterruptResponseContent({ interruptId: 'v1:subagent:t1:tool:inner-2:confirm', response: 'B' }),
+      ])
+
+      expect(result.toString()).toBe('parent done')
+      expect(seen).toEqual(['A', 'B'])
+    })
+
+    it('resumes an interrupt saved before the v1: namespace and keeps its namespace on the next interrupt', async () => {
+      const seen: string[] = []
+      const confirmTool = createMockTool('confirmTool', (context) => {
+        const response = context.interrupt({ name: 'confirm', reason: 'Please confirm' })
+        seen.push(String(response))
+        return 'ok'
+      })
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'subagent', toolUseId: 't1', input: { task: 'confirm twice' } })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'inner-1', input: {} })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'inner-2', input: {} })
+        .addTurn({ type: 'textBlock', text: 'child report' })
+        .addTurn({ type: 'textBlock', text: 'parent done' })
+      const parent = new Agent({ model, tools: [subagent, confirmTool], printer: false })
+      await parent.invoke('go')
+      // Rewrite the ids to the format strands-ts saved before `v1:`.
+      const saved = JSON.stringify(parent._interruptState.toJSON()).replaceAll('v1:subagent:', 'subagent:')
+      Object.assign(parent._interruptState, InterruptState.fromJSON(JSON.parse(saved)))
 
       const second = await parent.invoke([
         new InterruptResponseContent({ interruptId: 'subagent:t1:tool:inner-1:confirm', response: 'A' }),

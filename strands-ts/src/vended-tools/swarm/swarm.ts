@@ -147,7 +147,7 @@ export function makeSwarm({
       const streamer = new AgentToolStreamer<MultiAgentResult>({
         interruptState: (toolContext.agent as unknown as { _interruptState?: InterruptState })._interruptState,
         toolUseId,
-        namespace: 'swarm',
+        namespace: 'v1:swarm',
         raiseUnfinished: true,
       })
       const { task, specs, entryIndex } = resolveSwarm(input, { axes, maxAgents })
@@ -166,7 +166,7 @@ export function makeSwarm({
 
       // A stable id lets the stored turn be loaded into the swarm rebuilt on resume.
       const swarm = new Swarm({
-        id: `swarm:${encodeURIComponent(toolUseId)}`,
+        id: `${streamer.namespace}:${encodeURIComponent(toolUseId)}`,
         nodes: agents,
         start: agents[entryIndex]!.id,
         ...limits,

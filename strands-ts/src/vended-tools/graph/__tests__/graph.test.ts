@@ -73,9 +73,9 @@ function errorResult(text: string | RegExp): unknown {
   })
 }
 
-/** A parent resuming with an answer to `graph:t1:approval`; `turn` is stored as the interrupted graph. */
+/** A parent resuming with an answer to `v1:graph:t1:approval`; `turn` is stored as the interrupted graph. */
 function resumingParent(turn?: JSONValue): { parent: Agent; answered: Interrupt } {
-  const answered = new Interrupt({ id: 'graph:t1:approval', name: 'confirm' })
+  const answered = new Interrupt({ id: 'v1:graph:t1:approval', name: 'confirm' })
   const parent = new Agent({ model: new MockMessageModel(), printer: false })
   const state = interruptState(parent)
   state.registerInterrupt(answered)
@@ -371,14 +371,44 @@ describe('graph tool', () => {
       const interrupted = await parent.invoke('start')
       expect(interrupted.stopReason).toBe('interrupt')
       expect(interrupted.interrupts).toMatchObject([
-        { id: expect.stringMatching(/^graph:p1:/), reason: 'Approve?', source: 'tool' },
+        { id: expect.stringMatching(/^v1:graph:p1:/), reason: 'Approve?', source: 'tool' },
       ])
-      expect(storedTurns(parent)['p1']).toMatchObject({ scope: 'multiAgent', data: { orchestratorId: 'graph:p1' } })
+      expect(storedTurns(parent)['p1']).toMatchObject({ scope: 'multiAgent', data: { orchestratorId: 'v1:graph:p1' } })
       const result = await parent.invoke([
         new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'approved' }),
       ])
 
       expect(result.toString()).toBe('parent final')
+      expect(parent.messages[2]!.content).toEqual([
+        new ToolResultBlock({ toolUseId: 'p1', status: 'success', content: [new TextBlock('a: a done\nb: b done')] }),
+      ])
+    })
+
+    it('resumes an interrupt saved before the v1: namespace', async () => {
+      const seen: string[] = []
+      const confirmTool = createMockTool('confirmTool', (context) => {
+        seen.push(String(context.interrupt({ name: 'confirm' })))
+        return 'ok'
+      })
+      const model = toolUseTurn(new MockMessageModel(), 'graph', { task: 'go', nodes: NODES, edges: EDGES }, 'p1')
+      toolUseTurn(model, 'confirmTool', {}, 'c1')
+        .addTurn({ type: 'textBlock', text: 'a done' })
+        .addTurn({ type: 'textBlock', text: 'b done' })
+        .addTurn({ type: 'textBlock', text: 'parent final' })
+      const parent = new Agent({ model, tools: [graph, confirmTool], printer: false })
+      const interrupted = await parent.invoke('start')
+      expect(interrupted.interrupts).toMatchObject([{ id: 'v1:graph:p1:tool:c1:confirm' }])
+      // Rewrite the ids and the stored graph id to the format strands-ts saved before `v1:`.
+      const saved = JSON.stringify(interruptState(parent).toJSON()).replaceAll('v1:graph:', 'graph:')
+      Object.assign(interruptState(parent), InterruptState.fromJSON(JSON.parse(saved)))
+      expect(storedTurns(parent)['p1']).toMatchObject({ data: { orchestratorId: 'graph:p1' } })
+
+      const result = await parent.invoke([
+        new InterruptResponseContent({ interruptId: 'graph:p1:tool:c1:confirm', response: 'approved' }),
+      ])
+
+      expect(result.toString()).toBe('parent final')
+      expect(seen).toEqual(['approved'])
       expect(parent.messages[2]!.content).toEqual([
         new ToolResultBlock({ toolUseId: 'p1', status: 'success', content: [new TextBlock('a: a done\nb: b done')] }),
       ])

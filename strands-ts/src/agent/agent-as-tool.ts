@@ -194,7 +194,7 @@ export class AgentAsTool extends Tool {
       const streamer = new AgentToolStreamer<AgentResult>({
         interruptState: (toolContext.agent as unknown as { _interruptState?: InterruptState })._interruptState,
         toolUseId,
-        namespace: 'agent_as_tool',
+        namespace: 'v1:agent_as_tool',
         persistInterruptedTurn: !this._preserveContext,
       })
       const adapter = new ChildAgentAdapter({ label: `Agent '${this.name}'`, name: this.name })

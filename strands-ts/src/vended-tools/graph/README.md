@@ -98,7 +98,7 @@ Returns each completed node's output as `name: output` lines, using the node nam
 result with the partial output when the graph does not complete (a node fails, or a step or time limit is hit), with
 each failed node rendered as `name: failed: error`, and an error result when the input is invalid.
 
-If a node stops on interrupts, they are raised on the parent with the id `graph:<toolUseId>:<nodeInterruptId>`
+If a node stops on interrupts, they are raised on the parent with the id `v1:graph:<toolUseId>:<nodeInterruptId>`
 (`toolUseId` URI-encoded) and the node's original `name` and `reason`. The interrupted graph's state is stored in the
 parent's interrupt state, so resuming the parent resumes the graph, including after the parent is restored from a
 session. On resume the graph's agents are rebuilt from the same input. Nodes are keyed by their names, so a custom

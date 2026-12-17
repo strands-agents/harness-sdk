@@ -322,7 +322,7 @@ describe('swarm tool', () => {
 
       let result = await parent.invoke('start')
       expect(result.interrupts?.map((interrupt) => interrupt.id)).toEqual(
-        ['A', 'B'].map((question) => `swarm:p1:tool:c${question}:confirm`)
+        ['A', 'B'].map((question) => `v1:swarm:p1:tool:c${question}:confirm`)
       )
       const seen: unknown[] = []
       while (result.stopReason === 'interrupt') {
@@ -333,7 +333,7 @@ describe('swarm tool', () => {
 
       expect(seen).toEqual(
         ['A', 'B'].map((question) => ({
-          id: `swarm:p1:tool:c${question}:confirm`,
+          id: `v1:swarm:p1:tool:c${question}:confirm`,
           name: 'confirm',
           reason: question,
         }))
@@ -372,7 +372,7 @@ describe('swarm tool', () => {
           .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'c1', input: {} })
       )
       const interrupted = await first.invoke('start')
-      expect(interrupted.interrupts?.map((interrupt) => interrupt.id)).toEqual(['swarm:p1:tool:c1:confirm'])
+      expect(interrupted.interrupts?.map((interrupt) => interrupt.id)).toEqual(['v1:swarm:p1:tool:c1:confirm'])
       expect(Object.keys(storedTurns(first))).toEqual(['p1'])
 
       // Process boundary: every agent is rebuilt and only the session survives.
@@ -387,12 +387,55 @@ describe('swarm tool', () => {
           .addTurn({ type: 'textBlock', text: 'parent final' })
       )
       const result = await second.invoke([
-        new InterruptResponseContent({ interruptId: 'swarm:p1:tool:c1:confirm', response: 'yes' }),
+        new InterruptResponseContent({ interruptId: 'v1:swarm:p1:tool:c1:confirm', response: 'yes' }),
       ])
 
       expect(result.toString()).toBe('parent final')
       expect(confirmed).toBe(1)
       expect(second.messages.at(-2)!.content).toEqual([
+        new ToolResultBlock({ toolUseId: 'p1', status: 'success', content: [new TextBlock('a: Done!')] }),
+      ])
+    })
+
+    it('resumes an interrupt saved before the v1: namespace', async () => {
+      let confirmed = 0
+      const confirmTool = createMockTool('confirmTool', (context) => {
+        context.interrupt({ name: 'confirm' })
+        confirmed += 1
+        return 'ok'
+      })
+      const parent = new Agent({
+        model: new MockMessageModel()
+          .addTurn({
+            type: 'toolUseBlock',
+            name: 'swarm',
+            toolUseId: 'p1',
+            input: { task: 'go', agents: [{ name: 'a', instructions: 'Do.' }] },
+          })
+          .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'c1', input: {} })
+          .addTurn({
+            type: 'toolUseBlock',
+            name: 'strands_structured_output',
+            toolUseId: 'so',
+            input: { message: 'Done!' },
+          })
+          .addTurn({ type: 'textBlock', text: 'parent final' }),
+        tools: [swarm, confirmTool],
+        printer: false,
+      })
+      await parent.invoke('start')
+      // Rewrite the ids and the stored swarm id to the format strands-ts saved before `v1:`.
+      const saved = JSON.stringify(interruptState(parent).toJSON()).replaceAll('v1:swarm:', 'swarm:')
+      Object.assign(interruptState(parent), InterruptState.fromJSON(JSON.parse(saved)))
+      expect(storedTurns(parent)['p1']).toMatchObject({ data: { orchestratorId: 'swarm:p1' } })
+
+      const result = await parent.invoke([
+        new InterruptResponseContent({ interruptId: 'swarm:p1:tool:c1:confirm', response: 'yes' }),
+      ])
+
+      expect(result.toString()).toBe('parent final')
+      expect(confirmed).toBe(1)
+      expect(parent.messages.at(-2)!.content).toEqual([
         new ToolResultBlock({ toolUseId: 'p1', status: 'success', content: [new TextBlock('a: Done!')] }),
       ])
     })
@@ -419,14 +462,14 @@ describe('swarm tool', () => {
 
       expect(error).toBeInstanceOf(InterruptError)
       expect((error as InterruptError).interrupts).toMatchObject([
-        { id: 'swarm:t1:tool:c1:confirm', name: 'confirm', reason: 'ok?', source: 'tool' },
+        { id: 'v1:swarm:t1:tool:c1:confirm', name: 'confirm', reason: 'ok?', source: 'tool' },
       ])
-      expect(storedTurns(parent)['t1']).toMatchObject({ scope: 'multiAgent', data: { orchestratorId: 'swarm:t1' } })
+      expect(storedTurns(parent)['t1']).toMatchObject({ scope: 'multiAgent', data: { orchestratorId: 'v1:swarm:t1' } })
     })
 
     it('raises the interrupt again and keeps the turn when an agent cannot be rebuilt on resume', async () => {
       vi.spyOn(logger, 'warn').mockImplementation(() => {})
-      const answered = new Interrupt({ id: 'swarm:t1:approval', name: 'confirm' })
+      const answered = new Interrupt({ id: 'v1:swarm:t1:approval', name: 'confirm' })
       const awaited = new MultiAgentState({ nodeIds: ['a'] })
       awaited.node('a')!.status = Status.INTERRUPTED
       awaited.node('a')!.interrupts = [new Interrupt({ id: 'approval', name: 'confirm' })]

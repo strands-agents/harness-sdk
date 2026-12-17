@@ -210,6 +210,8 @@ export class AgentToolStreamer<TResult = unknown> {
   error: string | undefined
 
   private readonly _interruptState: InterruptState | undefined
+  /** The interrupt id namespace in effect: the old one, without `v1:`, while resuming an interrupt saved before it. */
+  readonly namespace: string
   private readonly _toolUseId: string
   private readonly _prefix: string
   private readonly _persistInterruptedTurn: boolean
@@ -229,7 +231,16 @@ export class AgentToolStreamer<TResult = unknown> {
   }) {
     this._interruptState = config.interruptState
     this._toolUseId = config.toolUseId
-    this._prefix = `${config.namespace}:${encodeURIComponent(config.toolUseId)}:`
+    const toolUseId = encodeURIComponent(config.toolUseId)
+    // Sessions saved before strands-ts used the `v1:` namespaces resume and re-interrupt under the old ids.
+    const legacy = config.namespace.replace(/^v1:/, '')
+    const state = config.interruptState
+    const isLegacy =
+      legacy !== config.namespace &&
+      state?.activated === true &&
+      Object.keys(state.interrupts).some((id) => id.startsWith(`${legacy}:${toolUseId}:`))
+    this.namespace = isLegacy ? legacy : config.namespace
+    this._prefix = `${this.namespace}:${toolUseId}:`
     this._persistInterruptedTurn = config.persistInterruptedTurn ?? true
     this._raiseUnfinished = config.raiseUnfinished ?? false
   }

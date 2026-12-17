@@ -258,7 +258,7 @@ class SubagentTool extends Tool {
     const streamer = new AgentToolStreamer<AgentResult>({
       interruptState: (parent as unknown as { _interruptState?: InterruptState } | undefined)?._interruptState,
       toolUseId,
-      namespace: 'subagent',
+      namespace: 'v1:subagent',
     })
 
     try {

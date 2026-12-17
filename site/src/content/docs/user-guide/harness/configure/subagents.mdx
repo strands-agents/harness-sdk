@@ -203,7 +203,7 @@ the value to `0` to remove the `subagent` tool entirely:
     option is gone. `AgentSpec` has no `task`, `context`, or `last_messages`
     field, `Option` uses `new Option(name, value, description)`, the depth budget
     is stored under `strands.subagent_depth`, child interrupt ids use
-    `subagent:<toolUseId>:<id>`, and a depth of `0` removes the tool.
+    `v1:subagent:<toolUseId>:<id>`, and a depth of `0` removes the tool.
   </Tab>
   <Tab label="Rust">
     The harness uses the SDK `subagent` tool directly. A depth of `0` removes it.

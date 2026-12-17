@@ -93,7 +93,7 @@ Returns the child's final response as text. Returns an error result when `task` 
 depth limit is reached, the child throws or is cancelled, or the child stops on a limit, a content filter, or a refusal
 (with any partial output).
 
-If the child stops on an interrupt, it is raised on the parent with the id `subagent:<toolUseId>:<childInterruptId>`
+If the child stops on an interrupt, it is raised on the parent with the id `v1:subagent:<toolUseId>:<childInterruptId>`
 (`toolUseId` URI-encoded). The child's interrupted turn is stored in the parent's interrupt state, so resuming the
 parent rebuilds the child from the same input (calling `builder` again) and resumes it, including after the parent is
 restored from a session.
