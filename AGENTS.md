@@ -222,8 +222,9 @@ Check the diff for new code in one package that reaches into another package's p
   `obj['_x']`, `Reflect.get/set/defineProperty`, `as unknown as { _x }`, `as any`), `'_x' in obj`, and assignments to
   another package's prototype;
 - Python: `getattr`, `setattr` or `hasattr` with a `"_…"` name, or `obj._x`, on another package's object, and imports
-  from another package's `_`-prefixed module (`strands._…` outside `strands-py`);
-- Rust: a `#[doc(hidden)]` item used from another crate.
+  from any `_`-prefixed module path of another package (`strands._x`, `strands.types._x`, outside `strands-py`);
+- Rust: a `#[doc(hidden)]` item used from another crate, other than the `__private` paths that `strands-macros`
+  generates.
 
 Not findings: private access between modules of the same package, `this._x` or `self._x` on the package's own
 classes, protocol wire fields that start with `_` (ACP `_meta`), imports from an exported `/internal` entry point,
