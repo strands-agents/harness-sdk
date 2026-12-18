@@ -136,8 +136,8 @@ def test_public_agent_card(mock_strands_agent):
     assert card.description == "A test agent for unit testing"
     assert list(card.supported_interfaces) == _jsonrpc_interfaces("http://127.0.0.1:9000/")
     assert card.version == "0.0.1"
-    assert card.default_input_modes == ["text"]
-    assert card.default_output_modes == ["text"]
+    assert card.default_input_modes == ["text/plain"]
+    assert card.default_output_modes == ["text/plain"]
     assert card.skills == []
     assert card.capabilities == a2a_agent.capabilities
 
