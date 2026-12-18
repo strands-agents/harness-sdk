@@ -945,6 +945,47 @@ describe('background strands-evals runs', () => {
     expect(sessions.optimize.setObjective).toHaveBeenCalledWith({ expression, constraints })
   })
 
+  it('shouldTakeADerivedMetricInTheObjectiveWhenTheSkillPassesDerived', async () => {
+    const { call, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+    const args = ['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:cost', '--constraint', 'Helpfulness>=0.8']
+
+    await call('strands_dev_run_background', optimizeRun(args))
+
+    expect(sessions.optimize.setObjective).toHaveBeenCalledWith({
+      expression: 'Minimize(cost)',
+      constraints: 'Helpfulness >= 0.8',
+    })
+    expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--derived', 'hooks.py:DERIVED'])
+  })
+
+  it('shouldGiveTheObjectiveWarningWhenItStartsTheRun', async () => {
+    const { call, optimize, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+    vi.mocked(sessions.optimize.plan).mockImplementation(() =>
+      setTimeout(
+        () => optimize.set({ step: 'setup', plan: { ...plan(), objectiveWarning: 'The objective warning.' } }),
+        0
+      )
+    )
+
+    const result = await call('strands_dev_run_background', optimizeRun(['--objective', 'minimize:tokens']))
+
+    expect(result).toMatchObject({ status: 'started', warning: 'The objective warning.' })
+  })
+
+  it('shouldRefuseDerivedMetricsThatNoGoalOfTheSkillNames', async () => {
+    const { tool, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+
+    await expect(
+      tool('strands_dev_run_background').run(
+        optimizeRun(['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:tokens'])
+      )
+    ).rejects.toThrow('--derived is passed, but no goal or constraint names a derived metric.')
+    expect(sessions.optimize.start).not.toHaveBeenCalled()
+  })
+
   it('shouldRefuseAnObjectiveThatIsNotAnEvaluatorOfTheExperiment', async () => {
     const { tool, sessions, experiments } = setup()
     await saveExperimentFile(experiments, ['OutputEvaluator'])

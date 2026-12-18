@@ -79,6 +79,21 @@ describe('background flags', () => {
     expect(() => optimizeFlagSettings(args)).toThrow(message)
   })
 
+  it('shouldPassTheDerivedMetricsOnUnchanged', () => {
+    expect(
+      optimizeFlagSettings([
+        '--derived',
+        'hooks.py:DERIVED',
+        '--derived=pkg.costs:COST',
+        '--objective',
+        'minimize:cost',
+      ])
+    ).toMatchObject({
+      objective: 'Minimize(cost)',
+      passed: ['--derived', 'hooks.py:DERIVED', '--derived', 'pkg.costs:COST'],
+    })
+  })
+
   it('shouldTakeASplitWithNoTestCasesANegativeSeedAndIgnoreTheLoggingFlags', () => {
     expect(optimizeFlagSettings(['--split', '0.7,0.3,0', '--seed', '-3', '--verbose', '-v', '--debug'])).toMatchObject({
       split: [0.7, 0.3, 0],

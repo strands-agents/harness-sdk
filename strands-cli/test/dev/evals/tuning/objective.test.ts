@@ -29,6 +29,84 @@ describe('optimize objective', () => {
     ).toEqual({})
   })
 
+  it('shouldTakeAnotherPlainNameAsADerivedMetricOnlyWhenTheRunHasDerivedMetrics', () => {
+    const objective = { expression: 'Minimize(cost)', constraints: 'Contains >= baseline - 0.05, cost <= 0.05' }
+
+    expect(checkEvalsObjective(objective, EVALUATORS, true)).toEqual({})
+    expect(checkEvalsObjective(objective, EVALUATORS).problem).toContain('cost is not an evaluator')
+    expect(
+      checkEvalsObjective({ expression: 'Minimize("unit-cost")', constraints: '' }, EVALUATORS, true).problem
+    ).toContain('strands dev takes only a plain name for a derived metric')
+  })
+
+  it.each([
+    ['NoObjective', '', ''],
+    ['OnlyEvaluatorAndUsageGoals', 'Minimize(tokens)', 'Contains >= 0.8'],
+  ])('shouldRefuseDerivedMetricsThatNoGoalNamesWhenThereIs%s', (_case, expression, constraints) => {
+    expect(checkEvalsObjective({ expression, constraints }, EVALUATORS, true).problem).toBe(
+      '--derived is passed, but no goal or constraint names a derived metric.'
+    )
+  })
+
+  it.each([
+    ['WeightedSum', 'WeightedSum(Maximize(Contains), Minimize(cost))'],
+    ['Pareto', 'Pareto(Maximize(Contains), Minimize(cost))'],
+  ])('shouldAskForTheScaleOfADerivedMetricInside%s', (combination, expression) => {
+    expect(checkEvalsObjective({ expression, constraints: '' }, EVALUATORS, true).problem).toBe(
+      'strands dev takes cost as derived, since no evaluator of this experiment has that name, so it needs a scale= ' +
+        `inside ${combination}: the size of a change in cost that matters, such as Minimize(cost, scale=0.01).`
+    )
+    const scaled = expression.replace('Minimize(cost)', 'Minimize(cost, scale=0.01)')
+    expect(checkEvalsObjective({ expression: scaled, constraints: '' }, EVALUATORS, true)).toEqual({})
+  })
+
+  it('shouldRefuseAMisspelledEvaluatorInsideAWeightedSumAsAnUnscaledDerivedMetric', () => {
+    const expression = 'WeightedSum(Maximize(Contain), Minimize(cost, scale=0.01))'
+
+    expect(checkEvalsObjective({ expression, constraints: '' }, EVALUATORS, true).problem).toBe(
+      'strands dev takes Contain as derived, since no evaluator of this experiment has that name, so it needs a ' +
+        'scale= inside WeightedSum: the size of a change in Contain that matters, such as Maximize(Contain, scale=0.01).'
+    )
+  })
+
+  it.each([
+    [
+      'AUsageGoalAndADerivedConstraint',
+      'Minimize(tokens)',
+      'cost <= 0.05',
+      'Every goal is a usage number, so a broken agent can look best. strands dev takes cost as derived',
+    ],
+    [
+      'ADerivedGoal',
+      'Maximize(quality_per_dollar)',
+      '',
+      'Every goal is a usage or derived number, so a broken agent can look best, unless a derived metric reads an evaluator score. strands dev takes quality_per_dollar as derived',
+    ],
+  ])('shouldSayWhatKindOfNumberEachGoalIsWhenThereIs%s', (_case, expression, constraints, warning) => {
+    expect(checkEvalsObjective({ expression, constraints }, EVALUATORS, true).warning).toContain(warning)
+  })
+
+  it('shouldNameTheGoalTakenAsDerivedWhenAMisspelledEvaluatorIsTheOnlyGoal', () => {
+    const { warning } = checkEvalsObjective(
+      { expression: 'Maximize(Contain)', constraints: 'cost <= 0.05' },
+      EVALUATORS,
+      true
+    )
+
+    expect(warning).toContain(
+      'strands dev takes Contain, cost as derived, since no evaluator of this experiment has that name.'
+    )
+  })
+
+  it.each([
+    ['NoEvaluatorFloor', 'Minimize(cost)', 'cost >= 0.01', true],
+    ['AnEvaluatorFloor', 'Minimize(cost)', 'Contains >= 0.8', false],
+  ])('shouldWarnAboutADerivedOnlyObjectiveWhenItHas%s', (_case, expression, constraints, warns) => {
+    const { warning } = checkEvalsObjective({ expression, constraints }, EVALUATORS, true)
+
+    expect(warning !== undefined).toBe(warns)
+  })
+
   it('shouldAcceptAQuotedNameThatIsNotAPlainWord', () => {
     expect(
       checkEvalsObjective({ expression: 'Maximize("refund-policy")', constraints: '"refund-policy" >= 0.5' }, [
