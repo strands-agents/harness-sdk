@@ -2,24 +2,25 @@
  * A2A-specific stream events yielded by A2AAgent.stream().
  */
 
-import type { Message, Task, TaskStatusUpdateEvent, TaskArtifactUpdateEvent } from '@a2a-js/sdk'
+import type { StreamResponse } from '@a2a-js/sdk'
 import { StreamEvent } from '../hooks/events.js'
 import type { AgentResultEvent } from '../hooks/events.js'
 
 /**
- * Union of raw A2A protocol event types received during streaming.
+ * Raw A2A protocol event received during streaming: a `StreamResponse` whose `payload` is one of a
+ * Message, a Task, a TaskStatusUpdateEvent or a TaskArtifactUpdateEvent.
  */
-export type A2AEventData = Message | Task | TaskStatusUpdateEvent | TaskArtifactUpdateEvent
+export type A2AEventData = StreamResponse
 
 /**
  * Event wrapping a raw A2A protocol streaming event.
  *
  * Yielded by `A2AAgent.stream()` for each event received from the remote agent.
- * The `event` property contains the raw A2A SDK event data, discriminated by `kind`:
+ * The `event` property contains the raw A2A SDK `StreamResponse`, discriminated by `payload.$case`:
  * - `'message'` — A2A Message
  * - `'task'` — A2A Task
- * - `'status-update'` — TaskStatusUpdateEvent
- * - `'artifact-update'` — TaskArtifactUpdateEvent
+ * - `'statusUpdate'` — TaskStatusUpdateEvent
+ * - `'artifactUpdate'` — TaskArtifactUpdateEvent
  */
 export class A2AStreamUpdateEvent extends StreamEvent {
   readonly type = 'a2aStreamUpdateEvent' as const

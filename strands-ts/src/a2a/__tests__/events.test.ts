@@ -3,12 +3,27 @@ import { A2AStreamUpdateEvent, A2AResultEvent } from '../events.js'
 import { AgentResult } from '../../types/agent.js'
 import { Message, TextBlock } from '../../types/messages.js'
 import { AgentMetrics } from '../../telemetry/meter.js'
+import { TaskState } from '@a2a-js/sdk'
 import type { A2AEventData } from '../events.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 
+function statusEvent(): A2AEventData {
+  return {
+    payload: {
+      $case: 'statusUpdate',
+      value: {
+        taskId: 'task-1',
+        contextId: 'ctx-1',
+        status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: undefined },
+        metadata: undefined,
+      },
+    },
+  }
+}
+
 describe('A2AStreamUpdateEvent', () => {
   it('creates instance with correct properties', () => {
-    const eventData = { kind: 'status-update', taskId: 'task-1', status: { state: 'working' } } as A2AEventData
+    const eventData = statusEvent()
     const event = new A2AStreamUpdateEvent(eventData)
 
     expect(event.type).toBe('a2aStreamUpdateEvent')
@@ -16,16 +31,14 @@ describe('A2AStreamUpdateEvent', () => {
   })
 
   describe('toJSON', () => {
-    const event = new A2AStreamUpdateEvent({
-      kind: 'status-update',
-      taskId: 'task-1',
-      status: { state: 'working' },
-    } as A2AEventData)
+    const event = new A2AStreamUpdateEvent(statusEvent())
 
     it('serializes', () => {
       expect(JSON.parse(JSON.stringify(event))).toStrictEqual({
         type: 'a2aStreamUpdateEvent',
-        event: { kind: 'status-update', taskId: 'task-1', status: { state: 'working' } },
+        event: {
+          payload: { $case: 'statusUpdate', value: { taskId: 'task-1', contextId: 'ctx-1', status: { state: 2 } } },
+        },
       })
     })
 
