@@ -1,12 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { Role, TaskState } from '@a2a-js/sdk'
-import type { Message, Part, SendMessageRequest, StreamResponse } from '@a2a-js/sdk'
-import { ClientFactory } from '@a2a-js/sdk/client'
+import type { Client } from '@a2a-js/sdk/client'
 import { Agent, tool } from '@strands-agents/sdk'
 import { A2AExpressServer } from '$/sdk/a2a/express-server.js'
-import { dataPart, textFromParts, textPart } from '$/sdk/a2a/adapters.js'
+import { dataPart, textPart } from '$/sdk/a2a/adapters.js'
+import { loadProtocol, protocol } from '$/sdk/a2a/compat.js'
 import { bedrock } from '../__fixtures__/model-providers.js'
+
+// Runs on the installed `@a2a-js/sdk` major: the requests and events are read through the compat layer.
+await loadProtocol()
 
 const approveTool = tool({
   name: 'approve_launch',
@@ -20,18 +22,23 @@ const approveTool = tool({
   },
 })
 
-function request(parts: Part[], taskId = ''): SendMessageRequest {
-  const message: Message = {
-    messageId: globalThis.crypto.randomUUID(),
-    contextId: '',
-    taskId,
-    role: Role.ROLE_USER,
-    parts,
-    metadata: undefined,
-    extensions: [],
-    referenceTaskIds: [],
+/** A request of the installed major carrying `parts`, sent to `taskId` when given. */
+function request(parts: unknown[], taskId?: string): Parameters<Client['sendMessageStream']>[0] {
+  const body = protocol().textRequest('') as { message: { parts: unknown[]; taskId?: string } }
+  body.message.parts = parts
+  if (taskId !== undefined) body.message.taskId = taskId
+  return body as Parameters<Client['sendMessageStream']>[0]
+}
+
+/** The task id and status parts of a status event, whichever major sent it. */
+function statusOf(event: unknown): { taskId: string; parts: unknown[] } {
+  if (protocol().major === 'v1') {
+    const value = (event as { payload: { value: { taskId: string; status: { message?: { parts: unknown[] } } } } })
+      .payload.value
+    return { taskId: value.taskId, parts: value.status.message?.parts ?? [] }
   }
-  return { tenant: '', message, configuration: undefined, metadata: undefined }
+  const value = event as { taskId: string; status: { message?: { parts: unknown[] } } }
+  return { taskId: value.taskId, parts: value.status.message?.parts ?? [] }
 }
 
 describe.skipIf(bedrock.skip)('A2A interrupt round trip', () => {
@@ -56,38 +63,39 @@ describe.skipIf(bedrock.skip)('A2A interrupt round trip', () => {
 
   afterAll(() => abort.abort())
 
-  async function collect(stream: AsyncIterable<StreamResponse>): Promise<StreamResponse[]> {
-    const events: StreamResponse[] = []
+  async function collect(stream: AsyncIterable<unknown>): Promise<unknown[]> {
+    const events: unknown[] = []
     for await (const event of stream) events.push(event)
     return events
   }
 
   it('parks the task on input-required over a stream, then resumes it with the answer', async () => {
-    const client = await new ClientFactory().createFromUrl(url)
+    const { eventView, readPart, createDefaultClientFactory } = protocol()
+    const factory = (await createDefaultClientFactory()) as { createFromUrl(url: string): Promise<Client> }
+    const client = await factory.createFromUrl(url)
 
     const first = await collect(client.sendMessageStream(request([textPart('Launch the spring campaign.')])))
 
-    expect(first[0]?.payload?.$case).toBe('task')
-    const parked = first.at(-1)?.payload
-    expect(parked?.$case).toBe('statusUpdate')
-    if (parked?.$case !== 'statusUpdate') return
-    expect(parked.value.status?.state).toBe(TaskState.TASK_STATE_INPUT_REQUIRED)
+    expect(eventView(first[0]).kind).toBe('task')
+    const parked = first.at(-1)
+    expect(eventView(parked)).toMatchObject({ kind: 'statusUpdate', state: 'input-required' })
 
-    const advertised = parked.value.status?.message?.parts.find((part) => part.content?.$case === 'data')
-    const { interrupts } = advertised?.content?.value as { interrupts: { interruptId: string }[] }
+    const { taskId, parts } = statusOf(parked)
+    const advertised = parts.map(readPart).find((part) => part?.type === 'data')
+    const { interrupts } = (advertised as { data: { interrupts: { interruptId: string }[] } }).data
     expect(interrupts).toHaveLength(1)
 
     const answer = dataPart({
       interruptResponse: { interruptId: interrupts[0]!.interruptId, response: { approved: true } },
     })
-    const second = await collect(client.sendMessageStream(request([answer], parked.value.taskId)))
+    const second = (await collect(client.sendMessageStream(request([answer], taskId)))).map(eventView)
 
-    expect(second[0]?.payload?.$case).toBe('task')
-    const done = second.at(-1)?.payload
-    expect(done?.$case === 'statusUpdate' && done.value.status?.state).toBe(TaskState.TASK_STATE_COMPLETED)
-    const texts = second.flatMap((event) =>
-      event.payload?.$case === 'artifactUpdate' ? [textFromParts(event.payload.value.artifact?.parts ?? [])] : []
+    // 1.x opens the resumed stream with the task; 0.3 moves the stored task by a status update.
+    expect(second[0]).toMatchObject(
+      protocol().major === 'v1' ? { kind: 'task' } : { kind: 'statusUpdate', state: 'working' }
     )
+    expect(second.at(-1)).toMatchObject({ kind: 'statusUpdate', state: 'completed' })
+    const texts = second.flatMap((view) => (view.artifact !== undefined ? [view.artifact.text] : []))
     expect(texts.join('').toLowerCase()).toContain('launch')
   })
 })

@@ -3,17 +3,20 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { Role, TaskState } from '@a2a-js/sdk'
-import type { Task } from '@a2a-js/sdk'
 import express from 'express'
 import { ClientFactory } from '@a2a-js/sdk/client'
+import type { Client } from '@a2a-js/sdk/client'
 import { Agent } from '@strands-agents/sdk'
 import { A2AAgent, A2AStreamUpdateEvent, A2AResultEvent } from '$/sdk/a2a/index.js'
 import { textPart } from '$/sdk/a2a/adapters.js'
+import { loadProtocol, protocol } from '$/sdk/a2a/compat.js'
 import { A2AExpressServer } from '$/sdk/a2a/express-server.js'
 import { TextBlock } from '$/sdk/types/messages.js'
 import { collectGenerator } from '$/sdk/__fixtures__/model-test-helpers.js'
 import { bedrock } from '../__fixtures__/model-providers.js'
+
+// Runs on the installed `@a2a-js/sdk` major: the requests and events are built and read through the compat layer.
+await loadProtocol()
 
 describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
   describe('serve', () => {
@@ -59,36 +62,19 @@ describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
       const factory = new ClientFactory()
       const rawClient = await factory.createFromUrl(`http://127.0.0.1:${a2aServer.port}`)
 
-      const result = (await rawClient.sendMessage({
-        tenant: '',
-        message: {
-          messageId: globalThis.crypto.randomUUID(),
-          contextId: '',
-          taskId: '',
-          role: Role.ROLE_USER,
-          parts: [
-            {
-              content: { $case: 'raw', value: globalThis.Buffer.from(imageBytes) },
-              metadata: undefined,
-              filename: '',
-              mediaType: 'image/png',
-            },
-            textPart('What color is this image? Reply with just the color name.'),
-          ],
-          metadata: undefined,
-          extensions: [],
-          referenceTaskIds: [],
-        },
-        configuration: undefined,
-        metadata: undefined,
-      })) as Task
+      const request = protocol().textRequest('') as { message: { parts: unknown[] } }
+      request.message.parts = [
+        protocol().filePart({ bytes: imageBytes, mimeType: 'image/png' }),
+        textPart('What color is this image? Reply with just the color name.'),
+      ]
+      const result = await rawClient.sendMessage(request as Parameters<Client['sendMessage']>[0])
 
-      expect(result.status?.state).toBe(TaskState.TASK_STATE_COMPLETED)
-
-      const texts = result.artifacts
-        .flatMap((a) => a.parts)
-        .flatMap((p) => (p.content?.$case === 'text' ? [p.content.value] : []))
-        .join('')
+      // A blocking send returns the task itself; read it the way a stream carries it.
+      const view = protocol().eventView(
+        protocol().major === 'v1' ? { payload: { $case: 'task', value: result } } : result
+      )
+      expect(view.state).toBe('completed')
+      const texts = view.text
 
       expect(texts.toLowerCase()).toContain('yellow')
     })
@@ -168,7 +154,7 @@ describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
 
       for (const update of streamUpdates) {
         expect(['message', 'task', 'statusUpdate', 'artifactUpdate']).toContain(
-          (update as A2AStreamUpdateEvent).event.payload?.$case
+          protocol().eventView((update as A2AStreamUpdateEvent).event).kind
         )
       }
 
