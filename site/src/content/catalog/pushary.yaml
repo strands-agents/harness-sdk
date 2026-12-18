@@ -1,9 +1,10 @@
 name: pushary
-description: Customer approvals for Strands tool calls using native interrupts and snapshots, with phone decisions delivered and recorded by Pushary.
-integrationType: integration
+description: Phone approval before a Strands tool runs. An intervention handler asks a person by push or a phone call, and the tool runs only on an explicit yes.
+integrationType: intervention
 maintainedBy: partner
 languages:
-  python: {}
-github: https://github.com/Pushary/pushary-python
-docsUrl: https://github.com/Pushary/pushary-python/blob/main/examples/strands/README.md
+  python:
+    package: pushary-strands
+github: https://github.com/Pushary/pushary-strands
+docsUrl: https://pushary.com/docs/agents/adapters#strands-agents
 addedDate: 2026-09-15
