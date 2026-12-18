@@ -362,6 +362,54 @@ describe('dev chat instructions', () => {
     )
   })
 
+  it('shouldTellTheAgentTheScoresOfARunThatLoweredACostInDollars', () => {
+    const { part } = setup([
+      {
+        ...APPLIED,
+        baseline: -0.00104,
+        best: -0.00082,
+        testCheck: { difference: 0.00022, cases: 2, confidence: 0.9, range: [0.00011, 0.00033] },
+      },
+    ])
+
+    expect(part.instructions).toContain(
+      'The best candidate scored -0.00104 → -0.00082 on the test cases. ' +
+        'The test check gave +0.00022 on 2 unseen test cases (90% confidence range +0.00011 to +0.00033).'
+    )
+  })
+
+  it('shouldTellTheAgentTheMeansOfTheMetricARunOnlyMinimized', () => {
+    const { part } = setup([
+      {
+        ...APPLIED,
+        baseline: -0.042,
+        best: -0.031,
+        minimized: 'seconds',
+        testCheck: { difference: 0.011, cases: 2, confidence: 0.9, range: [0.004, 0.018] },
+      },
+    ])
+
+    expect(part.instructions).toContain(
+      'The run minimized seconds, with a mean of 0.042 → 0.031 on the test cases. ' +
+        'The test check gave -0.0110 seconds on 2 unseen test cases (90% confidence range -0.0180 to -0.0040).'
+    )
+  })
+
+  it('shouldTellTheAgentThatATestCheckOfATieGaveNoDifference', () => {
+    const { part } = setup([
+      {
+        ...APPLIED,
+        baseline: 0.3,
+        best: 0.1 + 0.2,
+        testCheck: { difference: 0.1 + 0.2 - 0.3, cases: 2, confidence: 0.9 },
+      },
+    ])
+
+    expect(part.instructions).toContain(
+      'The best candidate scored 0.30 on the test cases. The test check gave 0.00 on 2 unseen test cases.'
+    )
+  })
+
   it('shouldTellTheAgentThatAutoAcceptMadeAChangeTheDeveloperWasNotShown', () => {
     const { part } = setup([{ ...APPLIED, auto: true }])
 
@@ -1187,6 +1235,15 @@ describe('dev chat tool errors and states', () => {
           { experiment: 'refunds', step: 'failed', message: 'It crashed.' },
         ],
       },
+    })
+  })
+
+  it('shouldReportTheMeansOfTheMetricARunOnlyMinimizedInTheWorkspaceStatus', async () => {
+    const { call, finishRun } = setup()
+    finishRun({ step: 'review', review: { ...review(), baseline: -1200, best: -900, minimized: 'tokens' } })
+
+    expect(await call('strands_dev_status')).toMatchObject({
+      optimization: { step: 'review', minimized: 'tokens', baseline: 1200, best: 900 },
     })
   })
 
