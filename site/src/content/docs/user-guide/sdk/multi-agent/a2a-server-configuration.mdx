@@ -11,7 +11,6 @@ sourceLinks:
   - path: strands-ts/src/a2a/express-server.ts
   - path: strands-rs/strands/src/a2a/server.rs
   - path: strands-rs/strands/src/a2a/executor.rs
-  - path: strands-rs/strands/src/a2a/task_store.rs
 ---
 
 Once you have an A2A server running (see [Agent-to-Agent (A2A) Protocol](agent-to-agent.md#creating-an-a2a-server)), this page is the reference for tuning it: every constructor option, the custom task stores and request-handler components you can plug in, and path-based mounting for deployments behind a load balancer.
@@ -83,15 +82,16 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
 - `description`: Description for the agent card (default: the factory agent's
   description, else empty)
 - `http_url`: The URL that takes JSON-RPC requests, written to the agent card (default:
-  empty)
+  the address `serve` listens on)
 - `version`: Version string for the agent card (default: `"0.0.1"`)
-- `skills`: Skills to advertise in the agent card, as `AgentSkill` values
+- `skills`: Skills to advertise in the agent card, as `strands::a2a::types::AgentSkill`
+  values
 - `task_store`: Task store for persisting task state, an `Arc<dyn TaskStore>` (default:
   `InMemoryTaskStore`)
 
-There is no single-agent option. The server opens no socket, so it has no host or port:
-bind a listener in your HTTP framework and set `http_url` to the address clients reach.
-The card advertises `protocolVersion` `0.2.0` and the streaming capability.
+There is no single-agent option, and no host or port option: `serve` takes a listener you
+bind. The card lists one JSON-RPC interface with `protocolVersion` `1.0` in
+`supportedInterfaces`, and the streaming capability.
 
 ```rust
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:server_config"
@@ -159,34 +159,27 @@ You can also use an `AbortSignal` for graceful shutdown:
 </Tab>
 <Tab label="Rust">
 
-The `A2AServer` is a transport-agnostic handler, so you customize the HTTP server
-around it. Serve `agent_card()` as JSON at `AGENT_CARD_PATH` and send each `POST` body
-to `handle_json_rpc`, which takes every JSON-RPC method on one URL. A
-`JsonRpcResponse::Json` is one `application/json` body; a `JsonRpcResponse::Stream`
-(for `message/stream` and `tasks/resubscribe`) is sent as `text/event-stream`, each
-item framed by `format_sse_event`. Middleware, authentication and shutdown belong to
-your framework. `A2AServer` is cheap to clone, and clones share the executor, the task
-store and the card.
+`A2AServer::serve` runs the a2a-rs request handler with its JSON-RPC and agent card
+routes on a listener you bind, and returns when the server fails; run it in a task to
+stop it yourself. `A2AServer` is cheap to clone, and clones share the executor, the
+task store and the card. Mounting the A2A routes beside your own routes is not
+available yet.
 
-This app adds a health route beside the A2A routes. It uses Axum, `futures` and Tokio
-(`cargo add axum futures` and `cargo add tokio --features macros,net,rt-multi-thread`):
+This server stops on Ctrl+C (`cargo add tokio --features macros,net,rt-multi-thread,signal`):
 
 ```rust
---8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:axum_router"
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:serve"
 ```
 
-The handler follows the A2A 0.3 request handler of the other SDKs, with these
-differences:
+The request handler comes from a2a-rs:
 
-- A `message/send` with `configuration.blocking` set to `false` still waits for the
-  result.
-- `tasks/resubscribe` streams the stored task once and ends.
-- Dropping a `message/stream` response, for example when the client disconnects,
-  cancels the agent's invocation.
-- `tasks/cancel` cancels a stored task that is not running and not finished. A task
-  that is still running answers with an unsupported-operation error.
-- The push notification methods answer with the push-notification-not-supported error.
-- A file part whose MIME type maps to a media format the SDK cannot represent, such as
+- It refuses a request without the `A2A-Version: 1.0` header, which is how A2A 0.3
+  clients call, with the version-not-supported error.
+- A failed run reaches the caller as an error, and the stored task turns
+  `TASK_STATE_FAILED` with the status message `Internal error`.
+- `CancelTask` on a running task answers with an unsupported-operation error, as the
+  executor cannot cancel a run.
+- A file part whose media type maps to a media format the SDK cannot represent, such as
   `application/octet-stream`, is skipped with a warning.
 
 </Tab>
@@ -256,10 +249,11 @@ const server = new A2AExpressServer({
 </Tab>
 <Tab label="Rust">
 
-Implement the `TaskStore` trait to keep tasks somewhere other than memory, and pass it
-as `task_store`. The trait has two async methods: `save` replaces any task with the
-same id, and `load` returns the task with an id, if any. The default
-`InMemoryTaskStore` never evicts tasks.
+Implement the `TaskStore` trait (the a2a-rs trait, re-exported as
+`strands::a2a::TaskStore`) to keep tasks somewhere other than memory, and pass it as
+`task_store`. Its async methods create, update, get and list tasks, and `begin_cancel`
+moves a task to `TASK_STATE_CANCELED` atomically. The default `InMemoryTaskStore` never
+evicts tasks.
 
 ```rust
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:task_store"
@@ -326,10 +320,8 @@ app.listen(9000)
 </Tab>
 <Tab label="Rust">
 
-Set `http_url` to the public URL of the agent, path included, and route the handler
-under that path in your HTTP framework. When a load balancer strips the prefix, route
-the handler at the root and keep the public path in `http_url`. This router builds on the
-handlers from the Axum example above:
+Set `http_url` to the public URL of the agent, path included. `serve` listens at the
+root, so put it behind a load balancer that strips the prefix:
 
 ```rust
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:path_mounting"

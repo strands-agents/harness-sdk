@@ -70,8 +70,10 @@ cargo add strands --features a2a
 ```
 
 The `a2a` feature adds `A2AAgent`, `A2AServer`, `A2AExecutor` and the `a2a_client`
-vended tool. It speaks A2A 0.3 over JSON-RPC, as the other Strands SDKs do, and brings
-no HTTP server: you mount the server's handler in the HTTP framework you already use.
+vended tool. It speaks A2A 1.0 over JSON-RPC through the official Rust SDK,
+[a2a-rs](https://github.com/a2aproject/a2a-rs), and `strands::a2a::types` re-exports its
+protocol types, so you need no other dependency. a2a-rs speaks A2A 1.0 only: a Rust
+client or server cannot talk to a peer that speaks only A2A 0.3.
 
 </Tab>
 </Tabs>
@@ -171,7 +173,9 @@ The agent card is fetched lazily on the first `invoke()` or `stream()` call.
 
 Set `headers` to reach an authenticated endpoint with a bearer token or an API key.
 The agent card is fetched on the first call. Each invocation is sent as
-`message/stream` when the card advertises streaming, and as `message/send` otherwise.
+`SendStreamingMessage` when the card advertises streaming, and as `SendMessage`
+otherwise, on the card's JSON-RPC interface (or its HTTP+JSON interface when it has no
+JSON-RPC one).
 
 </Tab>
 </Tabs>
@@ -433,19 +437,14 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 <Tab label="Rust">
 
 `A2AServer::new` takes an `A2AServerConfig` with a name and an agent factory, built
-with `A2AServerConfig::builder()`. The server opens no socket. Serve `agent_card()` as
-JSON at `AGENT_CARD_PATH` (`/.well-known/agent-card.json`) and pass the body of each
-`POST` on the card's URL to `handle_json_rpc`. It answers with
-`JsonRpcResponse::Json`, or with `JsonRpcResponse::Stream` for `message/stream` and
-`tasks/resubscribe`, which you send as server-sent events framed by
-`format_sse_event`. Set `http_url` to the URL clients reach; the card's `url` is empty
-otherwise.
-
-This server mounts the handler in Axum and runs on Tokio:
+with `A2AServerConfig::builder()`. `serve` takes a Tokio `TcpListener` you bind, and
+serves the agent card at `/.well-known/agent-card.json` and every A2A method over
+JSON-RPC at `/`. The card advertises the listener's address unless you set `http_url`
+to the URL clients reach. Bind `127.0.0.1` unless other machines must reach the agent,
+and put authentication in front of it when they do.
 
 ```bash
 cargo add strands --features a2a
-cargo add axum futures
 cargo add tokio --features macros,net,rt-multi-thread
 ```
 
@@ -536,6 +535,13 @@ Use the [`a2a-sdk`](https://github.com/a2aproject/a2a-python) client. `A2AAgent`
 Use the [`@a2a-js/sdk`](https://github.com/a2aproject/a2a-js) client. `A2AAgent` does not raise on interrupt responses: it strips them with a warning and sends an empty text message on a new task, so nothing resumes. It also reports a parked task as a finished turn.
 
 </Tab>
+<Tab label="Rust">
+
+The interrupt round trip is not available in Rust yet. The Rust `A2AServer` does not park
+a task on an interrupt: the task ends `TASK_STATE_COMPLETED` with the agent's text. Serve
+agents whose tools raise interrupts from Python or TypeScript.
+
+</Tab>
 </Tabs>
 
 Each interrupt has a server-generated id, and an answer is bound to the id of the interrupt that raised it. The server advertises the pending interrupts on the `input-required` status message as a `DataPart`, alongside the human-readable `TextPart`:
@@ -607,6 +613,11 @@ answers = [
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Not available in Rust yet.
+
+</Tab>
 </Tabs>
 
 The server rejects an answer it cannot bind, before the agent runs, so a refused answer leaves the interrupt pending and the task still answerable. An answer is rejected when:
@@ -626,6 +637,11 @@ The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) w
 <Tab label="TypeScript">
 
 The refusal comes back as the task itself, still `input-required`. Its `TextPart` starts with `Message refused:` and gives the reason, and its `DataPart` repeats the interrupts the task advertised. If the server no longer holds the interrupt, for example after it evicted the context or restarted, the refusal comes back as a plain message instead and the task is left as it was. Send a new message instead of an answer.
+
+</Tab>
+<Tab label="Rust">
+
+Not available in Rust yet.
 
 </Tab>
 </Tabs>
