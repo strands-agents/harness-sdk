@@ -1,8 +1,10 @@
+import asyncio
 import collections
 import importlib
 import logging
 import re
 import sys
+import threading
 import unittest.mock
 
 import httpx
@@ -2531,3 +2533,80 @@ def test_format_request_keeps_a_turn_of_only_function_responses_whole(model):
     request = model._format_request([{"role": "user", "content": results}], None, None, None)
 
     assert [len(content["parts"]) for content in request["contents"]] == [2]
+
+
+def _text_response(text="hi"):
+    return genai.types.GenerateContentResponse(
+        candidates=[
+            genai.types.Candidate(
+                content=genai.types.Content(parts=[genai.types.Part(text=text)]),
+                finish_reason="STOP",
+            ),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_already_cancelled_sends_no_request(gemini_client, model, messages, alist):
+    signal = threading.Event()
+    signal.set()
+
+    assert await alist(model.stream(messages, cancel_signal=signal)) == []
+    gemini_client.aio.models.generate_content_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_while_opening_ends_without_events(gemini_client, model, messages):
+    started = asyncio.Event()
+
+    async def open_stream(**_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the request should have been cancelled")
+
+    gemini_client.aio.models.generate_content_stream = open_stream
+    signal = threading.Event()
+
+    async def collect():
+        return [event async for event in model.stream(messages, cancel_signal=signal)]
+
+    pending = asyncio.create_task(collect())
+    await started.wait()
+    signal.set()
+
+    assert await asyncio.wait_for(pending, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_between_chunks_closes_the_response(gemini_client, model, messages):
+    closed = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def chunks():
+        try:
+            yield _text_response()
+            blocked.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async def open_stream(**_kwargs):
+        return chunks()
+
+    gemini_client.aio.models.generate_content_stream = open_stream
+    signal = threading.Event()
+
+    async def collect():
+        return [event async for event in model.stream(messages, cancel_signal=signal)]
+
+    pending = asyncio.create_task(collect())
+    await blocked.wait()
+    signal.set()
+    events = await asyncio.wait_for(pending, 1)
+
+    assert events == [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "hi"}}},
+    ]
+    assert closed.is_set()

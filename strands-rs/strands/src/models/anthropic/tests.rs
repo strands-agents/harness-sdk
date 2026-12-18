@@ -1932,3 +1932,141 @@ mod bedrock_invoke_model_api_version {
         assert!(sent_body(&provider, &client).await.get("anthropic_version").is_none());
     }
 }
+
+mod cancellation {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::StreamExt;
+
+    use super::*;
+    use crate::cancel::{CancelHandle, CancelOptions};
+
+    /// A client whose stream stays open until it is dropped.
+    struct HoldingClient {
+        started: Arc<tokio::sync::Notify>,
+        open: Arc<AtomicBool>,
+        streams: Arc<AtomicUsize>,
+    }
+
+    impl HoldingClient {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                started: Arc::new(tokio::sync::Notify::new()),
+                open: Arc::new(AtomicBool::new(false)),
+                streams: Arc::new(AtomicUsize::new(0)),
+            })
+        }
+
+        fn hold(&self) -> EventStream {
+            let started = Arc::clone(&self.started);
+            let open = Arc::clone(&self.open);
+            open.store(true, Ordering::SeqCst);
+            let guard = DropOpen(Arc::clone(&open));
+            Box::pin(async_stream::stream! {
+                let _guard = guard;
+                started.notify_one();
+                std::future::pending::<()>().await;
+                yield Ok(json!({}));
+            })
+        }
+    }
+
+    struct DropOpen(Arc<AtomicBool>);
+
+    impl Drop for DropOpen {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    impl AnthropicClient for HoldingClient {
+        fn stream(&self, _request: ClientRequest) -> EventStream {
+            self.streams.fetch_add(1, Ordering::SeqCst);
+            self.hold()
+        }
+
+        fn beta_stream(&self, _request: ClientRequest) -> Option<EventStream> {
+            Some(self.hold())
+        }
+
+        fn count_tokens(
+            &self,
+            _request: ClientRequest,
+        ) -> Option<futures::future::BoxFuture<'static, std::result::Result<JsonValue, HttpError>>> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn stops_the_stream_when_the_cancel_signal_fires() {
+        let client = HoldingClient::new();
+        let provider = AnthropicModel::from_parts(
+            config().model_id("claude-sonnet-4-6").max_tokens(16).build(),
+            Arc::clone(&client) as Arc<dyn AnthropicClient>,
+            Vec::new(),
+            None,
+        );
+        let handle = CancelHandle::new();
+        let mut request = hi();
+        request.cancel_signal = Some(handle.signal());
+        let mut stream = provider.stream(request);
+        let reading = tokio::spawn(async move { while stream.next().await.is_some() {} });
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !client.open.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the request should start");
+        handle.cancel(CancelOptions::default());
+        tokio::time::timeout(std::time::Duration::from_secs(1), reading)
+            .await
+            .expect("the stream should end")
+            .unwrap();
+
+        assert!(!client.open.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn stops_compaction_when_the_cancel_signal_fires() {
+        let client = HoldingClient::new();
+        let provider = model_on(
+            Arc::clone(&client) as Arc<dyn AnthropicClient>,
+            config().model_id("claude-sonnet-5-5").max_tokens(1).build(),
+        );
+        let handle = CancelHandle::new();
+        let summarizing = tokio::spawn({
+            let signal = handle.signal();
+            async move {
+                provider
+                    .summarize(
+                        vec![Message::user("hi")],
+                        SummarizeOptions {
+                            cancel_signal: Some(signal),
+                            ..SummarizeOptions::default()
+                        },
+                    )
+                    .await
+            }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), client.started.notified())
+            .await
+            .expect("the compaction request should start");
+        handle.cancel(CancelOptions::default());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), summarizing)
+            .await
+            .expect("compaction should end")
+            .unwrap()
+            .unwrap();
+
+        assert!(result.content.is_empty());
+        assert_eq!(client.streams.load(Ordering::SeqCst), 0);
+        assert!(!client.open.load(Ordering::SeqCst));
+    }
+
+    fn model_on(client: Arc<dyn AnthropicClient>, config: AnthropicModelConfig) -> AnthropicModel {
+        AnthropicModel::from_parts(config, client, Vec::new(), None)
+    }
+}
