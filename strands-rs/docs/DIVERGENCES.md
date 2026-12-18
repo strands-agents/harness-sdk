@@ -760,6 +760,17 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: No finalizers in Rust
 - Wire impact: None
 
+### `auto_reconnect`
+
+- Difference:
+  - A streamable HTTP 404 for the session is first recovered by `rmcp`'s own session re-initialization, also with the
+    option off; `auto_reconnect` rebuilds only when that recovery ends in another 404.
+  - A one-shot `McpTransport::new` fails its rebuild at once, where strands-ts retries a caller-supplied transport with
+    backoff inside `startupTimeout` before failing; the error names `McpTransport::from_fn` where TS names `url`.
+- Reason: `rmcp` re-initializes an expired streamable HTTP session itself, and Rust knows that a one-shot transport
+  cannot start again
+- Wire impact: None: both SDKs read the same `autoReconnect` key
+
 ## Telemetry
 
 ### Concurrent tool traces
