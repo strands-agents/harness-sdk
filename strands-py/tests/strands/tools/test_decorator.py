@@ -1061,6 +1061,74 @@ async def test_custom_tool_result_handling(alist):
 
 
 @pytest.mark.asyncio
+async def test_tool_result_dict_returned_twice_keeps_each_tool_use_id(alist):
+    """Test that a tool result dictionary returned by two calls gets the toolUseId of each call.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/6950.
+    """
+    not_found = {"status": "error", "content": [{"text": "not found"}]}
+
+    @strands.tool
+    def lookup(key: str) -> dict[str, Any]:
+        """Look up a key.
+
+        Args:
+            key: Key to look up
+        """
+        return not_found
+
+    first_result = (await alist(lookup.stream({"toolUseId": "t1", "input": {"key": "a"}}, {})))[-1]["tool_result"]
+    second_result = (await alist(lookup.stream({"toolUseId": "t2", "input": {"key": "b"}}, {})))[-1]["tool_result"]
+
+    tru_results = [first_result, second_result, not_found]
+    exp_results = [
+        {"status": "error", "content": [{"text": "not found"}], "toolUseId": "t1"},
+        {"status": "error", "content": [{"text": "not found"}], "toolUseId": "t2"},
+        {"status": "error", "content": [{"text": "not found"}]},
+    ]
+    assert tru_results == exp_results
+
+
+def test_tool_result_dict_returned_twice_pairs_with_tool_uses_in_agent_messages():
+    """Test that every toolResult in the conversation answers its own toolUse when a tool returns the same dict.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/6950.
+    """
+    not_found = {"status": "error", "content": [{"text": "not found"}]}
+
+    @strands.tool
+    def lookup(key: str) -> dict[str, Any]:
+        """Look up a key.
+
+        Args:
+            key: Key to look up
+        """
+        return not_found
+
+    tool_uses = [
+        {"toolUseId": "t1", "name": "lookup", "input": {"key": "a"}},
+        {"toolUseId": "t2", "name": "lookup", "input": {"key": "b"}},
+    ]
+    model = MockedModelProvider(
+        [
+            *[{"role": "assistant", "content": [{"toolUse": tool_use}]} for tool_use in tool_uses],
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[lookup], callback_handler=None)
+    agent("look up a and b")
+
+    tru_tool_results = [
+        content["toolResult"] for message in agent.messages for content in message["content"] if "toolResult" in content
+    ]
+    exp_tool_results = [
+        {"status": "error", "content": [{"text": "not found"}], "toolUseId": "t1"},
+        {"status": "error", "content": [{"text": "not found"}], "toolUseId": "t2"},
+    ]
+    assert tru_tool_results == exp_tool_results
+
+
+@pytest.mark.asyncio
 async def test_tool_result_json_serialization_dict(alist):
     """Test that dict results are serialized as JSON."""
 
