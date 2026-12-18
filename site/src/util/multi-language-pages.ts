@@ -9,7 +9,12 @@
  */
 import path from 'node:path'
 
-import { isSdkLanguage, type SdkLanguage } from '../config/languages'
+import {
+  isSdkLanguage,
+  sdkLanguageAvailability,
+  type SdkLanguage,
+  type SdkLanguageAvailability,
+} from '../config/languages'
 import { loadNavbarFromConfig, loadProductsFromConfig } from '../sidebar'
 import { getBase } from './links'
 
@@ -75,4 +80,24 @@ export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
     .split('/')
     .map((segment) => segment.trim().toLowerCase())
     .find(isSdkLanguage)
+}
+
+/**
+ * Whether `language` can show a page's body. Outside multi-language pages every language can, so
+ * `languages` or `unsupportedLanguages` frontmatter never hides the body there.
+ */
+export function pageLanguageAvailability(
+  pathname: string,
+  language: SdkLanguage,
+  documentedLanguages: readonly SdkLanguage[],
+  unsupportedLanguages: readonly SdkLanguage[],
+  hasSwitchTarget = false
+): SdkLanguageAvailability {
+  if (!isMultiLanguagePage(pathname)) return 'available'
+  return sdkLanguageAvailability(language, documentedLanguages, unsupportedLanguages, hasSwitchTarget)
+}
+
+/** Whether a page shows the language support aside for its `languages` / `unsupportedLanguages` frontmatter. */
+export function showLanguageSupportAside(pathname: string, languages?: unknown, unsupportedLanguages?: unknown): boolean {
+  return Boolean(languages || unsupportedLanguages) && isMultiLanguagePage(pathname) && !sdkLanguageFromPath(pathname)
 }

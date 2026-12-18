@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { isMultiLanguagePage, sdkLanguageFromPath } from '../src/util/multi-language-pages'
+import {
+  isMultiLanguagePage,
+  pageLanguageAvailability,
+  sdkLanguageFromPath,
+  showLanguageSupportAside,
+} from '../src/util/multi-language-pages'
 
 describe('isMultiLanguagePage', () => {
   it.each([
@@ -70,5 +75,22 @@ describe('sdkLanguageFromPath', () => {
       expect(sdkLanguageFromPath(`${prefix}/docs/user-guide/box/reference/python/`)).toBeUndefined()
       expect(isMultiLanguagePage(`${prefix}/`)).toBe(true)
     }
+  })
+})
+
+describe('language frontmatter outside multi-language pages', () => {
+  it('never hides the body, whatever the page declares', () => {
+    for (const language of ['python', 'typescript', 'rust'] as const) {
+      expect(pageLanguageAvailability('/docs/labs/probe/', language, ['python'], ['rust'])).toBe('available')
+    }
+    expect(pageLanguageAvailability('/docs/user-guide/sdk/probe/', 'rust', ['python'], ['rust'])).toBe('unsupported')
+  })
+
+  it('shows the language support aside only on multi-language pages without a route language', () => {
+    expect(showLanguageSupportAside('/docs/labs/probe/', ['Python'])).toBe(false)
+    expect(showLanguageSupportAside('/docs/user-guide/box/reference/python/', ['Python'])).toBe(false)
+    expect(showLanguageSupportAside('/docs/user-guide/shell/configuration/', undefined, ['Rust'])).toBe(true)
+    expect(showLanguageSupportAside('/docs/user-guide/sdk/quickstart/python/', ['Python'])).toBe(false)
+    expect(showLanguageSupportAside('/docs/user-guide/shell/configuration/')).toBe(false)
   })
 })

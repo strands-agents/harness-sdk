@@ -502,6 +502,7 @@ examples, integrations, learning, and contribute. There a path segment such as
 else (Box, Stash, Decider, the blog, the changelog, standalone pages) there is
 no page language, the toggle is hidden, and no stored language hides the page
 body, even when a segment such as Box's `reference/python/` names a language.
+`languages` and `unsupportedLanguages` frontmatter has no effect there.
 Blog posts with SDK language tabs keep the toggle. Set the field only when a
 page differs from its section. Hiding drops the visible control only; the
 language preference script still runs.

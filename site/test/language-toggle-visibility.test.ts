@@ -129,6 +129,12 @@ describe('built pages', () => {
     expect(visibleToggles(builtPage('/')).length).toBeGreaterThan(0)
   })
 
+  it('hides the toggle on the 404 page, which belongs to no product', () => {
+    const page = parse(readFileSync(new URL('../dist/404.html', import.meta.url), 'utf8'))
+    expect(page.querySelector('language-toggle')).not.toBeNull()
+    expect(visibleToggles(page).length).toBe(0)
+  })
+
   it('drops the toggle on frontmatter opt-out pages', () => {
     expect(visibleToggles(builtPage('/docs/labs/'))).toHaveLength(0)
   })
