@@ -73,7 +73,7 @@ from ._thinking_binding import (
     replayed_thinking_keys,
     thinking_with_drop_block,
 )
-from ._tool_references import with_foreign_server_tool_loads, with_tool_reference_text
+from ._tool_references import with_tool_reference_text, without_server_tools
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -1611,8 +1611,8 @@ class AnthropicModel(Model):
             return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
 
         try:
-            # The count request sends no tool search, so it takes the searches in history as their loads in text.
-            counted = with_foreign_server_tool_loads(messages, tool_specs or [], None)
+            # The count request sends no tool search; the tool specs already hold the tools a search loaded in full.
+            counted = without_server_tools(messages)
             request = self.format_request(
                 counted, tool_specs, system_prompt, system_prompt_content=system_prompt_content
             )

@@ -75,9 +75,10 @@ class ModelCapabilities:
             each tool's full input schema (``BedrockModel`` with ``strict_tools``). An override that sets
             ``"unsupported"`` sends every full spec to a model that handles stubs badly. On a provider without the
             flag, an override that sets ``"native"`` sends every full spec and only changes a loader's result:
-            ``BedrockModel`` names each loaded tool and other providers leave it out. Such an override also makes the
-            model own the provider's tool search blocks its ``reasoning_provider`` names, which the provider doesn't
-            send, so a tool such a search loaded counts as loaded without reaching the model.
+            ``BedrockModel`` names each loaded tool, OpenAI-compatible providers leave it out, and providers that
+            reject unknown content (such as ``GeminiModel`` and ``OllamaModel``) raise ``TypeError``. Such an override
+            also makes the model own the provider's tool search blocks its ``reasoning_provider`` names, which the
+            provider doesn't send, so a tool such a search loaded counts as loaded without reaching the model.
     """
 
     stateful: bool | None = None

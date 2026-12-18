@@ -419,7 +419,14 @@ class DeferredToolLoadingStrategy:
         if deferred is None:
             specs = agent.tool_registry.get_all_tool_specs()
             deferred = self._plan(specs, model, agent.messages, self._to_defer(agent, specs, model))[1]
-        if context.tool is None or name not in deferred or name in self._loads(agent, model):
+        running = self._running.get(agent)
+        # A direct call (agent.tool.name(...)) isn't in the model's message, so it runs as in TS.
+        from_model = running is not None and any(
+            block["toolUse"]["toolUseId"] == context.tool_use["toolUseId"]
+            for block in running["content"]
+            if "toolUse" in block
+        )
+        if not from_model or context.tool is None or name not in deferred or name in self._loads(agent, model):
             async for event in next_fn(context):
                 yield event
             return
@@ -468,7 +475,7 @@ def _check_search(search: Any, search_strategy: Any) -> None:
         raise ValueError(f"search={json.dumps(search, default=repr)} is invalid: expected 'auto', 'client' or 'server'")
     if search_strategy is None:
         return
-    if not inspect.iscoroutinefunction(getattr(search_strategy, "search", None)):
+    if isinstance(search_strategy, type) or not inspect.iscoroutinefunction(getattr(search_strategy, "search", None)):
         raise ValueError(
             "Offload.defer search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method"
         )

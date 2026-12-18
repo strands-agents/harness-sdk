@@ -195,6 +195,7 @@ async def _searched(strategy: ToolSearchStrategy, context: ToolSearchContext) ->
     picked = await strategy.search(context)
     if picked is None:
         picked = _keyword_search(context.query, context.tools, context.limit)
+    picked = list(picked)
     offered = {id(tool) for tool in context.tools}
     seen: set[int] = set()
     found = []

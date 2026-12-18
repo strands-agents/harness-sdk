@@ -96,9 +96,29 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   `count_tokens` each deferred tool as its stub or its name and description. strands-ts passes the deferred tools to the
   provider, so a native count (`AnthropicModel` with `use_native_token_count`) includes `defer_loading` and the
   provider's tool search, and `OpenAIModel` on Responses counts its stubs on a call that loads by name. A native
-  Python count takes the provider's tool search blocks in history as the tools they loaded, in text
+  Python count leaves the provider's own tool search blocks out of history and counts each tool they loaded once, as
+  its full spec
 - Reason: `Model.count_tokens` takes no deferred tools, and adding them changes every provider's signature
   ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
+- Wire impact: None
+
+### Where deferral renders, and its search strategy
+
+- Difference: `Offload.defer` renders the deferred tools in `InvokeModelStage`'s Wrap phase, where strands-ts renders
+  them before every Wrap middleware, so a Wrap middleware registered ahead of it sees the call before rendering. Its
+  `search_strategy.search` must be `async def`, where strands-ts awaits whatever `search` returns
+- Reason: background tasks change the call's tool schemas in an Input handler that registers after the context
+  manager, and the rendering must see the final tools; an `async` protocol keeps the contract typed
+  ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
+- Wire impact: None
+
+### A `"native"` `deferred_tool_loading` override on other providers
+
+- Difference: On a provider without the deferral flag, a `model_info` override of `deferred_tool_loading="native"`
+  makes `GeminiModel`, `OllamaModel`, `LlamaCppModel`, `LlamaAPIModel` and `WriterModel` raise `TypeError` on a
+  loader's tool reference, where strands-ts leaves the reference out
+- Reason: these providers already reject content they can't send; the override is a misconfiguration either way
+  ([#5699](https://github.com/strands-agents/harness-sdk/pull/5699))
 - Wire impact: None
 
 ## MCP

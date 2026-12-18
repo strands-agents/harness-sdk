@@ -281,6 +281,18 @@ def test_answers_a_call_to_a_natively_deferred_tool_made_before_its_load_and_run
     assert tool_result(agent, 4) == {"toolUseId": "direct", "status": "success", "content": [{"text": "read:notes"}]}
 
 
+@pytest.mark.parametrize("invoked", [False, True], ids=["before any model call", "after a model call"])
+@pytest.mark.parametrize("delivery", ["native", "stubs"])
+def test_runs_a_direct_call_to_a_deferred_tool(delivery, invoked):
+    agent, _ = make_agent(delivery, [text("done")])
+    if invoked:
+        agent("Hi.")
+
+    result = agent.tool.shell(value="ls", record_direct_tool_call=False)
+
+    assert result == {"toolUseId": result["toolUseId"], "status": "success", "content": [{"text": "shell:ls"}]}
+
+
 def test_answers_an_early_call_on_the_model_a_model_router_picked_though_its_default_model_can_not_defer_tools():
     agent, _ = make_agent("stubs", [tool_use("shell", "early", {}), text("done")], router_default="unsupported")
 
@@ -959,6 +971,18 @@ class TestSearch:
         assert context == ToolSearchContext(query="rain", tools=WEATHER_TOOLS, limit=2, agent=self.agent)
         assert isinstance(context.cancel_signal, threading.Event)
 
+    def test_search_strategy_may_return_a_generator(self):
+        async def pick(context: Any) -> Any:
+            return (candidate for candidate in context.tools if candidate.tool_name == "get_forecast")
+
+        result = self.searched_by(_Strategy(pick), {"query": "rain"})
+
+        assert result == {
+            "toolUseId": "search-1",
+            "status": "success",
+            "content": [{"toolReference": {"name": "get_forecast"}}],
+        }
+
     def test_search_strategy_searches_only_the_tools_the_call_does_not_name(self):
         async def pick(context: Any) -> list:
             return [candidate for candidate in context.tools if candidate.tool_name == "get_forecast"]
@@ -1010,8 +1034,18 @@ class TestSearch:
                 {"search": "client", "search_strategy": SimpleNamespace(search=lambda context: [])},
                 "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
             ),
+            (
+                {"search": "client", "search_strategy": KeywordToolSearchStrategy},
+                "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
+            ),
         ],
-        ids=["without search", "with search server", "without a search method", "with a sync search method"],
+        ids=[
+            "without search",
+            "with search server",
+            "without a search method",
+            "with a sync search method",
+            "with a class instead of an instance",
+        ],
     )
     def test_search_strategy_rejects(self, config, message):
         with pytest.raises(ValueError, match=re.escape(message)):

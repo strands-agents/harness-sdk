@@ -4959,7 +4959,7 @@ class TestToolSearch:
         assert request["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
 
     @pytest.mark.asyncio
-    async def test_counts_natively_with_its_tool_search_in_the_history_as_the_loads_in_text(self, anthropic_client):
+    async def test_counts_natively_a_tool_its_tool_search_loaded_once_in_full(self, anthropic_client):
         response = unittest.mock.MagicMock(input_tokens=7)
         anthropic_client.messages.count_tokens = unittest.mock.AsyncMock(return_value=response)
         model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1, use_native_token_count=True)
@@ -4973,13 +4973,7 @@ class TestToolSearch:
 
         assert count == 7
         request = anthropic_client.messages.count_tokens.call_args.kwargs
-        assert request["messages"][1]["content"] == [
-            {
-                "type": "text",
-                "text": 'get_weather parameters: {"type":"object","properties":{"city":{"type":"string"}}}',
-            },
-            {"type": "text", "text": "Found it."},
-        ]
+        assert request["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
         assert request["tools"] == [
             {"name": "search_tools", "description": "Load tools.", "input_schema": {"type": "object"}},
             {"name": "get_weather", "description": "Get the weather.", "input_schema": city},

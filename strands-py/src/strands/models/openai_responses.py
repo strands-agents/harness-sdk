@@ -96,8 +96,8 @@ from ._openai_errors import classify_openai_error  # noqa: E402
 from ._tool_references import (  # noqa: E402
     reference_text,
     stub,
-    with_foreign_server_tool_loads,
     with_tool_reference_text,
+    without_server_tools,
 )
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
@@ -607,8 +607,8 @@ class OpenAIResponsesModel(Model):
             # system_prompt_content is not used; this provider only accepts system_prompt as a plain string,
             # matching the behavior of stream(). The caller always provides system_prompt alongside
             # system_prompt_content, so the plain string is always available.
-            # The count request sends no tool search, so it takes the searches in history as their loads in text.
-            counted = with_foreign_server_tool_loads(messages, tool_specs or [], None)
+            # The count request sends no tool search; the tool specs already hold the tools a search loaded in full.
+            counted = without_server_tools(messages)
             request = self._format_request(counted, tool_specs, system_prompt)
             # Keep only fields accepted by input_tokens.count
             count_tokens_fields = {"model", "input", "instructions", "tools"}

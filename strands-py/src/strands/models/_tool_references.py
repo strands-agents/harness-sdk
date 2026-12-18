@@ -97,6 +97,19 @@ def owns_server_tool(block: ServerToolBlock, model_info: ModelInfo) -> bool:
     )
 
 
+def without_server_tools(messages: Messages) -> Messages:
+    """The messages without their server tool blocks, for a count whose tool specs already hold what they loaded."""
+    if not any("serverTool" in block for message in messages for block in message["content"]):
+        return messages
+
+    def without(message: Message) -> Message:
+        content = [block for block in message["content"] if "serverTool" not in block]
+        # A turn that held only such blocks gets the placeholder an empty assistant turn gets.
+        return {**message, "content": content or [{"text": "[blank text]"}]}
+
+    return [without(message) for message in messages]
+
+
 def with_foreign_server_tool_loads(
     messages: Messages, tool_specs: list[ToolSpec], model_info: ModelInfo | None
 ) -> Messages:

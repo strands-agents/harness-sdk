@@ -20,6 +20,7 @@ from openai.types.responses.response_error import ResponseError
 import strands
 from strands.agent import AgentMetadata
 from strands.models import CacheConfig, ModelCapabilities, ModelInfo
+from strands.models._model_proxy import ModelProxy
 from strands.models.openai_responses import _MAX_MEDIA_SIZE_BYTES, OpenAIResponsesModel
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
@@ -3731,7 +3732,7 @@ class TestToolSearch:
         assert model.model_info.capabilities.deferred_tool_loading == expected
 
     @pytest.mark.asyncio
-    async def test_counts_natively_with_its_tool_search_in_the_history_as_the_loads_in_text(self):
+    async def test_counts_natively_a_tool_its_tool_search_loaded_once_in_full(self):
         client = unittest.mock.AsyncMock()
         client.base_url = self.openai_api
         client.responses.input_tokens.count = unittest.mock.AsyncMock(return_value=SimpleNamespace(input_tokens=7))
@@ -3763,14 +3764,21 @@ class TestToolSearch:
             self.sunny(),
         ]
 
-        assert await model.count_tokens(messages, self.tool_specs) == 7
+        deferred = frozenset({"get_weather", "get_forecast"})
+
+        count = await ModelProxy(model).count_tokens(
+            messages, self.tool_specs, deferred_tools=deferred, tool_search="auto"
+        )
+
+        assert count == 7
         request = client.responses.input_tokens.count.call_args.kwargs
+        assert request["tools"] == [
+            self.function_tool(self.search_tools),
+            self.function_tool(self.weather),
+            {**self.function_tool(self.forecast), "parameters": {"type": "object"}},
+        ]
         assert request["input"] == [
             {"role": "user", "content": [{"type": "input_text", "text": "Hi"}]},
-            {
-                "role": "assistant",
-                "content": 'get_weather parameters: {"type":"object","properties":{"city":{"type":"string"}}}',
-            },
             {
                 "type": "function_call",
                 "call_id": "call_1",
