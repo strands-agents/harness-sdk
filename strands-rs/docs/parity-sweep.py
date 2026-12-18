@@ -43,6 +43,7 @@ CASE_RE = re.compile(r"^\s*(it|test)(\.(each|skip|only|concurrent|todo|fails|ski
 COUNT_RE = re.compile(r"(\d+) / (\d+)(?: \(\+(\d+) / (\d+) `it\.each`\))?(?: \(hand count, (\d+) call sites\))?")
 ITEM_RE = re.compile(r"^( *)- (.*)$")
 FIELDS = ("Rust tests", "Ported / total", "Not ported yet", "Won't port", "Reason")
+MISSING_COUNT = None
 TOKEN_RE = re.compile(r"`([^`]+)`")
 
 
@@ -111,9 +112,10 @@ def spec_sections(parity_text):
                 fields[name] = value.strip()
             elif name:
                 fields[name] = f"{fields[name]} {text}".strip()
-        if "Ported / total" in fields:
-            unknown = [field for field in fields if field not in FIELDS]
-            rows.append((number, [heading] + [fields.get(field, "") for field in FIELDS], unknown))
+        unknown = [field for field in fields if field not in FIELDS]
+        if "Ported / total" not in fields:
+            unknown.append(MISSING_COUNT)
+        rows.append((number, [heading] + [fields.get(field, "") for field in FIELDS], unknown))
     return rows
 
 
@@ -146,7 +148,12 @@ def sweep(ts_root, parity_text):
     source_total = 0
     for number, cells, unknown_fields in spec_sections(parity_text):
         for field in unknown_fields:
+            if field == MISSING_COUNT:
+                problems.append(f"line {number}: no `Ported / total` field")
+                continue
             problems.append(f"line {number}: unknown field `{field}`; use `Not ported yet`, `Won't port` or `Reason`")
+        if not cells[2]:
+            continue
         paths = cell_paths(cells[0])
         if not paths:
             continue

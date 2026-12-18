@@ -57,7 +57,10 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 - Rust tests: `agent/tests.rs`, `config/tests.rs`
 - Ported / total: 3 / 11
-- Won't port: the other 8 cases (the harness `Todos` is deprecated in TS)
+- Won't port: "persists the list to app state and reports remaining count", "clears app state when given an empty
+  list", "clears safely when no list was ever set", "re-surfaces the list as a reminder when todos are present",
+  "renders no reminder when there are no todos", "contributes the todo_write tool when selected", "warns once that it
+  is moving to the SDK" and "registers a context injector on initAgent" (the harness `Todos` is deprecated in TS)
 
 ### `plugins/environment.test.ts`
 
