@@ -60,7 +60,7 @@ This installs the core Strands Harness SDK along with the necessary A2A protocol
 npm install @strands-agents/sdk @a2a-js/sdk express
 ```
 
-`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly.
+`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands speaks A2A 1.0 through `@a2a-js/sdk` 1.x (Node.js 20 or later). Peers that still speak A2A 0.3 keep working: the server answers them on the same routes, and `A2AAgent` calls them.
 
 </Tab>
 <Tab label="Rust">
@@ -153,6 +153,8 @@ The `A2AAgent` constructor accepts a config object with these properties.
 | `name`          | `string`        | From agent card                | Agent name (auto-populated from agent card if not provided)                 |
 | `description`   | `string`        | From agent card                | Agent description (auto-populated from agent card if not provided)          |
 | `clientFactory` | `ClientFactory` | None                           | Custom A2A client factory for authenticating requests (SigV4, bearer token) |
+
+A custom `clientFactory` reaches A2A 0.3 peers only when its card resolver and transport factories are created with `legacyCompat: { enabled: true }`. The default factory has it on.
 
 The agent card is fetched lazily on the first `invoke()` or `stream()` call.
 
@@ -250,7 +252,7 @@ asyncio.run(main())
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:streaming"
 ```
 
-`A2AAgent.stream()` uses `sendMessageStream` from the A2A SDK. It yields `A2AStreamUpdateEvent` for each protocol event (messages, task status updates, artifact updates) followed by an `AgentResultEvent` with the final result.
+`A2AAgent.stream()` uses `sendMessageStream` from the A2A SDK. It yields `A2AStreamUpdateEvent` for each protocol event (messages, task status updates, artifact updates) followed by an `AgentResultEvent` with the final result. The `event` property of an `A2AStreamUpdateEvent` is the SDK's `StreamResponse`: read `event.payload?.$case` (`'message'`, `'task'`, `'statusUpdate'` or `'artifactUpdate'`) and `event.payload.value`.
 
 </Tab>
 <Tab label="Rust">
@@ -433,6 +435,8 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:basic_server"
 ```
 
+The agent card lists the JSON-RPC endpoint for protocol 1.0 and for 0.3. A request without an `A2A-Version` header is read as 0.3, as the A2A specification says, so A2A 0.3 clients get the 0.3 card and the 0.3 wire format on the same routes.
+
 </Tab>
 <Tab label="Rust">
 
@@ -532,7 +536,7 @@ Use the [`a2a-sdk`](https://github.com/a2aproject/a2a-python) client. `A2AAgent`
 </Tab>
 <Tab label="TypeScript">
 
-Use the [`@a2a-js/sdk`](https://github.com/a2aproject/a2a-js) client. `A2AAgent` does not raise on interrupt responses: it strips them with a warning and sends an empty text message on a new task, so nothing resumes. It also reports a parked task as a finished turn.
+Use the [`@a2a-js/sdk`](https://github.com/a2aproject/a2a-js) client. A2A 1.0 messages are protobuf objects, so the example builds them with `SendMessageRequest.fromJSON`. `A2AAgent` does not raise on interrupt responses: it strips them with a warning and sends an empty text message on a new task, so nothing resumes. It also reports a parked task as a finished turn.
 
 </Tab>
 <Tab label="Rust">
