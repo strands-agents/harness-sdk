@@ -232,7 +232,7 @@ it.
 <Tabs>
 <Tab label="Python">
 
-For real-time streaming of responses, use `stream_async`:
+For real-time streaming of responses, use `stream_async`. It yields each A2A protocol event as `{"type": "a2a_stream", "event": StreamResponse}`, then `{"result": AgentResult}`. The reply text arrives in artifact updates:
 
 ```python
 import asyncio
@@ -242,8 +242,13 @@ async def main():
     a2a_agent = A2AAgent(endpoint="http://localhost:9000")
 
     async for event in a2a_agent.stream_async("Explain quantum computing"):
-        if "data" in event:
-            print(event["data"], end="", flush=True)
+        if event.get("type") == "a2a_stream":
+            update = event["event"]  # an a2a.types.StreamResponse
+            if update.HasField("artifact_update"):
+                for part in update.artifact_update.artifact.parts:
+                    print(part.text, end="", flush=True)
+        elif "result" in event:
+            print()
 
 asyncio.run(main())
 ```
