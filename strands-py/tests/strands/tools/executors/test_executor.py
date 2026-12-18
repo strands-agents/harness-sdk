@@ -152,6 +152,26 @@ async def test_executor_stream_passes_through_typed_events(
 
 
 @pytest.mark.asyncio
+async def test_executor_stream_closes_the_tool_stream_after_its_result(
+    executor, agent, tool_results, invocation_state, weather_tool, alist
+):
+    tool_use: ToolUse = {"name": "weather_tool", "toolUseId": "1", "input": {}}
+    closed = []
+
+    async def tool_stream():
+        try:
+            yield ToolResultEvent({"toolUseId": "1", "status": "success", "content": [{"text": "sunny"}]})
+        finally:
+            closed.append(True)
+
+    weather_tool.stream = MagicMock(return_value=tool_stream())
+
+    await alist(executor._stream(agent, tool_use, tool_results, invocation_state))
+
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
 async def test_executor_stream_wraps_stream_events_if_no_result(
     executor, agent, tool_results, invocation_state, hook_events, weather_tool, alist, agenerator
 ):

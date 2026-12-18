@@ -9,8 +9,11 @@ import pytest
 from strands import Agent, ToolContext, tool
 from strands.bidi.agent import BidiAgent
 from strands.bidi.models import BidiModel
+from strands.tools import ToolHandle
 from strands.tools.tool_provider import ToolProvider
+from strands.tools.tools import PythonAgentTool
 from strands.types.exceptions import ConcurrencyException
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 @pytest.fixture
@@ -31,6 +34,18 @@ def test_tool():
         return random_string
 
     return function
+
+
+@pytest.fixture
+def streaming_tool():
+    @tool
+    async def count(steps: int):
+        """Yield each step, then the total."""
+        for step in range(steps):
+            yield f"step {step}"
+        yield f"counted {steps}"
+
+    return count
 
 
 @pytest.fixture
@@ -82,6 +97,132 @@ async def test_agent_tool_in_async_context(randint, agent):
     assert tru_result == exp_result
 
 
+def test_agent_tool_returns_a_tool_handle(agent):
+    first, second = agent.tool, agent.tool
+
+    assert first is second
+    assert isinstance(first.test_tool, ToolHandle)
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_invoke_async(randint, agent):
+    conversation_manager_spy = unittest.mock.Mock(wraps=agent.conversation_manager)
+    agent.conversation_manager = conversation_manager_spy
+
+    randint.return_value = 1
+
+    tru_result = await agent.tool.test_tool.invoke_async(random_string="abcdEfghI123")
+    exp_result = {"content": [{"text": "abcdEfghI123"}], "status": "success", "toolUseId": "tooluse_test_tool_1"}
+
+    assert tru_result == exp_result
+    assert agent.messages[2]["content"] == [{"toolResult": exp_result}]
+    conversation_manager_spy.apply_management.assert_called_with(agent)
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_invoke_async_returns_the_last_value_a_streaming_tool_yields(model, streaming_tool):
+    agent = Agent(model=model, tools=[streaming_tool])
+
+    tru_result = await agent.tool.count.invoke_async(steps=2)
+
+    assert tru_result["content"] == [{"text": "counted 2"}]
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_invoke_async_calls_an_agent_tool_twice_in_a_row():
+    reply = {"role": "assistant", "content": [{"text": "tall"}]}
+    inner = Agent(
+        name="inner", description="Knows tigers.", model=MockedModelProvider([reply, reply]), callback_handler=None
+    )
+    agent = Agent(tools=[inner.as_tool()], callback_handler=None)
+
+    tru_results = [
+        await agent.tool.inner.invoke_async(input="first"),
+        await agent.tool.inner.invoke_async(input="again"),
+    ]
+
+    assert [result["status"] for result in tru_results] == ["success", "success"]
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_stream_async(randint, model, streaming_tool):
+    agent = Agent(model=model, tools=[streaming_tool])
+    conversation_manager_spy = unittest.mock.Mock(wraps=agent.conversation_manager)
+    agent.conversation_manager = conversation_manager_spy
+    randint.return_value = 1
+
+    tru_events = []
+    async for event in agent.tool.count.stream_async(steps=2):
+        tru_events.append(event)
+        if event["type"] == "tool_result":
+            tru_agent_at_result = (
+                len(agent.messages),
+                agent._concurrency._invocation_lock.locked(),
+                agent._direct_tool_calls,
+                conversation_manager_spy.apply_management.call_count,
+            )
+
+    tool_use = {"toolUseId": "tooluse_count_1", "name": "count", "input": {"steps": 2}}
+    exp_result = {"toolUseId": "tooluse_count_1", "status": "success", "content": [{"text": "counted 2"}]}
+    exp_events = [
+        {"type": "tool_stream", "tool_stream_event": {"tool_use": tool_use, "data": "step 0"}},
+        {"type": "tool_stream", "tool_stream_event": {"tool_use": tool_use, "data": "step 1"}},
+        {"type": "tool_stream", "tool_stream_event": {"tool_use": tool_use, "data": "counted 2"}},
+        {"type": "tool_result", "tool_result": exp_result},
+    ]
+    exp_agent_at_result = (4, False, 0, 1)
+
+    assert tru_events == exp_events
+    assert tru_agent_at_result == exp_agent_at_result
+    assert agent.messages[2]["content"] == [{"toolResult": exp_result}]
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_stream_async_holds_the_agent_until_the_stream_ends(streaming_tool, test_tool, alist):
+    response = {"role": "assistant", "content": [{"text": "done"}]}
+    agent = Agent(model=MockedModelProvider([response]), tools=[streaming_tool, test_tool], callback_handler=None)
+
+    stream = agent.tool.count.stream_async(steps=2)
+    await anext(stream)
+
+    with pytest.raises(ConcurrencyException):
+        await agent.invoke_async("hi")
+    with pytest.raises(ConcurrencyException):
+        await agent.tool.test_tool.invoke_async(random_string="recorded")
+    tru_unrecorded = await agent.tool.test_tool.invoke_async(random_string="unrecorded", record_direct_tool_call=False)
+
+    await alist(stream)
+    tru_next = await agent.invoke_async("hi")
+
+    assert tru_unrecorded["content"] == [{"text": "unrecorded"}]
+    assert tru_next.stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_stream_async_while_the_agent_is_invoking(model, streaming_tool, alist):
+    agent = Agent(model=model, tools=[streaming_tool])
+    agent._concurrency.try_acquire_lock()
+
+    with pytest.raises(ConcurrencyException):
+        await alist(agent.tool.count.stream_async(steps=1))
+    tru_events = await alist(agent.tool.count.stream_async(steps=1, record_direct_tool_call=False))
+
+    assert tru_events[-1]["tool_result"]["content"] == [{"text": "counted 1"}]
+    assert agent.messages == []
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_stream_async_closed_early_records_nothing(model, streaming_tool):
+    agent = Agent(model=model, tools=[streaming_tool])
+
+    async with contextlib.aclosing(agent.tool.count.stream_async(steps=2)) as stream:
+        await anext(stream)
+
+    assert agent.messages == []
+    assert not agent._concurrency._invocation_lock.locked()
+    assert (agent._invoking_depth, agent._direct_tool_calls) == (0, 0)
+
+
 def test_agent_tool_user_message_override(agent):
     agent.tool.test_tool(random_string="abcdEfghI123", user_message_override="test override")
 
@@ -102,6 +243,35 @@ def test_agent_tool_user_message_override(agent):
     }
 
     assert tru_message == exp_message
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_tool_input_named_self():
+    spec = {
+        "name": "echo",
+        "description": "Echo the input.",
+        "inputSchema": {"json": {"type": "object", "properties": {"self": {"type": "string"}}}},
+    }
+
+    def echo(tool_use, **kwargs):
+        return {
+            "toolUseId": tool_use["toolUseId"],
+            "status": "success",
+            "content": [{"text": tool_use["input"]["self"]}],
+        }
+
+    agent = Agent(tools=[PythonAgentTool("echo", spec, echo)])
+
+    tru_results = [agent.tool.echo(self="blocking"), await agent.tool.echo.invoke_async(self="async")]
+
+    assert [result["content"] for result in tru_results] == [[{"text": "blocking"}], [{"text": "async"}]]
+
+
+def test_agent_tool_record_with_method_override(agent):
+    agent.record_direct_tool_call = False
+    agent.tool.test_tool(random_string="abcdEfghI123", record_direct_tool_call=True)
+
+    assert len(agent.messages) == 4
 
 
 def test_agent_tool_do_not_record_tool(agent):

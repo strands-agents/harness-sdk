@@ -212,10 +212,13 @@ Every tool added to an agent becomes a method accessible directly on the agent o
 result = agent.tool.notebook(mode="read", name="ideas")
 ```
 
-When calling tools directly as methods, always use keyword arguments. Positional arguments are not supported:
+When calling tools directly as methods, always pass tool inputs as keyword arguments.
+Positional arguments never reach the tool: `invoke_async` and `stream_async` raise
+`TypeError`, and the blocking call takes them as its `user_message_override` and
+`record_direct_tool_call` options:
 
 ```python
-# Positional arguments are not supported, this raises an error
+# Positional arguments don't reach the tool
 result = agent.tool.notebook("read", "ideas")
 ```
 
@@ -225,6 +228,30 @@ If a tool name contains hyphens, you can invoke the tool using underscores inste
 # Directly invoke a tool named "read-all"
 result = agent.tool.read_all(path="/path/to/file.txt")
 ```
+
+From async code, await `invoke_async` for the result, or iterate `stream_async` to
+consume intermediate events, such as those of an
+[agent used as a tool](../multi-agent/agents-as-tools.md). The last event carries the
+result:
+
+```python
+result = await agent.tool.notebook.invoke_async(mode="read", name="ideas")
+
+researcher = Agent(name="researcher", description="Finds and summarizes papers")
+agent = Agent(tools=[researcher])
+async for event in agent.tool.researcher.stream_async(input="Summarize recent papers"):
+    if tool_stream := event.get("tool_stream_event"):
+        print(tool_stream["data"])
+    elif "tool_result" in event:
+        result = event["tool_result"]
+```
+
+By default, direct calls are recorded in the agent's message history. Pass
+`record_direct_tool_call=False` to skip recording. This is required when calling tools
+during an active agent invocation (otherwise `ConcurrencyException` is raised). A recorded
+`stream_async` call holds the agent until the stream ends. A stream you stop reading early
+records nothing; close it, for example with `contextlib.aclosing`, to release the agent
+right away.
 </Tab>
 <Tab label="TypeScript">
 
