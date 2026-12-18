@@ -81,17 +81,20 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
   1000, must be at least 1)
 - `description`: Description for the agent card (default: the factory agent's
   description, else empty)
+- `host`: Host `serve` binds (default: `"127.0.0.1"`)
+- `port`: Port `serve` binds, 0 for any free port (default: `9000`)
 - `http_url`: The URL that takes JSON-RPC requests, written to the agent card (default:
-  the address `serve` listens on)
+  `http://<host>:<port>`)
 - `version`: Version string for the agent card (default: `"0.0.1"`)
-- `skills`: Skills to advertise in the agent card, as `strands::a2a::types::AgentSkill`
-  values
+- `skills`: Skills to advertise in the agent card, as `A2AServerSkill` values: `id`,
+  `name` and `description` are required, and `tags`, `examples`, `input_modes`,
+  `output_modes` and `security_requirements` are optional (default: none)
 - `task_store`: Task store for persisting task state, an `Arc<dyn TaskStore>` (default:
   `InMemoryTaskStore`)
 
-There is no single-agent option, and no host or port option: `serve` takes a listener you
-bind. The card lists one JSON-RPC interface with `protocolVersion` `1.0` in
-`supportedInterfaces`, and the streaming capability.
+There is no single-agent option and no `user_builder`: add authentication as axum
+middleware around `router()`. The card lists one JSON-RPC interface with
+`protocolVersion` `1.0` in `supportedInterfaces`, and the streaming capability.
 
 ```rust
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:server_config"
@@ -159,16 +162,17 @@ You can also use an `AbortSignal` for graceful shutdown:
 </Tab>
 <Tab label="Rust">
 
-`A2AServer::serve` runs the a2a-rs request handler with its JSON-RPC and agent card
-routes on a listener you bind, and returns when the server fails; run it in a task to
-stop it yourself. `A2AServer` is cheap to clone, and clones share the executor, the
-task store and the card. Mounting the A2A routes beside your own routes is not
-available yet.
+`A2AServer::router` returns the A2A routes as an axum `Router`, the counterpart of
+`createMiddleware`: `GET /.well-known/agent-card.json` serves the card and `POST /` takes
+every JSON-RPC method. Merge it with your own routes and middleware, and serve it with
+`axum::serve`. `A2AServer` is cheap to clone, and clones share the executor, the task
+store and the card.
 
-This server stops on Ctrl+C (`cargo add tokio --features macros,net,rt-multi-thread,signal`):
+This app adds a health route beside the A2A routes (`cargo add axum` and
+`cargo add tokio --features macros,net,rt-multi-thread`):
 
 ```rust
---8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:serve"
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:axum_router"
 ```
 
 The request handler comes from a2a-rs:
@@ -320,8 +324,9 @@ app.listen(9000)
 </Tab>
 <Tab label="Rust">
 
-Set `http_url` to the public URL of the agent, path included. `serve` listens at the
-root, so put it behind a load balancer that strips the prefix:
+Set `http_url` to the public URL of the agent, path included and without a trailing
+`/`, and nest `router()` under that path. When a load balancer strips the prefix, mount
+the router at the root and keep the public path in `http_url`:
 
 ```rust
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:path_mounting"

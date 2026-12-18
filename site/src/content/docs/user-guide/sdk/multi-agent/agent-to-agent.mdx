@@ -443,15 +443,19 @@ The agent card lists the JSON-RPC endpoint for protocol 1.0 and for 0.3. A reque
 <Tab label="Rust">
 
 `A2AServer::new` takes an `A2AServerConfig` with a name and an agent factory, built
-with `A2AServerConfig::builder()`. `serve` takes a Tokio `TcpListener` you bind, and
-serves the agent card at `/.well-known/agent-card.json` and every A2A method over
-JSON-RPC at `/`. The card advertises the listener's address unless you set `http_url`
-to the URL clients reach. Bind `127.0.0.1` unless other machines must reach the agent,
+with `A2AServerConfig::builder()`. `serve` binds `host` and `port` (default
+`127.0.0.1:9000`) and serves the agent card at `/.well-known/agent-card.json` and every
+A2A method over JSON-RPC at `/`; `router` returns the same routes to mount in your own
+axum app. The card advertises `http://<host>:<port>` unless you set `http_url` to the
+URL clients reach. Keep the host `127.0.0.1` unless other machines must reach the agent,
 and put authentication in front of it when they do.
+
+The agent card lists the JSON-RPC endpoint for protocol 1.0 only: the Rust SDK speaks
+A2A 1.0, so A2A 0.3 clients cannot call it.
 
 ```bash
 cargo add strands --features a2a
-cargo add tokio --features macros,net,rt-multi-thread
+cargo add tokio --features macros,rt-multi-thread
 ```
 
 ```rust
