@@ -494,7 +494,7 @@ class TestAuth:
         assert captured == []
 
     @pytest.mark.asyncio
-    async def test_allows_remote_http_at_construction_and_after_auth_only_with_an_explicit_opt_in(self):
+    async def test_allows_remote_http_at_construction_only_with_an_explicit_opt_in(self):
         endpoint = "http://decider:8000/v1/systemone"
 
         def auth(request: httpx.Request) -> httpx.Request:
@@ -506,8 +506,10 @@ class TestAuth:
         await _create(
             endpoint=endpoint, auth=_Auth(auth), allow_insecure_http=True, http_client=_fake_client(captured=captured)
         ).ask("state", _QUESTIONS)
+        # The caller owns its auth: what the flow sends is not checked again.
+        await _create(auth=_Auth(auth), http_client=_fake_client(captured=captured)).ask("state", _QUESTIONS)
 
-        assert str(captured[0].url) == "http://other-decider:8000/v1/systemone"
+        assert [str(request.url) for request in captured] == ["http://other-decider:8000/v1/systemone"] * 2
 
     @pytest.mark.asyncio
     async def test_runs_a_multi_step_httpx_auth_flow(self):

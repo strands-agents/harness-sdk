@@ -69,8 +69,8 @@ class HttpDecisionModel(DecisionModel):
 
     ``ask`` raises ``ModelThrottledException`` on throttling (HTTP 429/503/529, with the
     ``httpx.HTTPStatusError`` as ``__cause__``), ``ContextWindowOverflowException`` for HTTP 413,
-    ``ValueError`` for request-level violations, ``httpx.HTTPStatusError`` for a redirect or any other non-2xx response,
-    ``httpx.TimeoutException`` when the request exceeds ``timeout``, and
+    ``ValueError`` for request-level violations, ``httpx.HTTPStatusError`` for a redirect or any
+    other non-2xx response, ``httpx.TimeoutException`` when the request exceeds ``timeout``, and
     ``DecisionProviderResponseException`` for a malformed response. Errors from ``auth`` and other
     transport errors propagate unchanged.
 
@@ -132,7 +132,7 @@ class HttpDecisionModel(DecisionModel):
                 Defaults to ``60``. A given ``http_client``'s own timeouts still apply within it.
             http_client: ``httpx.AsyncClient`` used to send the request; the caller owns and closes
                 it. Its own headers, params, cookies, and timeouts apply, and ``auth`` sees them.
-                Without ``auth``, its own ``auth`` runs.
+                Without ``auth``, its own ``auth`` runs, with the endpoint checked when the model is built.
                 Its ``follow_redirects`` is ignored: a redirect always fails. When omitted, a client
                 is created per request.
 
