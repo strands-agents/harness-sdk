@@ -87,6 +87,9 @@ pub struct McpServerConfig {
     /// Serialized as milliseconds (`"startupTimeout": 30000`). Defaults to 30 seconds.
     #[serde(default, deserialize_with = "deserialize_ms")]
     pub startup_timeout: Option<Duration>,
+    /// Rebuilds a dropped session around a tool call and resends the call once
+    /// ([`McpClientOptions::auto_reconnect`]).
+    pub auto_reconnect: Option<bool>,
 }
 
 /// Milliseconds on the wire, `Duration` in the type, per the timeout-units decision.
@@ -417,6 +420,9 @@ fn base_options(
     if let Some(startup_timeout) = server.startup_timeout {
         super::client::validate_timeout(Some(startup_timeout), &format!("server '{name}' \"startupTimeout\""))?;
         resolved.startup_timeout = Some(startup_timeout);
+    }
+    if let Some(auto_reconnect) = server.auto_reconnect {
+        resolved.auto_reconnect = auto_reconnect;
     }
     if let Some(prefix) = &server.prefix {
         resolved.prefix = Some(interpolate(prefix, env)?);

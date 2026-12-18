@@ -52,6 +52,23 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
     defaults to the agent's model
 - Wire impact: None
 
+## Errors
+
+### No `ModelError` base class
+
+- Difference: strands-ts has a `ModelError` base that every provider-related error inherits from, so `except ModelError`
+  catches every provider-side failure uniformly. Python has no such base — vendor exceptions (`httpx.HTTPStatusError`,
+  `botocore.ClientError`, provider-SDK errors) propagate as-is, and the SDK's own typed exceptions
+  (`ContextWindowOverflowException`, `ModelThrottledException`, `ModelNetworkException`,
+  `DecisionProviderResponseException`) are siblings with no shared parent. For the HTTP decision providers (TypeSafe,
+  Decisions API), catch every failure in one clause with `except (DecisionProviderResponseException,
+  ModelThrottledException, ContextWindowOverflowException, httpx.HTTPError)`; `SageMakerDecisionModel` additionally
+  propagates `botocore.exceptions.ClientError` and `BotoCoreError` (see its error table)
+- Reason: Python chose to let vendor exceptions propagate from day one; retro-fitting a base would either reparent live
+  classes (breaking existing `isinstance`/`except` ladders) or apply only to new throws. Belongs in a v2 design, not a
+  drive-by. Added in [#7229](https://github.com/strands-agents/harness-sdk/pull/7229)
+- Wire impact: None
+
 ## Tools
 
 ### `load_tools_from_directory`
@@ -64,3 +81,29 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   - If a plugin can't do it today, the plugin interface should fill that gap
     ([#3163](https://github.com/strands-agents/harness-sdk/issues/3163#issuecomment-7783032737))
 - Wire impact: None
+
+## MCP
+
+### Tool-list refresh during a direct tool call
+
+- Difference: `agent.tool.X()` holds MCP tool-list refreshes until it returns, so `agent.tool_names` read during the
+  call (from the tool or another thread) shows the list the call started with. The refresh applies when the call ends
+  if the agent is idle; if an invocation is running, at its next model call after the direct call returns, or when the
+  invocation ends. strands-ts applies a refresh at once while idle, including during a direct tool call
+- Reason: Python resolves the tool name and the executor then looks the tool up again, so a refresh between the two
+  could make the call fail with an unknown tool ([#7146](https://github.com/strands-agents/harness-sdk/pull/7146)).
+  strands-ts resolves the tool object once. No way to get the strands-ts behavior
+- Wire impact: None
+
+## A2A
+
+### Interrupt reason in the `input-required` text
+
+- Difference: The text part of an `input-required` message writes each reason with `str()` (`- approve: Need approval`)
+  and leaves out any falsy reason. strands-ts writes it with `JSON.stringify` (`- approve: "Need approval"`) and leaves
+  out only a `null` reason. Read the `interrupts` data part to get the same value from both servers
+- Reason: `JSON.stringify` is the usual way the strands-ts SDK turns a value into text. The strands-ts reason is a JSON
+  value, not `Any`, so the text has to show which JSON type it is, such as `"5"` for a string and `5` for a number
+  ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559),
+  [#7083](https://github.com/strands-agents/harness-sdk/issues/7083))
+- Wire impact: The A2A text part differs. The `interrupts` data part is the same

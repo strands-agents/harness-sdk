@@ -187,6 +187,13 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: No constructor name without `Any`
 - Wire impact: None
 
+### Long retry waits
+
+- Difference: A retry wait longer than 2^31 - 1 ms (about 24.8 days) lasts the full delay; strands-ts waits at most
+  that long, the largest `setTimeout` delay ([#6937](https://github.com/strands-agents/harness-sdk/pull/6937))
+- Reason: The tokio timer has no such limit
+- Wire impact: None
+
 ### Bedrock error mapping
 
 - Difference: A `ThrottlingException` that rejects the request itself (HTTP 429, after the AWS SDK's own retries) is a
@@ -390,6 +397,23 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
     wait for background tasks
 - Reason: A tokio task would otherwise keep the tool, model and plugins alive after the agent is gone
 - Wire impact: Cancelled tasks are persisted in app state as TS persists a cancel
+
+### Management tool name
+
+- Difference: The management tool defaults to `manage_background_task`; strands-ts and strands-py default to
+  `strands_manage_background_task`. `manage_tool_name` sets either name
+- Reason: The harnesses use `manage_background_task` ([#6528](https://github.com/strands-agents/harness-sdk/pull/6528)),
+  and strands-harness gets it from this default instead of setting it; the TS and Python SDKs keep the old default so
+  existing sessions don't break
+- Wire impact: The name is written into conversation history and completion records, so a session saved by a default TS
+  or Python SDK agent needs `manage_tool_name: Some("strands_manage_background_task")` to resume in Rust
+
+### Background tasks option names in messages
+
+- Difference: The error for a management tool name that another tool already has names the Rust field:
+  `manage_tool_name=<lookup> | tool already registered`; TS writes `manageToolName=<lookup>`
+- Reason: The Rust option is `BackgroundTasksConfig::manage_tool_name`
+- Wire impact: None: message text only
 
 ## Interventions
 
@@ -654,8 +678,10 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ### MCP tool-list changes
 
-- Difference: Tools a server adds or removes after a `list_changed` notification reach the agent's registry before its
-  next model call; strands-ts swaps them in as soon as the refresh completes
+- Difference: A refresh that completes while the agent is idle reaches the registry at the agent's next `&mut` use: a
+  model call, a direct tool call (`agent.tool(..)`) or `tool_registry_mut()`. Until then `tools()` and `tool_registry()`
+  list the old tools; strands-ts swaps a refresh in at once, so `agent.tools` sees it while idle. During an invocation
+  both apply it before the next model call or when the invocation ends
 - Reason: The registry is owned by the agent behind `&mut`; a notification task queues the change instead
 - Wire impact: None
 
@@ -720,6 +746,17 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
   dropped; strands-ts closes them when the agent is garbage collected
 - Reason: No finalizers in Rust
 - Wire impact: None
+
+### `auto_reconnect`
+
+- Difference:
+  - A streamable HTTP 404 for the session is first recovered by `rmcp`'s own session re-initialization, also with the
+    option off; `auto_reconnect` rebuilds only when that recovery ends in another 404.
+  - A one-shot `McpTransport::new` fails its rebuild at once, where strands-ts retries a caller-supplied transport with
+    backoff inside `startupTimeout` before failing; the error names `McpTransport::from_fn` where TS names `url`.
+- Reason: `rmcp` re-initializes an expired streamable HTTP session itself, and Rust knows that a one-shot transport
+  cannot start again
+- Wire impact: None: both SDKs read the same `autoReconnect` key
 
 ## Telemetry
 

@@ -65,7 +65,7 @@ use self::client::{
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
-use super::http::{HttpError, RedactedHeaders, read_env};
+use super::http::{HttpError, RedactedHeaders, next_or_cancelled, read_env};
 use super::model_info::{accepts_mime_type, lookup_model_info};
 use super::native_output::to_native_output_schema;
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
@@ -79,6 +79,7 @@ use super::{
     SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_cache_sections,
     resolve_config_metadata, resolve_max_tokens, summarize_client_side,
 };
+use crate::cancel::CancelSignal;
 use crate::error::{ContextWindowOverflowError, Error, ModelError, ModelNetworkError, ModelThrottledError, Result};
 use crate::logging::warn_once;
 use crate::types::{ContentBlock, JsonObject, JsonValue, Message, StopReason, SummaryBlock, ToolChoice};
@@ -858,7 +859,7 @@ impl Inner {
             let mut latched_over = None;
             loop {
                 let mechanism = self.structured_output_mechanism(&request);
-                let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism);
+                let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism, request.cancel_signal.clone());
                 let mut failure = None;
                 while let Some(item) = attempt.next().await {
                     match item {
@@ -926,6 +927,7 @@ impl Inner {
         self: Arc<Self>,
         request: ModelRequest,
         mechanism: Option<StructuredOutputMechanism>,
+        cancel: Option<CancelSignal>,
     ) -> BoxStream<'static, std::result::Result<ModelStreamEvent, AttemptFailure>> {
         Box::pin(async_stream::stream! {
             let model_id = model_id_of(&self.config()).to_owned();
@@ -944,7 +946,10 @@ impl Inner {
                 let client_request = ClientRequest { body: JsonValue::Object(body.clone()), beta: beta.clone() };
                 let mut events = self.client.stream(client_request);
                 let mut state = ResponseState::default();
-                while let Some(event) = events.next().await {
+                while let Some(event) = next_or_cancelled(&mut events, cancel.as_ref()).await {
+                    let Some(event) = event else {
+                        break;
+                    };
                     let event = match event {
                         Ok(event) => event,
                         Err(error) => {
@@ -1082,16 +1087,22 @@ impl Inner {
             return Ok(SummarizeResult::new(Vec::new()));
         };
         let mut response = MessageAccumulator::default();
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(event) => response.apply(&event),
-                Err(error) if error.is_api_error() => {
+        loop {
+            match next_or_cancelled(&mut events, options.cancel_signal.as_ref()).await {
+                // A cancel drops the request. The base implementation then sends nothing, so this is no failure.
+                None => {
+                    drop(events);
+                    return Ok(SummarizeResult::new(Vec::new()));
+                }
+                Some(None) => break,
+                Some(Some(Ok(event))) => response.apply(&event),
+                Some(Some(Err(error))) if error.is_api_error() => {
                     tracing::warn!(
                         "model_id=<{model_id}>, error=<{error}> | compaction request failed | summarizing client-side"
                     );
                     return Ok(SummarizeResult::new(Vec::new()));
                 }
-                Err(error) => return Err(translate_error(AttemptError::Http(error))),
+                Some(Some(Err(error))) => return Err(translate_error(AttemptError::Http(error))),
             }
         }
         let usage = response.usage().map(|usage| format_compaction_usage(&usage));
