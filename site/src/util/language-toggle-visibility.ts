@@ -1,39 +1,26 @@
 /**
- * Decides whether a page shows the SDK language toggle. The toggle only means
- * something on pages whose content changes with the SDK language: SDK docs with
- * language tabs or counterpart pages, the homepage, examples, and the catalog.
- * Pages written once for every reader hide it: the blog, the changelog (whose
- * sidebar picks the language), standalone pages, and products whose docs are
- * not per SDK language.
+ * Decides whether a page shows the SDK language toggle. The toggle shows on SDK
+ * surfaces only (see util/multi-language-pages.ts): the pages whose content changes with
+ * the SDK language. Elsewhere, such as Box, the blog, and the changelog (whose
+ * sidebar picks the language), it is hidden.
  *
  * Hiding removes only the visible control. The language preference script
  * still runs, so the sidebar, menus, and tabs keep following the stored choice.
  */
-import { SDK_LANGUAGE_LABEL_LIST, sdkLanguageFromPath } from '../config/languages'
+import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
 import { getBase } from './links'
+import { isMultiLanguagePage } from './multi-language-pages'
 
 const SDK_TAB = new RegExp(`<Tab\\s+label=["'](?:${SDK_LANGUAGE_LABEL_LIST.join('|')})["']`)
 
 /**
- * Whether MDX source has SDK language tabs (`<Tab label="Python">`). Pages in a
- * hidden section, such as a blog post with Python and TypeScript examples, use
- * it to keep the toggle.
+ * Whether MDX source has SDK language tabs (`<Tab label="Python">`). A page
+ * outside the multi-language products, such as a blog post with Python and TypeScript
+ * examples, uses it to keep the toggle.
  */
 export function hasSdkLanguageTabs(source: string): boolean {
   return SDK_TAB.test(source)
 }
-
-/** Standalone pages that are the same for every SDK language. */
-const HIDDEN_PAGES = new Set(['/box/', '/careers/', '/decider/', '/evals/', '/faq/', '/frogs/', '/shell/', '/stash/'])
-
-/** Sections whose pages are the same for every SDK language. */
-const HIDDEN_SECTIONS = [
-  '/blog/',
-  '/changelog/',
-  '/docs/labs/strands-decider/',
-  '/docs/user-guide/box/',
-  '/docs/user-guide/stash/',
-]
 
 export interface LanguageToggleFrontmatter {
   /** Overrides the path rules: `true` shows the toggle, `false` hides it. */
@@ -46,13 +33,7 @@ export interface LanguageToggleFrontmatter {
  */
 export function showLanguageToggle(pathname: string, frontmatter?: LanguageToggleFrontmatter): boolean {
   if (typeof frontmatter?.languageToggle === 'boolean') return frontmatter.languageToggle
-  // A page for one SDK, such as a Box `reference/python/` page, needs the toggle:
-  // it carries the page language that drives the "<Lang> version" notes.
-  // Changelog pages also name a language, but their sidebar picks it.
-  if (pathname.startsWith('/docs/') && sdkLanguageFromPath(pathname)) return true
-  const path = pathname.endsWith('/') ? pathname : `${pathname}/`
-  if (HIDDEN_PAGES.has(path)) return false
-  return !HIDDEN_SECTIONS.some((section) => path.startsWith(section))
+  return isMultiLanguagePage(pathname)
 }
 
 /** `showLanguageToggle` for the page being rendered, from a component's `Astro.url` and `Astro.locals`. */
