@@ -144,7 +144,7 @@ agent = Agent(
 )
 ```
 
-For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. Unlike TypeScript, `attempt` counts only the failures the strategy itself retries with backoff, so retries requested by other hooks and retries of an exception whose `should_backoff` is `False` do not advance it:
+For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. `attempt` counts only the failures the strategy itself retries with backoff, so retries requested by other hooks and retries of an exception whose `should_backoff` is `False` do not advance it:
 
 ```python
 from strands.retry import BackoffContext

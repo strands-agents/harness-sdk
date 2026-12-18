@@ -210,10 +210,10 @@ pub use conversation_manager::{
     SummarizingConversationManagerConfig,
 };
 pub use error::{
-    BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, Error, JsonValidationError, MaxTokensError,
-    ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError, SandboxIsADirectoryError,
-    SandboxPathNotFoundError, SandboxPermissionError, SandboxTimeoutError, SessionError, StorageError,
-    StructuredOutputError, ToolNotFoundError, ToolValidationError,
+    BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, EmptyToolUseError, Error, JsonValidationError,
+    MaxTokensError, ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError,
+    SandboxIsADirectoryError, SandboxPathNotFoundError, SandboxPermissionError, SandboxTimeoutError, SessionError,
+    StorageError, StructuredOutputError, ToolNotFoundError, ToolValidationError,
 };
 pub use hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,

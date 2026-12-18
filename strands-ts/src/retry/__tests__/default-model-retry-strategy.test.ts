@@ -7,7 +7,7 @@ import { ModelRetryStrategy } from '../model-retry-strategy.js'
 import type { RetryDecision } from '../retry-strategy.js'
 import { ConstantBackoff, type BackoffStrategy } from '../backoff-strategy.js'
 import { AfterModelCallEvent } from '../../hooks/events.js'
-import { ModelThrottledError, ModelNetworkError } from '../../errors.js'
+import { ModelThrottledError, ModelNetworkError, EmptyToolUseError } from '../../errors.js'
 import { createMockAgent, invokeTrackedHook, type MockAgent } from '../../__fixtures__/agent-helpers.js'
 
 function makeErrorEvent(agent: MockAgent, error: Error, attemptCount: number): AfterModelCallEvent {
@@ -285,11 +285,42 @@ describe('DefaultModelRetryStrategy', () => {
     await vi.advanceTimersByTimeAsync(5)
     await p3
 
-    // Second call is turn 2 attempt 2; must not carry turn 1's lastDelayMs.
+    // Turn 2's first backoff retry; must not carry turn 1's attempt or lastDelayMs.
     expect(nextDelay.mock.calls[1]![0]).toEqual({
-      attempt: 2,
+      attempt: 1,
       elapsedMs: expect.any(Number),
     })
+  })
+
+  it('retries an error without backoff at once, counting it toward maxAttempts but not the backoff attempt', async () => {
+    const waits: number[] = []
+    class RecordingStrategy extends DefaultModelRetryStrategy {
+      protected override computeRetryDecision(event: AfterModelCallEvent): RetryDecision {
+        const decision = super.computeRetryDecision(event)
+        if (decision.retry) waits.push(decision.waitMs)
+        return decision
+      }
+    }
+    const nextDelay = vi.fn<BackoffStrategy['nextDelay']>().mockReturnValueOnce(5).mockReturnValueOnce(7)
+    const strategy = new RecordingStrategy({ maxAttempts: 4, backoff: { nextDelay } })
+    const agent = createMockAgent()
+    strategy.initAgent(agent)
+
+    const errors = [new ModelThrottledError('x'), new EmptyToolUseError(), new ModelThrottledError('x')]
+    const events = [...errors, new EmptyToolUseError()].map((error, i) => makeErrorEvent(agent, error, i + 1))
+    for (const event of events) {
+      const pending = invokeTrackedHook(agent, event)
+      await vi.runAllTimersAsync()
+      await pending
+    }
+
+    expect(events.map((event) => event.retry)).toEqual([true, true, true, undefined])
+    expect(waits).toEqual([5, 0, 7])
+    // The immediate retry keeps the previous backoff delay for decorrelated jitter.
+    expect(nextDelay.mock.calls.map(([context]) => context)).toEqual([
+      { attempt: 1, elapsedMs: expect.any(Number) },
+      { attempt: 2, elapsedMs: expect.any(Number), lastDelayMs: 5 },
+    ])
   })
 
   it('lets subclasses expand the retryable set by overriding isRetryable', async () => {

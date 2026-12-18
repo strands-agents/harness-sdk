@@ -63,6 +63,7 @@ impl fmt::Debug for DefaultModelRetryStrategyOptions {
 
 #[derive(Debug, Default)]
 struct BudgetState {
+    backoff_attempt: u32,
     last_delay: Option<Duration>,
     first_failure_at: Option<Instant>,
 }
@@ -70,9 +71,11 @@ struct BudgetState {
 /// Retries model calls that fail with an error the SDK classifies as retryable
 /// (`DefaultModelRetryStrategy`).
 ///
-/// [`ModelThrottledError`](crate::ModelThrottledError) and
-/// [`ModelNetworkError`](crate::ModelNetworkError) are retryable; set
-/// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. Backoff state belongs to
+/// [`ModelThrottledError`](crate::ModelThrottledError),
+/// [`ModelNetworkError`](crate::ModelNetworkError) and
+/// [`EmptyToolUseError`](crate::EmptyToolUseError) are retryable; set
+/// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. An `EmptyToolUseError` is
+/// retried at once, without the backoff, and counts toward `max_attempts`. Backoff state belongs to
 /// a retry budget and resets on each budget's first attempt. One instance tracks its own state, so
 /// give each agent its own instance.
 ///
@@ -122,10 +125,14 @@ impl DefaultModelRetryStrategy {
         self.max_attempts
     }
 
-    /// Whether the default classifier retries `error`: a throttle or a network failure.
+    /// Whether the default classifier retries `error`: a throttle, a network failure or a tool use
+    /// stop with no tool use block.
     #[must_use]
     pub fn is_default_retryable(error: &Error) -> bool {
-        matches!(error, Error::ModelThrottled(_) | Error::ModelNetwork(_))
+        matches!(
+            error,
+            Error::ModelThrottled(_) | Error::ModelNetwork(_) | Error::EmptyToolUse(_)
+        )
     }
 
     /// Whether `error` is retried: the configured classifier, or the default one.
@@ -140,10 +147,11 @@ impl DefaultModelRetryStrategy {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn context(&self, attempt_count: u32) -> BackoffContext {
+    fn backoff_context(&self) -> BackoffContext {
         let mut state = self.lock();
         let first_failure_at = *state.first_failure_at.get_or_insert_with(Instant::now);
-        let attempt = NonZeroU32::new(attempt_count).unwrap_or(NonZeroU32::MIN);
+        state.backoff_attempt = state.backoff_attempt.saturating_add(1);
+        let attempt = NonZeroU32::new(state.backoff_attempt).unwrap_or(NonZeroU32::MIN);
         let mut context = BackoffContext::new(attempt).with_elapsed(first_failure_at.elapsed());
         context.last_delay = state.last_delay;
         context
@@ -187,13 +195,18 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
             );
             return Ok(RetryDecision::NoRetry);
         }
-        let wait = self.backoff.next_delay(&self.context(attempt_count));
+        let wait = if context.error.should_backoff() {
+            let wait = self.backoff.next_delay(&self.backoff_context());
+            self.lock().last_delay = Some(wait);
+            wait
+        } else {
+            Duration::ZERO
+        };
         tracing::debug!(
             "retry_delay_ms=<{}> attempt_count=<{attempt_count}> max_attempts=<{}> | retryable model error, delaying before retry",
             wait.as_secs_f64() * 1000.0,
             self.max_attempts
         );
-        self.lock().last_delay = Some(wait);
         Ok(RetryDecision::retry(wait))
     }
 
