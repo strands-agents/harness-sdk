@@ -49,7 +49,7 @@ tests again. Locally, `STRANDS_TEST_A2A_V0=1` selects the 0.3 test files once 0.
 **The raw protocol objects that pass through the Strands API** are those of the installed major:
 
 - `A2AStreamUpdateEvent.event`: a 1.x `StreamResponse` (read `event.payload?.$case`, `'statusUpdate'` and so on), or a
-  0.3 event (read `event.kind`, `'status-update'` and so on). The `A2AEventData` type names the 1.x shape.
+  0.3 event (read `event.kind`, `'status-update'` and so on). The `A2AEventData` type is derived from the installed SDK's client, so it names the shape of that major.
 - `A2AAgent.getAgentCard()` and `server.agentCard`: the card of the installed major. On 1.x the endpoints are in
   `supportedInterfaces`. On 0.3, once the server serves it, its card also carries the top-level `url`, `protocolVersion` and
   `preferredTransport` that a 0.3 client reads.
