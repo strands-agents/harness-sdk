@@ -5,7 +5,7 @@ import type { ToolSpec } from './types.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
 import { JsonBlock, TextBlock, ToolResultBlock, type ToolResultContent } from '../types/messages.js'
 import { ImageBlock, decodeBase64 } from '../types/media.js'
-import { toMediaFormat, IMAGE_FORMATS, type ImageFormat } from '../mime.js'
+import { toMediaFormat, isTextualMimeType, IMAGE_FORMATS, type ImageFormat } from '../mime.js'
 import type { McpClient } from '../mcp/index.js'
 import { logger } from '../logging/logger.js'
 
@@ -157,15 +157,21 @@ export class McpTool extends Tool {
       return new JsonBlock({ json: record as JSONValue })
     }
 
-    return new ImageBlock({
-      format,
-      source: { bytes: decodeBase64(data) },
-    })
+    let bytes: Uint8Array
+    try {
+      bytes = decodeBase64(data)
+    } catch {
+      logger.warn(`mime_type=<${mimeType}> | mcp image data could not be decoded, falling back to json`)
+      return new JsonBlock({ json: record as JSONValue })
+    }
+
+    return new ImageBlock({ format, source: { bytes } })
   }
 
   /**
    * Maps an MCP embedded resource to an SDK content block.
-   * Text resources become TextBlock, blob resources with image MIME types become ImageBlock.
+   * Text resources and blobs with textual MIME types become TextBlock, blob resources with image MIME types
+   * become ImageBlock.
    *
    * @param record - MCP embedded resource content
    * @returns Mapped content block or undefined if unsupported
@@ -184,16 +190,25 @@ export class McpTool extends Tool {
     }
 
     // Blob resource
-    if (typeof res.blob === 'string' && typeof res.mimeType === 'string') {
-      const format = toMediaFormat(res.mimeType)
-      if (format && this._isImageFormat(format)) {
-        return new ImageBlock({
-          format,
-          source: { bytes: decodeBase64(res.blob) },
-        })
+    if (typeof res.blob === 'string') {
+      const mimeType = typeof res.mimeType === 'string' ? res.mimeType : ''
+      const format = toMediaFormat(mimeType)
+      const imageFormat = format && this._isImageFormat(format) ? format : undefined
+      if (imageFormat || isTextualMimeType(mimeType)) {
+        try {
+          const bytes = decodeBase64(res.blob)
+          return imageFormat
+            ? new ImageBlock({ format: imageFormat, source: { bytes } })
+            : new TextBlock(new TextDecoder().decode(bytes))
+        } catch {
+          logger.warn(`uri=<${String(res.uri)}> | mcp resource blob could not be decoded, falling back to json`)
+        }
+      } else {
+        logger.warn(`mime_type=<${mimeType}> | unsupported mcp resource blob mime type, falling back to json`)
       }
-      // Non-image blob: fall back to json
-      logger.warn(`mime_type=<${res.mimeType}> | unsupported mcp resource blob mime type, falling back to json`)
+      // Keep the metadata but leave out the base64 content, which the model can't use and would cost tokens.
+      const { blob: _blob, ...metadata } = res
+      return new JsonBlock({ json: { ...record, resource: metadata } as JSONValue })
     }
 
     return new JsonBlock({ json: record as JSONValue })
