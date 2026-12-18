@@ -16,9 +16,9 @@ Run these commands in Claude Code:
 /plugin install strands@strands-agents
 ```
 
-The Claude Code package also starts the local `strands-docs` MCP server with `uvx`.
-It installs the pinned `strands-agents-mcp-server` package from PyPI. You need `uv`
-for this optional documentation server.
+The Claude Code package also starts the optional local `strands-docs` MCP server.
+It requires `uv` and an installed Python 3.10 or later, and uses the plugin lockfile
+to install the documentation server and its dependencies from PyPI.
 
 ## Install in Codex
 
