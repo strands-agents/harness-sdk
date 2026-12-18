@@ -161,7 +161,8 @@ impl<'a> Formatter<'a> {
             request.insert("requestMetadata".to_owned(), json!(metadata));
         }
         if let Some(JsonValue::Object(args)) = &self.config.additional_args {
-            request.extend(args.iter().map(|(key, value)| (key.clone(), value.clone())));
+            let rest = args.iter().filter(|(key, _)| key.as_str() != "inferenceConfig");
+            request.extend(rest.map(|(key, value)| (key.clone(), value.clone())));
         }
         if let Some(guardrail) = &self.config.guardrail_config {
             let mut config = JsonObject::new();
@@ -216,6 +217,8 @@ impl<'a> Formatter<'a> {
         Ok(Some(tool_config))
     }
 
+    /// The inference config from the typed options, with an `inferenceConfig` object in
+    /// `additional_args` merged over it per key.
     fn inference_config(&self) -> Option<JsonObject> {
         let mut config = JsonObject::new();
         let base = self.config.to_base();
@@ -230,6 +233,15 @@ impl<'a> Formatter<'a> {
         }
         if let Some(stop_sequences) = &self.config.stop_sequences {
             config.insert("stopSequences".to_owned(), json!(stop_sequences));
+        }
+        if let Some(JsonValue::Object(args)) = &self.config.additional_args {
+            match args.get("inferenceConfig") {
+                Some(JsonValue::Object(overrides)) => {
+                    config.extend(overrides.iter().map(|(key, value)| (key.clone(), value.clone())));
+                }
+                Some(JsonValue::Null) | None => {}
+                Some(_) => tracing::warn!("key=<inferenceConfig> | additional_args value is not an object | ignoring"),
+            }
         }
         (!config.is_empty()).then_some(config)
     }
