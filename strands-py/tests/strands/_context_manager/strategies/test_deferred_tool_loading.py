@@ -188,11 +188,13 @@ def test_loads_each_tool_once_when_the_call_names_it_twice():
 
 
 def test_loads_nothing_and_reports_an_error_when_the_call_names_no_tool():
-    agent, _ = make_agent("native", [tool_use("load_tools", "load-1", {"names": []}), text("done")])
+    agent, model = make_agent("native", [tool_use("load_tools", "load-1", {"names": []}), text("done")])
 
     agent("List the files.")
 
     assert tool_result(agent, 2)["status"] == "error"
+    load_spec = next(spec for spec in sent_tool_specs(model)[0] if spec["name"] == "load_tools")
+    assert load_spec["inputSchema"]["json"]["properties"]["names"]["minItems"] == 1
 
 
 def test_keeps_the_context_offloaders_retrieval_tool_which_its_previews_tell_the_model_to_call_out_of_the_deferred_tools():  # noqa: E501

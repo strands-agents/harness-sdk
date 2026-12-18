@@ -57,6 +57,7 @@ def create_load_tools(deferred_tools: Callable[["LocalAgent"], Sequence[str]]) -
             "content": [{"toolReference": {"name": name}} for name in loaded],
         }
 
+    load_tools.tool_spec["inputSchema"]["json"]["properties"]["names"]["minItems"] = 1  # the decorator can't express it
     _LOADERS.add(load_tools)
     return load_tools
 
