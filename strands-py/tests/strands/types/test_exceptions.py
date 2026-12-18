@@ -1,9 +1,13 @@
 """Tests for exception types in the strands.types.exceptions module."""
 
+import copy
+import pickle
+
 import pytest
 
 from strands.types.exceptions import (
     ContextWindowOverflowException,
+    EmptyToolUseException,
     EventLoopException,
     MaxTokensReachedException,
     MCPClientInitializationError,
@@ -299,6 +303,7 @@ class TestExceptionInheritance:
             EventLoopException,
             MaxTokensReachedException,
             ContextWindowOverflowException,
+            EmptyToolUseException,
             MCPClientInitializationError,
             ModelThrottledException,
             SessionException,
@@ -398,3 +403,15 @@ class TestExceptionMessages:
         structured_exc = StructuredOutputException("validation message")
         assert hasattr(structured_exc, "message")
         assert structured_exc.message == "validation message"
+
+
+@pytest.mark.parametrize("clone", [copy.copy, lambda error: pickle.loads(pickle.dumps(error))])
+def test_empty_tool_use_exception_survives_copy_and_pickle(clone):
+    """The exception rebuilds from its args, so it can cross a process boundary."""
+    error = EmptyToolUseException()
+
+    cloned = clone(error)
+
+    assert type(cloned) is EmptyToolUseException
+    assert str(cloned) == str(error)
+    assert "no toolUse block" in str(cloned)
