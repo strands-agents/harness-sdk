@@ -12,6 +12,7 @@ export interface LandingPage {
   headline: string
   description: string
   quickstart: string
+  packages?: readonly LandingLink[]
   exampleTitle: string
   exampleDescription: string
   features: (LandingLink & { category: string; title: string; description: string })[]
@@ -47,6 +48,9 @@ export async function buildLandingMarkdown(
     page.exampleDescription,
     '',
     ...exampleLines,
+    ...(page.packages?.length
+      ? [`${level} Packages`, '', ...page.packages.map(({ label, href }) => `- [${label}](${href})`), '']
+      : []),
     `${level} Capabilities`,
     '',
     ...page.features.map(

@@ -6,12 +6,13 @@ export default {
   slug: 'shell',
   name: 'Strands Shell',
   headline: 'Give your agent a sandboxed shell',
-  description: 'Run commands inside your app. Choose which files, URLs, and credentials the shell can use.',
+  description:
+    'Run a fast, Bourne-compatible shell in your app’s own process. Choose which files, URLs, and credentials it can use.',
   quickstart: `${docs}quickstart/`,
   install: 'pip install strands-shell',
   exampleTitle: 'Connect the shell over MCP',
   exampleDescription:
-    'Add this configuration to your MCP client to give your agent shell and file tools in an in-memory sandbox.',
+    'Add this configuration to your MCP client, then ask your agent to print “ready” using the sandboxed shell.',
   example: {
     language: 'json',
     source: JSON.stringify({ mcpServers: { shell: { command: 'strands-shell', args: ['--mcp'] } } }, null, 2),
@@ -35,8 +36,8 @@ export default {
       category: 'Tools',
       title: 'Run commands and edit files',
       description: 'Connect over MCP or embed the shell in a Python or Node.js application.',
-      label: 'Connect the MCP server',
-      href: `${docs}mcp-server/`,
+      label: 'Browse the shell reference',
+      href: `${docs}reference/`,
     },
   ],
   nextSteps: [
