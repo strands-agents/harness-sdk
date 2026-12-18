@@ -58,7 +58,7 @@ The `A2AExpressServer` constructor accepts a config object:
 - `port`: Port to listen on (default: `9000`)
 - `version`: Version string for the agent card (default: `'0.0.1'`)
 - `httpUrl`: Public URL override for the agent card
-- `skills`: Skills to advertise in the agent card
+- `skills`: Skills to advertise in the agent card. Each entry needs `id`, `name` and `description`; `tags`, `examples`, `inputModes`, `outputModes` and `securityRequirements` are optional and default to empty lists
 - `taskStore`: Task store for persisting task state (defaults to InMemoryTaskStore)
 - `userBuilder`: User builder for authentication (default: no authentication)
 
@@ -67,6 +67,8 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.ts:server_config"
 ```
+
+The server's `agentCard` property is the A2A 1.0 agent card from `@a2a-js/sdk`. The endpoint is in `supportedInterfaces`, which lists the JSON-RPC endpoint twice, for protocol `1.0` and for `0.3`; the card has no top-level `url`. `serve()` rewrites the interface URLs to the address it bound, which matters when `port` is `0`. `createMiddleware()` and `serve()` also answer A2A 0.3 clients on the same routes, through the `@a2a-js/sdk` compat layer (`legacyCompat`), so there is no option to set.
 
 </Tab>
 <Tab label="Rust">
@@ -246,7 +248,7 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 const server = new A2AExpressServer({
   agentFactory: (contextId) => new Agent({ systemPrompt: 'You are a helpful agent.' }),
   name: 'My Agent',
-  taskStore: myCustomTaskStore, // Must implement TaskStore from @a2a-js/sdk/server
+  taskStore: myCustomTaskStore, // Must implement TaskStore (save, load and list) from @a2a-js/sdk/server
 })
 ```
 
