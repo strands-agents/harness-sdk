@@ -6,11 +6,11 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | | Count |
 |---|---|
 | TS spec files | 319 (253 unit, 66 integ) |
-| In-scope spec files | 227 |
-| Out-of-scope spec files | 81 |
-| TS cases in in-scope rows | 5664 (5374 unit, 290 integ) |
-| Ported cases | 4653 (4599 unit, 54 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5714 |
+| In-scope spec files | 232 |
+| Out-of-scope spec files | 86 |
+| TS cases in in-scope rows | 5753 (5463 unit, 290 integ) |
+| Ported cases | 4707 (4653 unit, 54 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5801 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -2382,7 +2382,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Gaps: The Google and Vercel providers (229 cases) come later
   ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers))
 
-### `src/a2a/__tests__/a2a-agent.test.ts`
+### `src/a2a/__tests__/a2a-agent.v1.test.ts`
 
 - Rust tests: `strands/src/a2a/a2a_agent/tests.rs`
 - Ported / total: 25 / 26
@@ -2425,7 +2425,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Gaps: The two "only excludes expected fields" cases compare `toJSON` keys with the instance's; a Rust struct
   serializes exactly its fields
 
-### `src/a2a/__tests__/executor.test.ts`
+### `src/a2a/__tests__/executor.v1.test.ts`
 
 - Rust tests: `strands/src/a2a/executor/tests.rs`
 - Ported / total: 12 / 41
@@ -2459,6 +2459,25 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Rust adds requests to a served `A2AServer`: `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask` on a
     finished task, an agent failure and a message without content
 
+### `src/a2a/__tests__/server.v1.test.ts`
+
+- Rust tests: none
+- Ported / total: 0 / 1
+- Gaps:
+  - One `it.each` table of 6 cases: a failing agent and a refused interrupt answer, each over a blocking send, a
+    non-blocking send and a stream, end as a failed task under the task id with no JSON-RPC error.
+  - Not ported: Rust ends a failing run with a JSON-RPC error and stores the failed task under the task id
+    (`reports_an_agent_failure_as_an_error_and_a_failed_task` in `strands/src/a2a/server/tests.rs`); the refused-answer
+    rows wait on the interrupt round trip ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559))
+
+### `src/a2a/__tests__/server-skill.test-d.ts`
+
+- Rust tests: none
+- Ported / total: 0 / 3
+- Gaps: Type tests of the TS `A2AServerSkill` type. In Rust it is a struct with a builder and `Default`, so a skill
+  without a description is not a compile error; `advertises_server_skills_as_agent_skills` checks the fields reach the
+  card
+
 ### `src/a2a/__tests__/server.test.node.ts`
 
 - Rust tests: `strands/src/a2a/server/tests.rs`
@@ -2474,14 +2493,28 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/compat.test.node.ts`
 
 - Rust tests: `strands/src/a2a/server/tests.rs`, `strands/tests/a2a.rs`
-- Ported / total: 3 / 6
+- Ported / total: 4 / 8
 - Gaps:
-  - "answers a 1.0 SendMessage with a 1.0 task" is `send_message_returns_the_completed_task_and_stores_it`, "refuses a
-    1.0 request for a version the card does not list" is `refuses_a_request_for_a_version_the_card_does_not_list`, and
-    "invokes a Strands server over 1.0" is `an_a2a_agent_invokes_and_streams_a_strands_server`.
+  - "answers a 1.0 SendMessage with a 1.0 task" is `send_message_returns_the_completed_task_and_stores_it`, "serves the
+    1.0 card to a peer that asks for it" is `serve_binds_the_configured_port_and_advertises_it` (the Rust card lists
+    only the 1.0 interface), "refuses a 1.0 request for a version the card does not list" is
+    `refuses_a_request_for_a_version_the_card_does_not_list`, and "invokes a Strands server over 1.0" is
+    `an_a2a_agent_invokes_and_streams_a_strands_server`.
   - Not ported: the A2A 0.3 cases ("answers a 0.3 message/send with a 0.3 task", "serves the 0.3 card to a peer that
-    sends no version ..", and the `A2AAgent with a 0.3 peer` table): a2a-rs speaks A2A 1.0 only (DIVERGENCES.md).
-    `refuses_a_client_that_does_not_speak_a2a_1_0` checks a 0.3 request is refused instead
+    sends no version ..", "lists only its 0.3 interface when it speaks 0.3 only", and the `A2AAgent with a 0.3 peer`
+    table): a2a-rs speaks A2A 1.0 only (DIVERGENCES.md).
+  - `refuses_a_client_that_does_not_speak_a2a_1_0` checks a 0.3 request is refused instead
+
+### `src/a2a/__tests__/{a2a-agent.legacy-card.v1,a2a-agent.v0_3,executor.v0_3}.test.ts`, `v0-3.test-d.ts`, `src/vended-tools/a2a-client/__tests__/a2a-client.v0_3.test.ts`
+
+- Rust tests: none
+- Ported / total: out of scope
+- Gaps:
+  - A2A 0.3 (83 cases): the `@a2a-js/sdk` 0.3 runs of `A2AAgent`, the executor and the A2A client tool, the 0.3 shape
+    type tests, and a 0.2.0 card from a released Strands server read as 0.3.
+  - a2a-rs speaks A2A 1.0 only (DIVERGENCES.md); `fails_on_an_a2a_0_3_agent_card` and
+    `fails_when_the_card_offers_no_a2a_1_0_interface` in `strands/src/a2a/a2a_agent/tests.rs` check Rust refuses such a
+    card
 
 ### `src/multiagent/__tests__/{events,graph,graph.invocation-context,graph.invocation-state,graph.tracer,interrupts,nodes,plugins,snapshot,state,swarm,swarm.invocation-context,swarm.invocation-state,swarm.tracer}.test.ts`
 
@@ -2492,7 +2525,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   `AgentToolStreamer` cases of `agent-tool-streamer.test.ts`, which the subagent tool and agent-as-tool share, are
   ported above
 
-### `src/vended-tools/a2a-client/__tests__/a2a-client.test.ts`
+### `src/vended-tools/a2a-client/__tests__/a2a-client.v1.test.ts`
 
 - Rust tests: `strands/src/vended_tools/a2a_client/tests.rs`
 - Ported / total: 16 / 16
