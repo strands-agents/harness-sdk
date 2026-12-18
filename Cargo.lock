@@ -5496,6 +5496,7 @@ dependencies = [
  "aws-sigv4",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
+ "axum",
  "base64 0.22.1",
  "bon",
  "bytes",
