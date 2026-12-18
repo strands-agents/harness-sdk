@@ -815,12 +815,16 @@ allow = ["shell", "edit"]
 ```
 
 `permissions.mode` accepts `"default"` or `"bypassPermissions"`. Bypass mode skips approval prompts; saved deny rules
-still apply. It does not disable additional interventions supplied by the caller or an operating-system sandbox.
-Permission configuration is user-owned; the CLI does not load a project config file that could silently enable bypass
-mode. Use `/permissions` to inspect or change the mode and remove saved tool grants. Use `/settings` to persist
-presentation preferences in the same file. Disabling animations also skips the startup intro on later launches.
-Unrecognized or invalid presentation settings use their defaults without preventing startup; unknown settings keys are
-preserved when saving.
+still apply to the commands they can match. A shell command that hides its command word in a command substitution,
+backticks, or a variable (for example `$(echo rm) -rf build` or `$CMD -rf build`) does not match a deny rule. In default
+mode such a command still opens a prompt; in bypass mode it runs without one. Saved rules are a best-effort way to
+reduce prompts and catch common spellings, not a security boundary. To limit what the agent can touch, run it under a
+[sandbox](https://strandsagents.com/docs/user-guide/sdk/sandbox/). Bypass mode does not disable additional interventions
+supplied by the caller or an operating-system sandbox. Permission configuration is user-owned; the CLI does not load a
+project config file that could silently enable bypass mode. Use `/permissions` to inspect or change the mode and remove
+saved tool grants. Use `/settings` to persist presentation preferences in the same file. Disabling animations also skips
+the startup intro on later launches. Unrecognized or invalid presentation settings use their defaults without preventing
+startup; unknown settings keys are preserved when saving.
 
 This approval layer is not an operating-system sandbox. Unless a caller supplies a Strands `sandbox`, the harness's
 shell, file, MCP, delegate, and Background Task work runs in the host process with the user's permissions. Plain, print,
