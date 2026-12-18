@@ -1823,13 +1823,99 @@ describe('Tracer', () => {
       })
       tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'secret output'), stopReason: 'end_turn' })
 
-      expect(eventAttr(mockSpan.getEvents('gen_ai.system.message')[0]!, 'content')).toBe(REDACTED_VALUE)
-      expect(eventAttr(mockSpan.getEvents('gen_ai.user.message')[0]!, 'content')).toBe(REDACTED_VALUE)
-      expect(eventAttr(mockSpan.getEvents('gen_ai.choice')[0]!, 'message')).toBe(REDACTED_VALUE)
-      expect(eventAttr(mockSpan.getEvents('gen_ai.choice')[0]!, 'finish_reason')).toBe('end_turn')
-      expect(mockSpan.getAttributeValue('gen_ai.request.model')).toBeUndefined()
+      expect(mockSpan.getEvents('gen_ai.system.message')[0]!.attributes).toEqual({ content: REDACTED_VALUE })
+      expect(mockSpan.getEvents('gen_ai.user.message')[0]!.attributes).toEqual({ content: REDACTED_VALUE })
+      expect(mockSpan.getEvents('gen_ai.choice')[0]!.attributes).toEqual({
+        message: REDACTED_VALUE,
+        finish_reason: 'end_turn',
+      })
       const [, options] = getStartSpanCall()
       expect(options.attributes['gen_ai.request.model']).toBe('model-1')
+    })
+
+    it('redacts every sensitive attribute under latest conventions with an empty allowlist', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental,gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      const span = tracer.startModelInvokeSpan({
+        messages: [textMessage('user', 'secret user input')],
+        systemPrompt: 'secret system',
+      })
+      tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'secret output'), stopReason: 'end_turn' })
+
+      expect(detailsAttr('gen_ai.system_instructions')).toBe(REDACTED_VALUE)
+      expect(detailsAttr('gen_ai.input.messages')).toBe(REDACTED_VALUE)
+      expect(detailsAttr('gen_ai.output.messages')).toBe(REDACTED_VALUE)
+    })
+
+    it('redacts the agent response in the legacy choice event', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hello')], agentName: 'test-agent' })
+      tracer.endAgentSpan(span, { response: textMessage('assistant', 'secret answer'), stopReason: 'end_turn' })
+
+      expect(mockSpan.getEvents('gen_ai.choice')[0]!.attributes).toEqual({
+        message: REDACTED_VALUE,
+        finish_reason: 'end_turn',
+      })
+    })
+
+    it('redacts the agent response under latest conventions', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental,gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hello')], agentName: 'test-agent' })
+      tracer.endAgentSpan(span, { response: textMessage('assistant', 'secret answer'), stopReason: 'end_turn' })
+
+      expect(detailsAttr('gen_ai.output.messages')).toBe(REDACTED_VALUE)
+    })
+
+    it('redacts the multi-agent orchestrator input and keeps its identity', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      tracer.startMultiAgentSpan({ orchestratorId: 'swarm-1', orchestratorType: 'swarm', input: 'secret task' })
+
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['gen_ai.agent.input']).toBe(REDACTED_VALUE)
+      expect(options.attributes['gen_ai.agent.id']).toBe('swarm-1')
+      expect(options.attributes['gen_ai.agent.name']).toBe('swarm')
+    })
+
+    it('redacts the legacy tool events and keeps the call id', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      const span = tracer.startToolCallSpan({
+        tool: { name: 'calculator', toolUseId: 'call-1', input: { expr: 'secret expr' } },
+      })
+      tracer.endToolCallSpan(span, {
+        toolResult: new ToolResultBlock({
+          toolUseId: 'call-1',
+          status: 'success',
+          content: [new TextBlock('secret result')],
+        }),
+      })
+
+      expect(mockSpan.getEvents('gen_ai.tool.message')[0]!.attributes).toEqual({
+        role: 'tool',
+        content: REDACTED_VALUE,
+        id: 'call-1',
+      })
+      expect(mockSpan.getEvents('gen_ai.choice')[0]!.attributes).toEqual({ message: REDACTED_VALUE, id: 'call-1' })
+    })
+
+    it('redacts on the span-attribute path with gen_ai_span_attributes_only', () => {
+      vi.stubEnv(
+        'OTEL_SEMCONV_STABILITY_OPT_IN',
+        'gen_ai_latest_experimental,gen_ai_span_attributes_only,gen_ai_unredacted_attributes='
+      )
+      const tracer = new Tracer()
+
+      tracer.startModelInvokeSpan({ messages: [textMessage('user', 'secret user input')] })
+
+      expect(mockSpan.getAttributeValue('gen_ai.input.messages')).toBe(REDACTED_VALUE)
     })
 
     it('keeps allowlisted attributes and redacts the rest under latest conventions', () => {
@@ -1850,18 +1936,22 @@ describe('Tracer', () => {
       expect(detailsAttr('gen_ai.output.messages')).toBe(REDACTED_VALUE)
     })
 
-    it('matches a trailing-star glob by prefix', () => {
+    it('matches a trailing-star glob by prefix alongside exact entries', () => {
       vi.stubEnv(
         'OTEL_SEMCONV_STABILITY_OPT_IN',
-        'gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.output.*'
+        'gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.output.*;gen_ai.system_instructions'
       )
       const tracer = new Tracer()
 
-      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'secret user input')] })
+      const span = tracer.startModelInvokeSpan({
+        messages: [textMessage('user', 'secret user input')],
+        systemPrompt: 'visible system',
+      })
       tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'visible output'), stopReason: 'end_turn' })
 
       expect(detailsAttr('gen_ai.input.messages')).toBe(REDACTED_VALUE)
       expect(detailsAttr('gen_ai.output.messages')).toContain('visible output')
+      expect(detailsAttr('gen_ai.system_instructions')).toContain('visible system')
     })
 
     it('redacts tool payloads but keeps tool metadata', () => {

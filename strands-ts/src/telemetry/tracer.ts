@@ -219,6 +219,12 @@ interface AgentTraceState {
 }
 
 /**
+ * What a sensitive attribute is exported as when the redaction policy does not allow it.
+ * @internal
+ */
+export const REDACTED_VALUE = '[REDACTED]'
+
+/**
  * Manages both OpenTelemetry spans and local execution traces for agent operations.
  *
  * OTel spans are exported to external observability backends (Jaeger, X-Ray, etc.)
@@ -228,12 +234,6 @@ interface AgentTraceState {
  *
  *
  */
-/**
- * What a sensitive attribute is exported as when the redaction policy does not allow it.
- * @internal
- */
-export const REDACTED_VALUE = '[REDACTED]'
-
 export class Tracer {
   /**
    * OpenTelemetry tracer instance obtained from the global API.
@@ -1409,6 +1409,16 @@ export class Tracer {
   /**
    * Parse the OTEL_SEMCONV_STABILITY_OPT_IN environment variable.
    */
+  private static _parseSemconvOptIn(): Set<string> {
+    const optInEnv = globalThis.process?.env?.OTEL_SEMCONV_STABILITY_OPT_IN ?? ''
+    return new Set(
+      optInEnv
+        .split(',')
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0)
+    )
+  }
+
   /**
    * Split an unredacted-attributes allowlist into exact names and glob prefixes.
    *
@@ -1431,6 +1441,7 @@ export class Tracer {
     return [exact, globs]
   }
 
+  /** Whether the policy allows this canonical attribute to be exported as-is. */
   private _isAttributeUnredacted(attributeName: string): boolean {
     if (!this._redactionEnabled) return true
     if (this._unredactedExact.has(attributeName)) return true
@@ -1444,16 +1455,6 @@ export class Tracer {
    */
   private _redact(attributeName: string, value: string): string {
     return this._isAttributeUnredacted(attributeName) ? value : REDACTED_VALUE
-  }
-
-  private static _parseSemconvOptIn(): Set<string> {
-    const optInEnv = globalThis.process?.env?.OTEL_SEMCONV_STABILITY_OPT_IN ?? ''
-    return new Set(
-      optInEnv
-        .split(',')
-        .map((value) => value.trim())
-        .filter((value) => value.length > 0)
-    )
   }
 
   /**

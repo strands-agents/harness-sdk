@@ -199,13 +199,17 @@ export OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental,gen_ai_tool_def
 
 ### Redacting message content
 
-In the Python and TypeScript SDKs, a `gen_ai_unredacted_attributes=<allowlist>` token keeps
-message content out of exported spans. Once the token is present, every sensitive attribute
-not on the allowlist is exported as `[REDACTED]`: `gen_ai.input.messages`,
-`gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments` and
-`gen_ai.tool.call.result`. The policy applies under both conventions, keyed by these
-canonical names even where a legacy event's field key differs. Operational metadata such as
-the model id, tool names and finish reasons stays intact.
+In the Python and TypeScript SDKs, a `gen_ai_unredacted_attributes=<allowlist>` token
+redacts five message-content attributes from exported spans. Once the token is present,
+each of them is exported as `[REDACTED]` unless it is on the allowlist:
+`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`,
+`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. The policy applies under both
+conventions, keyed by these canonical names even where a legacy event's field key differs.
+Operational metadata such as the model id, tool names and finish reasons stays intact.
+
+The policy covers only those five attributes. Exception messages and span statuses (which
+can echo tool inputs), memory span events and custom trace attributes are not redacted; a
+backend-side scrubber is still the backstop for those.
 
 ```bash
 # Redact all sensitive attributes
