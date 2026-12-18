@@ -3,6 +3,7 @@
 - Docs: https://ollama.com/
 """
 
+import inspect
 import json
 import logging
 import uuid
@@ -32,6 +33,20 @@ from .model import BaseModelConfig, CacheConfig, Model
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+
+async def _close_client(client: ollama.AsyncClient, client_args: dict[str, Any]) -> None:
+    """Close a per-request client and the HTTP connections it holds.
+
+    A client built with a caller-supplied ``transport`` is left open so that transport stays usable.
+    """
+    if "transport" in client_args:
+        return
+    # ollama releases before 0.6.2 have no close(), so close the httpx client they wrap.
+    close = getattr(client, "close", None) or client._client.aclose
+    result = close()
+    if inspect.isawaitable(result):
+        await result
 
 
 class OllamaModel(Model):
@@ -421,6 +436,8 @@ class OllamaModel(Model):
             if any(message in str(error).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(error)) from error
             raise
+        finally:
+            await _close_client(client, self.client_args)
 
         stop_reason = "tool_use" if tool_requested else (event.done_reason if event else None)
 
@@ -463,6 +480,8 @@ class OllamaModel(Model):
             if any(message in str(error).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(error)) from error
             raise
+        finally:
+            await _close_client(client, self.client_args)
 
         try:
             content = response.message.content.strip()
