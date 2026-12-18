@@ -88,39 +88,8 @@ pub mod as_tool {
 
 pub mod basic_server {
     // --8<-- [start:basic_server]
-    use std::convert::Infallible;
-
-    use axum::body::{Body, Bytes};
-    use axum::extract::State;
-    use axum::http::StatusCode;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::{IntoResponse, Response};
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
-    use futures::StreamExt;
     use strands::Agent;
-    use strands::a2a::{
-        A2AServer, A2AServerConfig, AGENT_CARD_PATH, JsonRpcResponse, SSE_CONTENT_TYPE,
-        format_sse_event,
-    };
-
-    async fn agent_card(State(server): State<A2AServer>) -> Response {
-        Json(server.agent_card().clone()).into_response()
-    }
-
-    async fn json_rpc(State(server): State<A2AServer>, body: Bytes) -> Response {
-        match server.handle_json_rpc(&body).await {
-            JsonRpcResponse::Json(response) => Json(response).into_response(),
-            // message/stream answers with server-sent events
-            JsonRpcResponse::Stream(responses) => {
-                let frames = responses
-                    .map(|response| Ok::<_, Infallible>(format_sse_event(&response)));
-                ([(CONTENT_TYPE, SSE_CONTENT_TYPE)], Body::from_stream(frames))
-                    .into_response()
-            }
-            _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        }
-    }
+    use strands::a2a::{A2AServer, A2AServerConfig};
 
     #[tokio::main]
     pub async fn main() -> strands::Result<()> {
@@ -131,7 +100,6 @@ pub mod basic_server {
                 .description(
                     "A calculator agent that can perform basic arithmetic operations.",
                 )
-                .http_url("http://127.0.0.1:9000/")
                 .agent_factory(|_context_id| {
                     Agent::builder()
                         .system_prompt(
@@ -144,13 +112,9 @@ pub mod basic_server {
                 .build(),
         )?;
 
-        let app = Router::new()
-            .route(AGENT_CARD_PATH, get(agent_card))
-            .route("/", post(json_rpc))
-            .with_state(server);
+        // The card advertises http://127.0.0.1:9000/ unless you set http_url
         let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
-        axum::serve(listener, app).await?;
-        Ok(())
+        server.serve(listener).await
     }
     // --8<-- [end:basic_server]
 }

@@ -22,60 +22,26 @@ pub mod server_config {
                 .version("1.0.0")
                 // The URL clients reach, written to the agent card
                 .http_url("https://my-agent.example.com/")
-                .skills(vec![AgentSkill::new(
-                    "math",
-                    "Math",
-                    "Performs calculations",
-                    ["math"],
-                )])
+                .skills(vec![AgentSkill {
+                    id: "math".to_owned(),
+                    name: "Math".to_owned(),
+                    description: "Performs calculations".to_owned(),
+                    tags: vec!["math".to_owned()],
+                    examples: None,
+                    input_modes: None,
+                    output_modes: None,
+                    security_requirements: None,
+                }])
                 .build(),
         )
     }
     // --8<-- [end:server_config]
 }
 
-pub mod axum_router {
-    // --8<-- [start:axum_router]
-    use std::convert::Infallible;
-
-    use axum::body::{Body, Bytes};
-    use axum::extract::State;
-    use axum::http::StatusCode;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::{IntoResponse, Response};
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
-    use futures::StreamExt;
+pub mod serve {
+    // --8<-- [start:serve]
     use strands::Agent;
-    use strands::a2a::{
-        A2AServer, A2AServerConfig, AGENT_CARD_PATH, JsonRpcResponse, SSE_CONTENT_TYPE,
-        format_sse_event,
-    };
-
-    async fn agent_card(State(server): State<A2AServer>) -> Response {
-        Json(server.agent_card().clone()).into_response()
-    }
-
-    async fn json_rpc(State(server): State<A2AServer>, body: Bytes) -> Response {
-        match server.handle_json_rpc(&body).await {
-            JsonRpcResponse::Json(response) => Json(response).into_response(),
-            JsonRpcResponse::Stream(responses) => {
-                let frames = responses
-                    .map(|response| Ok::<_, Infallible>(format_sse_event(&response)));
-                ([(CONTENT_TYPE, SSE_CONTENT_TYPE)], Body::from_stream(frames))
-                    .into_response()
-            }
-            _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        }
-    }
-
-    /// The A2A routes: the agent card and every JSON-RPC method on one URL.
-    pub fn a2a_routes(server: A2AServer) -> Router {
-        Router::new()
-            .route(AGENT_CARD_PATH, get(agent_card))
-            .route("/", post(json_rpc))
-            .with_state(server)
-    }
+    use strands::a2a::{A2AServer, A2AServerConfig};
 
     #[tokio::main]
     pub async fn main() -> strands::Result<()> {
@@ -83,7 +49,6 @@ pub mod axum_router {
             A2AServerConfig::builder()
                 .name("My Agent")
                 .description("A customizable agent")
-                .http_url("http://127.0.0.1:9000/")
                 .agent_factory(|_context_id| {
                     Agent::builder()
                         .system_prompt("You are a customizable agent.")
@@ -93,16 +58,28 @@ pub mod axum_router {
                 .build(),
         )?;
 
-        // Your own routes and middleware sit beside the A2A routes
-        let app = a2a_routes(server).route("/health", get(|| async { "ok" }));
+        // Clones share the executor, the task store and the card
         let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
-        axum::serve(listener, app).await?;
+        let serving = tokio::spawn({
+            let server = server.clone();
+            async move { server.serve(listener).await }
+        });
+        println!("Serving {} on http://127.0.0.1:9000/", server.agent_card().name);
+
+        // Stop on Ctrl+C
+        tokio::signal::ctrl_c().await?;
+        serving.abort();
         Ok(())
     }
-    // --8<-- [end:axum_router]
+    // --8<-- [end:serve]
+}
 
+pub mod path_mounting {
     // --8<-- [start:path_mounting]
-    pub fn calculator_app() -> strands::Result<Router> {
+    use strands::Agent;
+    use strands::a2a::{A2AServer, A2AServerConfig};
+
+    pub async fn calculator() -> strands::Result<()> {
         let server = A2AServer::new(
             A2AServerConfig::builder()
                 .name("Calculator Agent")
@@ -116,46 +93,50 @@ pub mod axum_router {
                 })
                 .build(),
         )?;
-        // Serve the agent card and the JSON-RPC handler under the public path. A load
-        // balancer that strips the prefix needs `a2a_routes(server)` at the root instead.
-        Ok(Router::new()
-            .route("/calculator/.well-known/agent-card.json", get(agent_card))
-            .route("/calculator/", post(json_rpc))
-            .with_state(server))
+        // The load balancer strips /calculator, so the server listens at the root
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
+        server.serve(listener).await
     }
     // --8<-- [end:path_mounting]
 }
 
 pub mod task_store {
     // --8<-- [start:task_store]
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
-    use strands::a2a::types::Task;
-    use strands::a2a::{A2AServer, A2AServerConfig, TaskStore};
+    use strands::a2a::types::{A2AError, ListTasksRequest, ListTasksResponse, Task};
+    use strands::a2a::{A2AServer, A2AServerConfig, InMemoryTaskStore, TaskStore};
     use strands::{Agent, async_trait};
 
-    /// Keeps tasks in a map; replace it with your database.
+    /// Logs every write and keeps the tasks in memory; replace the inner store with
+    /// your database.
     #[derive(Default)]
     struct CustomTaskStore {
-        tasks: Mutex<HashMap<String, Task>>,
-    }
-
-    fn poisoned() -> strands::Error {
-        strands::Error::other("the task store lock is poisoned")
+        tasks: InMemoryTaskStore,
     }
 
     #[async_trait]
     impl TaskStore for CustomTaskStore {
-        async fn save(&self, task: &Task) -> strands::Result<()> {
-            let mut tasks = self.tasks.lock().map_err(|_| poisoned())?;
-            tasks.insert(task.id.clone(), task.clone());
-            Ok(())
+        async fn create(&self, task: Task) -> Result<u64, A2AError> {
+            println!("create task {}", task.id);
+            self.tasks.create(task).await
         }
 
-        async fn load(&self, task_id: &str) -> strands::Result<Option<Task>> {
-            let tasks = self.tasks.lock().map_err(|_| poisoned())?;
-            Ok(tasks.get(task_id).cloned())
+        async fn update(&self, task: Task) -> Result<u64, A2AError> {
+            println!("update task {}", task.id);
+            self.tasks.update(task).await
+        }
+
+        async fn get(&self, task_id: &str) -> Result<Option<Task>, A2AError> {
+            self.tasks.get(task_id).await
+        }
+
+        async fn list(&self, request: &ListTasksRequest) -> Result<ListTasksResponse, A2AError> {
+            self.tasks.list(request).await
+        }
+
+        async fn begin_cancel(&self, task_id: &str) -> Result<Task, A2AError> {
+            self.tasks.begin_cancel(task_id).await
         }
     }
 
