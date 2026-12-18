@@ -113,6 +113,9 @@ from .mcp_tasks import (
 )
 from .mcp_types import MCPClientCredentials, MCPToolResult, MCPTransport, ToolsChanged
 
+if sys.version_info < (3, 11):
+    from exceptiongroup import BaseExceptionGroup  # type: ignore[import-not-found]  # installed by anyio on 3.10
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -139,6 +142,13 @@ def _raise_if_call_cancelled(cancel_signal: threading.Event | None) -> None:
 
 class _MCPConnectionClosedError(RuntimeError):
     """Raised internally when the session's event loop closed before an MCP call completed."""
+
+
+def _sole_error(error: BaseException) -> BaseException:
+    """Unwrap exception groups holding exactly one exception, as task groups raise them, to that exception."""
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    return error
 
 
 def _fail_pending_call(future: "futures.Future[Any]") -> None:
@@ -407,7 +417,8 @@ class MCPClient(ToolProvider):
                 Mutually exclusive with `transport_callable`.
             headers: HTTP headers to include on every request to the server. Requires `url`.
             auth: Client credentials for OAuth machine-to-machine (client_credentials grant)
-                authentication. Requires `url`. Mutually exclusive with `auth_provider`.
+                authentication. Requires `url`. Mutually exclusive with `auth_provider`. The token
+                endpoint must be https, or http on a loopback host.
             auth_provider: Custom `httpx.Auth` for advanced auth flows, passed through to the
                 streamable HTTP transport. Requires `url`. Mutually exclusive with `auth`.
             startup_timeout: Timeout after which MCP server initialization should be cancelled.
@@ -589,7 +600,7 @@ class MCPClient(ToolProvider):
             logger.exception("client failed to initialize")
             # Pass None for exc_type, exc_val, exc_tb since this isn't a context manager exit
             self.stop(None, None, None)
-            raise MCPClientInitializationError(f"the client initialization failed: {e}") from e
+            raise MCPClientInitializationError(f"the client initialization failed: {_sole_error(e)}") from e
         return self
 
     @property
