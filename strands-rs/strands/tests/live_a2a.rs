@@ -1,7 +1,7 @@
 //! Live A2A tests: an [`A2AServer`] serving a Bedrock-backed agent on localhost HTTP, called by
-//! [`A2AAgent`] (invoked, streamed and with a raw `message/send`) and through the `a2a_client`
-//! tool by a Bedrock orchestrator. Ignored by default; they use the default AWS credential chain
-//! and skip when no credentials resolve:
+//! [`A2AAgent`] (invoked, streamed and with a raw A2A 1.0 `SendMessage`) and through the
+//! `a2a_client` tool by a Bedrock orchestrator. Ignored by default; they use the default AWS
+//! credential chain and skip when no credentials resolve:
 //!
 //! ```text
 //! cargo test -p strands --features a2a,bedrock --test live_a2a -- --ignored
@@ -82,6 +82,24 @@ async fn serve_bedrock_agent() -> a2a_server::A2AHttpServer {
     .await
 }
 
+/// A raw A2A 1.0 JSON-RPC `SendMessage` with these parts.
+async fn send_message(url: &str, parts: serde_json::Value) -> serde_json::Value {
+    reqwest::Client::new()
+        .post(url)
+        .header("A2A-Version", "1.0")
+        .json(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {
+                "messageId": "m-1", "role": "ROLE_USER", "parts": parts
+            }}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "calls Amazon Bedrock"]
 async fn live_a2a_agent_invokes_a_rust_server() {
@@ -136,26 +154,13 @@ async fn live_a2a_agent_streams_a_rust_server() {
 async fn live_a2a_message_send_returns_the_completed_task() {
     require_credentials!();
     let http = serve_bedrock_agent().await;
-    let response: serde_json::Value = reqwest::Client::new()
-        .post(&http.url)
-        .json(
-            &json!({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
-                "kind": "message", "messageId": "m-1", "role": "user",
-                "parts": [{"kind": "text", "text": "What is the capital of France? One word."}]
-            }}}),
-        )
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let task = &response["result"];
+    let response = send_message(&http.url, json!([{"text": "What is the capital of France? One word."}])).await;
+    let task = &response["result"]["task"];
     println!(
-        "message/send: state={} artifacts={}",
+        "SendMessage: state={} artifacts={}",
         task["status"]["state"], task["artifacts"]
     );
-    assert_eq!(task["status"]["state"], "completed");
+    assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{response}");
     let text: String = task["artifacts"][0]["parts"]
         .as_array()
         .unwrap()
@@ -170,25 +175,16 @@ async fn live_a2a_message_send_returns_the_completed_task() {
 async fn live_a2a_server_reads_an_image_sent_as_a_file_part() {
     require_credentials!();
     let http = serve_bedrock_agent().await;
-    let response: serde_json::Value = reqwest::Client::new()
-        .post(&http.url)
-        .json(
-            &json!({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
-                "kind": "message", "messageId": "m-1", "role": "user",
-                "parts": [
-                    {"kind": "file", "file": {"bytes": YELLOW_PNG_BASE64, "mimeType": "image/png"}},
-                    {"kind": "text", "text": "What color is this image? Reply with just the color name."}
-                ]
-            }}}),
-        )
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let task = &response["result"];
-    assert_eq!(task["status"]["state"], "completed", "{response}");
+    let response = send_message(
+        &http.url,
+        json!([
+            {"raw": YELLOW_PNG_BASE64, "mediaType": "image/png"},
+            {"text": "What color is this image? Reply with just the color name."}
+        ]),
+    )
+    .await;
+    let task = &response["result"]["task"];
+    assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{response}");
     let text: String = task["artifacts"][0]["parts"]
         .as_array()
         .unwrap()
