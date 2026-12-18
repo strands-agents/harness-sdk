@@ -2285,6 +2285,8 @@ mod gpt_cache_points {
 }
 
 mod cache_point_fallback {
+    //! Each test needs a model id no other test uses: refusals persist for the life of the process.
+
     use std::sync::Arc;
 
     use super::*;
@@ -2660,7 +2662,7 @@ mod cache_point_fallback {
 
     #[tokio::test]
     async fn rethrows_a_cache_point_rejection_for_a_request_without_cache_points() {
-        let model_id = "us.openai.gpt-6-astra";
+        let model_id = "eu.openai.gpt-6-astra";
         let transport = Arc::new(MockTransport::default());
         transport.reject(unsupported_model());
 

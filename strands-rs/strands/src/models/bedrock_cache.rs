@@ -42,8 +42,10 @@ pub(crate) fn bedrock_takes_gpt_cache_points(model_id: &str, model_info: &ModelI
 
 /// How Converse caches this model, where it differs from the shared model info. The shared info
 /// lists cache points for the OpenAI models' own APIs, but Converse caches OpenAI GPT (not gpt-oss,
-/// which it does not cache) and xAI implicitly, so they need no cache points. The shared info lists
-/// no caching for Nova, which takes cache points.
+/// which it does not cache) and xAI implicitly, so they need no cache points. The exception is a
+/// GPT-5.6+ model, which takes cache points: `bedrock_model_info` skips this override for it (see
+/// [`bedrock_takes_gpt_cache_points`]). The shared info lists no caching for Nova, which takes cache
+/// points.
 pub(crate) fn bedrock_cache_model_info(model_id: &str) -> Option<ModelInfo> {
     let id = model_id.to_lowercase();
     if is_openai_gpt(&id) || id.contains("xai.") {
