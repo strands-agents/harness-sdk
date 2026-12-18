@@ -38,6 +38,55 @@ const DROPPED_ELEMENTS = [
   'nav',
 ]
 
+const DROPPED_SET = new Set(DROPPED_ELEMENTS)
+
+// Elements whose content starts on a new line in markdown output.
+const BLOCK_ELEMENTS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'br',
+  'caption',
+  'dd',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+])
+
+// A block marker at the start of a line: what turndown escapes at the start of text, "1)", and "~" or "~~" ending its
+// line. It is escaped whether a space or the end of the line follows. Whitespace before it is stripped or indentation.
+const BLOCK_MARKER = /^([^\S\n]*)(?=[-=>]|~~~|~{1,2}\s*$|(?:\+|#{1,6}|[0-9]+[.)])(?: |\s*$))([0-9]*)/gm
+
 // Read the scheme after stripping leading whitespace and invisible characters, and tab/CR/LF anywhere as browsers do.
 // The rest of the URL is not parsed: a malformed host must not hide the scheme.
 function _urlScheme(url: string): string {
@@ -94,6 +143,10 @@ async function _createConverter(): Promise<(html: string) => string> {
   const Turndown = await loadTurndown()
   // The first title of the page being converted.
   let firstTitle = ''
+  // Whether non-empty output already precedes the next text on its line.
+  let inLine = false
+  // Nesting depth inside elements whose entire subtree is dropped.
+  let droppedDepth = 0
 
   const td = new Turndown({
     headingStyle: 'atx',
@@ -104,12 +157,46 @@ async function _createConverter(): Promise<(html: string) => string> {
     linkStyle: 'inlined',
   })
 
-  // Cast needed because svg/noscript/template are absent from HTMLElementTagNameMap.
-  td.remove(DROPPED_ELEMENTS as unknown as import('turndown').Filter)
-
-  // turndown escapes "1. " at the start of text but not "1) ", which starts an ordered list too.
+  // Escape block markers at line start, including markers at the end of a text node, after Unicode whitespace or
+  // dropped elements, and "1) " ordered-list markers, without escaping mid-line text such as "#" permalinks.
   const escape = td.escape.bind(td)
-  td.escape = (text: string): string => escape(text).replace(/^(\d+)\) /, '$1\\) ')
+  td.escape = (text: string): string => {
+    if (droppedDepth > 0) return ''
+    const normalized = !inLine ? text.replace(/^ +/, '') : text
+    const escaped = escape(normalized).replace(BLOCK_MARKER, (match, _ws, _num, offset: number) =>
+      inLine && offset === 0 ? match : `${match}\\`
+    )
+    const lastLine = escaped.slice(escaped.lastIndexOf('\n') + 1)
+    if (lastLine.trim() || lastLine !== escaped) {
+      inLine = Boolean(lastLine.trim())
+    }
+    return escaped
+  }
+
+  // Handle all <pre> blocks (with or without a <code> child) as fenced code blocks, sizing the fence past any
+  // backtick run on any line (including indented runs) so inner backticks cannot close the fence early.
+  td.addRule('fencedCodeBlock', {
+    filter: 'pre',
+    replacement: (_content, node) => {
+      const element = node as HTMLElement
+      const firstChild = element.firstChild
+      const className =
+        firstChild && firstChild.nodeType === 1 && firstChild.nodeName === 'CODE'
+          ? ((firstChild as HTMLElement).getAttribute('class') ?? '')
+          : ''
+      const language = (/language-(\S+)/.exec(className) ?? [null, ''])[1] ?? ''
+      const code = (element.textContent ?? '').replace(/\r\n?/g, '\n')
+      let fenceSize = 3
+      for (const match of code.matchAll(/`{3,}/g)) {
+        if (match[0].length >= fenceSize) {
+          fenceSize = match[0].length + 1
+        }
+      }
+      const fence = '`'.repeat(fenceSize)
+      inLine = false
+      return `\n\n${fence}${language}\n${code.replace(/\n$/, '')}\n${fence}\n\n`
+    },
+  })
 
   // Without this rule turndown writes the title as bare text.
   td.addRule('title', {
@@ -117,14 +204,17 @@ async function _createConverter(): Promise<(html: string) => string> {
     replacement: (_content, node) => {
       const element = node as HTMLElement
       // turndown converts the content of a dropped element before it drops the element.
-      if (element.closest(DROPPED_ELEMENTS.join(','))) return ''
+      if (droppedDepth > 0 || element.closest(DROPPED_ELEMENTS.join(','))) return ''
       // The title is one line of plain text. "*" and "_" are escaped as they are in body text.
       const text = _escapeText(element.textContent ?? '')
         .replace(/[*_]/g, '\\$&')
         .trim()
       if (!text) return ''
       // A later title, as in a feed, is a heading where it stands.
-      if (firstTitle) return `\n\n# ${text}\n\n`
+      if (firstTitle) {
+        inLine = false
+        return `\n\n# ${text}\n\n`
+      }
       firstTitle = text
       // A code block reads textContent, so the moved title must not stay in it.
       element.textContent = ''
@@ -146,11 +236,17 @@ async function _createConverter(): Promise<(html: string) => string> {
         .replace(/!(?= ?$)/, '\\!')
         .replace(/[*_]/g, '\\$&')
         .replace(/^ ?(?=[-=>]|(?:\+|#{1,6}|[0-9]+[.)])(?: |$))[0-9]*/, '$&\\')
-      if (!src) return bareAlt
-      const scheme = _urlScheme(src)
-      if (scheme === 'javascript' || scheme === 'vbscript') return ''
-      if (scheme === 'data') return bareAlt
-      return `![${alt}](${_escapeUrl(src)})`
+      let result: string
+      if (!src) {
+        result = bareAlt
+      } else {
+        const scheme = _urlScheme(src)
+        if (scheme === 'javascript' || scheme === 'vbscript') result = ''
+        else if (scheme === 'data') result = bareAlt
+        else result = `![${alt}](${_escapeUrl(src)})`
+      }
+      if (result.trim()) inLine = true
+      return result
     },
   })
 
@@ -167,8 +263,54 @@ async function _createConverter(): Promise<(html: string) => string> {
     },
   })
 
+  // Track dropped subtrees so their discarded text cannot advance `inLine`.
+  td.addRule('droppedElements', {
+    filter: (node) => {
+      if (DROPPED_SET.has(node.nodeName.toLowerCase())) {
+        droppedDepth++
+        return true
+      }
+      return false
+    },
+    replacement: () => {
+      droppedDepth--
+      return ''
+    },
+  })
+
+  // Observe elements in pre-order (before turndown processes their children) to track line starts.
+  td.addRule('trackLineStart', {
+    filter: (node) => {
+      if (droppedDepth === 0) {
+        const tag = node.nodeName.toLowerCase()
+        if (BLOCK_ELEMENTS.has(tag)) {
+          inLine = false
+        } else {
+          let prev = node.previousSibling
+          while (
+            prev &&
+            ((prev.nodeType === 3 && !(prev.nodeValue ?? '').trim()) ||
+              (prev.nodeType === 1 && DROPPED_SET.has(prev.nodeName.toLowerCase())))
+          ) {
+            prev = prev.previousSibling
+          }
+          if (prev && prev.nodeType === 1 && BLOCK_ELEMENTS.has(prev.nodeName.toLowerCase())) {
+            inLine = false
+          }
+          if (tag === 'code' && (node.textContent ?? '').trim()) {
+            inLine = true
+          }
+        }
+      }
+      return false
+    },
+    replacement: (content) => content,
+  })
+
   return (html) => {
     firstTitle = ''
+    inLine = false
+    droppedDepth = 0
     const body = td.turndown(html).trim()
     return firstTitle ? `# ${firstTitle}\n\n${body}`.trim() : body
   }
