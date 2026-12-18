@@ -89,10 +89,10 @@ pub const DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION: &str = concat!(
 pub(crate) const MAX_CONCURRENT_TOOL_CALLS: usize = 10;
 
 /// The wall-clock ceiling for a run, tool calls included, when none is configured.
-pub const DEFAULT_PROGRAMMATIC_TOOL_CALLER_TIMEOUT: Duration = Duration::from_secs(3_600);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3_600);
 
 /// The wall-clock ceiling for one tool call made by the code, when none is configured.
-pub const DEFAULT_PROGRAMMATIC_TOOL_CALLER_TOOL_TIMEOUT: Duration = Duration::from_secs(1_800);
+const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(1_800);
 
 /// The `monty-runtime` version whose `monty` binary serves as the worker: the protocol must match
 /// the `monty-pool` this crate links, so install exactly this version.
@@ -207,11 +207,11 @@ pub struct MakeProgrammaticToolCallerOptions {
     /// ([`DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION`]) when absent.
     pub description: Option<String>,
     /// Wall-clock ceiling for a run, tool calls included. Field: `None` for the factory's default
-    /// ([`DEFAULT_PROGRAMMATIC_TOOL_CALLER_TIMEOUT`]), `Some(None)` for no bound. Builder:
+    /// (3600 s), `Some(None)` for no bound. Builder:
     /// `.timeout(None)` for no bound; omit the call for the default.
     pub timeout: Option<Option<Duration>>,
     /// Wall-clock ceiling for one tool call made by the code. Field: `None` for the factory's
-    /// default ([`DEFAULT_PROGRAMMATIC_TOOL_CALLER_TOOL_TIMEOUT`]), `Some(None)` for no bound.
+    /// default (1800 s), `Some(None)` for no bound.
     /// Builder: `.tool_timeout(None)` for no bound; omit the call for the default. A call that
     /// exceeds it raises a `RuntimeError` the code can catch, and is dropped.
     pub tool_timeout: Option<Option<Duration>>,
@@ -312,12 +312,8 @@ pub fn make_programmatic_tool_caller(options: MakeProgrammaticToolCallerOptions)
         spec: ToolSpec::new(&name, description).with_input_schema(schema),
         name,
         allowed_tools: options.allowed_tools,
-        timeout: options
-            .timeout
-            .unwrap_or(Some(DEFAULT_PROGRAMMATIC_TOOL_CALLER_TIMEOUT)),
-        tool_timeout: options
-            .tool_timeout
-            .unwrap_or(Some(DEFAULT_PROGRAMMATIC_TOOL_CALLER_TOOL_TIMEOUT)),
+        timeout: options.timeout.unwrap_or(Some(DEFAULT_TIMEOUT)),
+        tool_timeout: options.tool_timeout.unwrap_or(Some(DEFAULT_TOOL_TIMEOUT)),
         isolation: options.isolation,
         limits: LIMITS,
         threaded: true,
@@ -376,15 +372,20 @@ impl Tool for ProgrammaticToolCaller {
         ToolStream::new(async_stream::stream! {
             let tool_use_id = context.tool_use().tool_use_id.clone();
             let output = Arc::new(Output::default());
-            let run = inner.execute(&context, output.clone());
-            tokio::pin!(run);
+            // The run is its own task so a slow event consumer does not pause it; dropping the
+            // handle (the stream) cancels it.
+            let (task, mut run) = {
+                let output = output.clone();
+                async move { inner.execute(&context, output).await }.remote_handle()
+            };
+            tokio::spawn(crate::telemetry::in_current_context(task));
             loop {
                 let finished = tokio::select! {
                     biased;
                     outcome = &mut run => Some(outcome),
                     () = output.written.notified() => None,
                 };
-                let text = output.take();
+                let text = output.take(finished.is_some());
                 if !text.is_empty() {
                     yield ToolStreamItem::Event(ToolStreamEvent::new(
                         serde_json::to_value(ProgrammaticToolCallerPrintEvent::new(text)).unwrap_or_default(),
@@ -711,7 +712,7 @@ impl Host {
                 match tool_timeout {
                     Some(limit) => tokio::time::timeout(limit, call).await.map_err(|_| {
                         runtime_error(format!(
-                            "Tool '{tool_name}' timed out after {} seconds; it may still be running.",
+                            "Tool '{tool_name}' timed out after {} seconds.",
                             limit.as_secs_f64()
                         ))
                     }),
@@ -963,11 +964,14 @@ impl Output {
         }
     }
 
-    /// What was printed since the last call, stopping at the cap.
-    fn take(&self) -> String {
+    /// What was printed since the last call, stopping at the cap: whole lines only, unless `all`.
+    fn take(&self, all: bool) -> String {
         let mut buffer = lock(&self.buffer);
         let room = MAX_OUTPUT_CHARS.saturating_sub(buffer.taken_chars);
-        let kept: String = buffer.text[buffer.taken_bytes..].chars().take(room).collect();
+        let mut kept: String = buffer.text[buffer.taken_bytes..].chars().take(room).collect();
+        if !all {
+            kept.truncate(kept.rfind('\n').map_or(0, |end| end + 1));
+        }
         buffer.taken_bytes += kept.len();
         buffer.taken_chars += kept.chars().count();
         kept

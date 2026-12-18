@@ -857,7 +857,7 @@ async fn refuses_an_interrupt_raised_by_the_inner_tool_itself() {
     );
 }
 
-// --- Cases the TypeScript SDK tool added (#6419) ------------------------------------------------
+// --- Cases the TypeScript SDK tool added --------------------------------------------------------
 
 /// Sets a flag when dropped, so a test sees that an inner call was stopped.
 struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
@@ -1024,23 +1024,100 @@ async fn streams_output_printed_as_the_run_ends() {
 async fn streams_output_printed_while_the_consumer_handles_an_earlier_event() {
     let output = Output::default();
     output.write("one\n");
-    assert_eq!(output.take(), "one\n");
+    assert_eq!(output.take(false), "one\n");
     output.write("two\n");
     tokio::time::timeout(Duration::from_millis(200), output.written.notified())
         .await
         .expect("the write wakes the stream");
-    assert_eq!(output.take(), "two\n");
+    assert_eq!(output.take(false), "two\n");
+}
+
+#[test]
+fn streams_only_whole_lines_until_the_run_ends() {
+    let output = Output::default();
+    output.write("one\ntw");
+    assert_eq!(output.take(false), "one\n");
+    assert_eq!(output.take(false), "");
+    assert_eq!(output.take(true), "tw");
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_running_while_the_consumer_handles_a_print_event() {
+    use futures::StreamExt;
+    let caller = || {
+        inline(make_programmatic_tool_caller(
+            MakeProgrammaticToolCallerOptions::builder()
+                .timeout(Some(Duration::from_secs(1)))
+                .build(),
+        ))
+    };
+    let slow = sleeper("slow", Duration::from_millis(100), Arc::default(), Arc::default());
+    let agent = agent_with(caller(), vec![slow]);
+    let mut stream = caller().stream(context_for(&agent, "print('a')\nawait slow()\nprint('b')"));
+    assert_eq!(print_text(&stream.next().await.unwrap()).as_deref(), Some("a\n"));
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(print_text(&stream.next().await.unwrap()).as_deref(), Some("b\n"));
+    let Some(ToolStreamItem::Outcome(outcome)) = stream.next().await else {
+        panic!("no outcome")
+    };
+    assert_eq!(text(outcome.result().unwrap()), "a\nb");
+}
+
+#[cfg(feature = "otel")]
+#[tokio::test]
+async fn logs_from_the_run_inside_the_caller_span() {
+    let capture = crate::telemetry::test_support::capture_spans();
+    let caller = make_programmatic_tool_caller(
+        MakeProgrammaticToolCallerOptions::builder()
+            .allowed_tools(vec!["not_registered".to_owned()])
+            .isolation(Isolation::InProcess)
+            .build(),
+    );
+    let model = MockModel::new()
+        .with_turn(MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
+            "programmatic_tool_caller",
+            "t1",
+            json!({"code": "print(1)"}),
+        ))]))
+        .with_turn(MockTurn::text("done"));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(caller)];
+    let mut agent = Agent::builder()
+        .model(model)
+        .tools(tools)
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.invoke("go").await.unwrap();
+    let span = capture.span("execute_tool programmatic_tool_caller");
+    assert!(
+        span.events
+            .iter()
+            .any(|event| event.name.contains("allowed_tools entries are not registered")),
+        "{:?}",
+        span.events
+    );
+}
+
+#[test]
+fn streams_whole_lines_up_to_the_output_cap() {
+    let output = Output::default();
+    output.write(&"x".repeat(MAX_OUTPUT_CHARS - 10));
+    output.write("\n");
+    output.write(&"y".repeat(20));
+    assert_eq!(output.take(false).chars().count(), MAX_OUTPUT_CHARS - 9);
+    assert_eq!(output.take(false), "");
+    assert_eq!(output.take(true), "y".repeat(9));
 }
 
 #[test]
 fn stops_streaming_prints_at_the_output_cap() {
     let output = Output::default();
     output.write(&"x".repeat(MAX_OUTPUT_CHARS - 10));
-    assert_eq!(output.take().chars().count(), MAX_OUTPUT_CHARS - 10);
+    assert_eq!(output.take(true).chars().count(), MAX_OUTPUT_CHARS - 10);
     output.write(&"y".repeat(500));
     output.write(&"z".repeat(500));
-    assert_eq!(output.take(), "y".repeat(10));
-    assert_eq!(output.take(), "");
+    assert_eq!(output.take(true), "y".repeat(10));
+    assert_eq!(output.take(true), "");
 }
 
 #[tokio::test]
@@ -1124,7 +1201,7 @@ async fn accepts_zero_and_max_timeouts() {
     let mut agent = agent_with(caller(Duration::MAX, Duration::ZERO), vec![calculator(), slow()]);
     assert_eq!(
         text(&run_named(&mut agent, code, "quick").await),
-        "2\nERR Tool 'slow' timed out after 0 seconds; it may still be running."
+        "2\nERR Tool 'slow' timed out after 0 seconds."
     );
 
     let mut agent = agent_with(caller(Duration::MAX, Duration::MAX), vec![calculator(), slow()]);
@@ -1151,10 +1228,7 @@ async fn times_out_one_tool_call_with_a_catchable_error_and_the_run_continues() 
     let result = run_named(&mut agent, code, "quick").await;
     assert!(started.elapsed() < Duration::from_secs(4));
     assert_eq!(result.status, ToolResultStatus::Success);
-    assert_eq!(
-        text(&result),
-        "ERR Tool 'slow' timed out after 0.2 seconds; it may still be running.\n2"
-    );
+    assert_eq!(text(&result), "ERR Tool 'slow' timed out after 0.2 seconds.\n2");
     assert!(dropped.load(Ordering::SeqCst), "the timed-out call is stopped");
 }
 

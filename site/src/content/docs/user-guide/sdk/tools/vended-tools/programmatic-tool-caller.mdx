@@ -133,7 +133,7 @@ and the features that are missing: generators, class inheritance, and `del`.
 
 ## Stream the output
 
-In Python and TypeScript, while the code runs, the tool emits what it prints as
+While the code runs, the tool emits what it prints as
 [tool stream events](../custom-tools.mdx#tool-streaming), so an application can show
 progress before the run ends. The data of each event is an object with `type` set to
 `print` and the printed `text`:
@@ -190,6 +190,8 @@ This example also needs `cargo add futures serde_json`.
   are not forwarded.
 - In Python, the last stream event of a call carries the tool result instead of a print,
   so check `type` before reading `text`.
+- In Rust, an event carries whole lines. Text printed without a newline arrives with the
+  next newline or when the run ends.
 - In TypeScript on the WebAssembly fallback (see [Limits](#limits)), events arrive when
   the code awaits a tool or ends, not while it computes.
 
