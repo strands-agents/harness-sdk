@@ -96,13 +96,149 @@ def test_convert_content_blocks_to_parts():
     assert parts == [Part(text="Hello"), Part(text="World")]
 
 
-def test_convert_content_blocks_skips_non_text():
-    """Test that non-text content blocks are skipped."""
-    content_blocks = [{"text": "Hello"}, {"image": "data"}, {"text": "World"}]
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        pytest.param(
+            {"image": {"format": "png", "source": {"bytes": bytes([137, 80, 78, 71])}}},
+            Part(raw=bytes([137, 80, 78, 71]), media_type="image/png"),
+            id="image with bytes",
+        ),
+        pytest.param(
+            {"video": {"format": "mp4", "source": {"bytes": bytes([0, 0, 0])}}},
+            Part(raw=bytes([0, 0, 0]), media_type="video/mp4"),
+            id="video with bytes",
+        ),
+        pytest.param(
+            {"video": {"format": "three_gp", "source": {"bytes": bytes([0])}}},
+            Part(raw=bytes([0]), media_type="video/3gpp"),
+            id="video with three_gp format",
+        ),
+        pytest.param(
+            {"audio": {"format": "mp3", "source": {"bytes": bytes([0, 0, 0])}}},
+            Part(raw=bytes([0, 0, 0]), media_type="audio/mpeg"),
+            id="audio with bytes",
+        ),
+        pytest.param(
+            {"document": {"name": "doc.pdf", "format": "pdf", "source": {"bytes": bytes([37, 80])}}},
+            Part(raw=bytes([37, 80]), media_type="application/pdf", filename="doc.pdf"),
+            id="document with bytes",
+        ),
+    ],
+)
+def test_convert_content_blocks_converts_media_with_bytes_to_file_part(block, expected):
+    parts = convert_content_blocks_to_parts([block])
+
+    assert parts == [expected]
+
+
+def test_convert_content_blocks_handles_mixed_text_and_media():
+    content_blocks = [
+        {"text": "Caption"},
+        {"image": {"format": "png", "source": {"bytes": bytes([1, 2])}}},
+        {"text": "End"},
+    ]
 
     parts = convert_content_blocks_to_parts(content_blocks)
 
-    assert parts == [Part(text="Hello"), Part(text="World")]
+    assert parts == [
+        Part(text="Caption"),
+        Part(raw=bytes([1, 2]), media_type="image/png"),
+        Part(text="End"),
+    ]
+
+
+def test_convert_content_blocks_skips_media_without_bytes():
+    s3_source = {"location": {"type": "s3", "uri": "s3://bucket/key"}}
+    content_blocks = [
+        {"image": {"format": "png", "source": s3_source}},
+        {"video": {"format": "mp4", "source": s3_source}},
+        {"audio": {"format": "mp3", "source": s3_source}},
+        {"document": {"name": "doc", "format": "pdf", "source": s3_source}},
+    ]
+
+    assert convert_content_blocks_to_parts(content_blocks) == []
+
+
+def test_convert_content_blocks_skips_unsupported_block_types():
+    content_blocks = [
+        {"text": "Hello"},
+        {"toolUse": {"name": "test", "toolUseId": "id-1", "input": {}}},
+        {"reasoningContent": {"reasoningText": {"text": "thinking"}}},
+    ]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert parts == [Part(text="Hello")]
+
+
+@pytest.mark.parametrize(
+    "content_blocks",
+    [
+        pytest.param([], id="empty input"),
+        pytest.param([{"toolUse": {"name": "test", "toolUseId": "id-1", "input": {}}}], id="no convertible blocks"),
+    ],
+)
+def test_convert_content_blocks_returns_empty_list(content_blocks):
+    assert convert_content_blocks_to_parts(content_blocks) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_format", "mime_type"),
+    [
+        ("image", "png", "image/png"),
+        ("image", "jpg", "image/jpeg"),
+        ("image", "jpeg", "image/jpeg"),
+        ("image", "gif", "image/gif"),
+        ("image", "webp", "image/webp"),
+        ("video", "mkv", "video/x-matroska"),
+        ("video", "mov", "video/quicktime"),
+        ("video", "mp4", "video/mp4"),
+        ("video", "webm", "video/webm"),
+        ("video", "flv", "video/x-flv"),
+        ("video", "mpeg", "video/mpeg"),
+        ("video", "mpg", "video/mpeg"),
+        ("video", "wmv", "video/x-ms-wmv"),
+        ("video", "three_gp", "video/3gpp"),
+        ("document", "pdf", "application/pdf"),
+        ("document", "csv", "text/csv"),
+        ("document", "doc", "application/msword"),
+        ("document", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("document", "xls", "application/vnd.ms-excel"),
+        ("document", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("document", "html", "text/html"),
+        ("document", "txt", "text/plain"),
+        ("document", "md", "text/markdown"),
+        ("audio", "mp3", "audio/mpeg"),
+        ("audio", "opus", "audio/opus"),
+        ("audio", "wav", "audio/wav"),
+        ("audio", "aac", "audio/aac"),
+        ("audio", "flac", "audio/flac"),
+        ("audio", "mp4", "audio/mp4"),
+        ("audio", "ogg", "audio/ogg"),
+        ("audio", "mkv", "audio/x-matroska"),
+        ("audio", "mka", "audio/x-matroska"),
+        ("audio", "x-aac", "audio/x-aac"),
+        ("audio", "m4a", "audio/mp4"),
+        ("audio", "mpeg", "audio/mpeg"),
+        ("audio", "mpga", "audio/mpeg"),
+        ("audio", "pcm", "audio/pcm"),
+        ("audio", "webm", "audio/webm"),
+        ("image", "PNG", "image/png"),
+        ("video", "Mp4", "video/mp4"),
+        ("document", "PDF", "application/pdf"),
+        ("document", "unknown", None),
+        ("document", "bmp", None),
+        ("document", "", None),
+        ("image", "pdf", None),
+    ],
+)
+def test_convert_content_blocks_sets_mime_type_from_format(kind, media_format, mime_type):
+    content_blocks = [{kind: {"name": "f", "format": media_format, "source": {"bytes": b"x"}}}]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert parts[0].media_type == (mime_type or "")
 
 
 def test_convert_a2a_message_response():
