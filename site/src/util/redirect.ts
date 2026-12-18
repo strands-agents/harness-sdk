@@ -42,6 +42,10 @@ export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
   // Preserve the docs root as a link to Decider's product page.
   'docs/labs/strands-decider': 'decider',
 
+  // The Overview page was removed in strands-labs/strands-decider#174; keep
+  // inbound links alive by sending them to the product landing page.
+  'docs/labs/strands-decider/overview': 'decider',
+
   // gemini was renamed to google (concepts/ was later consolidated under harness/)
   'docs/user-guide/concepts/model-providers/gemini': 'docs/user-guide/sdk/model-providers/google',
 
