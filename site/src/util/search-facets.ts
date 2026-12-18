@@ -6,13 +6,13 @@ import { PRODUCT_RELEASE_STREAM } from '../config/changelog'
 import {
   SDK_LANGUAGES,
   isSdkLanguage,
-  sdkLanguageFromPath,
   sdkLanguageLabel,
   type SdkLanguage,
   type SdkLanguageLabel,
 } from '../config/languages'
 import { products } from '../config/navbar'
 import { currentProduct } from './current-product'
+import { sdkLanguageFromPath } from './language-switch'
 import { getBase } from './links'
 
 /** Search-only product for blog posts and the blog index. */
