@@ -90,6 +90,56 @@ def test_session_message_round_trips_a_tool_reference_in_the_typescript_wire_sha
     assert restored == message
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "serverTool": {
+                "loadedTools": ["get_weather"],
+                "providerData": {
+                    "provider": "anthropic",
+                    "modelId": "claude-haiku-4-5",
+                    "data": {"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_1"},
+                },
+            }
+        },
+        {
+            "serverTool": {
+                "loadedTools": [],
+                "providerData": {
+                    "provider": "openai_responses",
+                    "modelId": "gpt-5.4",
+                    "data": {"type": "tool_search_call"},
+                },
+            }
+        },
+        {
+            "toolUse": {
+                "name": "test-tool",
+                "toolUseId": "123",
+                "input": {"param": "value"},
+                "providerData": {
+                    "provider": "openai_responses",
+                    "modelId": "gpt-5.4",
+                    "data": {"namespace": "test-tool"},
+                },
+            }
+        },
+    ],
+    ids=["a server tool block", "a server tool block that loaded nothing", "a tool use with provider data"],
+)
+def test_session_message_round_trips_in_the_typescript_wire_shape(block):
+    # The same JSON strands-ts writes for a ServerToolBlock and a ToolUseBlock's providerData, so sessions load across
+    # SDKs.
+    message = {"role": "assistant", "content": [block]}
+
+    tru_dict = json.loads(json.dumps(SessionMessage.from_message(message, 0).to_dict()))
+    restored = SessionMessage.from_dict(tru_dict).to_message()
+
+    assert tru_dict["message"]["content"] == [block]
+    assert restored == message
+
+
 def test_session_message_with_bytes():
     # Create a message with bytes content
     message = {

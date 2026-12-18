@@ -117,18 +117,16 @@ class MockedModelProvider(Model):
                     yield {"contentBlockStart": {"start": {}}}
                     yield {"contentBlockDelta": {"delta": {"text": content["text"]}}}
                     yield {"contentBlockStop": {}}
+                if "serverTool" in content:
+                    yield {"contentBlockStart": {"start": {}}}
+                    yield {"contentBlockDelta": {"delta": {"serverTool": content["serverTool"]}}}
+                    yield {"contentBlockStop": {}}
                 if "toolUse" in content:
                     stop_reason = "tool_use"
-                    yield {
-                        "contentBlockStart": {
-                            "start": {
-                                "toolUse": {
-                                    "name": content["toolUse"]["name"],
-                                    "toolUseId": content["toolUse"]["toolUseId"],
-                                }
-                            }
-                        }
-                    }
+                    start = {"name": content["toolUse"]["name"], "toolUseId": content["toolUse"]["toolUseId"]}
+                    if "providerData" in content["toolUse"]:
+                        start["providerData"] = content["toolUse"]["providerData"]
+                    yield {"contentBlockStart": {"start": {"toolUse": start}}}
                     yield {
                         "contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(content["toolUse"]["input"])}}}
                     }

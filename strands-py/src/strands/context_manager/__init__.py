@@ -5,6 +5,10 @@ pipeline of strategies, built with the :class:`Offload` builders. Pass a manager
 preset name to the Agent's ``context_manager`` parameter; the Agent registers it, and it owns overflow
 recovery and proactive compression.
 
+Deferred tool loading is experimental and may change in future versions: ``Offload.defer``, its types and its tool
+search. Everything else here is stable. Preset names are stable too, ``'deferred_tool_loading'`` included, though what
+that preset does follows ``Offload.defer``.
+
 Example:
     ```python
     from strands import Agent
@@ -20,15 +24,18 @@ from .._context_manager.methods.truncate import TruncateConfig
 from .._context_manager.presets import STRATEGY_PRESET_NAMES, StrategyPresetName
 from .._context_manager.strategies.offload import (
     DeferConditions,
+    DeferConfig,
     DeferStrategy,
     DeferTarget,
     Offload,
     OffloadConditions,
     OffloadStrategy,
     OffloadTarget,
+    ToolSearchMode,
 )
 from .._context_manager.strategies.offload.summarize import SummarizeConfig
 from .._context_manager.types import ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy
+from ..tools._search_tools import KeywordToolSearchStrategy, ToolSearchContext, ToolSearchStrategy
 
 __all__ = [
     "ArchiveConfig",
@@ -37,8 +44,10 @@ __all__ = [
     "ContextState",
     "ContextStrategy",
     "DeferConditions",
+    "DeferConfig",
     "DeferStrategy",
     "DeferTarget",
+    "KeywordToolSearchStrategy",
     "Offload",
     "OffloadConditions",
     "OffloadStrategy",
@@ -46,5 +55,8 @@ __all__ = [
     "STRATEGY_PRESET_NAMES",
     "StrategyPresetName",
     "SummarizeConfig",
+    "ToolSearchContext",
+    "ToolSearchMode",
+    "ToolSearchStrategy",
     "TruncateConfig",
 ]

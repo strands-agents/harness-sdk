@@ -334,6 +334,8 @@ class SummarizeStrategy(BaseOffloadStrategy):
             )
             if tools.deferred_tools:
                 kwargs["deferred_tools"] = tools.deferred_tools
+            if tools.tool_search:
+                kwargs["tool_search"] = tools.tool_search
         return kwargs
 
     def _replayed_tools(self, agent: Agent) -> _CallTools:

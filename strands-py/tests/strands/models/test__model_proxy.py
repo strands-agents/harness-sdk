@@ -482,3 +482,55 @@ class TestDeferredTools:
         assert await self._sent_content(alist, None, []) == [
             {"text": "Loaded tool shell, which this request doesn't include."}
         ]
+
+
+class TestServerToolBlocks:
+    shell_spec = {
+        "name": "shell",
+        "description": "Run shell.",
+        "inputSchema": {"json": {"type": "object", "properties": {}}},
+    }
+
+    @staticmethod
+    def block(loaded_tools: list[str]) -> dict:
+        provider_data = {
+            "provider": "anthropic",
+            "modelId": "claude-haiku-4-5",
+            "data": {"type": "tool_search_tool_result"},
+        }
+        return {"serverTool": {"loadedTools": loaded_tools, "providerData": provider_data}}
+
+    async def sent(self, alist, content: list[dict], **capabilities) -> list[dict]:
+        model = ConfiguredModelProvider(
+            [{"role": "assistant", "content": [{"text": "ok"}]}],
+            model_info=ModelInfo(capabilities=ModelCapabilities(**capabilities)),
+        )
+        messages = [user({"text": "go"}), {"role": "assistant", "content": content}, user({"text": "next"})]
+        await alist(ModelProxy(model).stream(messages, [self.shell_spec], None))
+        return model.calls[0]["messages"][1]["content"]
+
+    @pytest.mark.asyncio
+    async def test_sends_a_block_to_a_natively_deferring_model_of_the_provider_that_wrote_it(self, alist):
+        content = [self.block(["shell"]), {"text": "done"}]
+
+        sent = await self.sent(alist, content, deferred_tool_loading="native", reasoning_provider="anthropic")
+
+        assert sent == content
+
+    @pytest.mark.parametrize(
+        "capabilities",
+        [
+            {"deferred_tool_loading": "stubs", "reasoning_provider": "anthropic"},
+            {"deferred_tool_loading": "native", "reasoning_provider": "openai_responses"},
+        ],
+        ids=["a model that takes stubs", "another provider's native model"],
+    )
+    @pytest.mark.asyncio
+    async def test_sends_the_tools_a_block_loaded_as_text(self, alist, capabilities):
+        sent = await self.sent(alist, [self.block(["shell"]), self.block([]), {"text": "done"}], **capabilities)
+
+        assert sent == [{"text": 'shell parameters: {"type":"object","properties":{}}'}, {"text": "done"}]
+
+    @pytest.mark.asyncio
+    async def test_keeps_a_turn_that_held_only_a_block_that_loaded_nothing_as_blank_text(self, alist):
+        assert await self.sent(alist, [self.block([])], deferred_tool_loading="stubs") == [{"text": "[blank text]"}]

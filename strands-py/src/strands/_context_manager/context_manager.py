@@ -21,7 +21,6 @@ from ..hooks.registry import HookOrder
 from ..models._model_proxy import _count_request_tokens
 from ..plugins.plugin import Plugin
 from ..storage.in_memory_storage import InMemoryStorage
-from ..tools._load_tools import LOAD_TOOLS_TOOL_NAME, create_load_tools
 from ..types.exceptions import ContextWindowOverflowException
 from .archive import Archive
 from .message_trimming import _index_of
@@ -396,7 +395,7 @@ class ContextManager(Plugin):
         agent.hooks.add_callback(AfterModelCallEvent, _on_after_model_call)
 
     def _init_agent_state(self, agent: Agent) -> _AgentContextState:
-        """Build the agent's archive, retrieval tool and ``load_tools``, and record them against the agent.
+        """Build the agent's archive, retrieval tool and loader, and record them against the agent.
 
         Args:
             agent: The agent being initialized.
@@ -405,8 +404,8 @@ class ContextManager(Plugin):
             The state recorded for the agent.
 
         Raises:
-            ValueError: When an ``Offload.defer`` strategy needs ``load_tools`` and the agent already has a tool by
-                that name.
+            ValueError: When an ``Offload.defer`` strategy needs a loader and the agent already has a tool by that
+                name.
         """
         archive: Archive | None = None
         if not self._archive_disabled:
@@ -509,21 +508,23 @@ else:
 
 
 def _load_tools_for(strategy: DeferredToolLoadingStrategy | None, agent: Agent) -> list[AgentTool]:
-    """The ``load_tools`` tool for the ``Offload.defer`` strategy, if there is one.
+    """The loader for the ``Offload.defer`` strategy, if there is one.
 
-    It loads the tools the strategy deferred on the agent's latest model call.
+    ``search_tools`` when the model searches, ``load_tools`` otherwise. It loads the tools the strategy deferred on the
+    agent's latest model call.
 
     Raises:
         ValueError: When the agent already has a tool with the loader's name.
     """
     if strategy is None:
         return []
-    if LOAD_TOOLS_TOOL_NAME in agent.tool_registry.registry:
+    loader = strategy.loader()
+    if loader.tool_name in agent.tool_registry.registry:
         raise ValueError(
-            f"context_manager adds a tool named '{LOAD_TOOLS_TOOL_NAME}' for Offload.defer and the "
+            f"context_manager adds a tool named '{loader.tool_name}' for Offload.defer and the "
             "'deferred_tool_loading' preset, and the agent already has one; rename the agent's tool"
         )
-    return [create_load_tools(strategy.deferred_tools)]
+    return [loader]
 
 
 def _tool_loading_strategy(strategies: list[ContextStrategy]) -> DeferredToolLoadingStrategy | None:
@@ -532,7 +533,7 @@ def _tool_loading_strategy(strategies: list[ContextStrategy]) -> DeferredToolLoa
 
 
 def _check_one_tool_loading_strategy(strategies: list[ContextStrategy]) -> None:
-    """Reject two ``Offload.defer`` strategies, which can't share an agent's tools list that holds one ``load_tools``.
+    """Reject two ``Offload.defer`` strategies, which can't share an agent's tools list that holds one loader.
 
     Raises:
         ValueError: When the strategies hold more than one.
@@ -541,7 +542,8 @@ def _check_one_tool_loading_strategy(strategies: list[ContextStrategy]) -> None:
         return
     raise ValueError(
         "context_manager takes one Offload.defer strategy, and the 'deferred_tool_loading' preset is one; "
-        "to change what the preset defers or when, use Offload.defer(target).when(conditions) in its place"
+        "to change what the preset defers or when, use Offload.defer(target, {'search': 'auto'}).when(conditions) "
+        "in its place"
     )
 
 

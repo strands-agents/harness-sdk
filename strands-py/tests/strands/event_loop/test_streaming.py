@@ -2283,3 +2283,38 @@ def test_handle_content_block_delta_keeps_a_redacted_payloads_tag_on_its_own_blo
         {"reasoningContent": {"reasoningText": {"text": "plan", "signature": "SIG"}, "providerData": tag}},
         {"reasoningContent": {"redactedContent": b"x", "providerData": tag}},
     ]
+
+
+@pytest.mark.asyncio
+async def test_process_stream_aggregates_a_server_tool_delta_into_a_server_tool_block_and_keeps_the_provider_data_of_a_tool_use(  # noqa: E501
+    agenerator, alist
+):
+    provider_data = {
+        "provider": "openai_responses",
+        "modelId": "gpt-5.4",
+        "data": {"type": "tool_search_output", "tools": []},
+    }
+    call_data = {"provider": "openai_responses", "modelId": "gpt-5.4", "data": {"namespace": "get_weather"}}
+    server_tool = {"loadedTools": ["get_weather"], "providerData": provider_data}
+    stream = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"serverTool": server_tool}}},
+        {"contentBlockStop": {}},
+        {
+            "contentBlockStart": {
+                "start": {"toolUse": {"name": "get_weather", "toolUseId": "call_1", "providerData": call_data}}
+            }
+        },
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+
+    events = await alist(strands.event_loop.streaming.process_stream(agenerator(stream)))
+
+    _, message, _, _ = events[-1]["stop"]
+    assert message["content"] == [
+        {"serverTool": server_tool},
+        {"toolUse": {"name": "get_weather", "toolUseId": "call_1", "input": {}, "providerData": call_data}},
+    ]
