@@ -9,7 +9,7 @@
  * Hiding removes only the visible control. The language preference script
  * still runs, so the sidebar, menus, and tabs keep following the stored choice.
  */
-import { SDK_LANGUAGE_LABEL_LIST, sdkLanguageFromPath } from '../config/languages'
+import { EXTERNAL_DOCS_SECTIONS, SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
 import { getBase } from './links'
 
 const SDK_TAB = new RegExp(`<Tab\\s+label=["'](?:${SDK_LANGUAGE_LABEL_LIST.join('|')})["']`)
@@ -27,13 +27,7 @@ export function hasSdkLanguageTabs(source: string): boolean {
 const HIDDEN_PAGES = new Set(['/box/', '/careers/', '/decider/', '/evals/', '/faq/', '/frogs/', '/shell/', '/stash/'])
 
 /** Sections whose pages are the same for every SDK language. */
-const HIDDEN_SECTIONS = [
-  '/blog/',
-  '/changelog/',
-  '/docs/labs/strands-decider/',
-  '/docs/user-guide/box/',
-  '/docs/user-guide/stash/',
-]
+const HIDDEN_SECTIONS = ['/blog/', '/changelog/', ...EXTERNAL_DOCS_SECTIONS]
 
 export interface LanguageToggleFrontmatter {
   /** Overrides the path rules: `true` shows the toggle, `false` hides it. */
@@ -46,10 +40,6 @@ export interface LanguageToggleFrontmatter {
  */
 export function showLanguageToggle(pathname: string, frontmatter?: LanguageToggleFrontmatter): boolean {
   if (typeof frontmatter?.languageToggle === 'boolean') return frontmatter.languageToggle
-  // A page for one SDK, such as a Box `reference/python/` page, needs the toggle:
-  // it carries the page language that drives the "<Lang> version" notes.
-  // Changelog pages also name a language, but their sidebar picks it.
-  if (pathname.startsWith('/docs/') && sdkLanguageFromPath(pathname)) return true
   const path = pathname.endsWith('/') ? pathname : `${pathname}/`
   if (HIDDEN_PAGES.has(path)) return false
   return !HIDDEN_SECTIONS.some((section) => path.startsWith(section))

@@ -1,7 +1,11 @@
+import externalDocs from '../../external-docs.config.json'
+
 export const SDK_LANGUAGES = ['python', 'typescript', 'rust'] as const
 export type SdkLanguage = (typeof SDK_LANGUAGES)[number]
 
 export const DEFAULT_DOC_LANGUAGES = SDK_LANGUAGES
+
+export const EXTERNAL_DOCS_SECTIONS = externalDocs.products.map(({ routePrefix }) => `/${routePrefix}/`)
 
 export const SDK_LANGUAGE_LABELS = {
   python: 'Python',
@@ -53,13 +57,14 @@ export function sdkLanguageFromLabel(label: string): SdkLanguage | undefined {
 
 /**
  * The SDK language a page is written for, from a language segment in its path
- * (e.g. `quickstart/python`). Changelog pages are left out: `/changelog/sdk/python/`
- * names the release stream it lists, and reads the same whatever language the
- * reader has picked.
+ * (e.g. `quickstart/python`). Changelog and imported product docs use language
+ * segments for release streams or topics, such as the Box Python runtime.
  */
 export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
   const segments = pathname.split('/').map((segment) => segment.trim().toLowerCase())
   if (segments.includes('changelog')) return undefined
+  const path = `/${segments.filter(Boolean).join('/')}/`
+  if (EXTERNAL_DOCS_SECTIONS.some((section) => path.includes(section))) return undefined
   return segments.find(isSdkLanguage)
 }
 

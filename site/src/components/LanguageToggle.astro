@@ -54,6 +54,7 @@ function switchHref(lang: LanguageSlug): string | undefined {
     return target ? pathWithBase(target) : undefined
   }
 
+  if (!pageLanguage) return undefined
   const target = getLanguageSwitchTarget(currentPath, lang, docIds, apiCounterparts)
   return target ? pathWithBase(target) : undefined
 }

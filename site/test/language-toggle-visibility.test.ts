@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 
+import { JSDOM } from 'jsdom'
 import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
 import { hasSdkLanguageTabs, showLanguageToggle } from '../src/util/language-toggle-visibility'
 
 const visibleToggles = (page: ReturnType<typeof parse>) => page.querySelectorAll('language-toggle:not([hidden])')
@@ -39,6 +41,7 @@ describe('showLanguageToggle', () => {
     '/evals/',
     '/docs/user-guide/box/',
     '/docs/user-guide/box/getting-started/',
+    '/docs/user-guide/box/reference/python/',
     '/docs/user-guide/stash/',
     '/docs/labs/strands-decider/',
   ])('hides the toggle on %s', (path) => {
@@ -53,11 +56,6 @@ describe('showLanguageToggle', () => {
   it('does not treat a shared prefix as the same section', () => {
     expect(showLanguageToggle('/docs/user-guide/boxes/')).toBe(true)
     expect(showLanguageToggle('/shell/extra/')).toBe(true)
-  })
-
-  it('shows the toggle on single-language docs routes inside hidden sections', () => {
-    expect(showLanguageToggle('/docs/user-guide/box/reference/python/')).toBe(true)
-    expect(showLanguageToggle('/changelog/sdk/python/v1.0.0/')).toBe(false)
   })
 
   it('lets frontmatter override the path rules', () => {
@@ -90,9 +88,25 @@ describe('built pages', () => {
     expect(visibleToggles(builtPage('/blog/introducing-strands-harness/')).length).toBeGreaterThan(0)
   })
 
-  it('keeps the toggle on a Box page written for one SDK', () => {
-    const page = builtPage('/docs/user-guide/box/reference/python/')
-    expect(page.querySelector('language-toggle')?.getAttribute('data-page-language')).toBe('python')
+  it.each([null, 'TypeScript', 'Rust'])('opens the Box Python reference with %s stored', (storedLanguage) => {
+    const path = '/docs/user-guide/box/reference/python/'
+    const html = readFileSync(new URL(`../dist${path}index.html`, import.meta.url), 'utf8')
+    const { window } = new JSDOM(html, { runScripts: 'outside-only', url: `https://example.test${path}` })
+    const { document } = window
+    const script = [...document.querySelectorAll('script')].find((candidate) =>
+      candidate.textContent.includes('__strandsLanguageToggleInit')
+    )
+
+    expect(script).toBeDefined()
+    if (storedLanguage) window.localStorage.setItem(LANGUAGE_STORAGE_KEY, storedLanguage)
+    window.eval(script!.textContent)
+
+    expect(document.querySelector('language-toggle:not([hidden])')).toBeNull()
+    expect(document.querySelector('language-toggle[hidden]')).not.toBeNull()
+    expect(document.documentElement.dataset.sdkLanguage).toBe((storedLanguage ?? DEFAULT_LANGUAGE_LABEL).toLowerCase())
+    expect(document.documentElement.dataset.sdkLanguageAvailability).toBe('available')
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe(storedLanguage)
+    window.close()
   })
 
   it('drops the toggle on frontmatter opt-out pages', () => {
