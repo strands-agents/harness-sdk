@@ -800,6 +800,7 @@ class Graph(MultiAgentBase):
                 self._resume_next_nodes.clear()
 
             result = self._build_result(interrupts)
+            self.tracer.end_swarm_span(span, str(result))
             yield MultiAgentResultEvent(result=result).as_dict()
 
     def _clear_interrupts(self) -> None:
