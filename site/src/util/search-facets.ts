@@ -6,7 +6,6 @@ import { PRODUCT_RELEASE_STREAM } from '../config/changelog'
 import {
   SDK_LANGUAGES,
   isSdkLanguage,
-  sdkLanguageFromPath,
   sdkLanguageLabel,
   type SdkLanguage,
   type SdkLanguageLabel,
@@ -14,11 +13,12 @@ import {
 import { products } from '../config/navbar'
 import { currentProduct } from './current-product'
 import { getBase } from './links'
+import { isMultiLanguagePage, sdkLanguageFromPath } from './multi-language-pages'
 
 /** Search-only product for blog posts and the blog index. */
 export const BLOG_SEARCH_PRODUCT = 'Blog'
 
-/** Products whose pages differ by SDK language. They're one stack, so the dialog offers them as one entry. */
+/** The Harness stack, which the dialog offers as one entry with a language filter. */
 const LANGUAGE_PRODUCTS = ['Harness', 'Harness SDK']
 
 /** Sections outside every navbar product that search still files under one, by their leading path. */
@@ -93,7 +93,7 @@ function changelogSegmentLanguage(segment: string): string {
 /**
  * SDK languages a page is tagged with: the language in its path (`quickstart/python`,
  * `/docs/api/typescript/`, `/changelog/sdk/rust/`, `/changelog/sdk/rust-v1.2.0/`), else every
- * language it documents. Pages that don't vary by language get every language, so a language
+ * language it documents. Pages outside the multi-language products get every language, so a language
  * filter keeps them.
  */
 export function pageSearchLanguages(
@@ -103,7 +103,9 @@ export function pageSearchLanguages(
   const segments = pathSegments(pathname)
   const changelogLanguage =
     segments[0] === 'changelog' ? segments.slice(2).map(changelogSegmentLanguage).find(isSdkLanguage) : undefined
-  const pathLanguage = changelogLanguage ?? sdkLanguageFromPath(pathname)
+  if (changelogLanguage) return [sdkLanguageLabel(changelogLanguage)]
+  if (!isMultiLanguagePage(pathname)) return SDK_LANGUAGES.map(sdkLanguageLabel)
+  const pathLanguage = sdkLanguageFromPath(pathname)
   return (pathLanguage ? [pathLanguage] : documented).map(sdkLanguageLabel)
 }
 
