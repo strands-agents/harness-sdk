@@ -320,12 +320,12 @@ fn publishes_image_content_blocks_as_separate_file_artifacts() {
 }
 
 #[tokio::test]
-async fn throws_invalid_request_when_parts_produce_no_content_blocks() {
+async fn throws_request_malformed_when_parts_produce_no_content_blocks() {
     let executor = executor(MockModel::from_turns(["Response"]));
     let run = run(&executor, executor_context("ctx-1", "task-1", Vec::new())).await;
     let error = run.error.unwrap();
     assert_eq!(error.to_string(), "No content blocks available");
-    assert_eq!(error.code, error_code::INVALID_REQUEST);
+    assert_eq!(error.code, error_code::INVALID_PARAMS);
     assert!(run.events.is_empty());
 }
 

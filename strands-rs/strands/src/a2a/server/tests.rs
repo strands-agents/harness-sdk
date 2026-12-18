@@ -373,7 +373,7 @@ async fn refuses_a_message_without_content() {
     let message = json!({"messageId": "m-1", "role": "ROLE_USER",
         "parts": [{"raw": "AAEC", "mediaType": "application/octet-stream"}]});
     let responses = call(&url, "SendMessage", json!({"message": message})).await;
-    assert_eq!(responses[0]["error"]["code"], -32600, "{responses:?}");
+    assert_eq!(responses[0]["error"]["code"], -32602, "{responses:?}");
 }
 
 #[tokio::test]

@@ -139,17 +139,17 @@ impl A2AExecutor {
 
 impl AgentExecutor for A2AExecutor {
     /// Runs the agent for an A2A request and streams its events (`execute`). A message without
-    /// convertible parts fails with an invalid-request [`A2AError`] before anything is emitted.
+    /// convertible parts fails with an invalid-params [`A2AError`] (TS `RequestMalformedError`) before anything is emitted.
     fn execute(&self, context: ExecutorContext) -> BoxStream<'static, std::result::Result<A2AEventData, A2AError>> {
         let inner = self.inner.clone();
         Box::pin(async_stream::stream! {
             let Some(user_message) = context.message else {
-                yield Err(A2AError::invalid_request("No message provided"));
+                yield Err(A2AError::invalid_params("No message provided"));
                 return;
             };
             let blocks = parts_to_content_blocks(&user_message.parts);
             if blocks.is_empty() {
-                yield Err(A2AError::invalid_request("No content blocks available"));
+                yield Err(A2AError::invalid_params("No content blocks available"));
                 return;
             }
             let request = RequestContext {
