@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from strands_harness.tools import web_search as web_search_module
@@ -88,11 +90,14 @@ async def test_search_tool_formats_sources_and_clamps_max_results():
         return [
             {"title": "A", "url": "https://a", "snippet": "alpha"},
             {"title": "B", "url": "https://b", "snippet": ""},
+            {"title": "C", "url": "https://c", "snippet": "gamma", "published_date": "2026-11-30"},
         ]
 
     tool = search_tool(backend)
     assert tool.tool_name == "web_search"
-    assert await tool._tool_func(query="q", max_results=50) == "Sources:\n1. A — https://a\n   alpha\n2. B — https://b"
+    assert await tool._tool_func(query="q", max_results=50) == (
+        "Sources:\n1. A — https://a\n   alpha\n2. B — https://b\n3. C — https://c (2026-11-30)\n   gamma"
+    )
     assert seen["max_results"] == web_search_module._MAX_RESULTS
     await tool._tool_func(query="q", max_results=0)
     assert seen["max_results"] == 1
@@ -253,6 +258,12 @@ async def test_agentcore_web_search_calls_invoke_web_search_and_formats(agentcor
             "results": [
                 {"title": "Strands", "url": "https://strandsagents.com", "text": "Build   agents\nfast. " + "x" * 600},
                 {"url": "https://untitled.example", "text": "no title"},
+                {
+                    "title": "Dated",
+                    "url": "https://dated.example",
+                    "text": "news",
+                    "publishedAt": datetime(2026, 11, 30, 23, 30, tzinfo=timezone(timedelta(hours=-5))),
+                },
             ]
         },
         {"webSearchId": "web-search.v1", "searchQuery": "strands agents", "maxResults": 10},
@@ -263,7 +274,12 @@ async def test_agentcore_web_search_calls_invoke_web_search_and_formats(agentcor
     lines = out.splitlines()
     assert lines[:2] == ["Sources:", "1. Strands — https://strandsagents.com"]
     assert lines[2].startswith("   Build agents fast. xxx") and len(lines[2]) == 3 + web_search_module._SNIPPET_CHARS
-    assert lines[3:] == ["2. https://untitled.example — https://untitled.example", "   no title"]
+    assert lines[3:] == [
+        "2. https://untitled.example — https://untitled.example",
+        "   no title",
+        "3. Dated — https://dated.example (2026-12-01)",
+        "   news",
+    ]
     agentcore.assert_no_pending_responses()
 
 

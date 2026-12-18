@@ -56,9 +56,12 @@ fn backend(result: Result<Vec<SearchResult>, WebSearchError>) -> (Arc<dyn Search
 
 #[tokio::test]
 async fn formats_sources_and_clamps_max_results() {
+    let mut dated = SearchResult::new("C", "https://c", "gamma");
+    dated.published_date = Some("2026-11-30".to_owned());
     let (backend, seen) = backend(Ok(vec![
         SearchResult::new("A", "https://a", "alpha"),
         SearchResult::new("B", "https://b", ""),
+        dated,
     ]));
     let tool = search_tool(backend);
     assert_eq!(tool.name(), "web_search");
@@ -67,7 +70,7 @@ async fn formats_sources_and_clamps_max_results() {
     assert!(schema["properties"]["max_results"].get("default").is_none());
     assert_eq!(
         invoke(&tool, json!({"query": "q", "max_results": 50})).await,
-        "Sources:\n1. A \u{2014} https://a\n   alpha\n2. B \u{2014} https://b"
+        "Sources:\n1. A \u{2014} https://a\n   alpha\n2. B \u{2014} https://b\n3. C \u{2014} https://c (2026-11-30)\n   gamma"
     );
     invoke(&tool, json!({"query": "q", "max_results": 0})).await;
     invoke(&tool, json!({"query": "q"})).await;
