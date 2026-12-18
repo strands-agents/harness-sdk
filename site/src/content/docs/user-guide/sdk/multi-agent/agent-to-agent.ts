@@ -3,7 +3,7 @@ import { Agent, tool, SessionManager, FileStorage } from '@strands-agents/sdk'
 import { A2AAgent } from '@strands-agents/sdk/a2a'
 import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 import { z } from 'zod'
-import type { Part } from '@a2a-js/sdk'
+import { SendMessageRequest, TaskState } from '@a2a-js/sdk'
 
 async function basicUsageExample() {
   // --8<-- [start:basic_usage]
@@ -103,33 +103,46 @@ async function answerInterruptsExample() {
   // --8<-- [start:answer_interrupts]
   const client = await new ClientFactory().createFromUrl('http://localhost:9000')
 
-  const task = await client.sendMessage({
-    message: {
-      kind: 'message',
-      messageId: crypto.randomUUID(),
-      role: 'user',
-      parts: [{ kind: 'text', text: 'Create the spring-launch campaign' }],
-    },
-  })
+  // A2A 1.0 messages are protobuf objects; fromJSON fills in the fields you leave out.
+  const result = await client.sendMessage(
+    SendMessageRequest.fromJSON({
+      message: {
+        messageId: crypto.randomUUID(),
+        role: 'ROLE_USER',
+        parts: [{ text: 'Create the spring-launch campaign' }],
+      },
+    })
+  )
 
-  if (task.kind === 'task' && task.status.state === 'input-required') {
+  if (
+    'status' in result &&
+    result.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED
+  ) {
     // The task parked in input-required; read the interrupts it is waiting on.
-    const pending = (task.status.message?.parts ?? []).flatMap((part) =>
-      part.kind === 'data' && 'interrupts' in part.data
-        ? (part.data.interrupts as { interruptId: string }[])
+    const pending = (result.status.message?.parts ?? []).flatMap((part) =>
+      part.content?.$case === 'data' && 'interrupts' in part.content.value
+        ? (part.content.value.interrupts as { interruptId: string }[])
         : []
     )
 
     // Answer each one on the same taskId.
-    const answers: Part[] = pending.map((item) => ({
-      kind: 'data',
-      data: {
-        interruptResponse: {
-          interruptId: item.interruptId,
-          response: { approved: true },
+    await client.sendMessage(
+      SendMessageRequest.fromJSON({
+        message: {
+          messageId: crypto.randomUUID(),
+          role: 'ROLE_USER',
+          taskId: result.id,
+          parts: pending.map((item) => ({
+            data: {
+              interruptResponse: {
+                interruptId: item.interruptId,
+                response: { approved: true },
+              },
+            },
+          })),
         },
-      },
-    }))
+      })
+    )
   }
   // --8<-- [end:answer_interrupts]
 }
