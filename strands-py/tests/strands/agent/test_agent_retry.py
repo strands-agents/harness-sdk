@@ -139,6 +139,47 @@ async def test_agent_retries_network_exception_with_default_strategy(mock_sleep)
     assert mock_sleep.sleep_calls == [4]
 
 
+@pytest.mark.asyncio
+async def test_agent_retries_stream_that_ends_without_message_stop(mock_sleep):
+    """A stream that ends without messageStop is a failed model call, not a silent truncated end_turn."""
+
+    async def truncated_stream(*args, **kwargs):
+        yield {"messageStart": {"role": "assistant"}}
+        yield {"contentBlockDelta": {"delta": {"text": "partial"}}}
+        # No messageStop: the provider aborted the stream mid-body.
+
+    model = Mock()
+    model.stream.side_effect = [
+        truncated_stream(),
+        MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}]).stream([]),
+    ]
+
+    result = await Agent(model=model).invoke_async("hi")
+
+    assert result.message["content"] == [{"text": "ok"}]
+    assert mock_sleep.sleep_calls == [4]
+
+
+@pytest.mark.asyncio
+async def test_agent_truncated_stream_raises_after_retries_exhausted(mock_sleep):
+    """A persistently truncated stream surfaces the failure once the retry budget is spent."""
+
+    def truncated_stream(*args, **kwargs):
+        async def gen():
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "partial"}}}
+
+        return gen()
+
+    model = Mock()
+    model.stream.side_effect = [truncated_stream() for _ in range(6)]
+
+    with pytest.raises(ModelNetworkException):
+        await Agent(model=model).invoke_async("hi")
+
+    assert len(mock_sleep.sleep_calls) == 5
+
+
 @pytest.mark.parametrize("use_external_signal", [False, True])
 @pytest.mark.asyncio
 async def test_agent_cancel_interrupts_retry_backoff_without_another_model_call(use_external_signal):
