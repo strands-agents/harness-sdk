@@ -6,6 +6,7 @@ from unittest.mock import call, patch
 
 import pytest
 
+from strands_mcp_server.config import doc_config
 from strands_mcp_server.server import ToolError, fetch_doc, mcp, search_docs
 from strands_mcp_server.utils.doc_fetcher import Page
 from strands_mcp_server.utils.indexer import Doc
@@ -408,3 +409,39 @@ class TestFetchDocErrors:
 
         with pytest.raises(ToolError, match="fetch failed"):
             fetch_doc(uri=catalog_url)
+
+
+@patch("strands_mcp_server.server.cache")
+class TestFetchDocConfiguredSources:
+    """fetch_doc reads from the hosts of the configured llms.txt sources."""
+
+    @pytest.fixture(autouse=True)
+    def custom_sources(self, monkeypatch):
+        monkeypatch.setattr(
+            doc_config, "llm_texts_url", ["https://docs.example.com/llms.txt", "https://api.example.org/llms.txt"]
+        )
+
+    @pytest.mark.parametrize("uri", ["https://docs.example.com/guide.md", "https://api.example.org/ref/index.md"])
+    def test_reads_page_on_a_source_host(self, mock_cache, small_doc, uri):
+        mock_cache.ensure_page.return_value = Page(url=uri, title="Guide", content=small_doc)
+
+        tru_result = fetch_doc(uri=uri)
+
+        assert tru_result["content"] == small_doc
+        mock_cache.ensure_page.assert_called_once_with(uri)
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "https://strandsagents.com/docs/index.md",
+            "http://docs.example.com/guide.md",
+            "https://docs.example.com.evil.com/guide.md",
+            "https://docs.example.com@evil.com/guide.md",
+            "https://example.com/guide.md",
+        ],
+    )
+    def test_rejects_other_hosts_and_names_the_source_hosts(self, mock_cache, uri):
+        tru_result = fetch_doc(uri=uri)
+
+        assert tru_result["error"] == "only https://api.example.org or https://docs.example.com URLs allowed"
+        mock_cache.ensure_page.assert_not_called()

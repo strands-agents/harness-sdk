@@ -14,6 +14,7 @@ except ImportError:
     FastMCP = import_module("mcp.server.mcpserver").MCPServer
     ToolError = import_module("mcp.server.mcpserver.exceptions").ToolError
 
+from .config import doc_config
 from .utils import cache, integrations, text_processor
 from .utils.indexer import Doc, IndexSearch, _tokenize
 
@@ -74,11 +75,16 @@ FUSION_DEPTH = 20
 RRF_K = 60
 
 
+def _doc_hosts() -> List[str]:
+    """Hosts of the configured llms.txt sources, the only hosts fetch_doc reads from."""
+    return sorted({host for url in doc_config.llm_texts_url if (host := urlparse(url).hostname)})
+
+
 def _is_valid_doc_url(uri: str) -> bool:
-    """Validate that a URI points to strandsagents.com over HTTPS."""
+    """Validate that a URI points over HTTPS to the host of a configured llms.txt source."""
     try:
         parsed = urlparse(uri)
-        return parsed.scheme == "https" and parsed.hostname == "strandsagents.com"
+        return parsed.scheme == "https" and parsed.hostname in _doc_hosts()
     except Exception:
         return False
 
@@ -240,8 +246,9 @@ def fetch_doc(
         return {"urls": [{"url": url, "title": title} for url, title in url_titles.items()]}
 
     if not _is_valid_doc_url(uri):
+        allowed = " or ".join(f"https://{host}" for host in _doc_hosts())
         return {
-            "error": "only https://strandsagents.com URLs allowed",
+            "error": f"only {allowed} URLs allowed",
             "url": uri,
             "hint": "Use search_docs to find the Strands page for this topic.",
         }
