@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4612 (4564 unit, 48 integ) |
+| Ported cases | 4617 (4569 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -1722,7 +1722,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests:
   `strands/src/mcp/tests/{client,listing,annotations,progress,elicitation,tools_changed,tool,prompts,logging,transports,lifecycle,output_schema}.rs`,
   `strands/src/mcp/error.rs`
-- Ported / total: 127 / 138
+- Ported / total: 130 / 138
 - Gaps:
   - Driven against local servers (in-memory duplex, localhost streamable HTTP and SSE, OAuth metadata and token
     endpoints) instead of a mocked vendor client; `it.each` rows are one Rust test each.
@@ -1754,9 +1754,19 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     timeout", "gives a url-configured client no probe timeout"), "waits for the abandoned vendor connect to settle
     before failing" and "clears the startup timer after a successful connect" (rmcp runs no version-negotiation probe,
     and the Rust teardown is dropping the single timeout future).
-  - Not ported yet: "passes issuer as expectedIssuer without warning", "warns once per host when auth has no issuer",
-    "throws when issuer is %j".
-  - The Rust client-credentials auth has no `issuer` option yet.
+  - The issuer cases of [#6264](https://github.com/strands-agents/harness-sdk/pull/6264) are
+    `passes_issuer_as_expected_issuer_without_warning` and `warns_once_per_host_when_auth_has_no_issuer` in
+    `transports.rs` and `throws_when_issuer_is_not_http_or_https` in `client.rs` (one test for the `it.each` table); the
+    first checks the token grant succeeds against the local authorization server (TS checks the vendor provider
+    options).
+  - Rust adds what the vendor provider does with the issuer: another authorization server or metadata issuer (or none)
+    is refused before any token request (also when the server names a metadata URL that claims the issuer), an issuer
+    without metadata gets the credentials at its `/token`, one trailing `/` is tolerated and a re-grant goes to the
+    issuer.
+  - A token endpoint that is neither `https` nor on a loopback host is refused with or without the issuer, as the vendor
+    client does (`refuses_a_token_endpoint_that_is_neither_https_nor_loopback`).
+  - Where its discovery differs (DIVERGENCES.md): it stays on the server's origin, redirects included, and a `5xx`
+    answer or a document over 1 MiB stops the connect.
 
 ### `src/mcp/__tests__/client-annotations.test.ts`
 
@@ -1801,7 +1811,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/mcp/__tests__/config.test.node.ts`
 
 - Rust tests: `strands/src/mcp/tests/config.rs`, `strands/tests/mcp.rs` (file config with the stdio test server)
-- Ported / total: 47 / 52
+- Ported / total: 49 / 52
 - Gaps:
   - Not ported: the 3 `tasksConfig` cases (MCP tasks are out of v0.1).
   - The environment and home directory come through `LoadEnv` (no `process.env` mutation); transports are checked as the
@@ -1814,9 +1824,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `passes_auto_reconnect_from_a_server_entry_over_the_defaults`.
   - "passes startupTimeout from config through to the client options" is
     `passes_startup_timeout_from_config_to_the_client_options`.
-  - Not ported yet: "interpolates the auth issuer and passes it to the provider", "treats a null auth issuer as
-    omitted".
-  - The Rust client-credentials auth has no `issuer` option yet.
+  - The `auth.issuer` cases of [#6264](https://github.com/strands-agents/harness-sdk/pull/6264) are
+    `interpolates_the_auth_issuer_and_passes_it_to_the_provider` and `treats_a_null_auth_issuer_as_omitted`.
 
 ### `src/mcp/__tests__/config.test.browser.ts`
 
