@@ -75,6 +75,12 @@ export function textFromParts(parts: readonly Part[]): string {
  * runtime without the `Buffer` global cannot carry raw parts whatever this module does.
  */
 function toRaw(bytes: Uint8Array): RawBytes {
+  if (globalThis.Buffer === undefined) {
+    throw new Error(
+      'A2A raw file parts need the global `Buffer`, which @a2a-js/sdk 1.x uses to encode bytes. ' +
+        'Install a Buffer polyfill before sending images, audio, video or documents as bytes in this runtime.'
+    )
+  }
   return globalThis.Buffer.from(bytes)
 }
 

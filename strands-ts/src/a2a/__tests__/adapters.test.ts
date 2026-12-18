@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { RequestMalformedError } from '@a2a-js/sdk/errors'
 import {
   extractInterruptResponses,
@@ -266,6 +266,16 @@ describe('adapters', () => {
   })
 
   describe('contentBlocksToParts', () => {
+    it('names the missing Buffer when a runtime has none', () => {
+      vi.stubGlobal('Buffer', undefined)
+      onTestFinished(() => {
+        vi.unstubAllGlobals()
+      })
+      const block = new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } })
+
+      expect(() => contentBlocksToParts([block])).toThrow(/need the global `Buffer`.*polyfill/)
+    })
+
     it('converts text blocks to text parts', () => {
       const blocks: ContentBlock[] = [new TextBlock('Hello'), new TextBlock('World')]
 
