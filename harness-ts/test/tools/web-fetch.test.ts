@@ -378,6 +378,32 @@ describe('web_fetch', () => {
     }
   })
 
+  it.each([
+    [
+      'times out',
+      () => Promise.reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' })),
+      'Failed to fetch https://example.com: web_fetch gave up after 30s.',
+    ],
+    [
+      'cannot connect',
+      () => Promise.reject(new TypeError('fetch failed')),
+      'Failed to fetch https://example.com: fetch failed',
+    ],
+    [
+      'gets an error status',
+      () => Promise.resolve(new Response('down', { status: 503, statusText: 'Service Unavailable' })),
+      'Failed to fetch https://example.com: HTTP 503 Service Unavailable',
+    ],
+  ])('reports a direct-transport fetch that %s', async (_case, fetchStub, expected) => {
+    vi.stubGlobal('fetch', fetchStub)
+    try {
+      const tool = makeWebFetch({ model, transport: 'direct' })
+      expect(await invoke(tool, { url: 'https://example.com' }, new FakeSandbox())).toBe(expected)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('rejects an unknown transport', () => {
     expect(() => makeWebFetch({ model, transport: 'wget' as never })).toThrow(/transport/)
   })
