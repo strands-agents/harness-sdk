@@ -124,6 +124,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── data/                     # Workflow-maintained catalog-stats.json (do not hand-edit)
 │   ├── layouts/                  # Custom layouts, including the shared standalone product shell
 │   ├── pages/                    # Astro pages, including generated /examples routes
+│   │   ├── [...scope]/           # Focused llms.txt and llms-full.txt per product and harness language
 │   │   ├── box.astro             # Standalone Box product landing page
 │   │   ├── careers.astro         # Standalone careers page listing the jobs collection
 │   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint

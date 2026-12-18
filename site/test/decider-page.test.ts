@@ -19,6 +19,7 @@ import {
 import { PRODUCTION_ORIGIN } from '../src/config/deployment'
 import { getProductContent } from '../src/config/product-content'
 import { expectedCanonical } from './site-metadata'
+import { landingLlmsSection } from '../src/util/llms'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -212,7 +213,7 @@ describe('Decider landing page', () => {
     const markdown = readFileSync(new URL('../dist/decider/index.md', import.meta.url), 'utf8')
     const content = await getProductContent('decider')
 
-    expect(markdown).toBe(buildDeciderLandingMarkdown(1, content))
+    expect(markdown).toBe(`${buildDeciderLandingMarkdown(1, content).trimEnd()}\n\n${landingLlmsSection('decider')}`)
     expect(markdown).not.toContain('staging-')
     expect(markdown).toContain('--noul "Does this convey urgency?"')
     expect(markdown).toContain('--score "How frustrated is the writer?=calm,frustrated,depressed"')

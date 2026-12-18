@@ -1,7 +1,4 @@
 import type { APIRoute } from 'astro'
-import { buildHarnessLandingMarkdown } from '../../config/harness-landing'
+import { landingMarkdownResponse } from '@util/llms'
 
-export const GET: APIRoute = async () =>
-  new Response(await buildHarnessLandingMarkdown('harness'), {
-    headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
-  })
+export const GET: APIRoute = () => landingMarkdownResponse('harness')
