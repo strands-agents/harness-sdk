@@ -408,3 +408,20 @@ async fn refuses_a_client_that_does_not_speak_a2a_1_0() {
         .unwrap();
     assert_eq!(response["error"]["code"], -32009, "{response}");
 }
+
+#[tokio::test]
+async fn refuses_a_request_for_a_version_the_card_does_not_list() {
+    let server = factory_server(vec!["unused".into()]);
+    let url = serve(&server).await;
+    let response: JsonValue = reqwest::Client::new()
+        .post(&url)
+        .header("A2A-Version", "2.0")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": user_message("m-1", "Hi")}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["error"]["code"], -32009, "{response}");
+}
