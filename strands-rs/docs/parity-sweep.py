@@ -138,8 +138,8 @@ def spec_sections(parity_text):
             for field in fields
             if field not in FIELDS
         ]
-        if "Ported / total" not in fields:
-            field_problems.append("no `Ported / total` field")
+        if not fields.get("Ported / total"):
+            field_problems.append("no `Ported / total` value")
         rows.append((number, [heading] + [fields.get(field, "") for field in FIELDS], field_problems))
     return rows
 
