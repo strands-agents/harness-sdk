@@ -380,8 +380,10 @@ class A2AServer:
         Args:
             app_type: The type of application to serve, either "fastapi" or "starlette".
                 Defaults to "starlette".
-            host: The host address to bind the server to. Defaults to "0.0.0.0".
-            port: The port number to bind the server to. Defaults to 9000.
+            host: The host address to bind the server to. Defaults to the constructor's ``host``,
+                "127.0.0.1" unless set there.
+            port: The port number to bind the server to. Defaults to the constructor's ``port``,
+                9000 unless set there.
             **kwargs: Additional keyword arguments to pass to uvicorn.run.
         """
         # Update host/port if overridden, and recalculate URLs if http_url wasn't explicitly set
