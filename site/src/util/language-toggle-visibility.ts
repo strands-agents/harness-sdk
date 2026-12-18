@@ -9,7 +9,8 @@
  * Hiding removes only the visible control. The language preference script
  * still runs, so the sidebar, menus, and tabs keep following the stored choice.
  */
-import { EXTERNAL_DOCS_SECTIONS, SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
+import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
+import { EXTERNAL_DOCS_SECTIONS } from '../external-docs-navigation'
 import { getBase } from './links'
 
 const SDK_TAB = new RegExp(`<Tab\\s+label=["'](?:${SDK_LANGUAGE_LABEL_LIST.join('|')})["']`)

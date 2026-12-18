@@ -8,7 +8,7 @@
  */
 import { getCollection } from 'astro:content'
 import { LANGUAGE_STORAGE_KEY, DEFAULT_LANGUAGE_LABEL } from '../util/language-preference'
-import { getLanguageSwitchTarget, type LanguageSlug } from '../util/language-switch'
+import { getLanguageSwitchTarget, sdkLanguageFromPath, type LanguageSlug } from '../util/language-switch'
 import {
   DEFAULT_DOC_LANGUAGES,
   SDK_LANGUAGES,
@@ -16,7 +16,6 @@ import {
   SDK_LANGUAGE_LABELS,
   normalizeSdkLanguages,
   sdkLanguageAvailability,
-  sdkLanguageFromPath,
 } from '../config/languages'
 import { getApiCounterpartMap } from '../util/api-counterparts'
 import { unavailableLanguageText } from '../util/language-availability'
