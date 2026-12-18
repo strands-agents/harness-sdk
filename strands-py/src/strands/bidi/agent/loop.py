@@ -4,12 +4,14 @@ The agent loop handles the events received from the model and executes tools whe
 """
 
 import asyncio
+import contextvars
 import logging
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span
 
 from ...telemetry.tracer import get_tracer
@@ -117,6 +119,9 @@ class _AgentLoop:
 
         self._tracer = get_tracer()
         self._session_span: Span | None = None
+        # Context with the session span current, for the reader tasks and the tool tasks they create.
+        self._session_context: contextvars.Context
+        self._session_error: Exception | None = None
 
         # Session totals = baseline (finished connections) + current (this connection).
         self._current_input_tokens = 0
@@ -178,11 +183,12 @@ class _AgentLoop:
             self._tracer, parent_span=self._session_span, model_id=model_id
         )
         try:
-            await self._agent.model.start(
-                system_prompt=self._agent.system_prompt,
-                tools=self._agent.tool_registry.get_all_tool_specs(),
-                messages=self._agent.messages,
-            )
+            with trace_api.use_span(connection_span, end_on_exit=False):
+                await self._agent.model.start(
+                    system_prompt=self._agent.system_prompt,
+                    tools=self._agent.tool_registry.get_all_tool_specs(),
+                    messages=self._agent.messages,
+                )
         except Exception as error:
             _telemetry.end_connection_span(self._tracer, connection_span, error=error)
             _telemetry.end_session_span(self._tracer, self._session_span, error=error)
@@ -191,11 +197,14 @@ class _AgentLoop:
         _telemetry.end_connection_span(self._tracer, connection_span)
         self._reset_token_tracking()
         self._reset_turn_state()
+        self._session_error = None
 
         self._event_queue = asyncio.Queue(maxsize=1)
 
+        with trace_api.use_span(self._session_span, end_on_exit=False):
+            self._session_context = contextvars.copy_context()
         self._task_pool = _TaskPool()
-        self._model_task = self._task_pool.create(self._run_model(self._generation))
+        self._model_task = self._session_context.run(self._task_pool.create, self._run_model(self._generation))
 
         self._invocation_state = invocation_state if invocation_state is not None else {}
         # Retained for compatibility with shared tools that expect request_state.
@@ -239,6 +248,7 @@ class _AgentLoop:
                     output_tokens=self._accumulated_output_tokens,
                     total_tokens=self._accumulated_total_tokens,
                     cache_read_input_tokens=self._accumulated_cache_read_tokens,
+                    error=self._session_error,
                 )
                 self._session_span = None
 
@@ -311,48 +321,52 @@ class _AgentLoop:
         if not self._started:
             raise RuntimeError("loop not started | call start before receiving")
 
-        while True:
-            event = await self._event_queue.get()
-            if isinstance(event, _ReaderError):
-                if event.generation != self._generation:
-                    # Superseded reader: its connection was already replaced, so drop the error
-                    # rather than surface or restart on it.
-                    logger.debug("dropping stale reader error from a superseded connection")
-                    continue
-                error = event.error
-                if isinstance(error, ConnectionTimeoutError):
-                    logger.debug("model timeout error received")
-                    if not self._auto_restart_enabled():
-                        logger.debug("auto_restart disabled | surfacing timeout to caller")
-                        raise error
-                    restart_event = BidiConnectionRestartEvent(
-                        reason="timeout",
-                        timeout_error=error,
-                        turn_interrupted=not self._turn_complete.is_set(),
-                    )
-                    try:
-                        await self._restart_connection(
-                            error,
-                            event.generation,
-                            restart_event=restart_event,
+        try:
+            while True:
+                event = await self._event_queue.get()
+                if isinstance(event, _ReaderError):
+                    if event.generation != self._generation:
+                        # Superseded reader: its connection was already replaced, so drop the error
+                        # rather than surface or restart on it.
+                        logger.debug("dropping stale reader error from a superseded connection")
+                        continue
+                    error = event.error
+                    if isinstance(error, ConnectionTimeoutError):
+                        logger.debug("model timeout error received")
+                        if not self._auto_restart_enabled():
+                            logger.debug("auto_restart disabled | surfacing timeout to caller")
+                            raise error
+                        restart_event = BidiConnectionRestartEvent(
+                            reason="timeout",
+                            timeout_error=error,
+                            turn_interrupted=not self._turn_complete.is_set(),
                         )
-                    except Exception:
-                        # The restart event was queued before the failing swap. Surface it, then
-                        # raise the restart failure to the caller.
-                        yield self._event_queue.get_nowait()
-                        raise
-                    continue
-                raise error
+                        try:
+                            await self._restart_connection(
+                                error,
+                                event.generation,
+                                restart_event=restart_event,
+                            )
+                        except Exception:
+                            # The restart event was queued before the failing swap. Surface it, then
+                            # raise the restart failure to the caller.
+                            yield self._event_queue.get_nowait()
+                            raise
+                        continue
+                    raise error
 
-            if isinstance(event, Exception):
-                raise event
+                if isinstance(event, Exception):
+                    raise event
 
-            # Check for graceful shutdown event
-            if isinstance(event, BidiConnectionStopEvent) and event.reason == "user_request":
+                # Check for graceful shutdown event
+                if isinstance(event, BidiConnectionStopEvent) and event.reason == "user_request":
+                    yield event
+                    break
+
                 yield event
-                break
-
-            yield event
+        except Exception as error:
+            self._session_error = error
+            raise
 
     def _auto_restart_enabled(self) -> bool:
         """Whether the agent restarts the connection automatically.
@@ -519,9 +533,10 @@ class _AgentLoop:
         try:
             previous_reader = self._model_task
             self._generation += 1
-            await self._restart_model(restart_kwargs)
+            with trace_api.use_span(restart_span, end_on_exit=False):
+                await self._restart_model(restart_kwargs)
             await self._wait_for_model_task(previous_reader)
-            self._model_task = self._task_pool.create(self._run_model(self._generation))
+            self._model_task = self._session_context.run(self._task_pool.create, self._run_model(self._generation))
         except Exception as exception:
             restart_exception = exception
         finally:
@@ -812,13 +827,14 @@ class _AgentLoop:
                 structured_output_context=None,
             )
 
-            async for tool_event in tool_events:
-                if isinstance(tool_event, ToolInterruptEvent):
-                    self._agent._interrupt_state.deactivate()
-                    interrupt_names = [interrupt.name for interrupt in tool_event.interrupts]
-                    raise RuntimeError(f"interrupts={interrupt_names} | tool interrupts are not supported in bidi")
+            with trace_api.use_span(tool_call_span, end_on_exit=False):
+                async for tool_event in tool_events:
+                    if isinstance(tool_event, ToolInterruptEvent):
+                        self._agent._interrupt_state.deactivate()
+                        interrupt_names = [interrupt.name for interrupt in tool_event.interrupts]
+                        raise RuntimeError(f"interrupts={interrupt_names} | tool interrupts are not supported in bidi")
 
-                await self._event_queue.put(tool_event)
+                    await self._event_queue.put(tool_event)
 
             tool_result_event = cast(ToolResultEvent, tool_event)
             tool_result = tool_result_event.tool_result
