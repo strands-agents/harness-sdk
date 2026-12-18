@@ -59,19 +59,6 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ## Agent loop
 
-### Stream aggregation
-
-- Difference:
-  - A tool use whose input JSON does not parse does not leak into the next block: the next block of the message is what
-    the model streamed (for example text).
-  - TS keeps the tool name, id and signature after the parse error, so the next block becomes a second tool use with the
-    same id.
-  - The result is an error either way (`unable to parse tool input JSON`, or `MaxTokensError` whose partial message
-    holds the following blocks)
-- Reason: TS bug ([#6423](https://github.com/strands-agents/harness-sdk/issues/6423)): the failed tool use's name, id
-  and signature carry over into the next block
-- Wire impact: None: affects only the blocks yielded during, and the partial message of, a failed stream
-
 ### Dropped agent stream
 
 - Difference:

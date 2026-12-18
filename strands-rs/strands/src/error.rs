@@ -259,14 +259,17 @@ impl ContextWindowOverflowError {
 
 /// The model stopped because it reached its output token limit (`MaxTokensError`).
 ///
-/// Carries the partial assistant message generated before the limit.
+/// Carries the partial assistant message generated before the limit. When an agent returns it, a
+/// non-empty partial message (with every tool use replaced by explanatory text) has already been
+/// added to the conversation history, so the agent can be invoked again to continue.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]
 pub struct MaxTokensError {
     /// The error message.
     pub message: String,
-    /// The partial assistant message generated before the token limit.
+    /// The partial assistant message generated before the token limit, as the model produced it.
+    /// Tool uses are not sanitized: one whose input could not be parsed carries an empty `input`.
     pub partial_message: Box<Message>,
 }
 

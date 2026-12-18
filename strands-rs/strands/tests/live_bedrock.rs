@@ -509,6 +509,58 @@ async fn live_agent_tool_round_trip() {
 
 #[tokio::test]
 #[ignore = "calls Amazon Bedrock"]
+async fn live_adds_the_recovered_partial_message_to_history_so_the_agent_can_be_invoked_again() {
+    require_credentials!();
+    let story_tool = FunctionTool::builder(
+        "story_tool",
+        "Tool that writes a story that is minimum 50,000 lines long.",
+    )
+    .input_schema(json!({
+        "type": "object",
+        "properties": {"story": {"type": "string"}},
+        "required": ["story"]
+    }))
+    .callback(|input, _ctx| async move { Ok(input["story"].clone()) });
+    let mut agent = Agent::builder()
+        .model(BedrockModel::new(BedrockModelConfig {
+            max_tokens: Some(100),
+            ..BedrockModelConfig::default()
+        }))
+        .tools([story_tool])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    let error = agent.invoke("Tell me a story!").await.unwrap_err();
+
+    assert!(matches!(error, strands::Error::MaxTokens(_)), "{error}");
+    let last = agent.messages().last().unwrap();
+    assert_eq!(last.role, Role::Assistant);
+    assert!(
+        !last
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse(_)))
+    );
+    assert!(last.content.iter().any(|block| matches!(
+        block,
+        ContentBlock::Text(text) if text.text.contains("tool use was incomplete due to maximum token limits being reached")
+    )));
+
+    // Without story_tool, so the follow-up can't hit the token limit again.
+    let mut follow_up = Agent::builder()
+        .model(BedrockModel::new(BedrockModelConfig::default()))
+        .messages(agent.messages().to_vec())
+        .printer(false)
+        .build()
+        .unwrap();
+    let result = follow_up.invoke("What is 3+3").await.unwrap();
+
+    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
 async fn live_agent_with_a_string_model_id() {
     require_credentials!();
     let mut agent = Agent::builder().model(SONNET_4_6).printer(false).build().unwrap();

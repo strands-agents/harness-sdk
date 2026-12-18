@@ -312,9 +312,11 @@ task into smaller steps. The raw response stays available on `partialMessage`.
   </Tab>
   <Tab label="Rust">
 
-The returned `Error::MaxTokens` contains a `MaxTokensError` with the partial
-assistant message in `partial_message`. The agent does not append that
-partial message to conversation history.
+The SDK adds the truncated message to conversation history, with its tool uses
+replaced by text, before returning `Error::MaxTokens`. Invoke the same agent again
+to continue, or reduce the input, raise the provider's output cap, or split the
+task into smaller steps. The raw response stays available on the
+`MaxTokensError`'s `partial_message`.
 
   </Tab>
 </Tabs>
