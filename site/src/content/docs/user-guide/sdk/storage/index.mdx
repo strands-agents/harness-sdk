@@ -140,11 +140,8 @@ Storage resolves in this order for each subsystem:
 1. **Explicit**: storage passed directly to the plugin
 2. **Agent-level**: the agent's <Syntax py="storage" ts="storage" rs="storage" /> parameter
    (namespaced automatically)
-3. **Fallback**: `InMemoryStorage` for Context Offloader. Session storage uses <Syntax
-     py="LocalFileStorage"
-     ts="an explicit-storage requirement"
-     rs="an explicit-storage requirement"
-   />.
+3. **Fallback**: `InMemoryStorage` for Context Offloader. Session management
+   requires storage on either the session manager or the agent.
 
 <Tabs>
 <Tab label="Python">
