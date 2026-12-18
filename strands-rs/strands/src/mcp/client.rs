@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use futures::FutureExt;
-use futures::future::{BoxFuture, Shared};
+use futures::future::{BoxFuture, Shared, WeakShared};
 use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, ClientRequest, GetPromptRequestParams, GetPromptResult, Implementation,
@@ -19,6 +19,8 @@ use rmcp::service::{
     ClientLifecycleMode, Peer, PeerRequestOptions, RunningService, ServiceError, serve_client_with_lifecycle,
 };
 use serde::Serialize;
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::callbacks::{ElicitationCallback, McpLogHandler, McpProgressCallback, ToolsChangedCallback};
 use super::error::{McpError, McpSdkErrorCode};
@@ -47,6 +49,11 @@ const LIST_CHANGED_DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) const MAX_TIMER_DELAY_MS: u128 = 2_147_483_647;
 const INVALID_REQUEST: i32 = -32600;
 const INVALID_PARAMS: i32 = -32602;
+// auto_reconnect: connect attempts per rebuild, the delay doubling between them (0.5 s, 1 s, 2 s). A
+// rebuild within the cooldown of a failed one makes a single attempt, so queued callers fail fast.
+const RECONNECT_MAX_ATTEMPTS: u32 = 4;
+const RECONNECT_INITIAL_DELAY: Duration = Duration::from_millis(500);
+const RECONNECT_FAILURE_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// Connection state of an MCP client (`McpConnectionState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +99,20 @@ pub struct McpClientOptions {
     /// Receives the server's log messages; they go to `tracing` when absent.
     #[builder(into)]
     pub log_handler: Option<McpLogHandler>,
+    /// Rebuilds a dropped session around a tool call and resends the call once.
+    ///
+    /// A tool call that finds the session gone (the transport closed, or the server reports the
+    /// session terminated or not found) opens a fresh connection, up to four attempts with a
+    /// 0.5 s, 1 s and 2 s backoff within one `startup_timeout` budget for the whole rebuild (one
+    /// attempt within 5 s of a failed rebuild), and sends the call again. This covers streamable
+    /// HTTP and [`McpTransport::from_fn`]; a stdio server process that exits is not restarted,
+    /// and a dropped SSE connection is not reconnected. A one-shot [`McpTransport::new`] cannot
+    /// start again, so its rebuild fails. Concurrent calls share one rebuild. Tool errors are not
+    /// retried, and a client that has not tried to connect or was disconnected is not rebuilt. A
+    /// call that already reached the server may run twice; leave this off for tools that are not
+    /// safe to repeat or servers that keep per-session state.
+    #[builder(default)]
+    pub auto_reconnect: bool,
 }
 
 impl fmt::Debug for McpClientOptions {
@@ -108,6 +129,7 @@ impl fmt::Debug for McpClientOptions {
             .field("continue_on_error", &self.continue_on_error)
             .field("startup_timeout", &self.startup_timeout)
             .field("log_handler", &self.log_handler.is_some())
+            .field("auto_reconnect", &self.auto_reconnect)
             .finish()
     }
 }
@@ -186,12 +208,14 @@ struct Settings {
     elicitation_callback: Option<Arc<dyn ElicitationCallback>>,
     continue_on_error: bool,
     startup_timeout: Duration,
+    auto_reconnect: bool,
     log_handler: Option<McpLogHandler>,
     disable_mcp_instrumentation: bool,
     trace_carrier: TraceCarrierFn,
 }
 
-type Attempt = Shared<BoxFuture<'static, std::result::Result<(), McpError>>>;
+type ConnectFuture = BoxFuture<'static, std::result::Result<(), McpError>>;
+type Attempt = Shared<ConnectFuture>;
 
 struct Conn {
     state: McpConnectionState,
@@ -201,6 +225,28 @@ struct Conn {
     router: Option<Arc<ProgressRouter>>,
     attempt: Option<(u64, Attempt)>,
     attempts: u64,
+    /// Counts stored connections, naming the current session.
+    session: u64,
+    /// Set when a rebuild starts and cleared by a successful connect or `disconnect`, so a call
+    /// after a failed or cancelled rebuild rebuilds again instead of connecting lazily.
+    session_lost: bool,
+    /// Held weakly so the rebuild stops once every waiting caller is gone.
+    rebuild: Option<(u64, WeakShared<ConnectFuture>)>,
+    rebuilds: u64,
+    rebuild_failed_at: Option<Instant>,
+}
+
+impl Conn {
+    fn usable_session(&self) -> Option<u64> {
+        let open = self.peer.as_ref().is_some_and(|peer| !peer.is_transport_closed());
+        (self.state == McpConnectionState::Connected && open).then_some(self.session)
+    }
+
+    /// Whether `auto_reconnect` may rebuild: the client connected or tried to, and was not
+    /// disconnected on purpose.
+    fn can_rebuild(&self) -> bool {
+        self.state != McpConnectionState::Disconnected || self.session_lost
+    }
 }
 
 #[derive(Default)]
@@ -224,7 +270,12 @@ pub(crate) struct Inner {
     conn: Mutex<Conn>,
     tools: Mutex<ToolsState>,
     output_schemas: Mutex<HashMap<String, Arc<OutputSchema>>>,
+    /// Fires on every `disconnect`, ending a reconnect backoff early.
+    disconnects: watch::Sender<()>,
 }
+
+/// A connected session: its peer, progress router and session number.
+type LiveConnection = (Peer<RoleClient>, Option<Arc<ProgressRouter>>, u64);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -515,6 +566,7 @@ impl McpClient {
             elicitation_callback: options.elicitation_callback,
             continue_on_error: options.continue_on_error,
             startup_timeout: options.startup_timeout.unwrap_or(DEFAULT_STARTUP_TIMEOUT),
+            auto_reconnect: options.auto_reconnect && transport.auto_reconnects(),
             log_handler: options.log_handler,
             disable_mcp_instrumentation: options.disable_mcp_instrumentation,
             trace_carrier,
@@ -531,9 +583,15 @@ impl McpClient {
                     router: None,
                     attempt: None,
                     attempts: 0,
+                    session: 0,
+                    session_lost: false,
+                    rebuild: None,
+                    rebuilds: 0,
+                    rebuild_failed_at: None,
                 }),
                 tools: Mutex::new(ToolsState::default()),
                 output_schemas: Mutex::new(HashMap::new()),
+                disconnects: watch::Sender::new(()),
             }),
         }
     }
@@ -616,6 +674,18 @@ impl McpClient {
     ///
     /// As [`connect`](Self::connect), or the cancellation.
     pub async fn connect_with(&self, reconnect: bool, cancel_signal: Option<&CancelSignal>) -> Result<()> {
+        self.connect_within(self.inner.settings.startup_timeout, reconnect, cancel_signal)
+            .await
+    }
+
+    /// [`connect_with`](Self::connect_with) under `startup_timeout`, which a reconnect shrinks to
+    /// what its rebuild has left.
+    async fn connect_within(
+        &self,
+        startup_timeout: Duration,
+        reconnect: bool,
+        cancel_signal: Option<&CancelSignal>,
+    ) -> Result<()> {
         if let Some(signal) = cancel_signal
             && signal.is_cancelled()
         {
@@ -645,19 +715,19 @@ impl McpClient {
             if conn.state != McpConnectionState::Disconnected && !reconnect {
                 return Ok(());
             }
-            self.start_attempt(&mut conn, reconnect)
+            self.start_attempt(&mut conn, reconnect, startup_timeout)
         };
         race(attempt, cancel_signal).await?;
         self.assert_current(generation)?;
         Ok(())
     }
 
-    fn start_attempt(&self, conn: &mut Conn, reconnect: bool) -> Attempt {
+    fn start_attempt(&self, conn: &mut Conn, reconnect: bool, startup_timeout: Duration) -> Attempt {
         conn.attempts += 1;
         let id = conn.attempts;
         let inner = self.inner.clone();
         let task = tokio::spawn(async move {
-            let result = run_connect(&inner, reconnect).await;
+            let result = run_connect(&inner, reconnect, startup_timeout).await;
             let mut conn = lock(&inner.conn);
             if conn.attempt.as_ref().is_some_and(|(current, _)| *current == id) {
                 conn.attempt = None;
@@ -686,10 +756,7 @@ impl McpClient {
         Ok(self.live_connection(cancel_signal).await?.0)
     }
 
-    async fn live_connection(
-        &self,
-        cancel_signal: Option<&CancelSignal>,
-    ) -> Result<(Peer<RoleClient>, Option<Arc<ProgressRouter>>)> {
+    async fn live_connection(&self, cancel_signal: Option<&CancelSignal>) -> Result<LiveConnection> {
         self.connect_with(false, cancel_signal).await?;
         let conn = lock(&self.inner.conn);
         if conn.state == McpConnectionState::Failed {
@@ -699,7 +766,7 @@ impl McpClient {
             .peer
             .clone()
             .ok_or_else(|| McpError::sdk(McpSdkErrorCode::NotConnected, "Not connected"))?;
-        Ok((peer, conn.router.clone()))
+        Ok((peer, conn.router.clone(), conn.session))
     }
 
     /// Disconnects and ends the transport (`disconnect`). Pending operations fail with
@@ -713,10 +780,13 @@ impl McpClient {
         let service = {
             let mut conn = lock(&self.inner.conn);
             conn.generation += 1;
+            self.inner.disconnects.send_replace(());
             conn.state = McpConnectionState::Disconnected;
             conn.peer = None;
             conn.router = None;
             conn.attempt = None;
+            conn.session_lost = false;
+            conn.rebuild = None;
             conn.service.take()
         };
         if let Some(service) = service {
@@ -1024,7 +1094,9 @@ impl McpClient {
         Ok(list_all_pages(method, self.inner.settings.list_max_pages, fetch).await?)
     }
 
-    /// Calls `tool` on the server with `args` and returns the raw `tools/call` result.
+    /// Calls `tool` on the server with `args` and returns the raw `tools/call` result. With
+    /// [`auto_reconnect`](McpClientOptions::auto_reconnect) a dropped session is rebuilt and the
+    /// call sent once more.
     ///
     /// # Errors
     ///
@@ -1032,12 +1104,164 @@ impl McpClient {
     /// protocol error from the server, a timeout or the cancellation.
     pub async fn call_tool(&self, tool: &McpTool, args: JsonValue, options: McpCallToolOptions) -> Result<JsonValue> {
         validate_timeout(options.timeout, "MCP call timeout")?;
+        if !self.inner.settings.auto_reconnect {
+            return self.send_tool_call(tool, args, &options).await;
+        }
         let signal = options.cancel_signal.as_ref();
-        let (peer, router) = self.live_connection(signal).await?;
+        // One rebuild per call: one this call ran ends the budget, one another caller ran does not.
+        let mut retry_allowed = true;
+        let needs_rebuild = {
+            let conn = lock(&self.inner.conn);
+            conn.can_rebuild() && conn.usable_session().is_none()
+        };
+        if needs_rebuild {
+            retry_allowed = !self.rebuild(None, signal).await?;
+        }
+        let (session, result) = match self.live_connection(signal).await {
+            Ok(connection) => (
+                Some(connection.2),
+                self.send_tool_call_on(connection, tool, args.clone(), &options).await,
+            ),
+            Err(error) => (None, Err(error)),
+        };
+        let error = match result {
+            Err(Error::Mcp(error)) if retry_allowed && error.is_session_lost() => error,
+            result => return result,
+        };
+        if !lock(&self.inner.conn).can_rebuild() {
+            return Err(error.into());
+        }
+        tracing::warn!(
+            "tool_name=<{}>, error=<{error}> | mcp session lost, retrying tool call once",
+            tool.server_tool_name()
+        );
+        let broken = session.filter(|_| error.is_session_terminated() || error.is_network_failure());
+        self.rebuild(broken, signal).await?;
+        self.send_tool_call(tool, args, &options).await
+    }
+
+    /// Rebuilds the connection unless a usable session other than `broken` is up, and returns
+    /// whether this caller ran the rebuild. Concurrent callers share one rebuild; when it fails each
+    /// caller waiting on it tries once more on its own.
+    async fn rebuild(&self, broken: Option<u64>, signal: Option<&CancelSignal>) -> std::result::Result<bool, McpError> {
+        if let Some(signal) = signal
+            && signal.is_cancelled()
+        {
+            return Err(aborted(signal));
+        }
+        loop {
+            let (rebuild, started) = {
+                let mut conn = lock(&self.inner.conn);
+                if conn.usable_session().is_some_and(|session| Some(session) != broken) {
+                    return Ok(false);
+                }
+                if !conn.can_rebuild() {
+                    return Err(McpError::disconnected());
+                }
+                match conn.rebuild.as_ref().and_then(|(_, weak)| weak.upgrade()) {
+                    Some(pending) => (pending, false),
+                    None => (self.start_rebuild(&mut conn), true),
+                }
+            };
+            let result = race(rebuild, signal).await;
+            if started || signal.is_some_and(CancelSignal::is_cancelled) {
+                return result.map(|()| started);
+            }
+        }
+    }
+
+    fn start_rebuild(&self, conn: &mut Conn) -> Attempt {
+        conn.rebuilds += 1;
+        let id = conn.rebuilds;
+        let recently_failed = conn
+            .rebuild_failed_at
+            .is_some_and(|failed_at| failed_at.elapsed() < RECONNECT_FAILURE_COOLDOWN);
+        let max_attempts = if recently_failed { 1 } else { RECONNECT_MAX_ATTEMPTS };
+        let generation = conn.generation;
+        conn.session_lost = true;
+        tracing::warn!("session=<{}> | mcp session lost, reconnecting", conn.session);
+        let client = self.clone();
+        let rebuild = async move {
+            let result = client.reconnect_with_backoff(generation, max_attempts).await;
+            let mut conn = lock(&client.inner.conn);
+            if conn.rebuild.as_ref().is_some_and(|(current, _)| *current == id) {
+                conn.rebuild = None;
+            }
+            if result.is_err() && conn.generation == generation {
+                conn.rebuild_failed_at = Some(Instant::now());
+            }
+            result
+        }
+        .boxed()
+        .shared();
+        conn.rebuild = rebuild.downgrade().map(|weak| (id, weak));
+        rebuild
+    }
+
+    /// Connects up to `max_attempts` times. The attempts share one `startup_timeout` budget, so
+    /// one that waited the server out is the last.
+    async fn reconnect_with_backoff(&self, generation: u64, max_attempts: u32) -> std::result::Result<(), McpError> {
+        let mut delay = RECONNECT_INITIAL_DELAY;
+        let mut disconnects = self.inner.disconnects.subscribe();
+        let deadline = Instant::now() + self.inner.settings.startup_timeout;
+        for attempt in 1..=max_attempts {
+            self.assert_current(generation)?;
+            // An attempt left by a cancelled rebuild may already bring the session back.
+            let pending = lock(&self.inner.conn)
+                .attempt
+                .as_ref()
+                .map(|(_, attempt)| attempt.clone());
+            if let Some(pending) = pending
+                && pending.await.is_ok()
+                && lock(&self.inner.conn).usable_session().is_some()
+            {
+                return Ok(());
+            }
+            let budget = deadline.saturating_duration_since(Instant::now());
+            let error = match self.connect_within(budget, true, None).await {
+                Ok(()) if self.connection_state() == McpConnectionState::Connected => return Ok(()),
+                Ok(()) => McpError::other(NOT_CONNECTED),
+                Err(Error::Mcp(error)) => error,
+                Err(error) => McpError::other(error.to_string()),
+            };
+            if attempt == max_attempts
+                || Instant::now() + delay >= deadline
+                || lock(&self.inner.conn).generation != generation
+                || !self.inner.transport.can_start()
+            {
+                return Err(error);
+            }
+            tracing::warn!(
+                "attempt=<{attempt}/{max_attempts}>, delay=<{:.1}s>, error=<{error}> | mcp reconnect failed, retrying",
+                delay.as_secs_f64()
+            );
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                _ = disconnects.changed() => return Err(McpError::disconnected()),
+            }
+            delay *= 2;
+        }
+        Err(McpError::other(NOT_CONNECTED))
+    }
+
+    async fn send_tool_call(&self, tool: &McpTool, args: JsonValue, options: &McpCallToolOptions) -> Result<JsonValue> {
+        let connection = self.live_connection(options.cancel_signal.as_ref()).await?;
+        self.send_tool_call_on(connection, tool, args, options).await
+    }
+
+    async fn send_tool_call_on(
+        &self,
+        (peer, router, _): LiveConnection,
+        tool: &McpTool,
+        args: JsonValue,
+        options: &McpCallToolOptions,
+    ) -> Result<JsonValue> {
+        let signal = options.cancel_signal.as_ref();
         let params = self.prepare_tool_call(tool, args)?;
         let output_schema = self.output_schema(tool.server_tool_name())?;
         let callback = options
             .progress_callback
+            .clone()
             .or_else(|| self.inner.settings.progress_callback.clone());
 
         let mut request = CallToolRequest::new(params);
@@ -1244,6 +1468,9 @@ fn store_connection(
             conn.router = Some(router);
             conn.service = Some(service);
             conn.state = McpConnectionState::Connected;
+            conn.session += 1;
+            conn.session_lost = false;
+            conn.rebuild_failed_at = None;
             (Ok(()), None)
         }
         Err(error) if inner.settings.continue_on_error => {
@@ -1258,14 +1485,18 @@ fn store_connection(
     }
 }
 
-async fn run_connect(inner: &Arc<Inner>, reconnect: bool) -> std::result::Result<(), McpError> {
+async fn run_connect(
+    inner: &Arc<Inner>,
+    reconnect: bool,
+    startup_timeout: Duration,
+) -> std::result::Result<(), McpError> {
     let generation = lock(&inner.conn).generation;
     if reconnect {
         close_previous(inner, generation).await?;
     }
     // Dropping a timed-out attempt is safe: rmcp's child-process transport kills the spawned
     // server on drop, and HTTP transports close their streams.
-    let established = match tokio::time::timeout(inner.settings.startup_timeout, establish(inner)).await {
+    let established = match tokio::time::timeout(startup_timeout, establish(inner)).await {
         Ok(established) => established,
         Err(_) => Err(McpError::startup_timeout(
             inner.settings.name.as_str(),

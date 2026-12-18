@@ -9,7 +9,8 @@ import ExperimentalAside from '../ExperimentalAside.astro';
 import ExternalDocsPreviewAside from '../ExternalDocsPreviewAside.astro';
 import PageTags from '../PageTags.astro';
 import SearchFacets from '../SearchFacets.astro';
-import { documentedSdkLanguages, sdkLanguageFromPath } from '../../config/languages';
+import { documentedSdkLanguages } from '../../config/languages';
+import { sdkLanguageFromPath } from '../../util/language-switch';
 
 const { starlightRoute } = Astro.locals;
 const { languages, unsupportedLanguages, community, experimental, externalDocs } =
