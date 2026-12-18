@@ -102,20 +102,18 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `models.test.ts`
 
 - Rust tests: `models/tests.rs`, `model_info/tests.rs`
-- Ported / total: 118 / 129
+- Ported / total: 119 / 129
 - Gaps:
   - TS reads the built model's `getConfig()`; Rust asserts the `ModelPlan` the provider is built from, and builds each
     provider once.
   - Not ported: the region fallback to the AWS config, the endpoint-override table and the `AWS_BEARER_TOKEN_BEDROCK`
-    case, which the AWS SDK resolves inside `AnthropicModel::bedrock` (see DIVERGENCES); the `google` and `litellm`
-    cases (`maps google auto`, `uses the google model id directly`, the `googleSearch` pair, and "builds litellm with
-    explicit caching and sets no cacheConfig";
-    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers); "does not warn when caching is
-    supported for litellm" is ported on a Bedrock Mantle model, `does_not_warn_when_caching_is_supported`), replaced by
-    the Rust `not supported in Rust yet` error; the `google` rows of mixed tables are dropped.
+    case, which the AWS SDK resolves inside `AnthropicModel::bedrock` (see DIVERGENCES); the `google` cases
+    (`maps google auto`, `uses the google model id directly` and the `googleSearch` pair;
+    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)), replaced by the Rust
+    `not supported in Rust yet` error; the `google` rows of mixed tables are dropped.
   - The `AWS_REGION` case asserts the planned region.
-  - Rust adds the feature-disabled error, the unknown-provider text and `supports_thinking` for the providers Rust does
-    not build yet.
+  - Rust adds the feature-disabled error, the unknown-provider text, `supports_thinking` for `google`, and the Ollama
+    and LiteLLM base URL, provider caching and `web_fetch` summarizer cases.
   - Not ported, because AgentCore web search is chosen from the model string only (see DIVERGENCES): "is true for a
     BedrockModel instance and false for another Model", "covers every Bedrock API: Anthropic Bedrock/Mantle clients and
     OpenAI bedrockMantleConfig" (its string assertions are in `web_search_kind_names_the_backend`) and "is true for an

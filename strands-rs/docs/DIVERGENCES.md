@@ -879,7 +879,9 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
   - HTML goes through `htmd` instead of turndown: the same options and rules, but whitespace and escaping can differ in
     places (htmd keeps a space turndown collapses between inline elements, and escapes a `~` at the start of text where
     turndown escapes only `~~~`).
-  - Truncation at `max_content_chars` keeps whole characters where JS can cut a surrogate pair
+  - A content window (`max_content_chars` from `offset`) keeps whole characters where JS can cut a surrogate pair, so
+    its bounds can differ from TS by one code unit around characters outside the BMP, and an `offset` inside the last
+    character is past the end where TS returns its lone low surrogate
 - Reason: No `TextDecoder` or turndown in Rust
 - Wire impact: Model-facing page text; a text page in an unsupported charset (Shift_JIS, GBK, EUC-KR, windows-1251, ...)
   usually comes back as U+FFFD-laden text where strands-ts shows the page, because ASCII markup decodes cleanly and
