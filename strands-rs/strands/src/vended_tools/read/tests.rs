@@ -73,6 +73,11 @@ async fn returns_numbered_lines() {
         read_ok(&reader(), json!({"path": path})).await,
         "     1\talpha\n     2\tbeta"
     );
+    let path = file(&dir, "f.txt", b"a\n\nb\n\n");
+    assert_eq!(
+        read_ok(&reader(), json!({"path": path})).await,
+        "     1\ta\n     2\t\n     3\tb\n     4\t"
+    );
 }
 
 #[tokio::test]
@@ -105,6 +110,8 @@ async fn limit_reaching_the_last_line_has_no_notice() {
         read_ok(&reader(), json!({"path": path, "limit": 2})).await,
         "     1\talpha\n     2\tbeta"
     );
+    let path = file(&dir, "f.txt", "x\n".repeat(2000).as_bytes());
+    assert!(read_ok(&reader(), json!({"path": path})).await.ends_with("\n  2000\tx"));
 }
 
 #[tokio::test]
@@ -304,10 +311,18 @@ async fn rejects_path_traversal() {
 async fn rejects_a_window_exceeding_max_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "big.txt", "x".repeat(1_048_576 + 1).as_bytes());
+    let message = read_err(&reader(), json!({"path": path})).await;
+    assert!(message.starts_with("Line 1 of "), "{message}");
+    assert!(message.contains("exceeding the 1048576-byte limit, so read cannot return it"));
+    let path = file(
+        &dir,
+        "big.txt",
+        format!("{}\n", "x".repeat(600_000)).repeat(2).as_bytes(),
+    );
     assert!(
         read_err(&reader(), json!({"path": path}))
             .await
-            .contains("exceeding the 1048576-byte limit")
+            .contains("(2 lines), exceeding the 1048576-byte limit. Reduce `limit`")
     );
 }
 
