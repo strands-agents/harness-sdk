@@ -8,7 +8,7 @@ sourceLinks:
   - path: strands-rs/strands/src/vended_tools/edit.rs
 ---
 
-Lets your agent make surgical, in-place changes to a text file by replacing an exact, unique string (`old_str` must appear in the file exactly once). Line breaks in `old_str` match LF or CRLF, and `new_str` is written with the matched line's ending. So an edit can't change line endings: when `new_str` differs from `old_str` only in line endings, the call fails and the file is unchanged. Use `write` to change line endings.
+Lets your agent make surgical, in-place changes to a text file by replacing an exact, unique string (`old_str` must appear in the file exactly once). Line breaks in `old_str` match LF or CRLF, and `new_str` is written with the matched line's ending. When `new_str` differs from `old_str` only in line endings and the result would match the file, the call fails and the file is unchanged. Use `write` to change line endings.
 
 The `edit` tool pairs with the `read` and `write` vended tools and supersedes `file_editor`.
 
