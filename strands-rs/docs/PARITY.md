@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4614 (4568 unit, 46 integ) |
+| Ported cases | 4616 (4570 unit, 46 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -180,10 +180,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/models/__tests__/bedrock.test.ts`
 
 - Rust tests: `strands/src/models/bedrock/tests/`, `strands/src/models/thinking_binding.rs`
-- Ported / total: 318 / 357
+- Ported / total: 320 / 357
 - Not ported yet:
-  - "merges an additionalArgs inferenceConfig over the default maxTokens" and "lets additionalArgs inferenceConfig
-    keys win over the typed options" ([#5759](https://github.com/strands-agents/harness-sdk/pull/5759))
   - "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with their own
     signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
