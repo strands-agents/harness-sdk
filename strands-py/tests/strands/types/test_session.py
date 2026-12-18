@@ -76,6 +76,20 @@ def test_bytes_encoding_decoding():
     assert decoded["nested"]["list_with_binary"][2] == test_data["nested"]["list_with_binary"][2]
 
 
+def test_session_message_round_trips_a_tool_reference_in_the_typescript_wire_shape():
+    # The same JSON strands-ts writes for a ToolReferenceBlock, so sessions load across SDKs.
+    wire = {
+        "toolResult": {"toolUseId": "tool-1", "status": "success", "content": [{"toolReference": {"name": "shell"}}]}
+    }
+    message = {"role": "user", "content": [wire]}
+
+    tru_dict = json.loads(json.dumps(SessionMessage.from_message(message, 0).to_dict()))
+    restored = SessionMessage.from_dict(tru_dict).to_message()
+
+    assert tru_dict["message"]["content"] == [wire]
+    assert restored == message
+
+
 def test_session_message_with_bytes():
     # Create a message with bytes content
     message = {

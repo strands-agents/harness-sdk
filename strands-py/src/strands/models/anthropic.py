@@ -12,7 +12,7 @@ import re
 import threading
 import warnings
 from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, TypeVar, cast
@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from typing_extensions import Required, Unpack, override
 
 from ..event_loop.streaming import process_stream
+from ..tools._load_tools import LOAD_TOOLS_TOOL_NAME
 from ..tools.structured_output._structured_output_context import json_object_from_message
 from ..tools.structured_output.structured_output_utils import _output_json_schema, convert_pydantic_to_tool_spec
 from ..types.citations import (
@@ -37,7 +38,7 @@ from ..types.content import ContentBlock, Message, Messages, SummaryBlock, Syste
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
-from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
+from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolResultContent, ToolSpec
 from ._cache_points import (
     SectionTTLs,
     cache_control,
@@ -65,6 +66,7 @@ from ._thinking_binding import (
     replayed_thinking_keys,
     thinking_with_drop_block,
 )
+from ._tool_references import with_tool_reference_text
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -247,6 +249,26 @@ def _with_strands_user_agent(client_args: dict[str, Any]) -> dict[str, Any]:
     # A unit test compares the two, so an SDK release that changes the format fails it.
     headers["User-Agent"] = f"AsyncAnthropic/Python {anthropic.__version__} strands-agents/{version('strands-agents')}"
     return {**client_args, "default_headers": headers}
+
+
+def _format_function_tools(tool_specs: list[ToolSpec], deferred_tools: Collection[str]) -> list[dict[str, Any]]:
+    """Format tool specs as function tools, each deferred one with ``defer_loading``.
+
+    ``load_tools`` lists the deferred tools, since the API hides them until they are loaded.
+    """
+    loadable = [f"- {spec['name']}: {spec['description']}" for spec in tool_specs if spec["name"] in deferred_tools]
+    listing = "\n\nTools you can load:\n" + "\n".join(loadable) if loadable else ""
+    return [
+        {
+            "name": spec["name"],
+            "description": f"{spec['description']}{listing}"
+            if spec["name"] == LOAD_TOOLS_TOOL_NAME
+            else spec["description"],
+            "input_schema": spec["inputSchema"]["json"],
+            **({"defer_loading": True} if spec["name"] in deferred_tools else {}),
+        }
+        for spec in tool_specs
+    ]
 
 
 def _mechanism_tool_choice(
@@ -455,6 +477,9 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
+        ``deferred_tool_loading`` is ``"native"`` where the shared model info says so (Claude 4.5 and later), since this
+        provider sends the deferral flag.
+
         ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
         accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
         Bedrock and Vertex clients. If those reject the turn-scoped system messages, set
@@ -471,6 +496,7 @@ class AnthropicModel(Model):
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
+                    deferred_tool_loading=capabilities.deferred_tool_loading,
                     accepted_mime_types=accepted_mime_types,
                     # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
                     reasoning_provider="anthropic",
@@ -606,11 +632,7 @@ class AnthropicModel(Model):
 
         if "toolResult" in content:
             formatted_results = [
-                self._format_request_message_content(
-                    {"text": json.dumps(tool_result_content["json"], ensure_ascii=False)}
-                    if "json" in tool_result_content
-                    else cast(ContentBlock, tool_result_content)
-                )
+                self._format_tool_result_content(tool_result_content)
                 for tool_result_content in content["toolResult"]["content"]
             ]
             return {
@@ -621,6 +643,14 @@ class AnthropicModel(Model):
             }
 
         raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
+
+    def _format_tool_result_content(self, content: ToolResultContent) -> dict[str, Any] | None:
+        """Format one item of a tool result's content."""
+        if "json" in content:
+            return self._format_request_message_content({"text": json.dumps(content["json"], ensure_ascii=False)})
+        if "toolReference" in content:
+            return {"type": "tool_reference", "tool_name": content["toolReference"]["name"]}
+        return self._format_request_message_content(cast(ContentBlock, content))
 
     def _format_request_messages(
         self, messages: Messages, cache_target_idx: int | None = None, dynamic_trailing_blocks: int = 0
@@ -868,6 +898,7 @@ class AnthropicModel(Model):
         dynamic_trailing_blocks: int = 0,
         *,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        deferred_tools: Collection[str] = frozenset(),
     ) -> dict[str, Any]:
         """Format an Anthropic streaming request.
 
@@ -879,6 +910,8 @@ class AnthropicModel(Model):
             dynamic_trailing_blocks: How many trailing blocks of the last user message are rebuilt on
                 every call, so the cache point stays ahead of them.
             system_prompt_content: Structured system prompt content blocks, which can carry a cache point.
+            deferred_tools: Names of the tools in ``tool_specs`` the request defers. A model that defers tools
+                natively gets them with ``defer_loading``; every other model ignores it.
 
         Returns:
             An Anthropic streaming request.
@@ -891,16 +924,13 @@ class AnthropicModel(Model):
         """
         if self.model_info.capabilities.server_side_summary is True:
             messages = _from_last_compaction(messages)
+        if self.model_info.capabilities.deferred_tool_loading != "native":
+            deferred_tools = frozenset()
+        # Requests that skip ModelProxy, such as server-side summaries and native token counts, can carry references.
+        messages = with_tool_reference_text(messages, tool_specs or [], deferred_tools)
         messages, cache_target_idx = self._manage_cache_points(messages)
 
-        tools: list[dict[str, Any]] = [
-            {
-                "name": tool_spec["name"],
-                "description": tool_spec["description"],
-                "input_schema": tool_spec["inputSchema"]["json"],
-            }
-            for tool_spec in tool_specs or []
-        ]
+        tools = _format_function_tools(tool_specs or [], deferred_tools)
 
         params = self._format_request_params()
         server_tools = [*(self.config.get("anthropic_tools") or []), *(params.get("tools") or [])]
@@ -915,10 +945,12 @@ class AnthropicModel(Model):
                 [tool.get("name") for tool in server_tools],
             )
 
-        # A cache_control on the final tool caches all of them, so one cache point suffices.
-        tools_cache_control = self._resolve_tools_cache() if tools else None
+        # A cache_control on the final tool caches all of them, so one cache point suffices. Deferred tools are left
+        # out of the cached prefix and the API rejects cache_control on them.
+        cached_tools = [tool for tool in tools if not tool.get("defer_loading")]
+        tools_cache_control = self._resolve_tools_cache() if cached_tools else None
         if tools_cache_control:
-            tools[-1]["cache_control"] = tools_cache_control
+            cached_tools[-1]["cache_control"] = tools_cache_control
 
         system = self._format_system_prompt(system_prompt, system_prompt_content)
 
@@ -1424,6 +1456,7 @@ class AnthropicModel(Model):
             system_prompt_content=system_prompt_content,
             tool_choice=_mechanism_tool_choice(mechanism, tool_choice),
             dynamic_trailing_blocks=kwargs.get("dynamic_trailing_blocks", 0),
+            deferred_tools=kwargs.get("deferred_tools", frozenset()),
         )
         request = _with_native_output(request, mechanism, structured_output_model)
         logger.debug("request=<%s>", request)
@@ -1651,7 +1684,13 @@ class AnthropicModel(Model):
 
         try:
             result = await self._compact(
-                messages, tool_specs, system_prompt, system_prompt_content, instructions, cancel_signal
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                instructions,
+                cancel_signal,
+                kwargs.get("deferred_tools", frozenset()),
             )
         except anthropic.APIError as error:
             # A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
@@ -1678,11 +1717,18 @@ class AnthropicModel(Model):
         system_prompt_content: list[SystemContentBlock] | None,
         instructions: str | None,
         cancel_signal: threading.Event | None = None,
+        deferred_tools: Collection[str] = frozenset(),
     ) -> SummarizeResult:
         """Send ``messages`` as a compaction request; the result is empty when the response holds no compaction."""
         if cancel_signal is not None and cancel_signal.is_set():
             return SummarizeResult()
-        request = self.format_request(messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content)
+        request = self.format_request(
+            messages,
+            tool_specs,
+            system_prompt,
+            system_prompt_content=system_prompt_content,
+            deferred_tools=deferred_tools,
+        )
         # The API rejects these on a compaction request.
         request.pop("stop_sequences", None)
         request.pop("context_management", None)

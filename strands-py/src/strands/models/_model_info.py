@@ -18,6 +18,13 @@ from typing import Any, Literal, TypeAlias, TypeVar
 PromptCaching: TypeAlias = Literal["unsupported", "auto", "cache_points"]
 """How a model supports prompt caching."""
 
+DeferredToolLoading: TypeAlias = Literal["unsupported", "native", "stubs"]
+"""How a model keeps deferred tool schemas out of its context until it loads them.
+
+``"native"`` sends them with the API's own deferral flag, ``"stubs"`` sends each as its name and description with an
+open schema, and ``"unsupported"`` sends every schema.
+"""
+
 # Internal: the values of ``capabilities.chatCompletionsTools`` in the data, which ModelCapabilities does not carry.
 ChatCompletionsTools: TypeAlias = Literal["reasoningOff", "unsupported"]
 
@@ -59,6 +66,13 @@ class ModelCapabilities:
             when they take only text, None for every type. An entry matches a type exactly (``image/png``) or by its
             ``type/*``; case and ``; parameters`` are ignored. A wildcard can also mean the kind isn't verified (see
             ``shared/README.md``). Tool results can take fewer.
+        deferred_tool_loading: How the model and provider defer tool schemas; see :data:`DeferredToolLoading`. In the
+            shared data, ``"native"`` is the path on the model vendor's own API and ``"unsupported"`` marks a model
+            that can't fill in a stub's parameters. :attr:`strands.models.Model.model_info` reports ``"stubs"`` for
+            every other model, ``"native"`` only where the provider sends the deferral flag (``AnthropicModel``), and
+            ``"unsupported"`` where the provider needs each tool's full input schema (``BedrockModel`` with
+            ``strict_tools``). An override that sets ``"unsupported"`` sends every full spec to a model that handles
+            stubs badly.
     """
 
     stateful: bool | None = None
@@ -69,6 +83,7 @@ class ModelCapabilities:
     temporary_messages: bool | None = None
     reasoning_provider: str | None = None
     accepted_mime_types: tuple[str, ...] | None = None
+    deferred_tool_loading: DeferredToolLoading | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -167,6 +182,7 @@ _CAPABILITY_FIELDS = {
     "temporaryMessages": "temporary_messages",
     "reasoningProvider": "reasoning_provider",
     "acceptedMimeTypes": "accepted_mime_types",
+    "deferredToolLoading": "deferred_tool_loading",
 }
 _LIMIT_FIELDS = {"contextWindow": "context_window", "maxOutputTokens": "max_output_tokens"}
 # Shared-data values are camelCase; the Python literals are snake_case.
@@ -175,6 +191,7 @@ _PROMPT_CACHING_VALUES: dict[str, PromptCaching] = {
     "auto": "auto",
     "cachePoints": "cache_points",
 }
+_DEFERRED_TOOL_LOADING_VALUES: tuple[DeferredToolLoading, ...] = ("unsupported", "native", "stubs")
 
 # Bedrock appends a version to some ids (`claude-3-5-haiku-20241022-v1:0`); the base id carries the facts.
 _VERSION_SUFFIX = re.compile(r"-(?:v\d+(?::\d+)?|\d+:\d+)$")
@@ -199,6 +216,8 @@ def _section(entry: dict[str, Any], name: str, field_names: dict[str, str], sect
     if "accepted_mime_types" in known:
         value = known["accepted_mime_types"]
         known["accepted_mime_types"] = tuple(value) if isinstance(value, list) else None
+    if known.get("deferred_tool_loading") not in (None, *_DEFERRED_TOOL_LOADING_VALUES):
+        known["deferred_tool_loading"] = None
     return section(**known)
 
 

@@ -21,6 +21,12 @@ between releases.
 - ``'large_tool_offloading'`` — truncate tool results over 2500 tokens to a 1000-token preview
 - ``'overflow_protection'`` — drop the oldest messages when the context window is full
 - ``'stale_tool_cleanup'`` — drop tool results outside the newest 5 tool-result messages
+- ``'deferred_tool_loading'`` — experimental: from 20 tools, the SDK's own included, defer tools' input schemas until
+  the model loads them. Claude 4.5 and later defer natively through ``AnthropicModel``, most other models get each
+  deferred tool as a stub (name and description), and models that can't use stubs
+  (``deferred_tool_loading="unsupported"``) get every spec. The SDK's own tools and tools without parameters are always
+  sent in full and every other tool is deferred, so the model loads even its most used tools first; ``Offload.defer``
+  keeps the ones you name
 """
 
 STRATEGY_PRESET_NAMES: tuple[str, ...] = (
@@ -28,6 +34,7 @@ STRATEGY_PRESET_NAMES: tuple[str, ...] = (
     "large_tool_offloading",
     "overflow_protection",
     "stale_tool_cleanup",
+    "deferred_tool_loading",
 )
 """Every preset name accepted in the strategies array."""
 
@@ -50,6 +57,8 @@ def _resolve_preset(name: str) -> list[ContextStrategy]:
         return [Offload.drop("*").when(context_utilization="100%", preserve_recent=4)]
     if name == "stale_tool_cleanup":
         return [Offload.drop("tool_results").when(preserve_recent=5)]
+    if name == "deferred_tool_loading":
+        return [Offload.defer("tool_specs").when(tool_count=20)]
     raise ValueError(f'Unknown strategy preset: "{name}". Valid presets: {", ".join(STRATEGY_PRESET_NAMES)}')
 
 

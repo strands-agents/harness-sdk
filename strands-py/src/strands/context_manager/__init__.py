@@ -18,7 +18,15 @@ Example:
 from .._context_manager.context_manager import ContextManager
 from .._context_manager.methods.truncate import TruncateConfig
 from .._context_manager.presets import STRATEGY_PRESET_NAMES, StrategyPresetName
-from .._context_manager.strategies.offload import Offload, OffloadConditions, OffloadStrategy, OffloadTarget
+from .._context_manager.strategies.offload import (
+    DeferConditions,
+    DeferStrategy,
+    DeferTarget,
+    Offload,
+    OffloadConditions,
+    OffloadStrategy,
+    OffloadTarget,
+)
 from .._context_manager.strategies.offload.summarize import SummarizeConfig
 from .._context_manager.types import ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy
 
@@ -28,6 +36,9 @@ __all__ = [
     "ContextManagerConfig",
     "ContextState",
     "ContextStrategy",
+    "DeferConditions",
+    "DeferStrategy",
+    "DeferTarget",
     "Offload",
     "OffloadConditions",
     "OffloadStrategy",

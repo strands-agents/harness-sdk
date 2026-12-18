@@ -88,6 +88,21 @@ class ToolUse(TypedDict):
     reasoningSignature: NotRequired[str]
 
 
+class ToolReferenceBlock(TypedDict):
+    """A tool whose input schema a tool result loads.
+
+    ``load_tools`` returns one for each tool it loads. It reaches the model as a reference only when the model defers
+    tools natively (``model_info.capabilities.deferred_tool_loading`` is ``"native"``), the request defers this tool,
+    and the tool result holds only such references; otherwise the model gets the parameters of the request's tool with
+    this name as text.
+
+    Attributes:
+        name: Name of the tool the result loads.
+    """
+
+    name: str
+
+
 class ToolResultContent(TypedDict, total=False):
     """Content returned by a tool execution.
 
@@ -98,6 +113,7 @@ class ToolResultContent(TypedDict, total=False):
         offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
         searchResult: A search result returned by the tool, which the model can cite. Only ``BedrockModel`` sends it.
         text: Text content returned by the tool.
+        toolReference: A tool whose input schema the result loads.
     """
 
     document: DocumentContent
@@ -106,6 +122,7 @@ class ToolResultContent(TypedDict, total=False):
     offloaded: OffloadedBlock
     searchResult: SearchResultBlock
     text: str
+    toolReference: ToolReferenceBlock
 
 
 ToolResultStatus = Literal["success", "error"]

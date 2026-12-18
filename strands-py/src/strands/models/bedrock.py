@@ -532,6 +532,8 @@ class BedrockModel(Model):
                 tools in the request). A schema that uses an unsupported feature fails at request time with a
                 ValidationException; the SDK warns first for "prefixItems" or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
+                Turns deferred tool loading off, so ``Offload.defer`` and the ``deferred_tool_loading`` preset send
+                every full spec; a ``model_info`` override of ``deferred_tool_loading`` still wins.
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)
             use_native_token_count: Whether to use the native Bedrock CountTokens API.
@@ -654,6 +656,9 @@ class BedrockModel(Model):
     def model_info(self) -> ModelInfo:
         """Reports server-side summary as off, Converse caching, reasoning, and text document aliases.
 
+        Under ``strict_tools`` it also turns deferred tool loading off: strict mode needs each tool's full input schema,
+        so it can't take a deferred tool as a stub.
+
         Claude-signed reasoning is taken back on a Claude model id, and on a model id that names no vendor, such as an
         application inference profile ARN. Reasoning produced through such an id is not tagged, so it is not kept from
         other vendors. JSON and XML documents are accepted whenever the model accepts plain text because Converse
@@ -680,6 +685,9 @@ class BedrockModel(Model):
             if self._takes_gpt_cache_points(info)
             else _converse_cache_model_info(str(self.config.get("model_id", ""))),
             ModelInfo(capabilities=capabilities),
+            ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading="unsupported"))
+            if self.config.get("strict_tools")
+            else None,
             self.config.get("model_info"),
         )
 
@@ -1790,7 +1798,11 @@ class BedrockModel(Model):
             tool_result_content_list = tool_result.get("content") or [{"text": ""}]
             formatted_content: list[dict[str, Any]] = []
             for tool_result_content in tool_result_content_list:
-                if "json" in tool_result_content:
+                if "toolReference" in tool_result_content:
+                    # ModelProxy sends references as text unless a model_info override reports native deferral, which
+                    # Converse lacks. Converse then gets every full spec, so the tool only needs naming.
+                    formatted_content.append({"text": f"Loaded {tool_result_content['toolReference']['name']}."})
+                elif "json" in tool_result_content:
                     if self._should_convert_json_to_text():
                         formatted_content.append({"text": json.dumps(tool_result_content["json"])})
                     else:

@@ -5376,7 +5376,9 @@ def test_model_info_treats_a_non_string_model_id_as_unknown(bedrock_client):
 
     assert "context_window_limit" not in model.get_config()
     assert model.model_info == ModelInfo(
-        capabilities=ModelCapabilities(server_side_summary=False, temporary_messages=False)
+        capabilities=ModelCapabilities(
+            server_side_summary=False, temporary_messages=False, deferred_tool_loading="stubs"
+        )
     )
     assert model.stateful is False
 
@@ -5398,7 +5400,10 @@ def test_cache_strategy_auto_falls_back_to_the_claude_name_test_for_ids_the_mode
     model = BedrockModel(model_id=model_id, cache_config=CacheConfig(strategy="auto"))
 
     assert model.model_info.capabilities == ModelCapabilities(
-        server_side_summary=False, temporary_messages=False, reasoning_provider="anthropic"
+        server_side_summary=False,
+        temporary_messages=False,
+        reasoning_provider="anthropic",
+        deferred_tool_loading="stubs",
     )
     assert model._cache_strategy == "anthropic"
 
@@ -5412,7 +5417,10 @@ def test_cache_strategy_auto_is_none_for_an_unlisted_id_that_is_not_claude(bedro
     )
 
     assert model.model_info.capabilities == ModelCapabilities(
-        server_side_summary=False, temporary_messages=False, reasoning_provider="anthropic"
+        server_side_summary=False,
+        temporary_messages=False,
+        reasoning_provider="anthropic",
+        deferred_tool_loading="stubs",
     )
     assert model._cache_strategy is None
 
@@ -9248,3 +9256,64 @@ def test_format_request_strict_tools_does_not_warn_about_bounds(bedrock_client, 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model.format_request(messages, tool_specs=[_strict_tool_spec(schema)])
+
+
+def test_format_request_names_the_tool_for_a_tool_reference_a_model_info_override_lets_through(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_info=ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading="native")))
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "id-1",
+                        "status": "success",
+                        "content": [{"toolReference": {"name": "shell"}}],
+                    }
+                }
+            ],
+        }
+    ]
+
+    tru_content = model.format_request(messages)["messages"][0]["content"]
+
+    assert tru_content == [
+        {"toolResult": {"toolUseId": "id-1", "content": [{"text": "Loaded shell."}], "status": "success"}}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"model_id": "us.anthropic.claude-opus-5-5"}, "stubs"),
+        ({"model_id": "qwen.qwen3-235b-a22b-2507-v1:0"}, "stubs"),
+        ({"model_id": "us.anthropic.claude-opus-5-5", "strict_tools": True}, "unsupported"),
+        ({"model_id": "us.amazon.nova-pro-v1:0"}, "unsupported"),
+    ],
+    ids=["Claude", "another model", "a model with strict_tools", "a model that can not take stubs"],
+)
+def test_model_info_reports_deferred_tool_loading(bedrock_client, config, expected):
+    _ = bedrock_client
+
+    assert BedrockModel(**config).model_info.capabilities.deferred_tool_loading == expected
+
+
+@pytest.mark.asyncio
+async def test_stream_sends_a_deferred_tool_as_a_full_spec_when_called_directly_since_model_proxy_makes_the_stubs(
+    bedrock_client, alist
+):
+    model = BedrockModel(model_id="us.anthropic.claude-opus-5-5")
+    input_schema = {"type": "object", "properties": {"expression": {"type": "string"}}}
+    bedrock_client.converse_stream.return_value = {"stream": []}
+    tool_specs = [{"name": "calculator", "description": "Calculate", "inputSchema": {"json": input_schema}}]
+
+    await alist(
+        model.stream(
+            [{"role": "user", "content": [{"text": "Hello"}]}], tool_specs, deferred_tools=frozenset({"calculator"})
+        )
+    )
+
+    assert bedrock_client.converse_stream.call_args.kwargs["toolConfig"]["tools"] == [
+        {"toolSpec": {"name": "calculator", "description": "Calculate", "inputSchema": {"json": input_schema}}}
+    ]

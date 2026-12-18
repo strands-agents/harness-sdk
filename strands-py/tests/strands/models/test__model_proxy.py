@@ -9,7 +9,7 @@ import pytest
 from strands.agent.invocation_context import ModelUsage, _create_invocation_context
 from strands.models._model_info import ModelCapabilities, ModelInfo
 from strands.models._model_proxy import ModelProxy
-from tests.fixtures.mocked_model_provider import MockedModelProvider
+from tests.fixtures.mocked_model_provider import ConfiguredModelProvider, MockedModelProvider
 
 
 def injected(text: str) -> dict:
@@ -391,3 +391,94 @@ def test_prepare_keeps_a_block_whose_format_has_no_mime_type():
     sent, _ = ModelProxy(_accepting())._prepare([message])
 
     assert sent[0] is message
+
+
+class TestDeferredTools:
+    definition = {
+        "name": "shell",
+        "description": "Run a command",
+        "inputSchema": {"json": {"type": "object", "properties": {"command": {"type": "string"}}}},
+    }
+    pinned = {"name": "load_tools", "description": "Load tools.", "inputSchema": {"json": {"type": "object"}}}
+
+    @staticmethod
+    def _model(deferred_tool_loading):
+        return ConfiguredModelProvider(
+            [{"role": "assistant", "content": [{"text": "ok"}]}],
+            model_info=ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading=deferred_tool_loading)),
+        )
+
+    async def _sent_content(self, alist, deferred_tool_loading, tool_specs):
+        """Send a history holding a load through the proxy; return the tool result content the model received."""
+        model = self._model(deferred_tool_loading)
+        history = [
+            user(
+                {
+                    "toolResult": {
+                        "toolUseId": "t-1",
+                        "status": "success",
+                        "content": [{"toolReference": {"name": "shell"}}],
+                    }
+                }
+            )
+        ]
+        await alist(ModelProxy(model).stream(history, tool_specs, None))
+        return model.calls[0]["messages"][0]["content"][0]["toolResult"]["content"]
+
+    async def _sent_call(self, alist, deferred_tool_loading):
+        """Send a call that defers ``shell`` and pins ``load_tools``; return what the model received."""
+        model = self._model(deferred_tool_loading)
+        await alist(
+            ModelProxy(model).stream(
+                [user({"text": "go"})], [self.definition, self.pinned], None, deferred_tools=frozenset({"shell"})
+            )
+        )
+        return model.calls[0]
+
+    @pytest.mark.asyncio
+    async def test_sends_a_deferred_spec_as_a_stub_with_an_open_schema_to_a_model_that_takes_stubs(self, alist):
+        sent = await self._sent_call(alist, "stubs")
+
+        assert sent["tool_specs"] == [
+            {
+                "name": "shell",
+                "description": "Run a command\nCall load_tools with this name for its parameters first.",
+                "inputSchema": {"json": {"type": "object"}},
+            },
+            self.pinned,
+        ]
+
+    @pytest.mark.parametrize(
+        "deferred_tool_loading",
+        ["native", "unsupported"],
+        ids=["a model that defers natively", "a model without deferred tools"],
+    )
+    @pytest.mark.asyncio
+    async def test_sends_the_deferred_spec_as_it_is(self, alist, deferred_tool_loading):
+        sent = await self._sent_call(alist, deferred_tool_loading)
+
+        assert sent["tool_specs"] == [self.definition, self.pinned]
+        assert sent["deferred_tools"] == frozenset({"shell"})
+
+    @pytest.mark.asyncio
+    async def test_passes_the_reference_to_a_model_that_defers_tools_natively_whose_provider_sends_it(self, alist):
+        assert await self._sent_content(alist, "native", [self.definition]) == [{"toolReference": {"name": "shell"}}]
+
+    @pytest.mark.parametrize(
+        "deferred_tool_loading",
+        ["stubs", "unsupported"],
+        ids=["a model that takes stubs", "a model without deferred tools"],
+    )
+    @pytest.mark.asyncio
+    async def test_sends_the_calls_parameters_for_the_tool_as_text(self, alist, deferred_tool_loading):
+        changed = {**self.definition, "inputSchema": {"json": {"type": "object", "properties": {}}}}
+
+        assert await self._sent_content(alist, deferred_tool_loading, [changed]) == [
+            {"text": 'shell parameters: {"type":"object","properties":{}}'}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_names_the_tool_when_the_call_does_not_include_it(self, alist):
+        assert await self._sent_content(alist, None, []) == [
+            {"text": "Loaded tool shell, which this request doesn't include."}
+        ]

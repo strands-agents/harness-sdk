@@ -73,6 +73,23 @@ class TestContextManagerInit:
         assert cm._strategies[0].name == "offload:drop"
         assert isinstance(cm._strategies[1], EmergencyTruncateStrategy)
 
+    @pytest.mark.parametrize(
+        "strategies",
+        [
+            ["deferred_tool_loading", Offload.defer(["!shell"])],
+            [Offload.defer("tool_specs"), Offload.defer(["shell"])],
+        ],
+        ids=["the preset and Offload.defer", "two Offload.defer strategies"],
+    )
+    def test_rejects_strategies_that_would_share_one_tools_list(self, strategies):
+        with pytest.raises(ValueError) as error:
+            ContextManager(strategies=strategies)
+
+        assert str(error.value) == (
+            "context_manager takes one Offload.defer strategy, and the 'deferred_tool_loading' preset is one; "
+            "to change what the preset defers or when, use Offload.defer(target).when(conditions) in its place"
+        )
+
     def test_init_agent_registers_hooks(self, mock_agent):
         cm = ContextManager()
         cm.init_agent(mock_agent)

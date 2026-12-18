@@ -2535,3 +2535,19 @@ def test_typed_input_is_keyword_only():
         strands.tool(None, None, None, None, False, True)  # type: ignore[call-overload]
     with pytest.raises(TypeError):
         strands.tools.decorator.FunctionToolMetadata(f, None, True)  # type: ignore[call-arg]
+
+
+@pytest.mark.asyncio
+async def test_tool_decorator_keeps_returned_tool_references_as_tool_reference_content(alist):
+    @strands.tool
+    def loader() -> dict:
+        """Load the shell tool."""
+        return {"status": "success", "content": [{"toolReference": {"name": "shell"}}]}
+
+    result = (await alist(loader.stream({"toolUseId": "load-1", "name": "loader", "input": {}}, {})))[-1]
+
+    assert result["tool_result"] == {
+        "toolUseId": "load-1",
+        "status": "success",
+        "content": [{"toolReference": {"name": "shell"}}],
+    }

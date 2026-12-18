@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..deferred_tool_loading import DeferConditions, DeferredToolLoadingStrategy, DeferStrategy, DeferTarget
 from .base import OffloadStrategy
 from .conditions import OffloadConditions
 from .drop import DropStrategy
@@ -16,6 +17,9 @@ if TYPE_CHECKING:
     from .summarize import SummarizeConfig
 
 __all__ = [
+    "DeferConditions",
+    "DeferStrategy",
+    "DeferTarget",
     "Offload",
     "OffloadConditions",
     "OffloadStrategy",
@@ -29,7 +33,8 @@ class _OffloadNamespace:
     Target ``"*"`` acts on whole messages; any other target acts on each block. ``block_threshold`` measures
     whichever the target acts on, and ``context_utilization`` only gates when the strategy fires. Targets ``"*"`` and
     ``"media"`` need conditions from ``.when()``; any other target without them acts on each matching block as it
-    arrives, before the model reads it.
+    arrives, before the model reads it. ``Offload.defer`` acts on tool specs instead, and either of its conditions is
+    enough; the other strategies apply all of their conditions together.
 
     Example:
         ```python
@@ -50,6 +55,9 @@ class _OffloadNamespace:
         Offload.drop("*").when(context_utilization="100%", preserve_recent="70%")
         # Messages: at 90% context utilization, summarize messages over 2000 tokens, keeping the newest 4
         Offload.summarize("*").when(context_utilization="90%", block_threshold=2000, preserve_recent=4)
+        # Tool specs: from 20 tools, or once their schemas reach 5% of the context window, defer every one but
+        # shell's. Checked on every call, so the same tools give the same tools list
+        Offload.defer(["!shell"]).when(tool_count=20, schema_tokens="5%")
         ```
     """
 
@@ -87,6 +95,20 @@ class _OffloadNamespace:
             The strategy. Without ``.when()`` conditions, it summarizes each matching block on arrival.
         """
         return SummarizeStrategy(target, config)
+
+    def defer(self, target: DeferTarget) -> DeferStrategy:
+        """Keep tools' input schemas out of the context until the model loads them with ``load_tools``. Experimental.
+
+        The model still sees each deferred tool's name and description. One per agent, the ``deferred_tool_loading``
+        preset included.
+
+        Args:
+            target: Which tools to defer.
+
+        Returns:
+            The strategy. Without ``.when()`` conditions, it defers at any tool count.
+        """
+        return DeferredToolLoadingStrategy(target)
 
 
 Offload = _OffloadNamespace()

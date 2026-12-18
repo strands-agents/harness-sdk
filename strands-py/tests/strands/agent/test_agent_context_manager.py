@@ -5,8 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from strands import Agent, Plugin
+from strands import Agent, Plugin, tool
 from strands._context_manager.context_manager import ContextManager
+from strands._context_manager.strategies.offload import Offload
 from strands.agent.conversation_manager import (
     NullConversationManager,
     SlidingWindowConversationManager,
@@ -150,6 +151,31 @@ class TestContextManagerProperty:
         context_manager = ContextManager()
         with pytest.raises(ValueError, match="passed via plugins"):
             Agent(model=mock_model, plugins=[context_manager])
+
+
+class TestContextManagerToolLoading:
+    def test_registers_the_loader_of_an_offload_defer_strategy_as_a_context_manager_tool(self, mock_model):
+        agent = Agent(model=mock_model, context_manager={"strategies": [Offload.defer("tool_specs")]})
+
+        retrieval = agent.tool_registry.registry.get("retrieve_context")
+        loader = agent.tool_registry.registry.get("load_tools")
+        assert retrieval is not None
+        assert loader is not None
+        assert agent.context_manager._tools_for(agent) == [retrieval, loader]
+
+    def test_rejects_an_agent_tool_named_load_tools_when_it_defers_tools(self, mock_model):
+        @tool(name="load_tools")
+        def load_tools() -> str:
+            """Load data."""
+            return "done"
+
+        with pytest.raises(ValueError) as error:
+            Agent(model=mock_model, tools=[load_tools], context_manager={"strategies": ["deferred_tool_loading"]})
+
+        assert str(error.value) == (
+            "context_manager adds a tool named 'load_tools' for Offload.defer and the 'deferred_tool_loading' preset, "
+            "and the agent already has one; rename the agent's tool"
+        )
 
 
 class TestDeprecatedStashKey:

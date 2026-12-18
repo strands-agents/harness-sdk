@@ -10,10 +10,10 @@ from typing_extensions import TypedDict
 
 from ....agent.conversation_manager.compression.pin_message import is_pinned
 from ....event_loop.streaming import _record_usage
-from ....models._model_proxy import _latest_call_tools
+from ....models._model_proxy import _CallTools, _latest_call_tools
 from ....models._provider_name import _model_key
 from ....types.content import ContentBlock, Message, Messages, split_system_prompt
-from ....types.tools import ToolResultContent, ToolSpec
+from ....types.tools import ToolResultContent
 from ...content_rendering import format_tool_result_label, tool_result_to_content_blocks
 from ...message_trimming import (
     _holds_run,
@@ -34,6 +34,7 @@ from ...placeholder import (
     offload_placeholder,
 )
 from ...types import ContextState, is_text_block, is_tool_result_block
+from ..deferred_tool_loading import _call_tools
 from .base import BaseOffloadStrategy, current_turn_opener
 from .conditions import OffloadConditions
 from .target import OffloadTarget, media_kind
@@ -326,21 +327,27 @@ class SummarizeStrategy(BaseOffloadStrategy):
         }
         if replay:
             system_prompt, system_prompt_content = split_system_prompt(agent.system_prompt_content)
+            tools = self._replayed_tools(agent)
             kwargs.update(
-                tool_specs=self._replayed_tools(agent),
+                tool_specs=tools.tool_specs,
                 system_prompt=system_prompt,
                 system_prompt_content=system_prompt_content,
             )
+            if tools.deferred_tools:
+                kwargs["deferred_tools"] = tools.deferred_tools
         return kwargs
 
-    def _replayed_tools(self, agent: Agent) -> list[ToolSpec]:
+    def _replayed_tools(self, agent: Agent) -> _CallTools:
         """The tools a replay sends.
 
         Those of the agent's latest model call, since the replay shares that call's prompt cache only with the same
-        tools, which ``InvokeModelStage.Input`` middleware can have rewritten. Before the first call, the registry's.
+        tools, which ``InvokeModelStage.Input`` middleware can have rewritten. Before the first call, the ones it would
+        send with the registry's tools.
         """
         recorded = _latest_call_tools(agent)
-        return recorded if recorded is not None else agent.tool_registry.get_all_tool_specs()
+        if recorded is not None:
+            return recorded
+        return _call_tools(agent, agent.tool_registry.get_all_tool_specs(), agent.model)
 
     def _resolve_model(self, agent: Agent) -> Model | None:
         return self._config.get("model") or agent.model

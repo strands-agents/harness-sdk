@@ -8,6 +8,7 @@ import copy
 import dataclasses
 import logging
 import threading
+import weakref
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
@@ -20,6 +21,7 @@ from ..interrupt import Interrupt, InterruptException
 from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._validation import validate_config_keys
 from ..plugins import Plugin
+from ..tools._load_tools import is_load_tools
 from ..tools.decorator import tool
 from ..tools.executors._executor import _lookup_tool
 from ..types.agent import LocalAgent
@@ -48,6 +50,13 @@ _FOREGROUND_TOOL_NAMES = {
     "pin_context",
 }
 _BackgroundMode = Literal["never", "agentic", "always"]
+_MANAGE_TOOLS: weakref.WeakSet[AgentTool] = weakref.WeakSet()
+"""The manage tools ``_BackgroundTasks`` created, recognized under any ``manage_tool_name``."""
+
+
+def _is_manage_tool(tool_instance: AgentTool | None) -> bool:
+    """Whether a tool is the manage tool of a ``_BackgroundTasks``, under its default name or a ``manage_tool_name``."""
+    return tool_instance is not None and tool_instance in _MANAGE_TOOLS
 
 
 @dataclass(frozen=True)
@@ -87,6 +96,7 @@ class _BackgroundTasks(Plugin):
                 "Do not poll for results."
             ),
         )(self._manage_background_task)
+        _MANAGE_TOOLS.add(self._manage_tool)
         self._tools.append(self._manage_tool)
 
     def init_agent(self, agent: Agent) -> None:
@@ -473,6 +483,7 @@ class _BackgroundTasks(Plugin):
             and tool_instance.tool_name != self._manage_tool.tool_name
             and tool_instance.tool_name not in _FOREGROUND_TOOL_NAMES
             and tool_instance.tool_type != "structured_output"
+            and not is_load_tools(tool_instance)
             and not (isinstance(tool_instance, _AgentAsTool) and tool_instance.delegate)
         )
 

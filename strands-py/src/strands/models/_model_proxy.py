@@ -13,6 +13,12 @@ image, document, video, or audio block whose MIME type the model's ``model_info.
 leaves out is sent as a text saying it was omitted, in a message or a tool result; a model without the list gets every
 block.
 
+Deferred tools take one of two paths, by the model's ``model_info.capabilities.deferred_tool_loading``. With
+``"native"``, the call's ``deferred_tools`` and every ``toolReference`` reach the provider as they are, and the provider
+sends them its API's way. With ``"stubs"``, each deferred spec becomes a stub: its name, its description with a pointer
+to ``load_tools``, and an open schema, so the model can call the tool before it loads the schema. Every model but a
+``"native"`` one gets each ``toolReference`` as the parameters of the call's tool with that name, in text.
+
 A proxy for an agent's own model calls records the tools each call sends, which a summary replays to share the call's
 prompt cache.
 """
@@ -22,11 +28,13 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from pydantic import BaseModel
 
 from ..event_loop.streaming import _normalize_messages, process_stream
+from ..tools._load_tools import LOAD_TOOLS_TOOL_NAME
 from ..types._events import ModelStopReason
 from ..types._mime import _MEDIA_MIME_TYPES
 from ..types.content import ContentBlock, Message, Messages, SystemContentBlock
@@ -34,6 +42,7 @@ from ..types.event_loop import Metrics, Usage
 from ..types.tools import ToolSpec
 from ._model_info import ModelInfo, _accepts_mime_type
 from ._provider_name import _model_key
+from ._tool_references import has_tool_references, stub, with_tool_reference_schemas, with_tool_reference_text
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -76,6 +85,7 @@ class ModelProxy:
         agent_metadata: "AgentMetadata | None" = None,
         structured_output_model: type[BaseModel] | None = None,
         invocation_context: "InvocationContext | None" = None,
+        deferred_tools: frozenset[str] = frozenset(),
     ) -> AsyncGenerator["TypedEvent", None]:
         """Stream the model's reply and aggregate it, adding the call's usage to ``invocation_context``.
 
@@ -93,6 +103,7 @@ class ModelProxy:
             agent_metadata: Metadata of the invoking agent.
             structured_output_model: Output model this call must produce.
             invocation_context: The request the call's usage adds to once the stream ends.
+            deferred_tools: Names of the tools in ``tool_specs`` this call defers.
 
         Yields:
             The stream events, ending with the reason for stopping, the final message and the usage metrics.
@@ -109,11 +120,12 @@ class ModelProxy:
 
         logger.debug("model=<%s> | streaming messages", self._model)
         if self._agent is not None:
-            _latest_tools[self._agent] = list(tool_specs or [])
+            _latest_tools[self._agent] = _CallTools(list(tool_specs or []), deferred_tools)
         messages = _normalize_messages(messages)
         # Only role and content reach the provider, so metadata and any future non-model fields never leak.
         messages = [Message(role=message["role"], content=message["content"]) for message in messages]
-        messages, injected_trailing_blocks = self._prepare(messages)
+        messages, injected_trailing_blocks = self._prepare(messages, tool_specs or [])
+        tool_specs = self._with_stubs(tool_specs, deferred_tools)
         # The cache point stays ahead of injected text, which the next call no longer sends.
         dynamic_trailing_blocks = max(dynamic_trailing_blocks, injected_trailing_blocks)
         start_time = time.time()
@@ -124,6 +136,8 @@ class ModelProxy:
             optional_kwargs["dynamic_trailing_blocks"] = dynamic_trailing_blocks
         if structured_output_model:
             optional_kwargs["structured_output_model"] = structured_output_model
+        if deferred_tools:
+            optional_kwargs["deferred_tools"] = deferred_tools
 
         chunks = self._model.stream(
             messages,
@@ -149,17 +163,49 @@ class ModelProxy:
             output_model, self._prepare(messages)[0], system_prompt=system_prompt, **kwargs
         )
 
-    async def count_tokens(self, messages: Messages, **kwargs: Any) -> int:
-        """Delegate to the model's ``count_tokens`` with summary and injected blocks prepared as :meth:`stream` does.
+    async def count_tokens(
+        self,
+        messages: Messages,
+        tool_specs: list[ToolSpec] | None = None,
+        *,
+        deferred_tools: frozenset[str] = frozenset(),
+        **kwargs: Any,
+    ) -> int:
+        """Delegate to the model's ``count_tokens`` with the messages and tool specs :meth:`stream` would send.
+
+        A deferred tool counts as the model sees it before loading it: its stub, or its name and description.
 
         Args:
             messages: The messages to count.
-            **kwargs: System prompt and tool specs to count with them.
+            tool_specs: The tool specs to count with them.
+            deferred_tools: Names of the tools in ``tool_specs`` the request defers.
+            **kwargs: System prompt to count with them.
 
         Returns:
             The model's count.
         """
-        return await self._model.count_tokens(self._prepare(messages)[0], **kwargs)
+        if tool_specs is not None:
+            kwargs["tool_specs"] = self._unloaded_specs(tool_specs, deferred_tools)
+        return await self._model.count_tokens(self._prepare(messages, tool_specs)[0], **kwargs)
+
+    def _with_stubs(self, tool_specs: list[ToolSpec] | None, deferred_tools: frozenset[str]) -> list[ToolSpec] | None:
+        """Send each of the call's deferred specs as a stub with an open schema when the model takes stubs."""
+        if not deferred_tools or not tool_specs:
+            return tool_specs
+        if self._model.model_info.capabilities.deferred_tool_loading != "stubs":
+            return tool_specs
+        return [stub(spec, LOAD_TOOLS_TOOL_NAME) if spec["name"] in deferred_tools else spec for spec in tool_specs]
+
+    def _unloaded_specs(self, tool_specs: list[ToolSpec], deferred_tools: frozenset[str]) -> list[ToolSpec]:
+        """Each deferred spec as the model sees it before loading it: a stub, or its name and description."""
+        if not deferred_tools or self._model.model_info.capabilities.deferred_tool_loading != "native":
+            return self._with_stubs(tool_specs, deferred_tools) or tool_specs
+        return [
+            {"name": spec["name"], "description": spec["description"], "inputSchema": {"json": {"type": "object"}}}
+            if spec["name"] in deferred_tools
+            else spec
+            for spec in tool_specs
+        ]
 
     def _without_unaccepted_media(self, messages: Messages) -> Messages:
         """Send media the model doesn't accept as a text saying so; reads ``model_info`` only when there is media."""
@@ -167,10 +213,17 @@ class ModelProxy:
             return messages
         return _without_unaccepted_media(messages, self._model.model_info)
 
-    def _prepare(self, messages: Messages) -> tuple[Messages, int]:
+    def _with_tool_reference_text(self, messages: Messages, tool_specs: list[ToolSpec]) -> Messages:
+        """Send tool references as text to a model that doesn't defer tools natively; a native provider sends them."""
+        if not has_tool_references(messages) or self._model.model_info.capabilities.deferred_tool_loading == "native":
+            return messages
+        return with_tool_reference_text(messages, tool_specs)
+
+    def _prepare(self, messages: Messages, tool_specs: list[ToolSpec] | None = None) -> tuple[Messages, int]:
         """Return the messages the model accepts, and the trailing blocks the cache point must stay ahead of."""
-        messages = self._without_unaccepted_media(
-            _without_foreign_reasoning(_without_offload_marks(messages), self._model)
+        messages = self._with_tool_reference_text(
+            self._without_unaccepted_media(_without_foreign_reasoning(_without_offload_marks(messages), self._model)),
+            tool_specs or [],
         )
         has_summary = any(_has_block(message, "summary") for message in messages)
         has_injected = any(_has_block(message, "injected") for message in messages)
@@ -190,8 +243,9 @@ async def _count_request_tokens(agent: "Agent", messages: Messages) -> int:
     """Count what the next request carries: the messages, plus the system prompt and tool specs.
 
     The system prompt and tool specs occupy the same context window as the messages, so a utilization
-    gate that leaves them out reads low. These are the same inputs behind
-    ``BeforeModelCallEvent.projected_input_tokens``.
+    gate that leaves them out reads low. A tool the request defers counts as the model sees it before loading it,
+    since its input schema stays out of the model's context until the model loads it; each load in the messages counts
+    as the schema it brings in. These are the same inputs behind ``BeforeModelCallEvent.projected_input_tokens``.
 
     Counts that measure a single block or a subset rather than a whole request call ``count_tokens``
     directly — including the system prompt there would inflate every block against its threshold.
@@ -203,26 +257,38 @@ async def _count_request_tokens(agent: "Agent", messages: Messages) -> int:
     Returns:
         Total input token count for the request.
     """
+    from .._context_manager.strategies.deferred_tool_loading import _call_tools
+
+    tools = _call_tools(agent, agent.tool_registry.get_all_tool_specs(), agent.model)
     return await ModelProxy(agent.model).count_tokens(
-        messages,
-        tool_specs=agent.tool_registry.get_all_tool_specs(),
+        with_tool_reference_schemas(messages, tools.tool_specs),
+        tools.tool_specs,
+        deferred_tools=tools.deferred_tools,
         system_prompt=agent.system_prompt,
         system_prompt_content=agent.system_prompt_content,
     )
 
 
-_latest_tools: "weakref.WeakKeyDictionary[Agent, list[ToolSpec]]" = weakref.WeakKeyDictionary()
-"""Each agent's latest model call tool specs, as the call passed them."""
+@dataclass(frozen=True)
+class _CallTools:
+    """The tools a model call sends: its tool specs, and the names of the ones it defers."""
+
+    tool_specs: list[ToolSpec]
+    deferred_tools: frozenset[str] = field(default_factory=frozenset)
 
 
-def _latest_call_tools(agent: "Agent") -> list[ToolSpec] | None:
-    """The tool specs the agent's latest model call sent.
+_latest_tools: "weakref.WeakKeyDictionary[Agent, _CallTools]" = weakref.WeakKeyDictionary()
+"""Each agent's latest model call tools, as the call passed them, before any stubs."""
+
+
+def _latest_call_tools(agent: "Agent") -> _CallTools | None:
+    """The tools the agent's latest model call sent.
 
     Args:
         agent: The agent whose calls were recorded.
 
     Returns:
-        The tool specs, or None before the agent's first model call.
+        The tools, or None before the agent's first model call.
     """
     return _latest_tools.get(agent)
 
