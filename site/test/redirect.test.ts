@@ -48,6 +48,11 @@ const redirectCases: Array<{ description: string; input: string; expected: strin
     input: 'docs/labs/strands-decider',
     expected: 'decider',
   },
+  {
+    description: 'removed Strands Decider Overview page redirects to the product landing page',
+    input: 'docs/labs/strands-decider/overview',
+    expected: 'decider',
+  },
   // Vanity URLs → external
   { description: '/discord redirects to Discord invite', input: 'discord', expected: 'https://discord.gg/strands' },
   // No redirect

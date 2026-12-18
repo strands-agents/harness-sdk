@@ -200,6 +200,7 @@ describe('buildStaticRedirects', () => {
       '/docs/user-guide/box/guides/run-pi': '/docs/user-guide/box/profiles/',
       '/docs/user-guide/box/security/agent-and-tool-containment': '/docs/user-guide/box/security/',
       '/docs/labs/strands-decider': '/decider/',
+      '/docs/labs/strands-decider/overview': '/decider/',
     })
     expect(Object.keys(redirects).length).toBeGreaterThan(0)
   })
