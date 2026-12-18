@@ -88,8 +88,14 @@ describe('built pages', () => {
     expect(visibleToggles(builtPage('/blog/introducing-strands-harness/')).length).toBeGreaterThan(0)
   })
 
-  it.each([null, 'TypeScript', 'Rust'])('opens the Box Python reference with %s stored', (storedLanguage) => {
-    const path = '/docs/user-guide/box/reference/python/'
+  it.each([
+    ['/docs/user-guide/box/reference/python/', null],
+    ['/docs/user-guide/box/reference/python/', 'TypeScript'],
+    ['/docs/user-guide/box/reference/python/', 'Rust'],
+    ['/blog/tags/rust/', null],
+    ['/blog/tags/rust/', 'Python'],
+    ['/blog/tags/typescript/', 'Rust'],
+  ])('opens %s with %s stored', (path, storedLanguage) => {
     const html = readFileSync(new URL(`../dist${path}index.html`, import.meta.url), 'utf8')
     const { window } = new JSDOM(html, { runScripts: 'outside-only', url: `https://example.test${path}` })
     const { document } = window
@@ -105,6 +111,7 @@ describe('built pages', () => {
     expect(document.querySelector('language-toggle[hidden]')).not.toBeNull()
     expect(document.documentElement.dataset.sdkLanguage).toBe((storedLanguage ?? DEFAULT_LANGUAGE_LABEL).toLowerCase())
     expect(document.documentElement.dataset.sdkLanguageAvailability).toBe('available')
+    expect(document.querySelector('[data-route-language-support-for]')).toBeNull()
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe(storedLanguage)
     window.close()
   })

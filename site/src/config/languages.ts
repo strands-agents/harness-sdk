@@ -1,4 +1,5 @@
 import externalDocs from '../../external-docs.config.json'
+import { getBase } from '../util/links'
 
 export const SDK_LANGUAGES = ['python', 'typescript', 'rust'] as const
 export type SdkLanguage = (typeof SDK_LANGUAGES)[number]
@@ -56,16 +57,18 @@ export function sdkLanguageFromLabel(label: string): SdkLanguage | undefined {
 }
 
 /**
- * The SDK language a page is written for, from a language segment in its path
- * (e.g. `quickstart/python`). Changelog and imported product docs use language
- * segments for release streams or topics, such as the Box Python runtime.
+ * Read SDK versions from docs and sample routes. Imported product docs use
+ * language segments for topics such as the Box Python runtime.
  */
 export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
-  const segments = pathname.split('/').map((segment) => segment.trim().toLowerCase())
-  if (segments.includes('changelog')) return undefined
-  const path = `/${segments.filter(Boolean).join('/')}/`
-  if (EXTERNAL_DOCS_SECTIONS.some((section) => path.includes(section))) return undefined
-  return segments.find(isSdkLanguage)
+  const base = getBase()
+  if (!pathname.startsWith(`${base}/docs/`) && !pathname.startsWith(`${base}/examples/`)) return undefined
+  const path = pathname.slice(base.length)
+  if (EXTERNAL_DOCS_SECTIONS.some((section) => path.startsWith(section))) return undefined
+  return path
+    .split('/')
+    .map((segment) => segment.trim().toLowerCase())
+    .find(isSdkLanguage)
 }
 
 export function sdkLanguageAvailability(

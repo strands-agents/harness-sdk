@@ -39,7 +39,7 @@ const base = getBase()
 const rawPath = Astro.url.pathname
 const currentPath = base && rawPath.startsWith(base) ? rawPath.slice(base.length) || '/' : rawPath
 const sampleGuideLanguage = sampleGuideLanguageFromPath(rawPath)
-const pageLanguage = sampleGuideLanguage ?? sdkLanguageFromPath(currentPath)
+const pageLanguage = sampleGuideLanguage ?? sdkLanguageFromPath(rawPath)
 const sampleGuideSlug = sampleGuideLanguage
   ? currentPath.replace(/^\/examples\//, '').replace(/\/$/, '')
   : undefined
