@@ -257,10 +257,11 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `src/hooks/__tests__/events.test.ts`
 
-- Rust tests: `strands/src/hooks/events/tests.rs`, `strands/src/models/streaming.rs`
-- Ported / total: 72 / 74
+- Rust tests: `strands/src/hooks/events/tests.rs`
+- Ported / total: 71 / 74
 - Not ported yet: "answers interrupt with the override it was created with", "serializes redactedContent consistently
-  as base64 across Agent.stream() events while preserving Uint8Array in memory"
+  as base64 across Agent.stream() events while preserving Uint8Array in memory", "encodes Uint8Array redactedContent
+  in reasoningContentDelta as base64 without mutating the event"
 
 ### `src/tools/__tests__/tool.test.ts`
 
@@ -955,7 +956,7 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/storage/__tests__/local-file-storage.test.node.ts`
 
 - Rust tests: `strands/src/storage/local_file_storage.rs`
-- Ported / total: 29 / 44
+- Ported / total: 28 / 44
 - Not ported yet:
   - "marks QmdSearchStrategy as requiring host filesystem access" (comes later: `QmdSearchStrategy` is in a later v0.x
     release)
@@ -967,8 +968,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
     write through a symbolic link planted at the scratch path", "%s, refuses to read and logs it once", "%s, refuses to
     write", "refuses a namespace whose directory is the link", "refuses to delete through a linked directory", "follows
     a storage root that is itself a symbolic link", "refuses to read a named pipe without blocking"
-- Won't port: "rejects a host filesystem strategy passed with a sandbox" (Rust has no positional constructor; the "in
-  config" case covers the check)
+- Won't port: "accepts a positional sandbox and search strategy" and "rejects a host filesystem strategy passed with a
+  sandbox" (Rust has no positional constructor; the "in config" cases cover the check)
 
 ### `src/storage/__tests__/local-file-storage.test-d.ts`
 
