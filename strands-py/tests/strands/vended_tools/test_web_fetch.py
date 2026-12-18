@@ -166,6 +166,48 @@ class TestWebFetchToolCall:
             await tool(url="https://example.com/")
 
     @pytest.mark.asyncio
+    async def test_mid_stream_timeout_is_wrapped_as_web_fetch_error(self):
+        async def failing_body():
+            yield b"partial"
+            raise httpx.ReadTimeout("stream timed out")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/plain"}, content=failing_body())
+
+        tool = make_web_fetch(client=_client(handler), mode="markdown")
+        with pytest.raises(WebFetchError, match="Fetch timed out"):
+            await tool(url="https://example.com/")
+
+    @pytest.mark.asyncio
+    async def test_mid_stream_transport_error_is_wrapped_as_web_fetch_error(self):
+        async def failing_body():
+            yield b"partial"
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/plain"}, content=failing_body())
+
+        tool = make_web_fetch(client=_client(handler), mode="markdown")
+        with pytest.raises(WebFetchError, match="Fetch failed"):
+            await tool(url="https://example.com/")
+
+    @pytest.mark.asyncio
+    async def test_mid_stream_decoding_error_is_wrapped_as_web_fetch_error(self):
+        async def bad_gzip():
+            yield b"not-valid-gzip"
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/plain", "content-encoding": "gzip"},
+                content=bad_gzip(),
+            )
+
+        tool = make_web_fetch(client=_client(handler), mode="markdown")
+        with pytest.raises(WebFetchError, match="Fetch failed"):
+            await tool(url="https://example.com/")
+
+    @pytest.mark.asyncio
     async def test_html_extraction_failure_falls_back_to_raw(self, monkeypatch):
         # html_to_markdown falls back to raw input on parser failure,
         # so the model always receives readable content.
