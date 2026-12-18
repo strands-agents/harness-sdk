@@ -23,7 +23,8 @@ pub use interrupt::{InterruptParams, InterruptResponse, InterruptResponseContent
 pub use json::{JsonObject, JsonSchema, JsonValue};
 pub use media::{
     AudioBlock, AudioFormat, AudioSource, DocumentBlock, DocumentCitations, DocumentContentBlock, DocumentFormat,
-    DocumentSource, ImageBlock, ImageFormat, ImageSource, S3Location, VideoBlock, VideoFormat, VideoSource,
+    DocumentSource, ImageBlock, ImageDetail, ImageFormat, ImageSource, S3Location, VideoBlock, VideoFormat,
+    VideoSource,
 };
 pub use messages::{
     CachePointBlock, CacheType, ContentBlock, GuardContentBlock, GuardContentImage, GuardContentText, GuardImageFormat,

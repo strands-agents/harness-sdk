@@ -23,6 +23,32 @@ you want sensible defaults wired up for you rather than configuring a manager by
 hand, start with [Manage the context window](../context-management); the managers
 documented here are the mechanism underneath it.
 
+<Tabs>
+<Tab label="Python">
+
+:::caution[Deprecated]
+Conversation managers and the `conversation_manager` parameter are deprecated and
+are removed in v2.0.0. Use the `context_manager` parameter instead. See
+[Migrating to the strategy API](../context-management#migrating-to-the-strategy-api).
+:::
+
+</Tab>
+<Tab label="TypeScript">
+
+:::caution[Deprecated]
+Conversation managers and the `conversationManager` parameter are deprecated and
+are removed in v2.0.0. Use the `contextManager` parameter instead. See
+[Migrating to the strategy API](../context-management#migrating-to-the-strategy-api).
+:::
+
+</Tab>
+<Tab label="Rust">
+
+Conversation managers remain supported. Migrating to `context_manager` is optional.
+
+</Tab>
+</Tabs>
+
 ## Built-in Conversation Managers
 
 Pick a conversation manager based on how you want history trimmed. Each one implements the `ConversationManager` interface with a different strategy. Use one of the three built in:
@@ -147,13 +173,40 @@ Key features of the `SlidingWindowConversationManager`:
     rs="should_truncate_results: Some(true)"
   />), the oldest message with tool results is truncated first. Truncation
   depends on content type:
-    - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>` marker.
-    - Images, videos, binary documents, and oversized JSON are replaced by a typed placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
-    - The tool result's original `status` and `error` fields are preserved.
 
-    When disabled, full results are preserved but more historical messages may
-    be removed. The [Context Offloader](../plugins/context-offloader) plugin can
-    preserve full content externally when the selected SDK supports it.
+  <Tabs>
+  <Tab label="Python">
+
+  - Text payloads keep their head and tail, separated by a
+    `... [truncated: N chars removed] ...` marker.
+  - Images are replaced by a placeholder, for example `[image: png, 12345 bytes]`.
+    Other content is kept as is.
+  - The tool result's other fields, such as `status`, are preserved.
+
+  </Tab>
+  <Tab label="TypeScript">
+
+  - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>`
+    marker.
+  - Images, videos, binary documents, and oversized JSON are replaced by a typed
+    placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
+  - The tool result's original `status` and `error` fields are preserved.
+
+  </Tab>
+  <Tab label="Rust">
+
+  - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>`
+    marker.
+  - Images, videos, binary documents, and oversized JSON are replaced by a typed
+    placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
+  - The tool result's original `status` and `error` fields are preserved.
+
+  </Tab>
+  </Tabs>
+
+  When disabled, full results are preserved but more historical messages may
+  be removed. The [Context Offloader](../plugins/context-offloader) plugin can
+  preserve full content externally when the selected SDK supports it.
 - **Message Pinning**: Protect specific messages from trimming during context reduction. See [Message Pinning](#message-pinning).
 - **Proactive Compression**: Pass <Syntax
     py='proactive_compression={"compression_threshold": 0.7}'
@@ -200,12 +253,16 @@ agent = Agent(
 <Tab label="TypeScript">
 
 Per-turn intervals are not configurable. The manager handles context-window
-overflow and optional proactive compression.
+overflow and optional proactive compression. To manage context during long tool
+loops, use the [context manager](../context-management), which checks its
+strategies before every model call.
 </Tab>
 <Tab label="Rust">
 
 Per-turn intervals are not configurable. The sliding-window manager trims after
-every invocation and handles context-window overflow automatically.
+every invocation and handles context-window overflow automatically. To manage
+context during long tool loops, use the [context manager](../context-management),
+which checks its strategies before every model call.
 
 </Tab>
 </Tabs>

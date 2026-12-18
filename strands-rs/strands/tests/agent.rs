@@ -32,6 +32,46 @@ use strands::{
     ToolSource, Usage,
 };
 
+#[tokio::test]
+async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
+    for stop_reason in [StopReason::ContentFiltered, StopReason::Refusal] {
+        let partial: Vec<ContentBlock> = vec![
+            strands::ReasoningBlock::new()
+                .with_text("partial thought")
+                .with_signature("sig")
+                .into(),
+            ContentBlock::text("half an ans"),
+        ];
+        let model = MockModel::new()
+            .with_turn(MockTurn::content(partial.clone()).with_stop_reason(stop_reason.clone()))
+            .with_turn(MockTurn::text("ok"));
+        let mut agent = agent(model.clone());
+
+        let first = agent.invoke("first").await.unwrap();
+        agent.invoke("second").await.unwrap();
+
+        let placeholder = refused_output_placeholder(&stop_reason);
+        let sent = serde_json::to_string(&model.requests()[1].messages).unwrap();
+        let stored = &agent.messages()[1];
+        assert_eq!(first.stop_reason(), stop_reason);
+        assert_eq!(first.last_message().content, partial);
+        assert_eq!(
+            (stored.role, stored.content.clone()),
+            (Role::Assistant, vec![ContentBlock::text(&placeholder)])
+        );
+        assert_eq!(stored.tracking_id(), first.last_message().tracking_id());
+        assert!(sent.contains(&placeholder));
+        assert!(!sent.contains("half an ans") && !sent.contains("partial thought"));
+    }
+}
+
+fn refused_output_placeholder(stop_reason: &StopReason) -> String {
+    format!(
+        "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
+        stop_reason.as_str()
+    )
+}
+
 fn agent(model: MockModel) -> Agent {
     Agent::builder().model(model).printer(false).build().unwrap()
 }
@@ -279,6 +319,107 @@ mod invoke {
             assert!(agent.messages().is_empty());
             assert_eq!(agent.invoke("Hi").await.unwrap().to_string(), "Hello");
         }
+    }
+
+    #[tokio::test]
+    async fn rejects_a_tool_use_block_in_a_user_prompt_without_breaking_later_calls() {
+        let tool_use = json!({"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}});
+        let prompts: Vec<InvokeArgs> = vec![
+            blocks(json!([tool_use])).into(),
+            vec![message(json!({"role": "user", "content": [tool_use]}))].into(),
+        ];
+        for prompt in prompts {
+            let calls = Arc::new(Mutex::new(0));
+            let model = text_model(&["world!"]);
+            let history = vec![
+                message(json!({"role": "user", "content": [{"text": "earlier"}]})),
+                message(
+                    json!({"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]}),
+                ),
+            ];
+            let mut agent = Agent::builder()
+                .model(model.clone())
+                .tools([counting_tool("probe", &calls)])
+                .messages(history.clone())
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let error = agent.invoke(prompt).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "User messages cannot contain 'toolUse' content blocks."
+            );
+            assert_eq!(*calls.lock().unwrap(), 0);
+            assert!(model.requests().is_empty());
+            assert_eq!(agent.messages(), &history[..]);
+            assert_eq!(agent.invoke("hello").await.unwrap().to_string(), "world!");
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_run_or_repair_a_preseeded_user_tool_use() {
+        let prompts: Vec<InvokeArgs> = vec![Vec::<ContentBlock>::new().into(), "hello".into()];
+        for prompt in prompts {
+            let calls = Arc::new(Mutex::new(0));
+            let model = text_model(&["from-model"]);
+            let mut agent = Agent::builder()
+                .model(model.clone())
+                .tools([counting_tool("probe", &calls)])
+                .messages(vec![message(
+                    json!({"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}),
+                )])
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let result = agent.invoke(prompt).await.unwrap();
+
+            assert_eq!(result.to_string(), "from-model");
+            assert_eq!(model.requests().len(), 1);
+            assert_eq!(*calls.lock().unwrap(), 0);
+            assert!(
+                !agent
+                    .messages()
+                    .iter()
+                    .flat_map(|message| &message.content)
+                    .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_assistant_tool_use_paired_with_a_user_tool_result_in_prompt_history() {
+        let calls = Arc::new(Mutex::new(0));
+        let model = text_model(&["continued"]);
+        let mut agent = agent_with_tools(model.clone(), [counting_tool("probe", &calls)]);
+
+        let result = agent
+            .invoke(vec![
+                message(json!({"role": "user", "content": [{"text": "earlier"}]})),
+                message(json!({"role": "assistant", "content": [{"toolUse": {"toolUseId": "h1", "name": "probe", "input": {}}}]})),
+                message(json!({"role": "user", "content": [{"toolResult": {"toolUseId": "h1", "status": "success", "content": [{"text": "1"}]}}]})),
+                message(json!({"role": "user", "content": [{"text": "now summarize"}]})),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(result.to_string(), "continued");
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(*calls.lock().unwrap(), 0);
+    }
+
+    fn counting_tool(name: &str, calls: &Arc<Mutex<u32>>) -> MockTool {
+        let calls = Arc::clone(calls);
+        MockTool::new(name, move |context| {
+            *calls.lock().unwrap() += 1;
+            ToolResultBlock::success(
+                context.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("ran")],
+            )
+            .into()
+        })
     }
 
     #[tokio::test]
@@ -914,7 +1055,6 @@ mod multimodal_input {
     fn every_block_type() -> JsonValue {
         json!([
             {"text": "Text content"},
-            {"toolUse": {"name": "tool1", "toolUseId": "id-1", "input": {"key": "value"}}},
             {"toolResult": {"toolUseId": "id-1", "status": "success", "content": [{"text": "Result"}, {"json": {"result": 42}}]}},
             {"reasoning": {"text": "My reasoning"}},
             {"cachePoint": {"cacheType": "default"}},
@@ -929,7 +1069,7 @@ mod multimodal_input {
     #[tokio::test]
     async fn supports_all_content_block_types() {
         let content = blocks(every_block_type());
-        assert_eq!(content.len(), 10);
+        assert_eq!(content.len(), 9);
         assert!(
             content.iter().all(|block| !matches!(block, ContentBlock::Unknown(_))),
             "{content:?}"
@@ -954,11 +1094,18 @@ mod multimodal_input {
         agent.invoke(blocks(every_block_type())).await.unwrap();
         let user = &agent.messages()[0];
         assert_eq!(user.role, Role::User);
-        assert_eq!(user.content.len(), 10);
+        assert_eq!(user.content, blocks(every_block_type()));
         assert_eq!(user.content[0], ContentBlock::text("Text content"));
         assert_eq!(
             user.content[1],
-            ToolUseBlock::new("tool1", "id-1", json!({"key": "value"})).into()
+            ToolResultBlock::success(
+                "id-1",
+                vec![
+                    ToolResultContent::text("Result"),
+                    ToolResultContent::json(json!({"result": 42}))
+                ]
+            )
+            .into()
         );
     }
 
@@ -1203,6 +1350,24 @@ mod structured_output {
             error.to_string(),
             "The model did not produce structured output: it neither called the structured output tool nor returned a JSON object."
         );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_refused_reply_out_of_history_when_the_attempt_limit_ends_the_turn() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::content([text_reply()]))
+            .with_turn(MockTurn::text("half an ans").with_stop_reason(StopReason::ContentFiltered));
+        let mut agent = so_agent(model);
+        let result = agent.invoke_with("Plan a review", attempts(1)).await.unwrap();
+        assert_eq!(result.stop_reason(), StopReason::LimitStructuredOutputAttempts);
+        let placeholder = refused_output_placeholder(&StopReason::ContentFiltered);
+        let last = agent.messages().last().unwrap();
+        assert_eq!(
+            (last.role, last.content.clone()),
+            (Role::Assistant, vec![ContentBlock::text(placeholder)])
+        );
+        let stored = serde_json::to_string(agent.messages()).unwrap();
+        assert!(!stored.contains("half an ans"));
     }
 
     #[tokio::test]

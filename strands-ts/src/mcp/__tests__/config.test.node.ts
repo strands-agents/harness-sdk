@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { StreamableHTTPClientTransport, SSEClientTransport, Client } from '@modelcontextprotocol/client'
+import {
+  ClientCredentialsProvider,
+  StreamableHTTPClientTransport,
+  SSEClientTransport,
+  Client,
+} from '@modelcontextprotocol/client'
 import { McpClient } from '../client.js'
 import { mcpServerLoader } from '../config.js'
 
@@ -75,6 +80,14 @@ describe('McpClient.loadServers', () => {
     expect(clients).toHaveLength(1)
   })
 
+  it('passes startupTimeout from config through to the client options', async () => {
+    const { resolveServerConfigs } = await import('../config.node.js')
+    const configs = await resolveServerConfigs({
+      server: { url: 'https://example.com/mcp', startupTimeout: 5000 },
+    })
+    expect(configs[0]!.startupTimeout).toBe(5000)
+  })
+
   describe('transport detection', () => {
     it('creates StdioClientTransport when command is present', async () => {
       const clients = await McpClient.loadServers({
@@ -130,6 +143,36 @@ describe('McpClient.loadServers', () => {
       })
 
       expect(clients).toHaveLength(1)
+    })
+
+    it('interpolates the auth issuer and passes it to the provider', async () => {
+      vi.stubEnv('AUTH_ISSUER', 'https://auth.example.com')
+
+      await McpClient.loadServers({
+        server: {
+          url: 'https://example.com/mcp',
+          auth: { clientId: 'id', clientSecret: 'secret', issuer: '${AUTH_ISSUER}' },
+        },
+      })
+
+      const { authProvider } = vi.mocked(StreamableHTTPClientTransport).mock.calls[0]![1]!
+      expect((authProvider as ClientCredentialsProvider).clientInformation()).toStrictEqual({
+        client_id: 'id',
+        client_secret: 'secret',
+        issuer: 'https://auth.example.com',
+      })
+    })
+
+    it('treats a null auth issuer as omitted', async () => {
+      await McpClient.loadServers({
+        server: {
+          url: 'https://example.com/mcp',
+          auth: { clientId: 'id', clientSecret: 'secret', issuer: null },
+        },
+      } as never)
+
+      const { authProvider } = vi.mocked(StreamableHTTPClientTransport).mock.calls[0]![1]!
+      expect((authProvider as ClientCredentialsProvider).clientInformation().issuer).toBeUndefined()
     })
 
     it('throws when auth credential references missing env var', async () => {
@@ -313,6 +356,20 @@ describe('McpClient.loadServers', () => {
 
       expect(clients[0]!.continueOnError).toBe(false)
       expect(clients[1]!.continueOnError).toBe(true)
+    })
+
+    it('passes autoReconnect from a server entry over the defaults', async () => {
+      const configs = await mcpServerLoader.get()(
+        {
+          enabled: { command: 'node', autoReconnect: true },
+          disabled: { command: 'node', autoReconnect: false },
+          inherited: { command: 'node' },
+        },
+        { autoReconnect: true }
+      )
+
+      expect(configs.map((config) => config.autoReconnect)).toEqual([true, false, true])
+      expect((await mcpServerLoader.get()({ server: { command: 'node' } }))[0]!.autoReconnect).toBeUndefined()
     })
 
     it('applies default continueOnError when server does not override', async () => {

@@ -52,6 +52,17 @@ describe('retrieval tool', () => {
     expect(result).toContain('match')
   })
 
+  it('adds the window note when a tool result ends with a window notice', async () => {
+    const notice = '[Showing lines 1-20 of 4001. Use offset/limit to read more.]'
+    const text = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join('\n') + '\n' + notice
+    const { archive, refPromise } = makeArchiveWithTextBlock(text)
+    const retrievalTool = createRetrievalTool(archive)
+
+    const result = (await invoke(retrievalTool, { reference: await refPromise, pattern: 'needle' })) as string
+    expect(result.startsWith("No matches found for pattern 'needle' (searched 21 lines).\n\n")).toBe(true)
+    expect(result).toContain('only a window of the original output')
+  })
+
   it('returns line range', async () => {
     const text = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join('\n')
     const { archive, refPromise } = makeArchiveWithTextBlock(text)
@@ -231,6 +242,21 @@ describe('retrieval tool', () => {
       expect(matches).toContain('> 2| beta ERROR')
     })
 
+    it('adds no window note to a span ending in a window notice', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const notice = '[Showing lines 91-120 of 901. Use offset/limit to read more.]'
+      const messages = [
+        { role: 'user', content: [{ text: 'alpha' }] },
+        { role: 'user', content: [{ text: notice }] },
+      ]
+      await archive.store('removed-m1', 0, encodeJSON(messages))
+      const retrievalTool = createRetrievalTool(archive)
+
+      expect(await invoke(retrievalTool, { reference: 'removed-m1', pattern: 'needle' })).toBe(
+        "No matches found for pattern 'needle' (searched 2 lines)."
+      )
+    })
+
     it('returns media in the stored messages as media and cuts only their text', async () => {
       const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
       const image = { image: { format: 'png', source: { bytes: 'iVBORw0KGgo=' } } }
@@ -327,6 +353,18 @@ describe('retrieval tool', () => {
 
       expect(result.status).toBe('error')
       expect((result.content[0] as TextBlock).text).toContain('cannot search non-text content')
+    })
+
+    it.each([{}, { pattern: 'A' }])('refuses stored audio a tool result cannot carry (%j)', async (extraInput) => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const ref = await archive.store('msg-1', 1, encodeJSON({ audio: { format: 'mp3', source: { bytes: 'AAAA' } } }))
+
+      const result = await streamResult(createRetrievalTool(archive), { reference: ref, ...extraInput })
+
+      expect(result.status).toBe('error')
+      expect((result.content[0] as TextBlock).text).toBe(
+        `Error: content for reference ${ref} is audio, which a tool result cannot carry`
+      )
     })
 
     it('reports an out-of-range line_range as an error', async () => {

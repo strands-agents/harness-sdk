@@ -22,6 +22,9 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('zai.glm-5.3')).toBe(1_000_000)
     expect(getContextWindowLimit('us.zai.glm-5.3')).toBe(1_000_000)
     expect(getContextWindowLimit('global.zai.glm-5.3')).toBe(1_000_000)
+    expect(getContextWindowLimit('zai.glm-5.4')).toBe(1_000_000)
+    expect(getContextWindowLimit('us.zai.glm-5.4')).toBe(1_000_000)
+    expect(getContextWindowLimit('global.zai.glm-5.4')).toBe(1_000_000)
     // Bedrock Mistral
     expect(getContextWindowLimit('mistral.mistral-large-3-675b-instruct')).toBe(256_000)
     expect(getContextWindowLimit('mistral.ministral-3-14b-instruct')).toBe(128_000)
@@ -48,6 +51,7 @@ describe('getContextWindowLimit', () => {
     // OpenAI
     expect(getContextWindowLimit('chat-latest')).toBe(272_000)
     expect(getContextWindowLimit('gpt-6.2-astra')).toBe(1_050_000)
+    expect(getContextWindowLimit('gpt-6.3-astra')).toBe(1_050_000)
     expect(getContextWindowLimit('gpt-6.2-sol')).toBe(1_050_000)
     expect(getContextWindowLimit('gpt-6-astra')).toBe(1_050_000)
     expect(getContextWindowLimit('gpt-6.1-sol')).toBe(1_050_000)
@@ -64,6 +68,7 @@ describe('getContextWindowLimit', () => {
     // Gemini
     expect(getContextWindowLimit('gemini-4-neon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-hydrogen')).toBe(1_048_576)
+    expect(getContextWindowLimit('gemini-4-carbon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-argon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-3.8-flash')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-3.7-flash')).toBe(1_048_576)
@@ -124,6 +129,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('global.openai.gpt-6.1-sol')).toBe(1_000_000)
     expect(getContextWindowLimit('us.openai.gpt-6.1-terra')).toBe(1_050_000)
     expect(getContextWindowLimit('us.openai.gpt-6.2-astra')).toBe(1_050_000)
+    expect(getContextWindowLimit('global.openai.gpt-6.3-astra')).toBe(1_050_000)
     expect(getContextWindowLimit('global.openai.gpt-6.2-sol')).toBe(1_050_000)
     expect(getContextWindowLimit('in.openai.gpt-5.6-luna')).toBe(1_050_000)
   })

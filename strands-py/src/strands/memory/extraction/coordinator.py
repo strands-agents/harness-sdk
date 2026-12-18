@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import SpanContext
 
+from ..._async import track_run_async_task
 from ...agent.invocation_context import InvocationContext, _create_auxiliary_invocation_context
 from ...models.model import Model
 from ...telemetry.tracer import get_tracer
@@ -146,10 +147,14 @@ class ExtractionCoordinator:
         link_context: SpanContext | None = None,
         invocation_context: InvocationContext | None = None,
     ) -> asyncio.Task:
-        """Queue this store's save behind its previous one and return the task."""
+        """Queue this store's save behind its previous one and return the task.
+
+        A synchronous entry point's temporary event loop waits for the task before closing.
+        """
         previous = self._chains.get(id(store))
         task = asyncio.create_task(self._run_chain(store, previous, link_context, invocation_context))
         self._chains[id(store)] = task
+        track_run_async_task(task)
         return task
 
     async def _run_chain(

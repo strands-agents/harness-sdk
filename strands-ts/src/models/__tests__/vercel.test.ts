@@ -148,6 +148,67 @@ describe('VercelModel', () => {
   })
 
   describe('stream', () => {
+    it('passes the cancellation signal to the provider request', async () => {
+      const { callArgs, collect } = setupCaptureTest()
+      const controller = new AbortController()
+
+      await collect([new Message({ role: 'user', content: [new TextBlock('Hello')] })], {
+        cancelSignal: controller.signal,
+      })
+
+      expect(callArgs().abortSignal).toBe(controller.signal)
+    })
+
+    it.each(['config', 'cancelSignal'] as const)(
+      'combines a configured abortSignal with the cancellation signal: %s aborts (#3992)',
+      async (aborted) => {
+        const configController = new AbortController()
+        const cancelController = new AbortController()
+        const { callArgs, collect } = setupCaptureTest(undefined, { abortSignal: configController.signal })
+
+        await collect([new Message({ role: 'user', content: [new TextBlock('Hello')] })], {
+          cancelSignal: cancelController.signal,
+        })
+
+        const signal = callArgs().abortSignal!
+        expect(signal.aborted).toBe(false)
+        ;(aborted === 'config' ? configController : cancelController).abort()
+        expect(signal.aborted).toBe(true)
+      }
+    )
+
+    it('cancels the provider stream when the consumer exits early (#3992)', async () => {
+      let cancelled = false
+      const mock: LanguageModelV3 = {
+        specificationVersion: 'v3',
+        provider: 'test',
+        modelId: 'test-model',
+        supportedUrls: {},
+        doGenerate: vi.fn(),
+        doStream: vi.fn(async (): Promise<LanguageModelV3StreamResult> => ({
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: 'stream-start', warnings: [] })
+              controller.enqueue({ type: 'text-start', id: '1' })
+              controller.enqueue({ type: 'text-delta', id: '1', delta: 'hello' })
+              // Never closed, mimicking an in-flight HTTP response body
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+        })),
+      }
+      const model = new VercelModel({ provider: mock })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+      for await (const _event of model.stream(messages)) {
+        break
+      }
+
+      expect(cancelled).toBe(true)
+    })
+
     describe('text streaming', () => {
       it('emits correct events for simple text response', async () => {
         const { model } = setupCaptureTest([
@@ -1160,6 +1221,35 @@ describe('VercelModel', () => {
       const system = args.prompt.find((message) => message.role === 'system')
       return system?.providerOptions?.anthropic?.cacheControl
     }
+
+    it.each(['anthropic.messages', 'amazon-bedrock'])(
+      'rejects ttls set out of order when a %s model is configured',
+      (provider) => {
+        const cacheConfig = { systemPromptTTL: '5m', messagesTTL: '1h' }
+        const error = 'cacheConfig.systemPromptTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'
+
+        expect(() => new VercelModel({ provider: createMockModel(minimalParts, provider), cacheConfig })).toThrow(error)
+        const model = new VercelModel({ provider: createMockModel(minimalParts, provider) })
+        expect(() => model.updateConfig({ cacheConfig })).toThrow(error)
+        expect(model.getConfig().cacheConfig).toBeUndefined()
+      }
+    )
+
+    it('leaves the ttl order to the amazon-bedrock adapter, which takes no tools checkpoint', () => {
+      const cacheConfig = { toolsTTL: '5m', messagesTTL: '1h' }
+
+      expect(
+        () => new VercelModel({ provider: createMockModel(minimalParts, 'amazon-bedrock'), cacheConfig })
+      ).not.toThrow()
+    })
+
+    it('does not order ttls for an openai model, whose cache lifetimes have no order', () => {
+      const cacheConfig = { toolsTTL: '5m', messagesTTL: '1h' }
+
+      expect(
+        () => new VercelModel({ provider: createMockModel(minimalParts, 'openai.responses'), cacheConfig })
+      ).not.toThrow()
+    })
 
     it('strips cacheConfig from downstream call settings', async () => {
       const { collect, callArgs } = setupCaptureTest(minimalParts, { cacheConfig: { ttl: '1h' } }, 'anthropic.messages')

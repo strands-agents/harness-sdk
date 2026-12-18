@@ -451,7 +451,7 @@ impl HookRegistry {
         callback: impl IntoSyncHook<K>,
         options: HookCallbackOptions,
     ) -> HookCleanup {
-        self.insert(options.order, Callback::Sync(callback.into_callback(private::Token)))
+        self.insert::<K>(options.order, Callback::Sync(callback.into_callback(private::Token)))
     }
 
     /// Registers a closure that awaits while borrowing the event. Name the event type, and return
@@ -493,7 +493,7 @@ impl HookRegistry {
             let future = callback(event);
             Box::pin(async move { future.await.into_hook_result() })
         });
-        self.insert(options.order, Callback::Async(callback))
+        self.insert::<K>(options.order, Callback::Async(callback))
     }
 
     /// Registers a [`Hook`] implementation.
@@ -507,7 +507,7 @@ impl HookRegistry {
         hook: impl IntoHookImpl<K>,
         options: HookCallbackOptions,
     ) -> HookCleanup {
-        self.insert(options.order, Callback::Async(hook.into_callback(private::Token)))
+        self.insert::<K>(options.order, Callback::Async(hook.into_callback(private::Token)))
     }
 
     /// Runs every callback for `event` in order. Interrupts, raised on the

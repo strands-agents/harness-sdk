@@ -189,9 +189,9 @@ describe('homepage machine-readable metadata', () => {
         description:
           'Strands harness gives you an agent with tools, memory, session management, and context management already configured. Replace individual components to fit your use case.',
         action: {
-          text: 'Build an agent',
-          href: configuredPathWithBase('/docs/user-guide/harness/quickstart/'),
-          ariaLabel: 'Build an agent with Strands harness',
+          text: 'Explore Strands harness',
+          href: configuredPathWithBase('/harness/'),
+          ariaLabel: 'Explore Strands harness',
         },
       },
       sdk: {
@@ -202,7 +202,7 @@ describe('homepage machine-readable metadata', () => {
         description: null,
         action: {
           text: 'Explore the SDK',
-          href: configuredPathWithBase('/docs/user-guide/sdk/'),
+          href: configuredPathWithBase('/harness-sdk/'),
           ariaLabel: 'Explore the Harness SDK',
         },
       },
@@ -246,6 +246,17 @@ describe('homepage machine-readable metadata', () => {
         copyLabel: 'Copy Strands harness install command',
       },
     ])
+  })
+
+  it('uses the same Harness code and highlighting on the homepage and landing page', () => {
+    const homepageHarness = homepage.querySelector('[data-toolkit-product="harness"]')
+    const landing = parse(readFileSync(new URL('../dist/harness/index.html', import.meta.url), 'utf8'))
+    const selector = '[data-toolkit-terminal] [data-lang-code]'
+
+    const homepageExamples = homepageHarness?.querySelectorAll(selector).map((panel) => panel.innerHTML)
+    const landingExamples = landing.querySelectorAll(selector).map((panel) => panel.innerHTML)
+    expect(landingExamples).toHaveLength(3)
+    expect(homepageExamples).toEqual(landingExamples)
   })
 
   it('keeps the supporting products expandable and correctly labelled', () => {
@@ -312,7 +323,7 @@ describe('homepage machine-readable metadata', () => {
         description: 'Run evaluations, detect failures, and measure agent behavior before deployment.',
         action: {
           text: 'Run an evaluation',
-          href: configuredPathWithBase('/docs/user-guide/evals-sdk/'),
+          href: configuredPathWithBase('/evals/'),
           ariaLabel: 'Run an evaluation with Strands Evals',
         },
       },
@@ -350,7 +361,7 @@ describe('homepage machine-readable metadata', () => {
         description: 'Mount memory, knowledge bases, and tools as files that agents can browse when they need context.',
         action: {
           text: 'Explore Strands Stash',
-          href: configuredPathWithBase('/docs/user-guide/stash/overview/'),
+          href: configuredPathWithBase('/stash/'),
           ariaLabel: 'Explore Strands Stash',
         },
       },
@@ -522,7 +533,7 @@ describe('homepage machine-readable metadata', () => {
     expect(markdown).toContain('# Strands Agents')
     expect(markdown).toContain('/docs/user-guide/sdk/quickstart/overview/index.md')
     expect(markdown).toContain('/box/index.md')
-    expect(markdown).toContain('/docs/user-guide/stash/overview/index.md')
+    expect(markdown).toContain('/stash/index.md')
     expect(markdown).toContain('/examples/')
     expect(markdown).toContain('/faq/index.md')
     expect(markdown).toContain('https://pypi.org/project/strands-agents/')

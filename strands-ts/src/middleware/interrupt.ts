@@ -30,7 +30,7 @@ export function createMiddlewareInterrupt(
     if (existing?.response !== undefined) {
       return { response: existing.response as T }
     }
-    if (params.response !== undefined) {
+    if (Object.hasOwn(params, 'response') && params.response !== undefined) {
       return { response: params.response as T }
     }
     const interrupt = new Interrupt({

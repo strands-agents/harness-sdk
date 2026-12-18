@@ -12,11 +12,12 @@ from typing import Any
 import httpx
 import pytest
 
+from strands.agent.invocation_context import _create_invocation_context
 from strands.decisions import DecisionModel, DecisionsAPIDecisionModel, TypeSafeDecisionModel, Uncertain
 from strands.types.exceptions import (
     ContextWindowOverflowException,
+    DecisionProviderResponseException,
     ModelThrottledException,
-    StructuredOutputException,
 )
 
 _SENTINEL = object()
@@ -409,6 +410,16 @@ class TestAsk:
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
+    async def test_reads_the_error_detail_from_an_error_body_with_a_utf8_bom(self, provider: _ProviderCase):
+        client = _fake_text_client('\ufeff{"detail": "bad request"}', status=400)
+        decision = provider.model_cls(api_key="test-key", http_client=client)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        assert str(caught.value) == f"{provider.provider_name} decision request failed with HTTP 400: bad request"
+
+    @pytest.mark.asyncio
     async def test_propagates_transport_failures(self, provider: _ProviderCase):
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("offline")
@@ -424,17 +435,26 @@ class TestAsk:
         client = _fake_text_client("not json")
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="returned a non-JSON response") as caught:
+        with pytest.raises(DecisionProviderResponseException, match="returned a non-JSON response") as caught:
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
         assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+
+    @pytest.mark.asyncio
+    async def test_accepts_a_response_body_with_a_utf8_bom(self, provider: _ProviderCase):
+        body = "\ufeff" + json.dumps(_response_body({"q": {"type": "noul", "noul": 1}}))
+        decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(body))
+
+        result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        assert result.answers == {"q": True}
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_success_response(self, provider: _ProviderCase):
         client = _fake_text_client("")
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="decision provider response must be an object"):
+        with pytest.raises(DecisionProviderResponseException, match="decision provider response must be an object"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -474,6 +494,56 @@ class TestAsk:
         result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
         assert result.usage is None
+
+    # guards against reporting usage whose token counts are not non-negative safe integers (#6408)
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            '{"input_tokens":1e999,"output_tokens":3}',
+            '{"input_tokens":12,"output_tokens":1e999}',
+            '{"input_tokens":-1e999,"output_tokens":3}',
+            '{"input_tokens":1e308,"output_tokens":1e308}',
+            '{"input_tokens":12.5,"output_tokens":3}',
+            '{"input_tokens":9007199254740992,"output_tokens":3}',
+        ],
+    )
+    async def test_omits_non_integer_usage_without_changing_invocation_counters(
+        self, provider: _ProviderCase, usage: str
+    ):
+        raw = f'{{"model":"resolved-model","answers":{{"q":{{"type":"noul","noul":1}}}},"usage":{usage}}}'
+        decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(raw))
+        invocation_context = _create_invocation_context()
+        invocation_context._record_usage({"inputTokens": 5, "outputTokens": 2, "totalTokens": 7})
+        original_usage = dict(invocation_context.usage)
+
+        result = await decision.ask(
+            "state", {"q": {"question": "ok?", "choices": "boolean"}}, invocation_context=invocation_context
+        )
+
+        assert result.answers == {"q": True}
+        assert result.usage is None
+        assert invocation_context.usage == original_usage
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("input_tokens", "expected"),
+        [("12.0", 12), ("9007199254740991", 2**53 - 1), ("9007199254740991.0", 2**53 - 1)],
+        ids=["integral-float", "max-safe-integer", "max-safe-integral-float"],
+    )
+    async def test_reports_integral_token_counters_as_integers(
+        self, provider: _ProviderCase, input_tokens: str, expected: int
+    ):
+        raw = (
+            '{"model":"resolved-model","answers":{"q":{"type":"noul","noul":1}},'
+            f'"usage":{{"input_tokens":{input_tokens},"output_tokens":3}}}}'
+        )
+        decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(raw))
+
+        result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        assert result.usage == {"inputTokens": expected, "outputTokens": 3, "totalTokens": expected + 3}
+        assert all(type(count) is int for count in result.usage.values())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -562,7 +632,7 @@ class TestAsk:
         client = _fake_client(payload)
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match=re.escape(message)):
+        with pytest.raises(DecisionProviderResponseException, match=re.escape(message)):
             await decision.ask("state", {"q": {"question": "pick?", "choices": choices}})
 
     @pytest.mark.asyncio
@@ -570,7 +640,7 @@ class TestAsk:
         client = _fake_client({"model": "", "answers": {"q": {"type": "noul", "noul": 1}}})
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="model must be a non-empty string"):
+        with pytest.raises(DecisionProviderResponseException, match="model must be a non-empty string"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -578,7 +648,7 @@ class TestAsk:
         client = _fake_client({"answers": {"q": {"type": "noul", "noul": 1}}})
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="model must be a non-empty string"):
+        with pytest.raises(DecisionProviderResponseException, match="model must be a non-empty string"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -590,7 +660,7 @@ class TestAsk:
         )
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="must have the highest probability"):
+        with pytest.raises(DecisionProviderResponseException, match="must have the highest probability"):
             await decision.ask("state", {"q": {"question": "pick?", "choices": ["a", "b"]}})
 
     @pytest.mark.asyncio
@@ -602,7 +672,7 @@ class TestAsk:
         )
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="must sum to 1"):
+        with pytest.raises(DecisionProviderResponseException, match="must sum to 1"):
             await decision.ask("state", {"q": {"question": "pick?", "choices": ["a", "b"]}})
 
     @pytest.mark.asyncio
@@ -650,7 +720,7 @@ class TestAsk:
         )
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="must sum to 1"):
+        with pytest.raises(DecisionProviderResponseException, match="must sum to 1"):
             await decision.ask("state", {"q": {"question": "pick?", "choices": ["a", "b"]}})
 
     @pytest.mark.asyncio
@@ -715,7 +785,7 @@ class TestAsk:
         client = _fake_text_client(body)
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="returned a non-JSON response") as caught:
+        with pytest.raises(DecisionProviderResponseException, match="returned a non-JSON response") as caught:
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
         assert isinstance(caught.value.__cause__, ValueError)
@@ -726,7 +796,7 @@ class TestAsk:
         client = _fake_text_client('{"model":"resolved-model","answers":{"q":{"type":"noul","noul":1e999}}}')
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
-        with pytest.raises(StructuredOutputException, match="must be a non-negative finite number"):
+        with pytest.raises(DecisionProviderResponseException, match="must be a non-negative finite number"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -863,7 +933,7 @@ async def test_typesafe_rejects_the_decisions_api_envelope():
     payload = _envelope({"answers": {"q": {"type": "noul", "noul": 0.99}}})
     decision = TypeSafeDecisionModel(api_key="test-key", http_client=_fake_client(payload))
 
-    with pytest.raises(StructuredOutputException, match="model must be a non-empty string"):
+    with pytest.raises(DecisionProviderResponseException, match="model must be a non-empty string"):
         await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
 
@@ -873,7 +943,7 @@ async def test_decisions_api_rejects_an_enveloped_error_body_sent_with_http_200(
     payload = {"code": code, "message": "request rejected"}
     decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload))
 
-    with pytest.raises(StructuredOutputException, match=rf"error code {code}: request rejected"):
+    with pytest.raises(DecisionProviderResponseException, match=rf"error code {code}: request rejected"):
         await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
 
@@ -889,7 +959,7 @@ async def test_decisions_api_rejects_an_enveloped_error_body_sent_with_http_200(
 async def test_decisions_api_rejects_a_malformed_envelope(payload: dict[str, Any], message: str):
     decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload))
 
-    with pytest.raises(StructuredOutputException, match=message):
+    with pytest.raises(DecisionProviderResponseException, match=message):
         await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
 

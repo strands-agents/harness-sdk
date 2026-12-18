@@ -169,6 +169,19 @@ pub enum ImageFormat {
     Webp,
 }
 
+/// Resolution a model processes an image at (`ImageDetail`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ImageDetail {
+    /// `low`
+    Low,
+    /// `high`
+    High,
+    /// `auto`
+    Auto,
+}
+
 /// Video format (`VideoFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -369,12 +382,27 @@ pub struct ImageBlock {
     pub format: ImageFormat,
     /// Image source.
     pub source: ImageSource,
+    /// Resolution the model processes the image at. Used by `OpenAIModel` (Chat Completions and
+    /// Responses); ignored by other providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ImageDetail>,
 }
 
 impl ImageBlock {
     /// Creates an image block.
     pub fn new(format: ImageFormat, source: ImageSource) -> Self {
-        Self { format, source }
+        Self {
+            format,
+            source,
+            detail: None,
+        }
+    }
+
+    /// Sets the image detail level.
+    #[must_use]
+    pub fn with_detail(mut self, detail: ImageDetail) -> Self {
+        self.detail = Some(detail);
+        self
     }
 }
 
@@ -537,6 +565,28 @@ mod tests {
             serde_json::to_value(&block).unwrap(),
             json!({"format": "webp", "source": {"url": "https://example.com/i.webp"}})
         );
+    }
+
+    #[test]
+    fn image_block_serializes_detail_when_set() {
+        let block = ImageBlock::new(ImageFormat::Jpeg, ImageSource::Bytes(bytes())).with_detail(ImageDetail::Low);
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            json!({"format": "jpeg", "source": {"bytes": "AQID"}, "detail": "low"})
+        );
+    }
+
+    #[test]
+    fn image_block_round_trips_with_detail() {
+        for detail in [ImageDetail::Low, ImageDetail::High, ImageDetail::Auto] {
+            round_trip(&ImageBlock::new(ImageFormat::Png, ImageSource::Bytes(bytes())).with_detail(detail));
+        }
+    }
+
+    #[test]
+    fn image_block_reads_a_missing_detail_as_none() {
+        let block: ImageBlock = serde_json::from_value(json!({"format": "png", "source": {"bytes": "AQID"}})).unwrap();
+        assert_eq!(block.detail, None);
     }
 
     #[test]

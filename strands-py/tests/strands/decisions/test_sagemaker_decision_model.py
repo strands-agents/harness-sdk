@@ -12,8 +12,8 @@ from botocore.exceptions import ClientError
 from strands.decisions import DecisionMetadata, DecisionResult, SageMakerDecisionModel
 from strands.types.exceptions import (
     ContextWindowOverflowException,
+    DecisionProviderResponseException,
     ModelThrottledException,
-    StructuredOutputException,
 )
 
 _ENDPOINT_NAME = "strands-decider-2b-qwen3-5-v1-2610"
@@ -242,6 +242,14 @@ class TestAsk:
                     "OriginalMessage": '{"detail":[{"msg":"bad","input":{"context window":null}}]}',
                 },
             ),
+            # Not valid JSON, so the detail is not read.
+            (
+                "ModelError",
+                {
+                    "OriginalStatusCode": 422,
+                    "OriginalMessage": '{"detail":"exceeds the context window","limit":NaN}',
+                },
+            ),
             ("ModelError", {"ResponseMetadata": {"HTTPStatusCode": 424}}),
             ("ValidationError", {}),
             ("InternalFailure", {}),
@@ -263,7 +271,7 @@ class TestAsk:
         client.invoke_endpoint.return_value = {"Body": _FakeBody(b"not json")}
         decision = SageMakerDecisionModel(_ENDPOINT_NAME)
 
-        with pytest.raises(StructuredOutputException, match="non-JSON response"):
+        with pytest.raises(DecisionProviderResponseException, match="non-JSON response"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -272,7 +280,7 @@ class TestAsk:
         client.invoke_endpoint.return_value = {"Body": _FakeBody(b"\xff\xfe")}
         decision = SageMakerDecisionModel(_ENDPOINT_NAME)
 
-        with pytest.raises(StructuredOutputException, match="non-JSON response"):
+        with pytest.raises(DecisionProviderResponseException, match="non-JSON response"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -293,7 +301,7 @@ class TestAsk:
         client.invoke_endpoint.return_value = {"Body": _FakeBody(body)}
         decision = SageMakerDecisionModel(_ENDPOINT_NAME)
 
-        with pytest.raises(StructuredOutputException, match="non-JSON response"):
+        with pytest.raises(DecisionProviderResponseException, match="non-JSON response"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
@@ -302,7 +310,7 @@ class TestAsk:
         client.invoke_endpoint.return_value = {"Body": _FakeBody(b"")}
         decision = SageMakerDecisionModel(_ENDPOINT_NAME)
 
-        with pytest.raises(StructuredOutputException, match="decision provider response must be an object"):
+        with pytest.raises(DecisionProviderResponseException, match="decision provider response must be an object"):
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
 

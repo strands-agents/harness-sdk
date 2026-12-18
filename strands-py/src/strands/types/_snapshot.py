@@ -33,6 +33,8 @@ VALID_SCOPES: tuple[Scope, ...] = ("agent", "multiAgent")
 
 SNAPSHOT_SCHEMA_VERSION = "1.0"
 
+# "session" leaves out system_prompt on purpose, and changing a preset's fields is breaking.
+# See strands-py/docs/DIVERGENCES.md.
 SNAPSHOT_PRESETS: dict[str, tuple[SnapshotField, ...]] = {
     "session": ("messages", "state", "conversation_manager_state", "interrupt_state", "model_state"),
 }

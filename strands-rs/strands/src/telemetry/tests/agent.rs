@@ -572,6 +572,24 @@ async fn ends_tool_span_with_error_when_tool_panics() {
     assert!(is_error(&capture.span("execute_tool panicTool"), "Tool exploded"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn ends_tool_span_with_the_error_type_a_vended_tool_returns() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(tool_turn(
+            "bash",
+            "tool-1",
+            json!({"mode": "execute", "command": "sleep 10", "timeout": 0.1}),
+        ))
+        .with_turn("Done");
+    let tool = crate::vended_tools::bash::bash();
+    tool_agent(model, vec![tool.into()]).invoke("Use tool").await.unwrap();
+    let span = capture.span("execute_tool bash");
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("BashTimeoutError"));
+    assert!(is_error(&span, "Command timed out after 0.1 seconds"));
+}
+
 fn two_tools_turn() -> MockTurn {
     MockTurn::content([
         ContentBlock::from(ToolUseBlock::new("tool1", "id-1", json!({}))),
@@ -630,6 +648,94 @@ async fn passes_accumulated_usage_to_end_agent_span() {
     assert_eq!(attr_i64(&span, "gen_ai.usage.total_tokens"), Some(15));
     let chat = capture.span("chat");
     assert_eq!(attr_i64(&chat, "gen_ai.usage.input_tokens"), Some(10));
+}
+
+/// Sets `OTEL_SEMCONV_STABILITY_OPT_IN` for the agent's tracer.
+fn opt_in(agent: &mut Agent, value: &str) {
+    let settings =
+        TracerSettings::from_lookup(&|key| (key == "OTEL_SEMCONV_STABILITY_OPT_IN").then(|| value.to_owned()));
+    agent
+        .local_mut()
+        .set_tracer(Tracer::with_settings(settings, BTreeMap::new(), BTreeMap::new()));
+}
+
+/// The agent span total tokens of two invocations, with `opt_in` set when given.
+async fn agent_span_totals_over_two_invocations(opt_in_value: Option<&str>) -> Vec<Option<i64>> {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(MockTurn::text("One").with_usage(Usage::new(10, 5, 15)))
+        .with_turn(MockTurn::text("Two").with_usage(Usage::new(20, 7, 27)));
+    let mut agent = agent(model);
+    if let Some(value) = opt_in_value {
+        opt_in(&mut agent, value);
+    }
+    agent.invoke("First").await.unwrap();
+    agent.invoke("Second").await.unwrap();
+    let mut spans = capture.named(AGENT_SPAN);
+    spans.sort_by_key(|span| span.start_time);
+    spans
+        .iter()
+        .map(|span| attr_i64(span, "gen_ai.usage.total_tokens"))
+        .collect()
+}
+
+#[tokio::test]
+async fn passes_the_usage_of_each_invocation_to_end_agent_span_alongside_the_accumulated_usage() {
+    assert_eq!(agent_span_totals_over_two_invocations(None).await, [Some(15), Some(42)]);
+    assert_eq!(
+        agent_span_totals_over_two_invocations(Some("gen_ai_use_latest_invocation_tokens")).await,
+        [Some(15), Some(27)]
+    );
+}
+
+#[tokio::test]
+async fn reports_the_latest_invocation_usage_on_the_agent_span_when_its_stream_is_dropped() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(MockTurn::text("One").with_usage(Usage::new(10, 5, 15)))
+        .with_turn(MockTurn::text("Two").with_usage(Usage::new(20, 7, 27)));
+    let mut agent = agent(model);
+    opt_in(&mut agent, "gen_ai_use_latest_invocation_tokens");
+    agent.invoke("First").await.unwrap();
+    {
+        let mut stream = agent.stream("Second");
+        while let Some(event) = stream.next().await {
+            if matches!(event.unwrap(), AgentStreamEvent::AfterModelCall(_)) {
+                break;
+            }
+        }
+    }
+    let mut spans = capture.named(AGENT_SPAN);
+    spans.sort_by_key(|span| span.start_time);
+    let totals: Vec<_> = spans
+        .iter()
+        .map(|span| attr_i64(span, "gen_ai.usage.total_tokens"))
+        .collect();
+    assert_eq!(totals, [Some(15), Some(27)]);
+}
+
+#[tokio::test]
+async fn counts_each_model_call_once_across_the_trace_with_gen_ai_usage_on_model_spans_only() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(tool_turn("calculator", "tool-1", json!({"a": 1, "b": 2})).with_usage(Usage::new(100, 50, 150)))
+        .with_turn(MockTurn::text("The answer is 3").with_usage(Usage::new(200, 75, 275)));
+    let mut agent = tool_agent(model, vec![ok_tool("calculator", "3").into()]);
+    opt_in(&mut agent, "gen_ai_usage_on_model_spans_only");
+    agent.invoke("Add 1 and 2").await.unwrap();
+    let agent_span = capture.span(AGENT_SPAN);
+    assert!(
+        !agent_span
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str().starts_with("gen_ai.usage."))
+    );
+    assert_eq!(capture.named("chat").len(), 2);
+    let spans = capture.spans();
+    let sum = |key: &str| spans.iter().filter_map(|span| attr_i64(span, key)).sum::<i64>();
+    assert_eq!(sum("gen_ai.usage.input_tokens"), 300);
+    assert_eq!(sum("gen_ai.usage.output_tokens"), 125);
+    assert_eq!(sum("gen_ai.usage.total_tokens"), 425);
 }
 
 async fn completes_without(span_name: &'static str) {
@@ -1067,6 +1173,24 @@ async fn exports_the_ts_attribute_keys_and_events_of_every_span() {
     assert_eq!(sorted(&shapes), sorted(expected));
     let traces: Vec<_> = result.traces().unwrap().iter().map(trace_shape).collect();
     assert_eq!(json!(traces), reference["traces"]);
+
+    let mut chats = capture.named("chat");
+    chats.sort_by_key(|span| span.start_time);
+    let (throttled, finished) = chats.split_first().unwrap();
+    assert_eq!(
+        attr_str(throttled, "error.type").as_deref(),
+        Some("ModelThrottledError")
+    );
+    let finish_reasons: Vec<_> = finished
+        .iter()
+        .map(|span| attr(span, "gen_ai.response.finish_reasons"))
+        .collect();
+    let one = |reason: &'static str| {
+        Some(opentelemetry::Value::Array(opentelemetry::Array::String(vec![
+            reason.into(),
+        ])))
+    };
+    assert_eq!(finish_reasons, vec![one("toolUse"), one("endTurn"), one("endTurn")]);
 }
 
 /// The span half of "records span and metric telemetry when a tool interrupts": the tool span ends

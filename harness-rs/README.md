@@ -595,7 +595,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318  # where your collector
 Set headers, protocol, and the rest through the other `OTEL_EXPORTER_OTLP_*` variables. With `OTEL_TRACES_EXPORTER`
 unset (or `none`), the harness touches telemetry not at all: no exporter, no cost. Without the `otel` feature, a set
 selector logs a warning and tracing stays off. Setup runs once per process, and a tracer provider the program already
-registered through `strands::telemetry::setup_tracer` is reused.
+registered through `strands::telemetry::setup_tracer` is reused. Disable with `OTEL_SDK_DISABLED=true`.
 
 The spans reach the exporter through a `tracing` subscriber that carries the SDK's OpenTelemetry layer. When the
 program has no global subscriber, the harness installs one with only that layer. A program that installs its own
@@ -713,13 +713,39 @@ async fn build() -> strands::Result<strands::Agent> {
 ## The vended prompt
 
 The system prompt is also available on its own, in case you want to build on it directly (for example, a serving
-layer that injects a timestamp or request context each turn):
+layer that adds context that is fixed for the conversation):
 
 ```rust
 use strands_harness::build_system_prompt;
 
-fn system_prompt(now: &str) -> String {
-    build_system_prompt(Some("You are a data-migration assistant."), &[&format!("Current time: {now}")])
+let prompt = build_system_prompt(Some("You are a data-migration assistant."), &["Deployment region: eu-west-1"]);
+```
+
+With caching on (the harness default), the system prompt is part of the cached prefix, so keep `context_parts` the
+same for every turn of a conversation. A value that changes each turn, such as a timestamp, changes that prefix, so
+the system prompt and the conversation after it miss the cache on every turn. Put those values in a `ContextInjector`
+plugin instead. It adds them to the latest user message, so the system prompt stays the same and stays cached. The
+built-in `environment` plugin already does this for the current date, so add your own `ContextInjector` only for
+something finer-grained (the time of day, as below) or for other per-turn values:
+
+```rust,no_run
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use strands::vended_plugins::context_injector::{ContextInjector, ContextInjectorConfig};
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+async fn build() -> strands::Result<strands::Agent> {
+    let clock = ContextInjector::new(ContextInjectorConfig::new(|_context| async {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        Ok(Some(format!("Current time (Unix seconds): {now}")))
+    }));
+    create_harness(
+        HarnessAgentOptions::builder()
+            .instructions("You are a data-migration assistant.")
+            .plugins([clock])
+            .build(),
+    )
+    .await
 }
 ```
 

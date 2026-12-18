@@ -7,8 +7,8 @@ use crate::models::CacheKey;
 use crate::state_store::StateStore;
 use crate::types::{
     AgentMetadata, Citation, CitationGeneratedContent, CitationSourceContent, CitationsBlock, ContentBlock,
-    DocumentBlock, DocumentCharLocation, DocumentFormat, DocumentSource, ImageBlock, ImageFormat, ImageSource, Role,
-    ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
+    DocumentBlock, DocumentCharLocation, DocumentFormat, DocumentSource, ImageBlock, ImageDetail, ImageFormat,
+    ImageSource, Role, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
 };
 
 fn created(id: &str) -> JsonValue {
@@ -463,6 +463,38 @@ mod request_formatting {
         ])
         .await;
         assert_eq!(find(&body, "function_call_output")["output"], "[ERROR] boom");
+    }
+
+    #[tokio::test]
+    async fn formats_image_block_with_detail_in_user_message() {
+        let image =
+            ImageBlock::new(ImageFormat::Jpg, ImageSource::Bytes(b"image".to_vec())).with_detail(ImageDetail::Low);
+        let body = run_messages(vec![user(vec![image.into()])]).await;
+        assert_eq!(
+            body["input"][0]["content"][0],
+            json!({"type": "input_image", "image_url": "data:image/jpeg;base64,aW1hZ2U=", "detail": "low"})
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_image_detail_in_tool_result_output_only_when_set() {
+        let unset = png(b"image");
+        let high = png(b"image").with_detail(ImageDetail::High);
+        let cases = [
+            (
+                unset,
+                json!({"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="}),
+            ),
+            (
+                high,
+                json!({"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U=", "detail": "high"}),
+            ),
+        ];
+        for (image, expected) in cases {
+            let result = ToolResultBlock::success("c2", vec![image.into()]);
+            let body = run_messages(vec![Message::user("fetch"), user(vec![result.into()])]).await;
+            assert_eq!(find(&body, "function_call_output")["output"], json!([expected]));
+        }
     }
 
     #[tokio::test]
@@ -1535,6 +1567,15 @@ mod stateless_reasoning_replay {
         }
 
         async fn run(messages: Vec<Message>, message: &'static str, calls: usize) -> Vec<JsonValue> {
+            run_with(messages, message, calls, OpenAIModelOptions::default()).await
+        }
+
+        async fn run_with(
+            messages: Vec<Message>,
+            message: &'static str,
+            calls: usize,
+            extra: OpenAIModelOptions,
+        ) -> Vec<JsonValue> {
             let client = MockClient::new(move |index| {
                 if index == 0 {
                     vec![Err(status_error(400, message, None))]
@@ -1542,7 +1583,7 @@ mod stateless_reasoning_replay {
                     vec![Ok(completed(None))]
                 }
             });
-            let model = model_with(&client, options(OpenAIModelOptions::default()));
+            let model = model_with(&client, options(extra));
             for _ in 0..calls {
                 let _ = collect(&model, request(messages.clone())).await;
             }
@@ -1562,6 +1603,32 @@ mod stateless_reasoning_replay {
             assert!(has_reasoning(&requests[0]));
             assert!(!requests[1..].iter().any(has_reasoning));
             assert_eq!(messages[1].content[0], reasoning_block(tagged("rs_1")));
+        }
+
+        #[tokio::test]
+        async fn retries_once_without_the_encrypted_reasoning_include_and_stops_requesting_it() {
+            let cases = [
+                (OpenAIModelOptions::default(), None),
+                (
+                    params(json!({"include": ["web_search_call.results"]})),
+                    Some(json!(["web_search_call.results"])),
+                ),
+                (params(json!({"include": ["reasoning.encrypted_content"]})), None),
+            ];
+            for (extra, expected) in cases {
+                let message = "Encrypted content is not supported with this model.";
+                let requests = run_with(vec![Message::user("next")], message, 2, extra).await;
+                assert_eq!(requests.len(), 3);
+                assert!(
+                    requests[0]["include"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("reasoning.encrypted_content"))
+                );
+                for sent in &requests[1..] {
+                    assert_eq!(sent.get("include").cloned(), expected, "{sent}");
+                }
+            }
         }
 
         #[tokio::test]

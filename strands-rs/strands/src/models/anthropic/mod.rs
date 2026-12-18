@@ -60,12 +60,12 @@ use self::anthropic_model_options_builder::IsComplete;
 #[cfg(feature = "bedrock")]
 pub use self::bedrock::AnthropicBedrockConfig;
 use self::client::{
-    AnthropicClient, ApiVersion, ClientRequest, HttpAnthropicClient, header_values, resolve_api_version,
+    AnthropicClient, ApiVersion, ClientRequest, Credential, HttpAnthropicClient, header_values, resolve_api_version,
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
-use super::http::{HttpError, RedactedHeaders, read_env};
+use super::http::{HttpError, RedactedHeaders, next_or_cancelled, read_env};
 use super::model_info::{accepts_mime_type, lookup_model_info};
 use super::native_output::to_native_output_schema;
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
@@ -76,21 +76,24 @@ use super::streaming::{
 use super::thinking_binding::{is_thinking_binding_error, thinking_with_drop_block};
 use super::{
     BaseModelConfig, BoxStream, CacheConfig, CountTokensOptions, Model, ModelCapabilities, ModelInfo, ModelRequest,
-    SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_config_metadata, resolve_max_tokens,
-    summarize_client_side,
+    SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_cache_sections,
+    resolve_config_metadata, resolve_max_tokens, summarize_client_side,
 };
+use crate::cancel::CancelSignal;
 use crate::error::{ContextWindowOverflowError, Error, ModelError, ModelNetworkError, ModelThrottledError, Result};
 use crate::logging::warn_once;
 use crate::types::{ContentBlock, JsonObject, JsonValue, Message, StopReason, SummaryBlock, ToolChoice};
 
 /// Phrases of Anthropic context overflow errors, matched case-insensitively.
-const CONTEXT_WINDOW_OVERFLOW_ERRORS: [&str; 6] = [
+const CONTEXT_WINDOW_OVERFLOW_ERRORS: [&str; 8] = [
     "prompt is too long",
     "max_tokens exceeded",
     "input too long",
     "input is too long",
     "input length exceeds context window",
     "input and output tokens exceed your context limit",
+    "too much media",
+    "too many images and documents",
 ];
 
 /// How many times a paused server-side tool turn is resumed within one `stream` call.
@@ -270,9 +273,16 @@ pub struct AnthropicModelOptions {
     pub use_native_token_count: Option<bool>,
     /// See [`AnthropicModelConfig::cache_config`].
     pub cache_config: Option<CacheConfig>,
-    /// The API key. Defaults to `ANTHROPIC_API_KEY`.
+    /// The API key, sent as `x-api-key`. Cannot be combined with `auth_token`. When neither is
+    /// set, defaults to `ANTHROPIC_API_KEY`.
     #[builder(into)]
     pub api_key: Option<String>,
+    /// A bearer token, sent as `Authorization: Bearer`, such as an OAuth access token or one from
+    /// Workload Identity Federation. Cannot be combined with `api_key`. When neither is set,
+    /// defaults to `ANTHROPIC_AUTH_TOKEN`; if `ANTHROPIC_API_KEY` is also set, the API key is
+    /// used and a warning is logged once.
+    #[builder(into)]
+    pub auth_token: Option<String>,
     /// How the client reaches the API.
     pub client_config: Option<AnthropicClientConfig>,
 }
@@ -282,6 +292,7 @@ impl fmt::Debug for AnthropicModelOptions {
         f.debug_struct("AnthropicModelOptions")
             .field("config", &self.clone().into_parts().0)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("auth_token", &self.auth_token.as_ref().map(|_| "<redacted>"))
             .field("client_config", &self.client_config)
             .finish()
     }
@@ -395,27 +406,27 @@ impl AnthropicModel {
     /// # Errors
     ///
     /// Fails when `params` is not a JSON object, when `anthropic_tools` holds anything but server
-    /// tool objects, when there is no API key in the options or `ANTHROPIC_API_KEY`, or when the
-    /// HTTP client cannot be built (an invalid base URL or header).
+    /// tool objects, when `cache_config` sets a longer TTL on a section after a shorter one, when
+    /// both `api_key` and `auth_token` are set, when there is no API key or bearer token in the
+    /// options or the environment (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`), or when the HTTP
+    /// client cannot be built (an invalid base URL or header).
     pub fn new(options: impl Into<AnthropicModelOptions>) -> Result<Self> {
         Self::with_env(options.into(), &|name| std::env::var(name).ok())
     }
 
-    fn with_env(options: AnthropicModelOptions, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
+    fn with_env(mut options: AnthropicModelOptions, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
         let env = |name: &str| read_env(env, name);
+        let auth_token = options.auth_token.take();
         let (config, api_key, client_config) = options.into_parts();
         let config = prepare_config(config)?;
-        let api_key = api_key
-            .filter(|key| !key.is_empty())
-            .or_else(|| env("ANTHROPIC_API_KEY"))
-            .ok_or_else(|| {
-                Error::other(
-                    "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable.",
-                )
-            })?;
+        let credential = resolve_credential(
+            api_key.filter(|key| !key.is_empty()),
+            auth_token.filter(|token| !token.is_empty()),
+            &env,
+        )?;
         let custom_headers = env("ANTHROPIC_CUSTOM_HEADERS");
         let client = HttpAnthropicClient::new(
-            &api_key,
+            &credential,
             &client_config,
             env("ANTHROPIC_BASE_URL"),
             custom_headers.as_deref(),
@@ -470,8 +481,9 @@ impl AnthropicModel {
     ///
     /// # Errors
     ///
-    /// Fails, leaving the configuration unchanged, when `params` is not a JSON object or
-    /// `anthropic_tools` holds anything but server tool objects.
+    /// Fails, leaving the configuration unchanged, when `params` is not a JSON object,
+    /// `anthropic_tools` holds anything but server tool objects, or `cache_config` sets a longer
+    /// TTL on a section after a shorter one.
     pub fn update_config(&self, config: impl Into<AnthropicModelConfig>) -> Result<()> {
         let config = config.into();
         validate_json_fields(&config)?;
@@ -488,23 +500,62 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         warn_once(&default_model_warning_message(default_model_id));
         config.model_id = Some(default_model_id.to_owned());
     }
-    let pinned_by_info = config
-        .model_info
+    // Warn only on the fixed fallback, not when the model info supplies the limit.
+    let params_max_tokens = config
+        .params
         .as_ref()
-        .is_some_and(|info| info.limits.max_output_tokens.is_some());
-    if config.max_tokens.is_none() && !pinned_by_info {
+        .and_then(|params| params.get("max_tokens"))
+        .and_then(JsonValue::as_u64);
+    if params_max_tokens.is_none() && resolve_max_tokens(&config.to_base(), model_id_of(&config)).is_none() {
         warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
     }
     Ok(config)
 }
 
-/// Checks that `params` is a JSON object and that `anthropic_tools` holds server tool objects only.
+/// The warning logged once when both credential variables are set and the API key is used.
+const BOTH_CREDENTIALS_IN_ENV_WARNING: &str =
+    "ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are both set. Using ANTHROPIC_API_KEY.";
+
+/// Picks the one credential a built client sends, as the Anthropic SDKs do: `api_key` and
+/// `auth_token` are exclusive, an option stops the environment from being read, and in the
+/// environment `ANTHROPIC_API_KEY` wins over `ANTHROPIC_AUTH_TOKEN` with a one-time warning.
+fn resolve_credential(
+    api_key: Option<String>,
+    auth_token: Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Credential> {
+    match (api_key, auth_token) {
+        (Some(_), Some(_)) => Err(Error::other(
+            "'api_key' and 'auth_token' cannot be combined: pass one of them.",
+        )),
+        (Some(key), None) => Ok(Credential::ApiKey(key)),
+        (None, Some(token)) => Ok(Credential::AuthToken(token)),
+        (None, None) => match (env("ANTHROPIC_API_KEY"), env("ANTHROPIC_AUTH_TOKEN")) {
+            (Some(key), token) => {
+                if token.is_some() {
+                    warn_once(BOTH_CREDENTIALS_IN_ENV_WARNING);
+                }
+                Ok(Credential::ApiKey(key))
+            }
+            (None, Some(token)) => Ok(Credential::AuthToken(token)),
+            (None, None) => Err(Error::other(
+                "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable, or give a bearer token via the 'auth_token' option or ANTHROPIC_AUTH_TOKEN.",
+            )),
+        },
+    }
+}
+
+/// Checks that `params` is a JSON object, that `anthropic_tools` holds server tool objects only and
+/// that `cache_config` keeps its checkpoint TTLs in order.
 fn validate_json_fields(config: &AnthropicModelConfig) -> Result<()> {
     if config.params.as_ref().is_some_and(|params| !params.is_object()) {
         return Err(Error::other("'params' must be a JSON object"));
     }
     if let Some(tools) = &config.anthropic_tools {
         validate_anthropic_tools(tools)?;
+    }
+    if let Some(cache_config) = &config.cache_config {
+        resolve_cache_sections(cache_config)?;
     }
     Ok(())
 }
@@ -641,13 +692,24 @@ impl AttemptError {
 /// Exception frames Bedrock sends for a throttle that arrives mid-stream, which have no status.
 const BEDROCK_THROTTLING_EVENTS: [&str; 2] = ["throttlingException", "serviceUnavailableException"];
 
+/// HTTP 429 is a rate limit and 529 an overloaded API.
+const THROTTLING_STATUSES: [u16; 2] = [429, 529];
+
+/// The error type of an Anthropic error event that reports an overloaded API mid-stream.
+const OVERLOADED_ERROR: &str = "overloaded_error";
+
 fn is_throttle(error: &HttpError) -> bool {
-    error.status_code() == Some(429)
-        || error
-            .body()
-            .and_then(|body| body.get("type"))
-            .and_then(JsonValue::as_str)
-            .is_some_and(|kind| BEDROCK_THROTTLING_EVENTS.contains(&kind))
+    let body = error.body();
+    let event = body.and_then(|body| body.get("type")).and_then(JsonValue::as_str);
+    let error_type = body
+        .and_then(|body| body.get("error"))
+        .and_then(|error| error.get("type"))
+        .and_then(JsonValue::as_str);
+    error
+        .status_code()
+        .is_some_and(|status| THROTTLING_STATUSES.contains(&status))
+        || event.is_some_and(|event| BEDROCK_THROTTLING_EVENTS.contains(&event))
+        || error_type == Some(OVERLOADED_ERROR)
 }
 
 /// Maps a context overflow, a throttle and a transport failure to the SDK's error types.
@@ -797,7 +859,7 @@ impl Inner {
             let mut latched_over = None;
             loop {
                 let mechanism = self.structured_output_mechanism(&request);
-                let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism);
+                let mut attempt = Arc::clone(&self).attempt(request.clone(), mechanism, request.cancel_signal.clone());
                 let mut failure = None;
                 while let Some(item) = attempt.next().await {
                     match item {
@@ -865,6 +927,7 @@ impl Inner {
         self: Arc<Self>,
         request: ModelRequest,
         mechanism: Option<StructuredOutputMechanism>,
+        cancel: Option<CancelSignal>,
     ) -> BoxStream<'static, std::result::Result<ModelStreamEvent, AttemptFailure>> {
         Box::pin(async_stream::stream! {
             let model_id = model_id_of(&self.config()).to_owned();
@@ -883,7 +946,10 @@ impl Inner {
                 let client_request = ClientRequest { body: JsonValue::Object(body.clone()), beta: beta.clone() };
                 let mut events = self.client.stream(client_request);
                 let mut state = ResponseState::default();
-                while let Some(event) = events.next().await {
+                while let Some(event) = next_or_cancelled(&mut events, cancel.as_ref()).await {
+                    let Some(event) = event else {
+                        break;
+                    };
                     let event = match event {
                         Ok(event) => event,
                         Err(error) => {
@@ -1021,16 +1087,22 @@ impl Inner {
             return Ok(SummarizeResult::new(Vec::new()));
         };
         let mut response = MessageAccumulator::default();
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(event) => response.apply(&event),
-                Err(error) if error.is_api_error() => {
+        loop {
+            match next_or_cancelled(&mut events, options.cancel_signal.as_ref()).await {
+                // A cancel drops the request. The base implementation then sends nothing, so this is no failure.
+                None => {
+                    drop(events);
+                    return Ok(SummarizeResult::new(Vec::new()));
+                }
+                Some(None) => break,
+                Some(Some(Ok(event))) => response.apply(&event),
+                Some(Some(Err(error))) if error.is_api_error() => {
                     tracing::warn!(
                         "model_id=<{model_id}>, error=<{error}> | compaction request failed | summarizing client-side"
                     );
                     return Ok(SummarizeResult::new(Vec::new()));
                 }
-                Err(error) => return Err(translate_error(AttemptError::Http(error))),
+                Some(Some(Err(error))) => return Err(translate_error(AttemptError::Http(error))),
             }
         }
         let usage = response.usage().map(|usage| format_compaction_usage(&usage));

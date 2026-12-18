@@ -182,9 +182,7 @@ a typo surfaces immediately rather than as a request error later.
 
         bedrock_model = BedrockModel(
             model_id="global.anthropic.claude-sonnet-5",
-            additional_request_fields={
-                "thinking": {"type": "enabled", "budget_tokens": 4096}
-            },
+            additional_request_fields={"output_config": {"effort": "high"}},
         )
         agent = Agent(model=bedrock_model)
         ```
@@ -195,16 +193,15 @@ a typo surfaces immediately rather than as a request error later.
 
         const bedrockModel = new BedrockModel({
           modelId: 'global.anthropic.claude-sonnet-5',
-          additionalRequestFields: {
-            thinking: { type: 'enabled', budget_tokens: 4096 },
-          },
+          additionalRequestFields: { output_config: { effort: 'high' } },
         })
         const agent = new Agent({ model: bedrockModel })
         ```
       </Tab>
       <Tab label="Rust">
-        Configure reasoning on the provider model before passing it to the agent.
-        The harness-level `Effort` mapping applies only to model strings.
+        ```rust
+        --8<-- "user-guide/harness/configure/model.rs:sdk_effort"
+        ```
       </Tab>
     </Tabs>
   </Tab>

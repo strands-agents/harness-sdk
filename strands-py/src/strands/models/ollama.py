@@ -120,10 +120,21 @@ class OllamaModel(Model):
     def get_config(self) -> OllamaConfig:
         """Get the Ollama model configuration.
 
+        When ``context_window_limit`` is not set explicitly, it resolves to ``options["num_ctx"]``: the
+        context size the Ollama server allocates for each request, which depends on deployment config
+        rather than the model ID.
+
         Returns:
             The Ollama model configuration.
         """
-        return self.config
+        if "context_window_limit" in self.config:
+            return self.config
+
+        num_ctx = (self.config.get("options") or {}).get("num_ctx")
+        if not isinstance(num_ctx, int) or isinstance(num_ctx, bool) or num_ctx <= 0:
+            return self.config
+
+        return {**self.config, "context_window_limit": num_ctx}
 
     def _format_request_message_contents(self, role: str, content: ContentBlock) -> list[dict[str, Any]]:
         """Format Ollama compatible message contents.
@@ -311,15 +322,18 @@ class OllamaModel(Model):
                 return {"messageStop": {"stopReason": reason}}
 
             case "metadata":
+                input_tokens = event["data"].prompt_eval_count or 0
+                output_tokens = event["data"].eval_count or 0
+                total_duration = event["data"].total_duration or 0
                 return {
                     "metadata": {
                         "usage": {
-                            "inputTokens": event["data"].prompt_eval_count,
-                            "outputTokens": event["data"].eval_count,
-                            "totalTokens": event["data"].eval_count + event["data"].prompt_eval_count,
+                            "inputTokens": input_tokens,
+                            "outputTokens": output_tokens,
+                            "totalTokens": input_tokens + output_tokens,
                         },
                         "metrics": {
-                            "latencyMs": int(event["data"].total_duration / 1e6),
+                            "latencyMs": int(total_duration / 1e6),
                         },
                     },
                 }

@@ -277,6 +277,68 @@ class TestStoreMessage:
         assert await archive.take_snapshot() == {"track-1_2": {"text": "kept"}}
 
 
+class TestRedactMessage:
+    """Guardrail redaction replaces every archived block of the message (issue #6735)."""
+
+    @pytest.mark.asyncio
+    async def test_replaces_multi_block_text(self, archive):
+        message = Message(role="user", tracking_id="msg", content=[{"text": "first"}, {"text": "second"}])
+        await archive.store_message(message)
+        await archive.store_message(Message(role="user", tracking_id="msg_other", content=[{"text": "keep"}]))
+
+        owner_ids = archive.owner_ids_of(message)
+        message["content"] = [{"text": "redacted"}]
+        await archive.redact_message(message, owner_ids)
+
+        assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}, "msg_other_0": {"text": "keep"}}
+
+    @pytest.mark.asyncio
+    async def test_removes_text_and_stale_tool_result_items(self, archive):
+        result = ToolResult(toolUseId="tool-1", status="success", content=[{"text": "first"}, {"text": "second"}])
+        message = Message(role="user", tracking_id="msg", content=[{"text": "prompt"}, {"toolResult": result}])
+        await archive.store_message(message)
+
+        owner_ids = archive.owner_ids_of(message)
+        result["content"] = [{"text": "redacted"}]
+        message["content"] = [{"toolResult": result}]
+        await archive.redact_message(message, owner_ids)
+
+        assert await archive.take_snapshot() == {"tool-1_0": {"text": "redacted"}}
+
+    @pytest.mark.asyncio
+    async def test_removes_tool_result_items_dropped_from_the_redacted_content(self, archive):
+        """The owner ids come from the pre-redaction message, so a redaction may drop the blocks they name."""
+        result = ToolResult(toolUseId="tool-1", status="success", content=[{"text": "secret"}])
+        message = Message(role="user", tracking_id="msg", content=[{"text": "prompt"}, {"toolResult": result}])
+        await archive.store_message(message)
+
+        owner_ids = archive.owner_ids_of(message)
+        message["content"] = [{"text": "redacted"}]
+        await archive.redact_message(message, owner_ids)
+
+        assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}}
+
+    @pytest.mark.asyncio
+    async def test_stores_the_redacted_content_when_the_archive_delete_fails(self, caplog):
+        """A storage failure must not propagate: the caller still has the session and history left to redact."""
+
+        class _FailingDeleteStorage(InMemoryStorage):
+            async def delete(self, key: str) -> None:
+                raise RuntimeError("storage unavailable")
+
+        archive = Archive(_FailingDeleteStorage(), "test-session", "test-agent")
+        message = Message(role="user", tracking_id="msg", content=[{"text": "first"}, {"text": "second"}])
+        await archive.store_message(message)
+
+        owner_ids = archive.owner_ids_of(message)
+        message["content"] = [{"text": "redacted"}]
+        await archive.redact_message(message, owner_ids)
+
+        # The stale second block survives the failed delete, so the failure stays visible in the logs.
+        assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}, "msg_1": {"text": "second"}}
+        assert "failed to delete archived blocks" in caplog.text
+
+
 class TestNamespacing:
     """Tests for storage namespace isolation."""
 

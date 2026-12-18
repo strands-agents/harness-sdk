@@ -174,6 +174,7 @@ pub mod hooks;
 pub mod injection;
 pub mod interrupt;
 pub mod interventions;
+mod js;
 mod logging;
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -293,10 +294,11 @@ pub use types::{
     CitationGeneratedContent, CitationLocation, CitationSourceContent, CitationsBlock, ContentBlock, DocumentBlock,
     DocumentCharLocation, DocumentChunkLocation, DocumentCitations, DocumentContentBlock, DocumentFormat,
     DocumentPageLocation, DocumentSource, GuardContentBlock, GuardContentImage, GuardContentText, GuardImageFormat,
-    GuardImageSource, GuardQualifier, ImageBlock, ImageFormat, ImageSource, InjectedBlock, InterruptParams,
-    InterruptResponse, InterruptResponseContent, JsonBlock, JsonObject, JsonValue, Message, MessageMetadata,
-    OffloadMethod, Offloaded, ReasoningBlock, ReasoningProviderData, Role, S3Location, SNAPSHOT_SCHEMA_VERSION, Scope,
-    SearchResultLocation, Snapshot, StopReason, SummaryBlock, SystemContentBlock, SystemPrompt, TextBlock, Toggle,
-    ToolChoice, ToolReferenceBlock, ToolResultBlock, ToolResultContent, ToolResultError, ToolResultStatus, ToolSpec,
-    ToolUse, ToolUseBlock, UnknownBlock, UnknownStopReason, VideoBlock, VideoFormat, VideoSource, WebLocation,
+    GuardImageSource, GuardQualifier, ImageBlock, ImageDetail, ImageFormat, ImageSource, InjectedBlock,
+    InterruptParams, InterruptResponse, InterruptResponseContent, JsonBlock, JsonObject, JsonValue, Message,
+    MessageMetadata, OffloadMethod, Offloaded, ReasoningBlock, ReasoningProviderData, Role, S3Location,
+    SNAPSHOT_SCHEMA_VERSION, Scope, SearchResultLocation, Snapshot, StopReason, SummaryBlock, SystemContentBlock,
+    SystemPrompt, TextBlock, Toggle, ToolChoice, ToolReferenceBlock, ToolResultBlock, ToolResultContent,
+    ToolResultError, ToolResultStatus, ToolSpec, ToolUse, ToolUseBlock, UnknownBlock, UnknownStopReason, VideoBlock,
+    VideoFormat, VideoSource, WebLocation,
 };

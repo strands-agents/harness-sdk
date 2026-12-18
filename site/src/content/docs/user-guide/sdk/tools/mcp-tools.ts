@@ -1,5 +1,5 @@
 import { Agent, McpClient } from '@strands-agents/sdk'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
@@ -134,6 +134,16 @@ const agentMultiple = new Agent({
   void agent
 }
 
+{
+  // --8<-- [start:auto_reconnect]
+  const remoteClient = new McpClient({
+    url: 'https://example.com/mcp',
+    autoReconnect: true,
+  })
+  // --8<-- [end:auto_reconnect]
+  void remoteClient
+}
+
 // --8<-- [start:mcp_server]
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -216,6 +226,7 @@ async function streamableHttpOAuthExample() {
     auth: {
       clientId,
       clientSecret,
+      issuer: 'https://auth.example.com',
       scopes: ['mcp:tools'],
     },
     headers: { 'X-Client-Name': 'support-agent' },
@@ -240,6 +251,7 @@ async function loadServersExample() {
         auth: {
           clientId: '${OAUTH_CLIENT_ID}',
           clientSecret: '${OAUTH_CLIENT_SECRET}',
+          issuer: 'https://auth.example.com',
           scopes: ['mcp:tools'],
         },
       },
