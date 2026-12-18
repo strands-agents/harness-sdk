@@ -169,8 +169,8 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 - Rust tests: `tests/live_harness.rs`
 - Ported / total: 3 / 11
-- Not ported yet: the shell tool, the two combined file/web/todos/subagent turns, `todo_write`, the project
-  `AGENTS.md` injection, the denied call, the minted session id, memory across agents
+- Not ported yet: every case except "allows an approved tool call via interventions", "persists sessions across
+  agents" and "serves web_search on bedrock from AgentCore"
 
 ### `integration/caching.test.ts`
 

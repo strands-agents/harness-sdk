@@ -79,7 +79,8 @@ belong in [DIVERGENCES.md](DIVERGENCES.md). A section has only these fields:
 - `Ported / total`: TS cases with a Rust test of the same intent, over all TS cases (an `it.each` table counts once).
   An out-of-scope spec says `out of scope` and gives a `Reason`, linking the RFC decision
   (`team/designs/0022-rust-sdk.md`) where there is one.
-- `Not ported yet`: the TS case names still to port, grouped by feature when there are many.
+- `Not ported yet`: the TS case names still to port, grouped by feature when there are many. When few cases are
+  ported, `every case except "..."` names the ported ones instead.
 - `Won't port`: the TS case names Rust can't or won't have, with one short reason per group.
 
 Leave out anything else: how a Rust test is built (a comment in the test, if it matters), Rust-only tests, and which

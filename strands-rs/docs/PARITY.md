@@ -757,7 +757,6 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/tests/conformance.rs`, `strands/src/interrupt.rs`
 - Ported / total: all cases
-- Won't port: the three `DIVERGENT` cases (they differ by design)
 
 ### `conformance/fixtures/sessions.json`
 
@@ -1559,8 +1558,7 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/tests/live_bedrock.rs`, `live_anthropic.rs`, `live_openai.rs`, `live_bedrock_mantle.rs`
 - Ported / total: 2 / 18
-- Not ported yet: the live cases for metadata events through the stream, multi-turn history, the media, document,
-  video and citation cases, `Message[]` input and built-in code execution
+- Not ported yet: every case except "handles tool invocation" and "handles tool use with thinking model"
 
 ### `test/integ/agent-as-tool.test.ts`, `test/integ/agent.cancel.test.ts`, `test/integ/interrupt.test.ts`, `test/integ/session-manager.test.node.ts`, `test/integ/skills/agent-skills.test.node.ts`
 
@@ -1662,8 +1660,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/src/telemetry/tests/agent.rs`
 - Ported / total: 1 / 37
-- Not ported yet: the other 36 cases (span hierarchy, attributes, stop reasons, errors, timing, events, usage and
-  concurrent agents)
+- Not ported yet: every case except "counts each model call once across the trace with
+  gen_ai_usage_on_model_spans_only"
 
 ### `test/integ/tools/{bash,file-editor}.test.node.ts`, `test/integ/tools/{http-request,notebook}.test.ts`
 
