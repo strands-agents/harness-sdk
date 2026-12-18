@@ -655,6 +655,7 @@ async def _handle_model_execution(
             break
 
         finished_call = _FinishedCall()
+        agent.tool_registry._apply_provider_refreshes_before_model_call()
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None

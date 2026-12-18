@@ -6,6 +6,7 @@ use std::fmt;
 use crate::agent::LocalAgent;
 use crate::context_manager::types::ContextState;
 use crate::error::{Error, Result};
+use crate::js::js_number;
 use crate::models::model_info::default_context_window_limit;
 
 /// One condition value: a whole number, a fraction such as `0.7` where the condition takes one, or
@@ -57,17 +58,6 @@ impl fmt::Display for ConditionValue {
     }
 }
 
-/// A number as JavaScript prints it, for the values a condition error quotes.
-fn js_number(number: f64) -> String {
-    if number.is_nan() {
-        return "NaN".to_owned();
-    }
-    if number.is_infinite() {
-        return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
-    }
-    number.to_string()
-}
-
 /// Conditions that decide when and how an offload strategy fires (`OffloadConditions`).
 ///
 /// - `context_utilization` sets when the strategy fires. `0.8` or `"80%"` fires at 80% of the
@@ -95,8 +85,8 @@ pub struct OffloadConditions {
     #[builder(into)]
     pub context_utilization: Option<ConditionValue>,
     /// Size above which a message (target `All`) or block is offloaded: a whole number of tokens
-    /// above 0, or `"5%"` of the context window. Unset, there is no size check. Media the token
-    /// count measures as 0, alone or in a tool result, always passes.
+    /// above 0, or `"5%"` of the context window. Unset, there is no size check. On deferred
+    /// strategies, media the token count measures as 0, alone or in a tool result, always passes.
     #[builder(into)]
     pub block_threshold: Option<ConditionValue>,
     /// Newest matching messages never touched: a count, or `"70%"` of the matches, rounded up so a
