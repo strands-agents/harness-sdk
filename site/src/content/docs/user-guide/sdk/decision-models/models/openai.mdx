@@ -1,0 +1,111 @@
+---
+title: OpenAI decision model
+description: "Answer decision model questions with OpenAI's Decisions API, which scores yes/no and multiple-choice questions and returns calibrated probabilities."
+tags: [decision-models]
+languages: TypeScript
+sourceLinks:
+  - path: strands-ts/src/decisions/openai-decision-model.ts
+---
+
+`OpenAIDecisionModel` answers questions with OpenAI's
+[Decisions API](https://developers.openai.com/api/docs/guides/decisions) (`gpt-6-luna`),
+called through the `openai` SDK. The API scores each question's choices instead of
+generating text, so every answer comes with a probability for each choice and a
+confidence. All the questions in one `ask` go in a single request.
+
+## Installation
+
+`OpenAIDecisionModel` loads `openai`, an optional peer dependency, and needs version
+7.30.0 or later. Install it alongside the SDK:
+
+```bash
+npm install @strands-agents/sdk openai@^7.30.0
+```
+
+Import the class from `@strands-agents/sdk/decisions/openai`, not the package root. The
+package loads on the first `ask`, so a missing or older version raises an error then,
+not when you construct the decision model. A failed load isn't retried: install the
+package and construct a new decision model.
+
+## Configuration
+
+| Option | Description |
+| --- | --- |
+| `apiKey` | Your OpenAI API key. Defaults to the `OPENAI_API_KEY` environment variable. |
+| `clientConfig` | Options for the `OpenAI` client the decision model builds, except `apiKey`. |
+| `client` | An `OpenAI` client you've built, used as is. |
+| `modelId` | The decision model. Defaults to `gpt-6-luna`. |
+| `defaultMinConfidence` | The minimum confidence for questions that don't set their own, in `[0.0, 1.0]`. Defaults to `0.5`. |
+
+A `client` can't be combined with `apiKey` or `clientConfig`: the constructor raises an
+error.
+
+```typescript
+--8<-- "user-guide/sdk/decision-models/models/openai_imports.ts:configuration_imports"
+
+--8<-- "user-guide/sdk/decision-models/models/openai.ts:configuration"
+```
+
+The API key is a server-side credential, so when the decision model builds the client
+from a key, it refuses to run in a browser. A `client` you pass skips that check and the
+API key check.
+
+## Confidence
+
+`metadata.confidence` reports each answer's confidence, and a
+[minimum confidence](../questions.mdx) is compared against it.
+
+| Question | Confidence | Range |
+| --- | --- | --- |
+| Yes/no | `\|2p - 1\|`, where `p` is the probability of yes | `0` to `1` |
+| Multiple choice | OpenAI's confidence for the chosen option | `0` to `1` |
+
+For yes/no questions the API returns only the probability of yes, so the decision model
+derives the confidence from it: an even split is `0` and certainty is `1`. The default of
+`0.5` makes a yes/no answer `Uncertain` when the probability of yes is between `0.25` and
+`0.75`. Confidence scales differ between decision models, so retune your thresholds when
+you switch to OpenAI from another decision model.
+
+## Refusals
+
+The API can refuse a question while still answering the others. A refused question's
+answer is `Uncertain`, with no probabilities and a confidence of `0`, so the other answers
+in the same `ask` stay usable. If the refused question sets `uncertainty: false`, the
+decision model throws a `ModelError` instead, because that question doesn't allow
+`Uncertain`.
+
+## Input
+
+A string is sent as the request's text input. Content blocks and messages are sent as
+JSON text. Image, audio, video, and document bytes aren't supported. The decision model
+doesn't limit the number of questions or choices; the API applies its own limits, such
+as 400 questions per request.
+
+## Timeouts and retries
+
+Requests use the `openai` defaults: a 10-minute timeout for each attempt, and up to 2
+retries for connection errors and HTTP 408, 409, 429, and 5xx. Change them with
+`timeout` and `maxRetries` in `clientConfig`, or on the `client` you pass:
+
+```typescript
+--8<-- "user-guide/sdk/decision-models/models/openai_imports.ts:timeout_imports"
+
+--8<-- "user-guide/sdk/decision-models/models/openai.ts:timeout"
+```
+
+A `cancelSignal` passed to `ask` aborts the request.
+
+## Errors
+
+Beyond the [validation errors](../questions.mdx#validation), `ask` raises:
+
+| Error | When |
+| --- | --- |
+| `ModelThrottledError` | OpenAI returned HTTP 429, 503, or 529. Retry with backoff. |
+| `ContextWindowOverflowError` | The input exceeds the model's token limit: HTTP 413, or HTTP 400 reporting the token limit. Shorten the input. |
+| `ModelError` | Any other failed request, such as an invalid API key, a network failure, or a cancelled call. |
+| `ModelError` | A refused question that sets `uncertainty: false`, or a question the response doesn't answer. |
+
+For a failed request, the message includes OpenAI's, and the error keeps the `openai`
+error as its `cause`. A call whose `cancelSignal` was already aborted keeps the abort
+reason instead. Check for the two specific errors first.
