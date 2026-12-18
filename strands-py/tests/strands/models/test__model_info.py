@@ -236,6 +236,13 @@ def test_loader_treats_a_prompt_caching_value_this_version_does_not_know_as_unkn
     assert _section(entry, "capabilities", _CAPABILITY_FIELDS, ModelCapabilities) == ModelCapabilities(stateful=False)
 
 
+@pytest.mark.parametrize("value", ["server", True, None])
+def test_loader_treats_a_deferred_tool_loading_value_this_version_does_not_know_as_unknown(value):
+    entry = {"capabilities": {"deferredToolLoading": value, "stateful": False}}
+
+    assert _section(entry, "capabilities", _CAPABILITY_FIELDS, ModelCapabilities) == ModelCapabilities(stateful=False)
+
+
 @pytest.mark.parametrize("entry", [{}, {"capabilities": None}, {"capabilities": "cachePoints"}])
 def test_loader_returns_an_empty_section_when_the_section_is_missing_or_not_an_object(entry):
     assert _section(entry, "capabilities", _CAPABILITY_FIELDS, ModelCapabilities) == ModelCapabilities()

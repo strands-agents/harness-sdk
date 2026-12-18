@@ -23,7 +23,6 @@ import json
 import logging
 import mimetypes
 import os
-import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from contextlib import asynccontextmanager
@@ -94,7 +93,12 @@ from ._model_info import (  # noqa: E402
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args  # noqa: E402
 from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
-from ._tool_references import reference_text, stub, with_tool_reference_text  # noqa: E402
+from ._tool_references import (  # noqa: E402
+    reference_text,
+    stub,
+    with_foreign_server_tool_loads,
+    with_tool_reference_text,
+)
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
 from .openai import _format_document_filename  # noqa: E402
@@ -382,10 +386,10 @@ def _loaded_functions(tools: list[Any]) -> list[str]:
         elif tool.get("type") == "namespace":
             names.extend(inner["name"] for inner in tool.get("tools") or [] if inner.get("type") == "function")
     if tools and not names:
-        warnings.warn(
-            f"provider=<openai>, tool_types=<{','.join(str(tool.get('type')) for tool in tools)}> | tool search output "
-            "loaded no function the sdk reads | its loads are not tracked",
-            stacklevel=1,
+        logger.warning(
+            "provider=<openai>, tool_types=<%s> | tool search output loaded no function the sdk reads"
+            " | its loads are not tracked",
+            ",".join(str(tool.get("type")) for tool in tools),
         )
     return names
 
@@ -603,7 +607,9 @@ class OpenAIResponsesModel(Model):
             # system_prompt_content is not used; this provider only accepts system_prompt as a plain string,
             # matching the behavior of stream(). The caller always provides system_prompt alongside
             # system_prompt_content, so the plain string is always available.
-            request = self._format_request(messages, tool_specs, system_prompt)
+            # The count request sends no tool search, so it takes the searches in history as their loads in text.
+            counted = with_foreign_server_tool_loads(messages, tool_specs or [], None)
+            request = self._format_request(counted, tool_specs, system_prompt)
             # Keep only fields accepted by input_tokens.count
             count_tokens_fields = {"model", "input", "instructions", "tools"}
             request = {k: request[k] for k in request.keys() & count_tokens_fields}

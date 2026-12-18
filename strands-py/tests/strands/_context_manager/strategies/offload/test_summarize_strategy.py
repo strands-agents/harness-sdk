@@ -664,6 +664,28 @@ class TestRunSummaryReplaysTheAgentRequest:
         assert tru_kwargs["deferred_tools"] == frozenset({"shell"})
 
     @pytest.mark.asyncio
+    async def test_sends_the_tool_search_of_the_agents_latest_model_call(self, mock_agent, alist):
+        loader = {"name": "search_tools", "description": "Find tools.", "inputSchema": {"json": {"type": "object"}}}
+        model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+        messages = self._messages()
+        mock_agent.messages = messages
+        await alist(
+            ModelProxy(model, mock_agent).stream(
+                messages, [*AGENT_TOOLS, loader], None, deferred_tools=frozenset({"shell"}), tool_search="client"
+            )
+        )
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
+
+        tru_kwargs = mock_agent.model.summarize.await_args.kwargs
+        assert (tru_kwargs["tool_specs"], tru_kwargs["deferred_tools"], tru_kwargs["tool_search"]) == (
+            [*AGENT_TOOLS, loader],
+            frozenset({"shell"}),
+            "client",
+        )
+
+    @pytest.mark.asyncio
     async def test_sends_the_tools_in_the_same_sorted_order_as_the_model_call(self, mock_agent):
         # The summary must send the same tools block as the main loop to keep the cache and thinking valid (#5700).
         mock_agent.tool_registry = ToolRegistry(sort_tool_specs=True)

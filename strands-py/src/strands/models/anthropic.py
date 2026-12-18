@@ -341,7 +341,9 @@ def _with_listed_tool_search_results(messages: Messages, listed: Collection[str]
         server_tool = block["serverTool"]
         data = server_tool["providerData"]["data"]
         content = data["content"]
-        references = [reference for reference in content["tool_references"] if reference["tool_name"] in listed]
+        references = [
+            reference for reference in content.get("tool_references") or [] if reference.get("tool_name") in listed
+        ]
         listed_data = {**data, "content": {**content, "tool_references": references}}
         return {
             "serverTool": ServerToolBlock(

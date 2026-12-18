@@ -4916,6 +4916,21 @@ class TestToolSearch:
             {"type": "text", "text": "Done."},
         ]
 
+    def test_drops_a_nameless_reference_from_a_result_that_loaded_a_tool_the_request_doesnt_list(self, model):
+        references = [{"type": "tool_reference"}, {"type": "tool_reference", "tool_name": "removed_tool"}]
+        result = {**self.result, "content": {"type": "tool_search_tool_search_result", "tool_references": references}}
+        assistant = {
+            "role": "assistant",
+            "content": [self.server_tool(self.call), self.server_tool(result, ["removed_tool"])],
+        }
+
+        request = self.request(model, [self.user("Hi"), assistant, self.user("Thanks")])
+
+        assert request["messages"][1]["content"] == [
+            self.call,
+            {**result, "content": {**result["content"], "tool_references": []}},
+        ]
+
     def history(self) -> list[dict]:
         return [
             self.user("Hi"),
@@ -4949,15 +4964,24 @@ class TestToolSearch:
         anthropic_client.messages.count_tokens = unittest.mock.AsyncMock(return_value=response)
         model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1, use_native_token_count=True)
         deferred = frozenset({"get_weather", "get_forecast"})
+        city = {"type": "object", "properties": {"city": {"type": "string"}}}
+        weather = {**self.weather, "inputSchema": {"json": city}}
 
         count = await ModelProxy(model).count_tokens(
-            self.history(), self.tool_specs, deferred_tools=deferred, tool_search="auto"
+            self.history(), [self.search_tools, weather, self.forecast], deferred_tools=deferred, tool_search="auto"
         )
 
         assert count == 7
         request = anthropic_client.messages.count_tokens.call_args.kwargs
         assert request["messages"][1]["content"] == [
-            {"type": "text", "text": 'get_weather parameters: {"type":"object"}'},
+            {
+                "type": "text",
+                "text": 'get_weather parameters: {"type":"object","properties":{"city":{"type":"string"}}}',
+            },
             {"type": "text", "text": "Found it."},
         ]
-        assert all("defer_loading" not in tool for tool in request["tools"])
+        assert request["tools"] == [
+            {"name": "search_tools", "description": "Load tools.", "input_schema": {"type": "object"}},
+            {"name": "get_weather", "description": "Get the weather.", "input_schema": city},
+            {"name": "get_forecast", "description": "Get a forecast.", "input_schema": {"type": "object"}},
+        ]

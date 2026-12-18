@@ -2,7 +2,6 @@ import copy
 import logging
 import os
 import unittest.mock
-import warnings
 from types import SimpleNamespace
 
 import httpx
@@ -3658,7 +3657,9 @@ class TestToolSearch:
             "tool_search": "auto" if on_server else "client",
         }
 
-    async def run(self, options, agenerator, alist, *, model_id="gpt-5.4", messages=None, events=(), params=None):
+    async def run(
+        self, options, agenerator, alist, *, model_id="gpt-5.4", messages=None, events=(), params=None, **config
+    ):
         """The request a call with these options sends, and the content of the message these events aggregate to."""
         client = unittest.mock.AsyncMock()
         client.base_url = self.openai_api
@@ -3668,7 +3669,7 @@ class TestToolSearch:
             _completed(),
         ]
         client.responses.create = unittest.mock.AsyncMock(return_value=agenerator(stream))
-        model = OpenAIResponsesModel(client=client, model_id=model_id, params=params or {})
+        model = OpenAIResponsesModel(client=client, model_id=model_id, params=params or {}, **config)
         options = dict(options)
         tool_specs = options.pop("tool_specs")
         model_stream = model.stream(messages or [self.user("Hi")], tool_specs, **options)
@@ -3700,6 +3701,89 @@ class TestToolSearch:
             model = OpenAIResponsesModel(client=client, model_id=model_id)
 
         assert model.model_info.capabilities.deferred_tool_loading == expected
+
+    @pytest.mark.parametrize(
+        ("env_base_url", "mantle", "expected"),
+        [
+            (None, False, "native"),
+            (openai_api, False, "native"),
+            ("https://gateway.example.com/v1", False, "stubs"),
+            (None, True, "stubs"),
+        ],
+        ids=[
+            "the default base URL",
+            "OPENAI_BASE_URL on the OpenAI API",
+            "OPENAI_BASE_URL elsewhere",
+            "Bedrock Mantle",
+        ],
+    )
+    def test_defers_tools_natively_by_where_a_client_it_builds_sends_requests(
+        self, monkeypatch, env_base_url, mantle, expected
+    ):
+        if env_base_url is None:
+            monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        else:
+            monkeypatch.setenv("OPENAI_BASE_URL", env_base_url)
+        config = {"bedrock_mantle_config": {"region": "us-east-1"}} if mantle else {}
+
+        model = OpenAIResponsesModel(model_id="openai.gpt-5.4" if mantle else "gpt-5.4", **config)
+
+        assert model.model_info.capabilities.deferred_tool_loading == expected
+
+    @pytest.mark.asyncio
+    async def test_counts_natively_with_its_tool_search_in_the_history_as_the_loads_in_text(self):
+        client = unittest.mock.AsyncMock()
+        client.base_url = self.openai_api
+        client.responses.input_tokens.count = unittest.mock.AsyncMock(return_value=SimpleNamespace(input_tokens=7))
+        model = OpenAIResponsesModel(client=client, model_id="gpt-5.4", use_native_token_count=True)
+        search_output = {
+            "type": "tool_search_output",
+            "call_id": None,
+            "execution": "server",
+            "status": "completed",
+            "tools": [{"type": "namespace", "name": "get_weather", "tools": [self.function_tool(self.weather, True)]}],
+        }
+        messages = [
+            self.user("Hi"),
+            {
+                "role": "assistant",
+                "content": [
+                    self.server_tool({"type": "tool_search_call", "call_id": None, "execution": "server"}),
+                    self.server_tool(search_output, ["get_weather"]),
+                    {
+                        "toolUse": {
+                            "name": "get_weather",
+                            "toolUseId": "call_1",
+                            "input": {"city": "Paris"},
+                            "providerData": self.call_data("get_weather"),
+                        }
+                    },
+                ],
+            },
+            self.sunny(),
+        ]
+
+        assert await model.count_tokens(messages, self.tool_specs) == 7
+        request = client.responses.input_tokens.count.call_args.kwargs
+        assert request["input"] == [
+            {"role": "user", "content": [{"type": "input_text", "text": "Hi"}]},
+            {
+                "role": "assistant",
+                "content": 'get_weather parameters: {"type":"object","properties":{"city":{"type":"string"}}}',
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "get_weather",
+                "arguments": '{"city": "Paris"}',
+                "namespace": "get_weather",
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "Sunny.",
+            },
+        ]
 
     def test_defers_tools_natively_with_an_httpx_url_base_url_in_client_args(self):
         model = OpenAIResponsesModel(client_args={"base_url": httpx.URL(self.openai_api)}, model_id="gpt-5.4")
@@ -3881,7 +3965,7 @@ class TestToolSearch:
         ids=["none for a search that loaded nothing", "none with a warning for tools it can not read"],
     )
     @pytest.mark.asyncio
-    async def test_names_as_loaded(self, agenerator, alist, tools, warned):
+    async def test_names_as_loaded(self, agenerator, alist, caplog, tools, warned):
         search_output = {
             "type": "tool_search_output",
             "call_id": None,
@@ -3890,8 +3974,7 @@ class TestToolSearch:
             "tools": tools,
         }
 
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        with caplog.at_level(logging.WARNING, logger="strands.models.openai_responses"):
             _, content = await self.run(
                 self.deferring(True),
                 agenerator,
@@ -3900,7 +3983,7 @@ class TestToolSearch:
             )
 
         assert content == [self.server_tool(search_output)]
-        assert len([warning for warning in caught if "tool search output" in str(warning.message)]) == warned
+        assert caplog.text.count("tool search output loaded no function the sdk reads") == warned
 
     @pytest.mark.asyncio
     async def test_turns_a_client_tool_search_call_into_a_search_tools_call(self, agenerator, alist):
@@ -4151,6 +4234,55 @@ class TestToolSearch:
             "name": "get_weather",
             "arguments": '{"city": "Paris"}',
         }
+
+    @pytest.mark.asyncio
+    async def test_sends_a_client_tool_search_on_a_cached_request(self, agenerator, alist):
+        messages = [
+            self.user("Hi"),
+            {
+                "role": "assistant",
+                "content": [
+                    {"toolUse": {"name": "search_tools", "toolUseId": "call_9", "input": {"names": ["get_weather"]}}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "toolResult": {
+                            "toolUseId": "call_9",
+                            "status": "success",
+                            "content": [{"toolReference": {"name": "get_weather"}}],
+                        }
+                    }
+                ],
+            },
+        ]
+
+        request, _ = await self.run(
+            self.deferring(), agenerator, alist, model_id="gpt-5.6", messages=messages, cache_config=CacheConfig()
+        )
+
+        assert request["input"] == [
+            {
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Hi", "prompt_cache_breakpoint": {"mode": "explicit"}}],
+            },
+            {
+                "type": "tool_search_call",
+                "call_id": "call_9",
+                "execution": "client",
+                "status": "completed",
+                "arguments": {"names": ["get_weather"]},
+            },
+            {
+                "type": "tool_search_output",
+                "call_id": "call_9",
+                "execution": "client",
+                "status": "completed",
+                "tools": [self.function_tool(self.weather, True)],
+            },
+        ]
 
     @pytest.mark.asyncio
     async def test_puts_a_call_another_model_made_to_a_tool_a_client_tool_search_loaded_in_that_tools_namespace(

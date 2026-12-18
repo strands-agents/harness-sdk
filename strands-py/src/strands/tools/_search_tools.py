@@ -195,12 +195,13 @@ async def _searched(strategy: ToolSearchStrategy, context: ToolSearchContext) ->
     picked = await strategy.search(context)
     if picked is None:
         picked = _keyword_search(context.query, context.tools, context.limit)
-    found = [
-        candidate
-        for index, candidate in enumerate(picked)
-        if any(candidate is offered for offered in context.tools)
-        and not any(candidate is earlier for earlier in picked[:index])
-    ]
+    offered = {id(tool) for tool in context.tools}
+    seen: set[int] = set()
+    found = []
+    for candidate in picked:
+        if id(candidate) in offered and id(candidate) not in seen:
+            seen.add(id(candidate))
+            found.append(candidate)
     if len(found) < len(picked):
         warnings.warn(
             f"search_strategy=<{type(strategy).__name__}> | search strategy returned tools it was not given or "

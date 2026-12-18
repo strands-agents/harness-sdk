@@ -9317,3 +9317,16 @@ async def test_stream_sends_a_deferred_tool_as_a_full_spec_when_called_directly_
     assert bedrock_client.converse_stream.call_args.kwargs["toolConfig"]["tools"] == [
         {"toolSpec": {"name": "calculator", "description": "Calculate", "inputSchema": {"json": input_schema}}}
     ]
+
+
+def test_format_request_leaves_out_a_server_tool_block_another_provider_ran(model):
+    server_tool = {
+        "loadedTools": ["get_weather"],
+        "providerData": {"provider": "anthropic", "modelId": "claude-sonnet-4-6", "data": {"type": "server_tool_use"}},
+    }
+    messages = [
+        {"role": "user", "content": [{"text": "Hi"}]},
+        {"role": "assistant", "content": [{"serverTool": server_tool}, {"text": "Done."}]},
+    ]
+
+    assert model.format_request(messages)["messages"][1]["content"] == [{"text": "Done."}]

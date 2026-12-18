@@ -13,7 +13,7 @@ import pytest
 from strands import Agent, tool
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.types import ContextState
-from strands.context_manager import KeywordToolSearchStrategy
+from strands.context_manager import KeywordToolSearchStrategy, ToolSearchContext
 from strands.hooks import BeforeToolCallEvent
 from strands.models import ModelCapabilities, ModelInfo, ModelLimits, ModelRouter
 from strands.models._model_proxy import _count_request_tokens
@@ -898,6 +898,7 @@ class TestSearch:
             tools=WEATHER_TOOLS,
             strategy=strategy,
         )
+        self.agent = agent
         agent("Find the tools.")
         return tool_result(agent, 2)
 
@@ -930,8 +931,11 @@ class TestSearch:
     def test_rejects_a_query_asking_for_more_than_20_tools(self):
         result = self.search_result({"query": "weather", "limit": 21})
 
-        assert result["status"] == "error"
-        assert "limit" in json.dumps(result["content"])
+        assert result == {
+            "toolUseId": "search-1",
+            "status": "error",
+            "content": [{"text": "Error: limit=21 is invalid: expected a whole number from 1 to 20"}],
+        }
 
     def test_search_strategy_loads_what_it_picks_without_tools_it_may_not_return_or_repeats_and_at_most_the_limit(
         self,
@@ -946,18 +950,13 @@ class TestSearch:
         with pytest.warns(UserWarning, match="search strategy returned tools it was not given or repeated a tool"):
             result = self.searched_by(strategy, {"query": "rain", "limit": 2})
 
-        assert result["content"] == [
-            {"toolReference": {"name": "get_forecast"}},
-            {"toolReference": {"name": "get_weather"}},
-        ]
+        assert result == {
+            "toolUseId": "search-1",
+            "status": "success",
+            "content": [{"toolReference": {"name": "get_forecast"}}, {"toolReference": {"name": "get_weather"}}],
+        }
         context = strategy.contexts[0]
-        assert (context.query, context.limit) == ("rain", 2)
-        assert [candidate.tool_name for candidate in context.tools] == [
-            "get_weather",
-            "get_forecast",
-            "create_ticket",
-            "weather",
-        ]
+        assert context == ToolSearchContext(query="rain", tools=WEATHER_TOOLS, limit=2, agent=self.agent)
         assert isinstance(context.cancel_signal, threading.Event)
 
     def test_search_strategy_searches_only_the_tools_the_call_does_not_name(self):
