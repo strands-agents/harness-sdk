@@ -533,6 +533,40 @@ experimental: true
 
 Renders a tip aside warning the feature may change in future versions.
 
+### `pageType`
+
+Says what kind of page this is, so code can ask the page instead of guessing
+from its URL. The only value today is `api`, which every page under
+`docs/api/` gets from `docs/api/_meta.yml`. The JSON-LD type in `Head.astro`
+(`APIReference`) and the API sections of `llms.txt` and `llms-full.txt` read
+it. Checks about an API page's SDK language still use the
+`docs/api/<language>/` path.
+
+### Folder metadata (`_meta.yml`)
+
+A `_meta.yml` in a folder under `src/content/` gives every docs page in that
+folder and its subfolders the same frontmatter values:
+
+```yaml
+# src/content/docs/api/_meta.yml
+pageType: api
+```
+
+- The nearest `_meta.yml` wins over ones higher up, and a page's own
+  frontmatter wins over all of them.
+- Only the keys in `folderMetaSchema` (`src/util/folder-meta.ts`) are allowed.
+  An unknown key, such as `title`, or a bad value fails the build and names the
+  file. To let folders set another field, add it there.
+- The values are merged before the collection schema runs, so they're checked
+  and appear in `entry.data` like hand-written frontmatter.
+- `withFolderMeta` wraps the docs collection's `glob()` loader. It mixes a hash
+  of every `_meta.yml` into each page's digest, so editing one re-parses pages
+  on the next build. In `astro dev` it re-syncs the pages under the folder.
+- `_meta.yml` doesn't match the `*.{md,mdx}` page patterns, so it never becomes
+  a page. A folder that is a symlink into `.build/` (generated API or imported
+  docs) can't hold a committed `_meta.yml`. Put it in a parent folder, as
+  `docs/api/_meta.yml` does, or have the generator write it.
+
 ### Rendering Order
 
 When multiple fields are set, banners render top to bottom: experimental → external preview →
