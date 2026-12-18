@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4626 (4578 unit, 48 integ) |
+| Ported cases | 4630 (4582 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -544,16 +544,18 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.invocation-context.test.ts`
 
 - Rust tests: `strands/tests/agent_invocation.rs`
-- Ported / total: 13 / 20
+- Ported / total: 17 / 20
 - Gaps:
   - Not ported: the frozen bag (JS-only), "rejects an invocation context the SDK did not create" (no public
     constructor), "folds an auxiliary call into the request total" (crate-internal `auxiliary`, covered in
     `agent/invocation_context.rs`).
   - Contexts come from earlier calls, so one turn count includes the setup call.
-  - Not ported yet: "records the usage streamed before a failure retried by %s, matching the streamed metadata",
-    "counts the usage streamed before a retried failure toward the token limits", "meters a finished call whose wrap
-    middleware throws, as the request does", "counts the usage of a call cancelled on its %s, in the request and the
-    metrics"
+  - The usage-on-failure cases of [#5881](https://github.com/strands-agents/harness-sdk/pull/5881) are ported; the
+    two `it.each` tables loop in one test each.
+  - Rust adds usage counted when the agent stream is dropped after the metadata or while a wrap middleware awaits
+    after `Done`, and when a wrap middleware drops the model stream after the metadata. TS loses the first and last of
+    these, a TS bug ([#7220](https://github.com/strands-agents/harness-sdk/issues/7220)).
+  - Rust adds tests for the model terminal's cancel and stream-ends-without-a-result branches
 
 ### `src/agent/__tests__/agent.model-retry.test.ts`
 
@@ -1054,8 +1056,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported: "sends and counts well-formed text and leaves the messages it was given unchanged" (lone surrogates, see
     DIVERGENCES).
   - Rust adds client-side `summarize` rendering through the proxy.
-  - Not ported yet: "closes the model stream when the consumer stops early"
-    ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)) and the three server tool block cases of
+  - Not ported: "closes the model stream when the consumer stops early"
+    ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)). Rust records usage in the agent's model
+    terminal, and dropping a Rust stream closes it.
+  - Not ported yet: the three server tool block cases of
     [#6404](https://github.com/strands-agents/harness-sdk/pull/6404) (Rust has no `ServerToolBlock`): "sends a block to
     a natively deferring model of the provider that wrote it", "sends the tools a block loaded as text to %s", "keeps a
     turn that held only a block that loaded nothing as blank text"
