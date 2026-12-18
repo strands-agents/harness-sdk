@@ -1,5 +1,5 @@
-//! These assert the [`ModelPlan`] the provider is built from. Cases for the providers this crate
-//! does not support (`google`, `ollama`, `litellm`) assert the unsupported-provider error.
+//! These assert the [`ModelPlan`] the provider is built from. Cases for `google`, which this crate
+//! does not support yet, assert the unsupported-provider error.
 
 use std::sync::Arc;
 
@@ -439,7 +439,7 @@ mod resolve_model {
     fn rejects_an_unknown_provider() {
         assert_eq!(
             error("mistral/whatever", Effort::Auto),
-            "Unknown model provider \"mistral\" in \"mistral/whatever\". Supported providers: anthropic, bedrock, bedrock-mantle, openai. Pass a Model instance for anything else."
+            "Unknown model provider \"mistral\" in \"mistral/whatever\". Supported providers: anthropic, bedrock, bedrock-mantle, litellm, ollama, openai. Pass a Model instance for anything else."
         );
     }
 
@@ -450,12 +450,87 @@ mod resolve_model {
 
     #[test]
     fn rejects_the_providers_rust_does_not_support_yet() {
-        for provider in ["google", "ollama", "litellm"] {
+        assert_eq!(
+            error("google/x", Effort::Auto),
+            "model provider \"google\" is not supported in Rust yet"
+        );
+    }
+
+    #[test]
+    fn points_ollama_and_litellm_at_their_local_openai_compatible_servers() {
+        for (spec, provider, model_id, base_url) in [
+            ("ollama/llama3", Provider::Ollama, "llama3", "http://127.0.0.1:11434/v1"),
+            (
+                "litellm/gpt-4o",
+                Provider::LiteLLM,
+                "gpt-4o",
+                "http://127.0.0.1:4000/v1",
+            ),
+        ] {
             assert_eq!(
-                error(&format!("{provider}/x"), Effort::Auto),
-                format!("model provider \"{provider}\" is not supported in Rust yet")
+                plan_with(spec, Effort::Auto, true, true, false).unwrap(),
+                ModelPlan {
+                    spec: spec.to_owned(),
+                    provider,
+                    model_id: model_id.to_owned(),
+                    max_tokens: None,
+                    caching: false,
+                    additional_request_fields: None,
+                    params: None,
+                    anthropic_tools: None,
+                    region: None,
+                    anthropic_messages: false,
+                    base_url: Some(base_url.to_owned()),
+                }
             );
         }
+    }
+
+    #[test]
+    fn reads_the_ollama_and_litellm_base_urls_from_the_environment() {
+        for (var, value, base_url) in [
+            ("OLLAMA_HOST", "http://gpu-box:11434", "http://gpu-box:11434/v1"),
+            ("OLLAMA_HOST", "http://gpu-box:11434/v1/", "http://gpu-box:11434/v1"),
+            (
+                "LITELLM_BASE_URL",
+                "https://proxy.example.com/",
+                "https://proxy.example.com/v1",
+            ),
+            (
+                "LITELLM_BASE_URL",
+                "https://proxy.example.com/v1",
+                "https://proxy.example.com/v1",
+            ),
+        ] {
+            let spec = if var == "OLLAMA_HOST" {
+                "ollama/llama3"
+            } else {
+                "litellm/gpt-4o"
+            };
+            let resolved = plan_model(spec, ModelRequest::default(), &env(&[(var, value)])).unwrap();
+            assert_eq!(resolved.base_url.as_deref(), Some(base_url), "{var}={value}");
+        }
+    }
+
+    #[test]
+    fn warns_on_default_caching_and_rejects_explicit_caching_on_ollama() {
+        let (logs, _guard) = record_logs();
+        assert!(
+            !plan_with("ollama/llama3", Effort::Auto, false, true, false)
+                .unwrap()
+                .caching
+        );
+        assert!(
+            logs.lines("WARN")
+                .iter()
+                .any(|line| line.contains("provider=<ollama> | prompt caching not supported by this provider"))
+        );
+        assert_eq!(
+            plan_with("ollama/llama3", Effort::Auto, false, true, true)
+                .unwrap_err()
+                .to_string(),
+            "Provider \"ollama\" does not support prompt caching. Providers with caching: anthropic, bedrock, bedrock-mantle, litellm, openai. Pass caching: false, or switch to a supported provider."
+        );
     }
 
     #[test]
@@ -980,6 +1055,22 @@ mod resolve_model {
         assert!(logs.lines("WARN").is_empty());
     }
 
+    #[test]
+    fn does_not_warn_when_caching_is_supported_for_litellm() {
+        let (logs, _guard) = record_logs();
+        plan_with("litellm/gpt-4o", Effort::Auto, false, true, false).unwrap();
+        assert!(logs.lines("WARN").is_empty());
+    }
+
+    #[test]
+    fn builds_litellm_with_explicit_caching_and_sets_no_cache_config() {
+        assert!(
+            !plan_with("litellm/gpt-4o", Effort::Auto, false, true, true)
+                .unwrap()
+                .caching
+        );
+    }
+
     #[cfg(not(feature = "anthropic"))]
     #[test]
     fn rejects_a_provider_whose_feature_is_disabled() {
@@ -1006,6 +1097,80 @@ mod resolve_model {
         );
     }
 
+    /// Answers one Chat Completions request and returns its request line and `authorization` header.
+    #[cfg(feature = "openai")]
+    async fn serve_one_chat_completion(listener: tokio::net::TcpListener) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0, "connection closed before the request headers arrived");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        let head = String::from_utf8_lossy(&request).to_lowercase();
+        let delta = json!({ "choices": [{ "index": 0, "delta": { "content": "hi" } }] });
+        let stop = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+        let body = format!("data: {delta}\n\ndata: {stop}\n\ndata: [DONE]\n\n");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        head.lines()
+            .filter(|line| line.starts_with("post ") || line.starts_with("authorization:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn sends_ollama_and_litellm_requests_to_the_chat_api_with_their_keys() {
+        for (spec, base_url_var, extra, expected_auth) in [
+            ("ollama/llama3", "OLLAMA_HOST", None, "authorization: bearer ollama"),
+            (
+                "litellm/gpt-4o",
+                "LITELLM_BASE_URL",
+                Some(("LITELLM_API_KEY", "sk-proxy")),
+                "authorization: bearer sk-proxy",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let mut vars = vec![(base_url_var, base_url.as_str())];
+            vars.extend(extra);
+            let resolved = resolve_model(Some(&spec.into()), DEFAULT, ModelRequest::default(), &env(&vars)).unwrap();
+            let server = tokio::spawn(serve_one_chat_completion(listener));
+            let mut agent = strands::Agent::builder()
+                .printer(false)
+                .model(resolved.source)
+                .build()
+                .unwrap();
+            agent.invoke("hello").await.unwrap();
+            assert_eq!(
+                server.await.unwrap(),
+                format!("post /v1/chat/completions http/1.1\n{expected_auth}"),
+                "{spec}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "openai"))]
+    #[test]
+    fn names_the_openai_feature_for_ollama_and_litellm() {
+        for spec in ["ollama/llama3", "litellm/gpt-4o"] {
+            let error = resolve_model(Some(&spec.into()), DEFAULT, ModelRequest::default(), &offline_env())
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!("model '{spec}' requires the strands-harness feature \"openai\"")
+            );
+        }
+    }
+
     #[cfg(all(feature = "bedrock", feature = "anthropic", feature = "mantle"))]
     #[test]
     fn builds_each_provider_from_its_plan() {
@@ -1015,6 +1180,8 @@ mod resolve_model {
             ("anthropic/claude-opus-4-8", "claude-opus-4-8"),
             ("openai/gpt-5.6-sol", "gpt-5.6-sol"),
             ("bedrock-mantle/openai.gpt-6-luna", "openai.gpt-6-luna"),
+            ("ollama/llama3", "llama3"),
+            ("litellm/gpt-4o", "gpt-4o"),
         ] {
             let resolved = resolve_model(Some(&spec.into()), DEFAULT, ModelRequest::default(), &offline_env()).unwrap();
             let ModelSource::Model(model) = resolved.source else {
@@ -1140,6 +1307,8 @@ mod default_effort {
     #[test]
     fn sends_no_reasoning_field_where_high_would_be_rejected() {
         for spec in [
+            "ollama/llama3",
+            "litellm/gpt-4o",
             "bedrock/amazon.nova-pro-v1:0",
             "bedrock/us.anthropic.claude-3-haiku-20240307-v1:0",
             "anthropic/claude-3-haiku-20240307",
@@ -1391,6 +1560,19 @@ mod resolve_web_fetch_model {
                 .iter()
                 .any(|line| line.contains("no small web_fetch summarizer is mapped"))
         );
+    }
+
+    #[test]
+    fn reuses_the_main_model_and_warns_for_ollama_and_litellm() {
+        for main in ["ollama/llama3", "litellm/gpt-4o"] {
+            let (logs, _guard) = record_logs();
+            assert_eq!(summarizer(Some(main), None, &offline_env()).spec, main);
+            assert!(
+                logs.lines("WARN")
+                    .iter()
+                    .any(|line| line.contains("no separate web_fetch summarizer is configured for provider"))
+            );
+        }
     }
 
     #[test]

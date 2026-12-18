@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --harness --write`):
 | In-scope spec files | 24 |
 | Out-of-scope spec files | 0 |
 | TS cases in in-scope rows | 551 (537 unit, 14 integ) |
-| Ported cases | 491 (487 unit, 4 integ) |
+| Ported cases | 492 (488 unit, 4 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 511 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -89,11 +89,11 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `models.test.ts`
 
 - Rust tests: `models/tests.rs`, `model_info/tests.rs`
-- Ported / total: 118 / 129
+- Ported / total: 119 / 129
 - Not ported yet:
-  - the `google` and `litellm` cases: `maps google auto`, `uses the google model id directly`, the `googleSearch`
-    pair, "builds litellm with explicit caching and sets no cacheConfig" and the `google` rows of mixed tables (come
-    later, [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers))
+  - the `google` cases: `maps google auto`, `uses the google model id directly`, the `googleSearch` pair and the
+    `google` rows of mixed tables (come later,
+    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers))
 - Won't port:
   - the region fallback to the AWS config, the endpoint-override table and the `AWS_BEARER_TOKEN_BEDROCK` case (the
     AWS SDK resolves them inside `AnthropicModel::bedrock`)
