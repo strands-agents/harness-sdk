@@ -104,5 +104,6 @@ the count the sweep reports; the sweep then lists the section as stale when N ch
 
 The sweep exits 1 on mistakes in PARITY.md: a spec with two sections, a malformed count, ported above total, ported
 below total with neither `Not ported yet` nor `Won't port`, an out-of-scope section with no `Reason`, or a field the
-format doesn't have. CI runs it on PRs that touch `strands-rs/docs/` or the strands-ts specs. `--write`
+format doesn't have. `--harness` checks [`harness-rs/docs/PARITY.md`](../../harness-rs/docs/PARITY.md) against
+`harness-ts/test` the same way. CI runs both on PRs that touch either map or the TS specs they count. `--write`
 refreshes the totals at the top of the file.

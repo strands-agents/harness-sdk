@@ -59,6 +59,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p strands --no-deps --no-default-features
 cargo +1.96.0 check --workspace --all-features   # MSRV
 cargo deny check
 python3 strands-rs/docs/parity-sweep.py          # PARITY.md is well formed; warns on TS specs with no section
+python3 strands-rs/docs/parity-sweep.py --harness  # the same for harness-rs/docs/PARITY.md
 ```
 
 Redirect long output to a file and read the tail. Run the gates one after another: two cargo commands sharing a target

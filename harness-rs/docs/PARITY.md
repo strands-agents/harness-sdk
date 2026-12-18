@@ -1,5 +1,19 @@
 # Parity map: harness-ts specs to Rust tests
 
+<!-- parity-sweep:begin -->
+Sweep (`python3 strands-rs/docs/parity-sweep.py --harness --write`):
+
+| | Count |
+|---|---|
+| TS spec files | 24 (21 unit, 3 integ) |
+| In-scope spec files | 24 |
+| Out-of-scope spec files | 0 |
+| TS cases in in-scope rows | 551 (537 unit, 14 integ) |
+| Ported cases | 487 (483 unit, 4 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 511 |
+
+The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
+<!-- parity-sweep:end -->
 Counts follow harness-ts in this checkout, as in the strands-ts map. One section per harness-ts spec file; `Ported` counts TS `it(...)` cases (the tool and
 plugin sections count each `it.each` row; the core sections, `prompt.test.ts` to `agent.test.ts`, count an `it.each`
 table once)
@@ -18,7 +32,7 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/file-tools.test.ts`
 
 - Rust tests: `tools/file_tools/tests.rs`
-- Ported / total: 48 / 49
+- Ported / total: 48 / 49 (hand count, 31 call sites)
 - Not ported yet: "defaults to a text placeholder for Bedrock Grok"
 
 ### `tools/shell.test.ts`
@@ -29,7 +43,7 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/web-fetch.test.ts`
 
 - Rust tests: `tools/web_fetch/tests.rs`
-- Ported / total: 36 / 36
+- Ported / total: 36 / 36 (hand count, 21 call sites)
 
 ### `tools/web-search.test.ts`
 
@@ -40,7 +54,7 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/programmatic-tool-caller.test.ts`
 
 - Rust tests: `tools/programmatic_tool_caller/tests.rs`, `tools/programmatic_tool_caller/tests/isolation.rs`
-- Ported / total: 46 / 49
+- Ported / total: 46 / 49 (hand count, 43 call sites)
 - Won't port:
   - "keeps inner calls from changing the parent state" (`ToolAgent::call_tool_without_interrupts` takes no invocation
     state)
@@ -51,7 +65,7 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/subagent.test.ts`
 
 - Rust tests: `agent/tests/subagent_tool.rs`
-- Ported / total: 6 / 6
+- Ported / total: 6 / 6 (hand count, 5 call sites)
 
 ### `plugins/todos.test.ts`
 
