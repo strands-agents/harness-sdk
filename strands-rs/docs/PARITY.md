@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4610 (4564 unit, 46 integ) |
+| Ported cases | 4614 (4568 unit, 46 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -391,10 +391,7 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/agent/__tests__/agent.invocation-context.test.ts`
 
 - Rust tests: `strands/tests/agent_invocation.rs`
-- Ported / total: 13 / 20
-- Not ported yet: "records the usage streamed before a failure retried by %s, matching the streamed metadata", "counts
-  the usage streamed before a retried failure toward the token limits", "meters a finished call whose wrap middleware
-  throws, as the request does", "counts the usage of a call cancelled on its %s, in the request and the metrics"
+- Ported / total: 17 / 20
 - Won't port: the frozen bag (JS-only), "rejects an invocation context the SDK did not create" (no public
   constructor), "folds an auxiliary call into the request total" (crate-internal `auxiliary`)
 
@@ -726,13 +723,14 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/src/models/model_proxy/tests.rs`
 - Ported / total: 34 / 39
-- Not ported yet: "closes the model stream when the consumer stops early"
-  ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)), and the three server tool block cases of
+- Not ported yet: the three server tool block cases of
   [#6404](https://github.com/strands-agents/harness-sdk/pull/6404): "sends a block to a natively deferring model of the
   provider that wrote it", "sends the tools a block loaded as text to %s", "keeps a turn that held only a block that
   loaded nothing as blank text"
-- Won't port: "sends and counts well-formed text and leaves the messages it was given unchanged" (lone surrogates
-  cannot occur in a Rust `String`)
+- Won't port:
+  - "closes the model stream when the consumer stops early" (dropping a Rust stream closes it)
+  - "sends and counts well-formed text and leaves the messages it was given unchanged" (lone surrogates cannot occur
+    in a Rust `String`)
 
 ### `src/models/__tests__/reasoning-provenance.test.ts`
 
