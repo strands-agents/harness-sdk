@@ -242,6 +242,18 @@ class TestWebFetchToolCall:
             await tool(url="https://example.com/", tool_context=ctx)
 
     @pytest.mark.asyncio
+    async def test_tool_context_stays_the_second_positional_argument(self):
+        # offset is keyword-only so pre-offset positional calls keep binding tool_context.
+        def handler(_request: httpx.Request) -> httpx.Response:
+            raise AssertionError("transport should not be called if cancel is pre-set")
+
+        cancel = threading.Event()
+        cancel.set()
+        tool = make_web_fetch(client=_client(handler), mode="markdown")
+        with pytest.raises(asyncio.CancelledError):
+            await tool("https://example.com/", _make_ctx(cancel))
+
+    @pytest.mark.asyncio
     async def test_mid_flight_cancel_aborts_between_chunks(self):
         cancel = threading.Event()
 

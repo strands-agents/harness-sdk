@@ -116,8 +116,9 @@ def make_web_fetch(
     @tool(name=name, description=resolved_description, context=True)
     async def web_fetch_tool_markdown(
         url: str,
-        offset: int = 0,
         tool_context: ToolContext | None = None,
+        *,
+        offset: int = 0,
     ) -> str:
         """Fetches an HTTP(S) URL and returns clean markdown.
 
@@ -149,8 +150,9 @@ def make_web_fetch(
     async def web_fetch_tool_agentic(
         url: str,
         prompt: str,
-        offset: int = 0,
         tool_context: ToolContext | None = None,
+        *,
+        offset: int = 0,
     ) -> str:
         """Fetches an HTTP(S) URL and returns an analyst's answer about it.
 
