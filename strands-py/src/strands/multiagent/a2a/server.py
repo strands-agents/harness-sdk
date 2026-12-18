@@ -206,7 +206,8 @@ class A2AServer:
         """Get the list of skills from Strands agent tools.
 
         Skills represent specific capabilities that the agent can perform.
-        Strands agent tools are adapted to A2A skills.
+        Strands agent tools are adapted to A2A skills. A2A requires at least one tag on a skill,
+        so a tool without tags is tagged with its own name.
 
         Returns:
             list[AgentSkill]: A list of skills this agent provides.
@@ -218,7 +219,7 @@ class A2AServer:
                 name=config["name"],
                 id=config["name"],
                 description=config["description"],
-                tags=tags_by_tool.get(config["name"], []),
+                tags=tags_by_tool.get(config["name"]) or [config["name"]],
             )
             for config in self.strands_agent.tool_registry.get_all_tools_config().values()
         ]

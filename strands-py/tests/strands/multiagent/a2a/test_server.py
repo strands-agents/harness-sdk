@@ -186,7 +186,30 @@ def test_agent_skills_with_single_tool(mock_strands_agent):
     assert skill.name == "calculator"
     assert skill.id == "calculator"
     assert skill.description == "Performs basic mathematical calculations"
-    assert skill.tags == []
+    assert skill.tags == ["calculator"]
+
+
+def test_agent_skills_carry_the_tags_of_the_tools():
+    """A tool's tags reach its skill; a tool without tags is tagged with its name, since A2A requires a tag."""
+
+    @tool(tags=["math", "fast"])
+    def multiply(a: int, b: int) -> int:
+        """Multiply two numbers."""
+        return a * b
+
+    @tool
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    agent = Agent(name="calc", description="Does math", model=MockedModelProvider([]), tools=[multiply, add])
+
+    card = A2AServer(agent_factory=lambda context_id: agent).public_agent_card
+
+    assert list(card.skills) == [
+        AgentSkill(id="multiply", name="multiply", description="Multiply two numbers.", tags=["math", "fast"]),
+        AgentSkill(id="add", name="add", description="Add two numbers.", tags=["add"]),
+    ]
 
 
 def test_agent_skills_with_multiple_tools(mock_strands_agent):
@@ -216,7 +239,7 @@ def test_agent_skills_with_multiple_tools(mock_strands_agent):
         assert skill.name == skill.id  # id should match name
         assert isinstance(skill.description, str)
         assert len(skill.description) > 0
-        assert skill.tags == []
+        assert skill.tags == [skill.name]
 
 
 def test_agent_skills_with_complex_tool_config(mock_strands_agent):
@@ -249,7 +272,7 @@ def test_agent_skills_with_complex_tool_config(mock_strands_agent):
     assert skill.name == "advanced_calculator"
     assert skill.id == "advanced_calculator"
     assert skill.description == "Advanced mathematical operations including trigonometry and statistics"
-    assert skill.tags == []
+    assert skill.tags == ["advanced_calculator"]
 
 
 def test_agent_skills_preserves_tool_order(mock_strands_agent):
@@ -358,7 +381,7 @@ def test_get_skills_from_tools_method(mock_strands_agent):
         assert skill.name == skill.id
         assert isinstance(skill.description, str)
         assert len(skill.description) > 0
-        assert skill.tags == []
+        assert skill.tags == [skill.name]
 
 
 def test_initialization_with_none_skills_uses_tools(mock_strands_agent):
