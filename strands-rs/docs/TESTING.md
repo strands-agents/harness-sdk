@@ -61,11 +61,31 @@ python3 strands-rs/docs/parity-sweep.py --write    # check PARITY.md against the
 
 ## Parity map
 
-[PARITY.md](PARITY.md) has one section per strands-ts spec file, unit (`src/**/__tests__/`) and
-integration (`test/integ/`). A section's heading names its specs in backticks, and its `Ported / total` bullet either
-counts `ported / total` TS cases (an `it.each` table counts once unless the section says otherwise), with the reasons
-for each case not ported under `Gaps`, or says `out of scope` with the reason, linking the RFC decision
-(`team/designs/0022-rust-sdk.md`) where there is one. Write a long `Gaps` value as nested bullets, one per sentence.
+[PARITY.md](PARITY.md) tracks how close each strands-ts spec file is to fully ported, unit (`src/**/__tests__/`) and
+integration (`test/integ/`). It goes away once the in-scope specs have nothing left to port; lasting differences
+belong in [DIVERGENCES.md](DIVERGENCES.md). A section has only these fields:
+
+```markdown
+### `src/vended-tools/edit/__tests__/edit.test.node.ts`
+
+- Rust tests: `strands/src/vended_tools/edit.rs`
+- Ported / total: 27 / 30
+- Not ported yet: "rejects a path whose parent segment is URL-encoded"
+- Won't port: "bound sandbox does not require context" and "unbound sandbox requires context" (a Rust tool always has
+  a context)
+```
+
+- `Rust tests`: the files that hold the port.
+- `Ported / total`: TS cases with a Rust test of the same intent, over all TS cases (an `it.each` table counts once).
+  An out-of-scope spec says `out of scope` and gives a `Reason`, linking the RFC decision
+  (`team/designs/0022-rust-sdk.md`) where there is one.
+- `Not ported yet`: the TS case names still to port, grouped by feature when there are many.
+- `Won't port`: the TS case names Rust can't or won't have, with one short reason per group.
+
+Leave out anything else: how a Rust test is built (a comment in the test, if it matters), Rust-only tests, and which
+Rust test ports which TS case (the Rust test keeps the snake_case TS name, so a search finds it). Rename a Rust test
+whose name has drifted from its TS case instead of recording the mapping.
+
 Counts follow strands-ts in the same checkout; there is no pinned TS commit. After porting, run the sweep from the repo
 root:
 
@@ -76,12 +96,12 @@ python3 strands-rs/docs/parity-sweep.py --write
 It needs only Python 3 and reads `strands-ts` in this checkout (or `--ts-root`/`$STRANDS_TS_ROOT`). For each section
 it prints a `stale:` line when the section's total differs from the TS case count, and a `warning:` line for a TS spec
 with no section. Recount the sections your change touches, so TS cases added since they were last counted go into the
-total and the ones still missing are listed under `Gaps` as `Not ported yet`. Leave the other listed sections to
-whoever next ports them. Don't add notes about cases being "not counted". When a total deliberately differs from the
-sweep's count (`it.each` rows counted one by one, a looped case counted per run), add
-` (hand count, N call sites)` after it, with N the count the sweep reports, and say why under `Gaps`; the sweep then
-lists the section as stale when N changes.
+total and the ones still missing are listed under `Not ported yet`. Leave the other listed sections to whoever next
+ports them. Don't add notes about cases being "not counted". When a total deliberately differs from the sweep's count
+(`it.each` rows counted one by one, a looped case counted per run), add ` (hand count, N call sites)` after it, with N
+the count the sweep reports; the sweep then lists the section as stale when N changes.
 
-The sweep exits 1 on mistakes in PARITY.md: a spec with two sections, a malformed count, ported above total, or an
-out-of-scope section with no reason. CI runs it on PRs that touch `strands-rs/docs/` or the strands-ts specs. `--write`
+The sweep exits 1 on mistakes in PARITY.md: a spec with two sections, a malformed count, ported above total, ported
+below total with neither `Not ported yet` nor `Won't port`, an out-of-scope section with no `Reason`, or a field the
+format doesn't have. CI runs it on PRs that touch `strands-rs/docs/` or the strands-ts specs. `--write`
 refreshes the totals at the top of the file.

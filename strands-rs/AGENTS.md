@@ -145,6 +145,7 @@ other. `cargo publish` by hand fails: `0.0.0` is the reserved placeholder on cra
 ## Tests
 
 Follow [docs/TESTING.md](docs/TESTING.md). Port the TS spec that covers the code, keep the snake_case form of each TS
-`it(...)` name, and record the mapping in [docs/PARITY.md](docs/PARITY.md). Then run
+`it(...)` name, and update the spec's section in [docs/PARITY.md](docs/PARITY.md) (counts and the cases left, not how
+the test is built). Then run
 `python3 strands-rs/docs/parity-sweep.py --write` and recount any section it lists as `stale:` that your change touches;
 leave the others (see [Parity map](docs/TESTING.md#parity-map)).
