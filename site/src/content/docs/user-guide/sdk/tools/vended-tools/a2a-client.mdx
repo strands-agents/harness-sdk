@@ -91,7 +91,7 @@ agent = Agent(tools=[a2a_client])
 agent("What has the research agent found recently?")
 ```
 
-`discover` returns the agent card as A2A 1.0 JSON: camelCase keys, with the endpoint URLs under `supportedInterfaces`.
+`discover` returns the agent card as JSON with camelCase keys, in the form of the installed `a2a-sdk`: with 1.x the endpoint URLs are under `supportedInterfaces`, with 0.3 the endpoint is in `url`.
 
 </Tab>
 <Tab label="Rust">
