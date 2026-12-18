@@ -9,15 +9,15 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use opentelemetry::Context;
 use opentelemetry::baggage::{Baggage, BaggageExt};
-use opentelemetry::trace::{FutureExt as _, SpanId, Status};
+use opentelemetry::trace::{FutureExt as _, SpanId, Status, TraceContextExt as _};
 use opentelemetry_sdk::trace::SpanData;
 use serde_json::json;
 use tracing::Instrument;
 
 use crate::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeToolCallEvent, MessageAddedEvent};
 use crate::middleware::InvokeModelStage;
-use crate::models::Model;
-use crate::models::streaming::Usage;
+use crate::models::streaming::{ModelStreamEvent, Usage};
+use crate::models::{BaseModelConfig, BoxStream, Model, ModelRequest};
 use crate::retry::{
     ConstantBackoff, ConstantBackoffOptions, DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, RetryStrategy,
 };
@@ -1217,4 +1217,84 @@ async fn ends_the_tool_span_without_a_result_or_error_when_a_tool_interrupts() {
     assert!(events(span, "gen_ai.choice").is_empty());
     assert!(exceptions(span).is_empty());
     assert!(!matches!(span.status, Status::Error { .. }), "{:?}", span.status);
+}
+
+type Seen = Arc<Mutex<Vec<(Option<&'static str>, SpanId)>>>;
+
+/// Wraps a mock model and records the current tracing span's name and OpenTelemetry span id when the
+/// stream is created and around each step of polling it; with `fail`, the stream errors after its first event.
+struct ProbeModel {
+    inner: MockModel,
+    seen: Seen,
+    fail: bool,
+}
+
+fn current_span() -> (Option<&'static str>, SpanId) {
+    let name = tracing::Span::current().metadata().map(|metadata| metadata.name());
+    (name, Context::current().span().span_context().span_id())
+}
+
+#[async_trait::async_trait]
+impl Model for ProbeModel {
+    fn stream(&self, request: ModelRequest) -> BoxStream<'static, crate::Result<ModelStreamEvent>> {
+        let seen = self.seen.clone();
+        let fail = self.fail;
+        seen.lock().unwrap().push(current_span());
+        let mut inner = self.inner.stream(request);
+        Box::pin(async_stream::stream! {
+            while let Some(event) = inner.next().await {
+                seen.lock().unwrap().push(current_span());
+                yield event;
+                seen.lock().unwrap().push(current_span());
+                tokio::task::yield_now().await;
+                seen.lock().unwrap().push(current_span());
+                if fail {
+                    yield Err(Error::other("boom"));
+                    return;
+                }
+            }
+        })
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        self.inner.get_config()
+    }
+
+    fn update_config(&self, config: BaseModelConfig) -> crate::Result<()> {
+        self.inner.update_config(config)
+    }
+}
+
+fn probe_agent(seen: &Seen, fail: bool) -> Agent {
+    let model = ProbeModel {
+        inner: MockModel::new().with_turn("Hello"),
+        seen: seen.clone(),
+        fail,
+    };
+    Agent::builder().model(model).printer(false).build().unwrap()
+}
+
+#[tokio::test]
+async fn keeps_the_chat_span_active_across_every_step_of_the_model_stream() {
+    let capture = capture_spans();
+    let seen = Seen::default();
+
+    probe_agent(&seen, false).invoke("Hi").await.unwrap();
+
+    let chat = (Some("chat"), capture.span("chat").span_context.span_id());
+    assert_eq!(*seen.lock().unwrap(), [chat; 16]);
+    assert!(tracing::Span::current().is_none());
+}
+
+#[tokio::test]
+async fn keeps_the_chat_span_active_when_the_model_stream_throws() {
+    let capture = capture_spans();
+    let seen = Seen::default();
+
+    let error = probe_agent(&seen, true).invoke("Hi").await.unwrap_err();
+
+    assert_eq!(error.to_string(), "boom");
+    let chat = (Some("chat"), capture.span("chat").span_context.span_id());
+    assert_eq!(*seen.lock().unwrap(), [chat; 4]);
+    assert!(tracing::Span::current().is_none());
 }

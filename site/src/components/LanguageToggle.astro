@@ -8,18 +8,18 @@
  */
 import { getCollection } from 'astro:content'
 import { LANGUAGE_STORAGE_KEY, DEFAULT_LANGUAGE_LABEL } from '../util/language-preference'
-import { getLanguageSwitchTarget, sdkLanguageFromPath, type LanguageSlug } from '../util/language-switch'
+import { getLanguageSwitchTarget, type LanguageSlug } from '../util/language-switch'
 import {
   DEFAULT_DOC_LANGUAGES,
   SDK_LANGUAGES,
   SDK_LANGUAGE_LABEL_LIST,
   SDK_LANGUAGE_LABELS,
   normalizeSdkLanguages,
-  sdkLanguageAvailability,
 } from '../config/languages'
 import { getApiCounterpartMap } from '../util/api-counterparts'
 import { unavailableLanguageText } from '../util/language-availability'
 import { getBase, pathWithBase } from '../util/links'
+import { pageLanguageAvailability, sdkLanguageFromPath } from '../util/multi-language-pages'
 import {
   sampleGuideLanguageFromPath,
   sampleGuideSwitchPath,
@@ -84,7 +84,8 @@ const languageAvailability = (language: LanguageSlug, switchTarget: string | und
   if (currentSampleGuide) {
     return sampleLanguageAvailable(language) ? 'available' : 'unavailable'
   }
-  return sdkLanguageAvailability(
+  return pageLanguageAvailability(
+    rawPath,
     language,
     resolvedLanguages,
     unsupportedLanguages,

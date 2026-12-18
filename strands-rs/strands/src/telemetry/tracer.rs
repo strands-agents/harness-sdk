@@ -930,6 +930,11 @@ pub(crate) struct ModelSpan {
 }
 
 impl ModelSpan {
+    /// The span the model call runs in.
+    pub(crate) fn span(&self) -> Span {
+        self.span.clone().unwrap_or_else(Span::none)
+    }
+
     /// Ends the span.
     pub(crate) fn end(mut self, options: EndModelSpanOptions<'_>) {
         self.finish(options);
