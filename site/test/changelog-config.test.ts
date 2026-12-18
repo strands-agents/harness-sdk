@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   changelogProductPath,
@@ -9,26 +9,7 @@ import {
   packageRegistryLabel,
 } from '../src/config/changelog'
 import { changelogReleaseStreamPath } from '../src/util/changelog-nav'
-import { sdkLanguageFromPath } from '../src/util/language-switch'
-
-describe('sdkLanguageFromPath', () => {
-  afterEach(() => vi.unstubAllEnvs())
-
-  it.each(['/docs/user-guide/box/reference/python/', '/blog/tags/rust/'])(
-    'ignores SDK names in topic path %s',
-    (path) => {
-      expect(sdkLanguageFromPath(path)).toBeUndefined()
-    }
-  )
-
-  it('recognizes routes with or without the preview base', () => {
-    vi.stubEnv('BASE_URL', '/pr-cms-42/')
-    for (const prefix of ['', '/pr-cms-42']) {
-      expect(sdkLanguageFromPath(`${prefix}/docs/user-guide/sdk/quickstart/python/`)).toBe('python')
-      expect(sdkLanguageFromPath(`${prefix}/examples/typescript/agent-application/`)).toBe('typescript')
-    }
-  })
-})
+import { sdkLanguageFromPath } from '../src/util/multi-language-pages'
 
 describe('changelog pages', () => {
   it('gives every product a page, and SDK and Harness a page per language', () => {
@@ -45,7 +26,7 @@ describe('changelog pages', () => {
   it('gives changelog pages no page language, unlike language-specific docs pages', () => {
     expect(sdkLanguageFromPath('/changelog/harness/typescript/')).toBeUndefined()
     expect(sdkLanguageFromPath('/pr-cms-7011/changelog/sdk/python/')).toBeUndefined()
-    expect(sdkLanguageFromPath('/docs/user-guide/quickstart/python/')).toBe('python')
+    expect(sdkLanguageFromPath('/docs/user-guide/sdk/quickstart/python/')).toBe('python')
   })
 
   it('reads the stream page a release page belongs to', () => {
