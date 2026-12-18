@@ -30,7 +30,8 @@ const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 9000;
 
 /// A skill to advertise on the agent card (`A2AServerSkill`): only `id`, `name` and
-/// `description` are required.
+/// `description` are required. Build one with the builder, or as a struct literal ending in
+/// `..Default::default()`.
 ///
 /// ```
 /// use strands::a2a::A2AServerSkill;
@@ -39,12 +40,19 @@ const DEFAULT_PORT: u16 = 9000;
 ///     .id("math")
 ///     .name("Math")
 ///     .description("Performs calculations")
-///     .tags(vec!["math".to_owned()])
+///     .tags(["math"])
 ///     .build();
 /// assert_eq!(skill.tags, ["math"]);
+///
+/// let dice = A2AServerSkill {
+///     id: "dice".into(),
+///     name: "Dice".into(),
+///     description: "Rolls dice".into(),
+///     ..Default::default()
+/// };
+/// assert!(dice.tags.is_empty());
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, bon::Builder)]
-#[non_exhaustive]
 pub struct A2AServerSkill {
     /// Unique identifier of the skill.
     #[builder(into)]
@@ -56,7 +64,7 @@ pub struct A2AServerSkill {
     #[builder(into)]
     pub description: String,
     /// Keywords describing the skill. Defaults to none.
-    #[builder(default)]
+    #[builder(default, with = |tags: impl IntoIterator<Item = impl Into<String>>| tags.into_iter().map(Into::into).collect())]
     pub tags: Vec<String>,
     /// Example prompts.
     pub examples: Option<Vec<String>>,

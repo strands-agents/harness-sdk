@@ -269,7 +269,7 @@ fn advertises_server_skills_as_agent_skills() {
                     .id("dice")
                     .name("Dice")
                     .description("Rolls dice")
-                    .tags(vec!["games".to_owned()])
+                    .tags(["games"])
                     .examples(vec!["Roll 2d6".to_owned()])
                     .build(),
             ])
