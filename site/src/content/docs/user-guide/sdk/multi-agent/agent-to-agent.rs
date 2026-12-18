@@ -112,9 +112,8 @@ pub mod basic_server {
                 .build(),
         )?;
 
-        // The card advertises http://127.0.0.1:9000/ unless you set http_url
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
-        server.serve(listener).await
+        // Listens on http://127.0.0.1:9000, the address the agent card advertises
+        server.serve().await
     }
     // --8<-- [end:basic_server]
 }

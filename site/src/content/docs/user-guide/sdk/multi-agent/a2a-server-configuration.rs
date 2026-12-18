@@ -3,8 +3,7 @@
 pub mod server_config {
     // --8<-- [start:server_config]
     use strands::Agent;
-    use strands::a2a::types::AgentSkill;
-    use strands::a2a::{A2AServer, A2AServerConfig};
+    use strands::a2a::{A2AServer, A2AServerConfig, A2AServerSkill};
 
     pub fn server() -> strands::Result<A2AServer> {
         A2AServer::new(
@@ -19,27 +18,29 @@ pub mod server_config {
                 .description("A helpful agent")
                 // Retain at most 1000 per context agents; evict least recently used
                 .max_contexts(1000)
+                .host("127.0.0.1")
+                .port(9000)
                 .version("1.0.0")
                 // The URL clients reach, written to the agent card
                 .http_url("https://my-agent.example.com/")
-                .skills(vec![AgentSkill {
-                    id: "math".to_owned(),
-                    name: "Math".to_owned(),
-                    description: "Performs calculations".to_owned(),
-                    tags: vec!["math".to_owned()],
-                    examples: None,
-                    input_modes: None,
-                    output_modes: None,
-                    security_requirements: None,
-                }])
+                .skills(vec![
+                    A2AServerSkill::builder()
+                        .id("math")
+                        .name("Math")
+                        .description("Performs calculations")
+                        .tags(vec!["math".to_owned()])
+                        .build(),
+                ])
                 .build(),
         )
     }
     // --8<-- [end:server_config]
 }
 
-pub mod serve {
-    // --8<-- [start:serve]
+pub mod axum_router {
+    // --8<-- [start:axum_router]
+    use axum::Router;
+    use axum::routing::get;
     use strands::Agent;
     use strands::a2a::{A2AServer, A2AServerConfig};
 
@@ -49,6 +50,7 @@ pub mod serve {
             A2AServerConfig::builder()
                 .name("My Agent")
                 .description("A customizable agent")
+                .http_url("http://127.0.0.1:9000")
                 .agent_factory(|_context_id| {
                     Agent::builder()
                         .system_prompt("You are a customizable agent.")
@@ -58,33 +60,21 @@ pub mod serve {
                 .build(),
         )?;
 
-        // Clones share the executor, the task store and the card
+        // Your own routes and middleware sit beside the A2A routes
+        let app = server.router().route("/health", get(|| async { "ok" }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
-        let serving = tokio::spawn({
-            let server = server.clone();
-            async move { server.serve(listener).await }
-        });
-        println!("Serving {} on http://127.0.0.1:9000/", server.agent_card().name);
-
-        // Stop on Ctrl+C
-        tokio::signal::ctrl_c().await?;
-        serving.abort();
+        axum::serve(listener, app).await?;
         Ok(())
     }
-    // --8<-- [end:serve]
-}
+    // --8<-- [end:axum_router]
 
-pub mod path_mounting {
     // --8<-- [start:path_mounting]
-    use strands::Agent;
-    use strands::a2a::{A2AServer, A2AServerConfig};
-
-    pub async fn calculator() -> strands::Result<()> {
+    pub fn calculator_app() -> strands::Result<Router> {
         let server = A2AServer::new(
             A2AServerConfig::builder()
                 .name("Calculator Agent")
-                // The agent will be reachable at http://my-alb.amazonaws.com/calculator/
-                .http_url("http://my-alb.amazonaws.com/calculator/")
+                // The agent will be reachable at http://my-alb.amazonaws.com/calculator
+                .http_url("http://my-alb.amazonaws.com/calculator")
                 .agent_factory(|_context_id| {
                     Agent::builder()
                         .system_prompt("A calculator agent.")
@@ -93,9 +83,9 @@ pub mod path_mounting {
                 })
                 .build(),
         )?;
-        // The load balancer strips /calculator, so the server listens at the root
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
-        server.serve(listener).await
+        // Serve the agent card and the JSON-RPC handler under the public path. A load
+        // balancer that strips the prefix needs `server.router()` at the root instead.
+        Ok(Router::new().nest("/calculator", server.router()))
     }
     // --8<-- [end:path_mounting]
 }
