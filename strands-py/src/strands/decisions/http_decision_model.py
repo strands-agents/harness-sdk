@@ -255,14 +255,16 @@ class AWSSigV4Auth(httpx.Auth):
                 profile. Defaults to a session over the standard AWS credential chain.
 
         Raises:
-            ValueError: If the service is empty, the region is not a string, or no region is given or set
-                in the environment.
+            TypeError: If the service or the region is not a string.
+            ValueError: If the service is empty, or no region is given or set in the environment.
         """
-        self._service = service.strip() if isinstance(service, str) else ""
+        if not isinstance(service, str):
+            raise TypeError("AWSSigV4Auth service must be a string")
+        if region_name is not None and not isinstance(region_name, str):
+            raise TypeError("AWSSigV4Auth region_name must be a string")
+        self._service = service.strip()
         if not self._service:
             raise ValueError("AWSSigV4Auth requires a service")
-        if region_name is not None and not isinstance(region_name, str):
-            raise ValueError("AWSSigV4Auth region_name must be a string")
         self._session = boto_session or boto3.Session()
         region = (
             (region_name or "").strip()

@@ -1167,9 +1167,17 @@ class TestSigV4AuthValidation:
         with pytest.raises(ValueError, match="^AWSSigV4Auth requires a service$"):
             AWSSigV4Auth(service=service, region_name="us-east-1")
 
-    def test_rejects_a_region_that_is_not_a_string(self):
-        with pytest.raises(ValueError, match="^AWSSigV4Auth region_name must be a string$"):
-            AWSSigV4Auth(service="lambda", region_name=123)  # type: ignore[arg-type]
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            ({"service": 1, "region_name": "us-east-1"}, "service must be a string"),
+            ({"service": "lambda", "region_name": 123}, "region_name must be a string"),
+        ],
+        ids=["service", "region"],
+    )
+    def test_rejects_a_service_or_region_that_is_not_a_string(self, options: dict[str, Any], message: str):
+        with pytest.raises(TypeError, match=f"^AWSSigV4Auth {message}$"):
+            AWSSigV4Auth(**options)
 
     def test_requires_a_region_from_the_option_the_session_or_the_environment(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv("AWS_REGION", raising=False)
