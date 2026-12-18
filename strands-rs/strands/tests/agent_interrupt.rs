@@ -16,7 +16,8 @@ use common::{MockTool, collect, tool_use_turn, tool_uses_turn};
 use futures::StreamExt;
 use serde_json::json;
 use strands::hooks::{
-    AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent, InterruptEvent,
+    AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent,
+    InterruptEvent,
 };
 use strands::testing::MockModel;
 use strands::tools::{FunctionTool, ToolExecutorStrategy, ToolStream};
@@ -473,6 +474,24 @@ async fn rejects_a_resume_for_an_interrupt_that_was_already_answered() {
 
     assert_eq!(model.call_count(), call_count_after_resume);
     assert_eq!(agent.messages().len(), message_count_after_resume);
+}
+
+#[tokio::test]
+async fn rejects_a_hook_resume_with_responses_when_not_interrupted() {
+    let model = MockModel::new().with_turn("Done").with_turn("Phantom");
+    let mut agent = agent(&model, Vec::new());
+    agent.add_hook(|event: &mut AfterInvocationEvent<'_>| {
+        event.set_resume(vec![InterruptResponse::new("stale", "approved")]);
+    });
+
+    let error = agent.invoke("Test").await.unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("Received interrupt responses but agent is not in interrupt state.")
+    );
+    assert_eq!(model.call_count(), 1);
 }
 
 #[tokio::test]
