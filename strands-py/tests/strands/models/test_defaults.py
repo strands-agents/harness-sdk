@@ -150,6 +150,10 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("codestral-latest") == 256_000
         assert get_context_window_limit("mistral-large-4-0") == 1_048_576
         assert get_context_window_limit("mistral-large-4") == 1_048_576
+        assert get_context_window_limit("mistral-5-flash") == 1_048_576
+        assert get_context_window_limit("mistral-5-0-flash") == 1_048_576
+        assert get_context_window_limit("mistral-5-nano") == 1_048_576
+        assert get_context_window_limit("mistral-5-0-nano") == 1_048_576
         assert get_context_window_limit("mistral-medium-3-5") == 262_144
         assert get_context_window_limit("mistral-medium-3") == 262_144
         assert get_context_window_limit("mistral-medium-latest") == 262_144
