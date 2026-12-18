@@ -88,6 +88,19 @@ describe('A2AExpressServer with a 0.3 peer', () => {
     })
   })
 
+  it.skipIf(major !== 'v0_3')('lists only its 0.3 interface when it speaks 0.3 only', async () => {
+    const url = await serveStrands('pong')
+
+    const card = (await (await globalThis.fetch(`${url}/.well-known/agent-card.json`)).json()) as {
+      supportedInterfaces: unknown[]
+    }
+
+    // A 1.x client prefers this list, so a 1.0 entry would send it to a protocol the server does not speak.
+    expect(card.supportedInterfaces).toStrictEqual([
+      { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+    ])
+  })
+
   it.skipIf(major !== 'v1')('serves the 1.0 card to a peer that asks for it', async () => {
     const url = await serveStrands('pong')
 

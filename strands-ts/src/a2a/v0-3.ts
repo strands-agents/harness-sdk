@@ -203,9 +203,15 @@ export async function createV03Protocol(): Promise<A2AProtocol> {
       // A 0.3 stream does not need to open with the task.
     },
     adaptCard: (card): void => {
-      // Adds the top-level fields a 0.3 client reads; the 1.x fields beside them are ignored by it.
-      const interfaces = (card as { supportedInterfaces: { url: string }[] }).supportedInterfaces
-      Object.assign(card, { url: interfaces[0]?.url ?? '', protocolVersion: '0.3.0', preferredTransport: 'JSONRPC' })
+      // Adds the top-level fields a 0.3 client reads. The interface list keeps its 0.3 entry only: a 1.x
+      // client prefers that list, and this server does not speak 1.0.
+      const typed = card as { supportedInterfaces: { url: string; protocolVersion: string }[] }
+      typed.supportedInterfaces = typed.supportedInterfaces.filter((entry) => entry.protocolVersion === '0.3')
+      Object.assign(card, {
+        url: typed.supportedInterfaces[0]?.url ?? '',
+        protocolVersion: '0.3.0',
+        preferredTransport: 'JSONRPC',
+      })
     },
 
     createDefaultClientFactory: () => Promise.resolve(new ClientFactory()),
