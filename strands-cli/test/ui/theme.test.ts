@@ -1,5 +1,5 @@
 import { createElement as h } from 'react'
-import { Box, renderToString } from 'ink'
+import { Box, renderToString } from '#ink'
 import chalk from 'chalk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 

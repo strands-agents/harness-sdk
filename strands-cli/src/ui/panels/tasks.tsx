@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 
 import type { ChatPanelRow, ChatTasksPanel } from '../chat/controller.js'
 import type { ModelPanelFocus } from '../interaction.js'

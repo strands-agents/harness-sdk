@@ -1,7 +1,7 @@
 import { type ReactElement } from 'react'
 import type { ChatAttachmentSummary, ChatMediaContent, ChatToolResultContent } from '../agent/types.js'
 import { Box, Text, useTheme } from './theme.js'
-import { Box as InkBox } from 'ink'
+import { Box as InkBox } from '#ink'
 import { formatValue } from './presentation.js'
 import { expandTabs } from '../terminal/text.js'
 

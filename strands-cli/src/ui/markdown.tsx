@@ -1,6 +1,6 @@
 import { Fragment, memo, type ReactElement, type ReactNode } from 'react'
 import { URL } from 'node:url'
-import { Box } from 'ink'
+import { Box } from '#ink'
 import { marked, type Token, type Tokens } from 'marked'
 
 import { Text, useTheme, type Theme } from './theme.js'

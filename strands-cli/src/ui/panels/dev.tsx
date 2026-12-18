@@ -1,4 +1,4 @@
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 import { createContext, useContext, type ReactElement } from 'react'
 
 import type { MouseInput } from '../../terminal/mouse-input.js'

@@ -1,4 +1,4 @@
-import { type Key, type DOMElement } from 'ink'
+import { type Key, type DOMElement } from '#ink'
 import { moveSelection, panelControlTarget, revealPanelSelection } from '../interaction.js'
 import { type ReactElement } from 'react'
 import stringWidth from 'string-width'

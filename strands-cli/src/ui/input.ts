@@ -1,6 +1,6 @@
 // The one place that takes Ink's hook: everything else asks for one of the two below.
 // eslint-disable-next-line no-restricted-imports
-import { useInput as useInkInput, type Key } from 'ink'
+import { useInput as useInkInput, type Key } from '#ink'
 
 import { parseMouseInput } from '../terminal/mouse-input.js'
 

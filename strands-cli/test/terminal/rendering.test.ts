@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream'
 import headless from '@xterm/headless'
-import { Text, useApp, usePaste } from 'ink'
+import { Text, useApp, usePaste } from '#ink'
 import { createElement, type ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 

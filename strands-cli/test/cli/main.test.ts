@@ -8,7 +8,6 @@ import type { runInkChat } from '../../src/ui/run.js'
 
 const createHarness = vi.hoisted(() => vi.fn())
 const interactive = vi.hoisted(() => ({ run: vi.fn(), createTypescriptChat: vi.fn() }))
-vi.mock('../../src/terminal/ink.js', () => ({}))
 vi.mock('../../src/ui/run.js', () => ({ runInkChat: interactive.run }))
 vi.mock('../../src/ui/chat/runtime.js', () => ({ createTypescriptChat: interactive.createTypescriptChat }))
 vi.mock('@strands-agents/harness', async (importOriginal) => ({

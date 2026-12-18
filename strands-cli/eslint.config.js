@@ -57,8 +57,9 @@ export default [
         'error',
         {
           paths: [
+            { name: 'ink', message: 'Import the CLI renderer from #ink.' },
             {
-              name: 'ink',
+              name: '#ink',
               importNames: ['useInput'],
               message:
                 'Use useInput from src/ui/input.ts, or its useTerminalInput for a screen that follows the mouse. Ink hands the mouse reports of the terminal to every handler as typed text.',
@@ -87,8 +88,9 @@ export default [
         'error',
         {
           paths: [
+            { name: 'ink', message: 'Import the CLI renderer from #ink.' },
             {
-              name: 'ink',
+              name: '#ink',
               importNames: ['render'],
               message: 'Use render from test/fixtures/terminal.ts for complete frames and automatic teardown.',
             },

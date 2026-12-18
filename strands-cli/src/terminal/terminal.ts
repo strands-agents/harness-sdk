@@ -130,10 +130,10 @@ interface CursorPosition {
   y: number
 }
 
-const inputCursors = new WeakMap<NodeJS.WriteStream, (position: CursorPosition | undefined) => void>()
+const inputCursors = new WeakMap<NodeJS.WritableStream, (position: CursorPosition | undefined) => void>()
 
 /** Rests the cursor where text is edited, because terminals draw unfinished input method text at the cursor. */
-export function setInputCursor(position: CursorPosition | undefined, output: NodeJS.WriteStream): void {
+export function setInputCursor(position: CursorPosition | undefined, output: NodeJS.WritableStream): void {
   inputCursors.get(output)?.(position)
 }
 

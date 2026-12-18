@@ -1,4 +1,4 @@
-import type { Key } from 'ink'
+import type { Key } from '#ink'
 import stringWidth from 'string-width'
 
 import { commandAssistance, type LocalCommandSpec } from '../ui/chat/commands.js'
@@ -103,12 +103,15 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
     }
   }
   if (key.leftArrow || (key.ctrl && character === 'b')) {
-    return moveCursor(state, key.meta ? previousWord(characters, state.cursor) : Math.max(0, state.cursor - 1))
+    return moveCursor(
+      state,
+      key.meta || key.super ? previousWord(characters, state.cursor) : Math.max(0, state.cursor - 1)
+    )
   }
   if (key.rightArrow || (key.ctrl && character === 'f')) {
     return moveCursor(
       state,
-      key.meta ? nextWord(characters, state.cursor) : Math.min(characters.length, state.cursor + 1)
+      key.meta || key.super ? nextWord(characters, state.cursor) : Math.min(characters.length, state.cursor + 1)
     )
   }
   if (key.home || (key.ctrl && character === 'a')) {

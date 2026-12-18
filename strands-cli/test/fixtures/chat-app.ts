@@ -1,5 +1,5 @@
 import { createElement, type ReactElement } from 'react'
-import { type Instance } from 'ink'
+import { type Instance } from '#ink'
 import { afterEach } from 'vitest'
 
 import type { ChatBackend } from '../../src/agent/types.js'
