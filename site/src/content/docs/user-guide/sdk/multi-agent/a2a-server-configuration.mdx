@@ -28,7 +28,7 @@ The `A2AServer` constructor accepts several configuration options:
 - `host`: Hostname or IP address to bind to (default: "127.0.0.1")
 - `port`: Port to bind to (default: 9000)
 - `version`: Version of the agent (default: "0.0.1")
-- `skills`: Custom list of agent skills (default: auto-generated from tools)
+- `skills`: Custom list of agent skills (default: auto-generated from tools). A tool's tags, set with `@tool(tags=[...])`, become its skill's tags; a tool without tags is tagged with its name, and an agent without tools is advertised as one skill named after the agent.
 - `http_url`: Public HTTP URL where this agent will be accessible (optional, enables path-based mounting)
 - `serve_at_root`: Forces server to serve at root path regardless of http_url path (default: False)
 - `task_store`: Custom task storage implementation (defaults to InMemoryTaskStore)
@@ -110,7 +110,7 @@ middleware around `router()`. The card lists one JSON-RPC interface with
 <Tabs>
 <Tab label="Python">
 
-The `A2AServer` provides access to the underlying FastAPI or Starlette application objects allowing you to further customize server behavior.
+The `A2AServer` provides access to the underlying FastAPI or Starlette application objects allowing you to further customize server behavior. `app_kwargs` goes to the application constructor, except three keys that place routes: `rpc_url` (JSON-RPC path, default `/`), `agent_card_url` (agent card path, default `/.well-known/agent-card.json`) and `routes` (your own routes, served next to the A2A ones).
 
 ```python
 from contextlib import asynccontextmanager

@@ -16,7 +16,7 @@ sourceLinks:
   - path: strands-rs/strands/src/a2a/executor.rs
 ---
 
-The [Agent-to-Agent (A2A) protocol](https://a2aproject.github.io/A2A/latest/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol.
+The [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/latest/specification/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A protocol 1.0 on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol.
 
 ## What is Agent-to-Agent (A2A)?
 
@@ -33,7 +33,7 @@ A2A support covers several patterns:
 
 Learn more about the A2A protocol:
 
-- [A2A Documentation](https://a2aproject.github.io/A2A/latest/)
+- [A2A Documentation](https://a2a-protocol.org/latest/)
 - [A2A GitHub Organization](https://github.com/a2aproject/A2A)
 
 :::tip[Complete Examples Available]
@@ -473,6 +473,8 @@ cargo add tokio --features macros,rt-multi-thread
 
 The server serves the agent card at `/.well-known/agent-card.json` and handles JSON-RPC requests at the root path. Streaming is supported by default.
 
+In Python, the agent card lists the JSON-RPC endpoint for A2A 1.0 and for A2A 0.3, and is also served at `/.well-known/agent.json`, so a client that still speaks 0.3 calls the server without changes. `A2AAgent` likewise calls a server that speaks either version.
+
 ### Conversation Isolation
 
 The A2A protocol identifies each conversation with a `context_id`. The server isolates conversation state per `context_id` so that callers in different contexts never read or influence each other's history. Two modes control how that isolation works.
@@ -536,9 +538,9 @@ In single-agent mode the server reuses one agent across every context, swapping 
 
 ### Answering Interrupts
 
-When a tool or hook on the served agent raises an [interrupt](../interrupts.md), the task moves to the A2A `input-required` state and waits. The client answers it, and the task resumes the paused tool exactly where it stopped.
+When a tool or hook on the served agent raises an [interrupt](../interrupts.md), the task moves to the A2A `TASK_STATE_INPUT_REQUIRED` state (`input-required` in A2A 0.3) and waits. The client answers it, and the task resumes the paused tool exactly where it stopped.
 
-Answering an interrupt is the one flow on this page that needs the raw A2A client rather than `A2AAgent`. `A2AAgent` speaks in text: it cannot send an answer, and it drops the `DataPart` carrying the interrupt ids when it reads the reply. The examples below build A2A messages directly.
+Answering an interrupt is the one flow on this page that needs the raw A2A client rather than `A2AAgent`. `A2AAgent` speaks in text: it cannot send an answer, and it drops the data part carrying the interrupt ids when it reads the reply. The examples below build A2A messages directly.
 
 <Tabs>
 <Tab label="Python">
@@ -654,7 +656,7 @@ The server rejects an answer it cannot bind, before the agent runs, so a refused
 <Tabs>
 <Tab label="Python">
 
-The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required`. The `a2a-sdk` client raises it as `A2AClientJSONRPCError`. With the default `InMemoryTaskStore`, the refused message moves the `input-required` status message into the task's `history`, so `tasks/get` then returns the task without a `status.message`. Keep the interrupt ids from the reply that parked the task.
+The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required` with its status message, so `GetTask` still returns the interrupts it waits on. The `a2a-sdk` client raises it as `InvalidParamsError` from `a2a.utils.errors`.
 
 </Tab>
 <Tab label="TypeScript">
@@ -681,6 +683,6 @@ The <Syntax py="A2AServer" ts="A2AExpressServer" rs="A2AServer" /> exposes the f
 
 If you encounter bugs or need to request features for A2A support:
 
-1. Check the [A2A documentation](https://a2aproject.github.io/A2A/latest/) for protocol-specific issues
+1. Check the [A2A documentation](https://a2a-protocol.org/latest/) for protocol-specific issues
 2. Report Strands-specific issues on [GitHub](https://github.com/strands-agents/harness-sdk/issues/new/choose)
 3. Include relevant error messages and code samples in your reports
