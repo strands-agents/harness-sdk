@@ -49,6 +49,9 @@ aws-sigv4 = "1"
 aws-smithy-runtime-api = "1"
 aws-smithy-types = "1"
 
+a2a-lf = "0.4.4"
+a2a-client-lf = "0.3.1"
+a2a-server-lf = "0.6.1"
 eventsource-stream = "0.2"
 htmd = "0.5"
 # The DOM types htmd hands element handlers, at the version htmd uses.
