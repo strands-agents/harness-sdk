@@ -623,7 +623,7 @@ describe('McpClient autoReconnect', () => {
     expect(failed).toEqual({
       status: 'rejected',
       reason: new Error(
-        'MCP transport could not be reconnected; pass "url" instead of "transport" to reconnect on a new transport: StreamableHTTPClientTransport already started!'
+        'MCP transport could not be reconnected; pass "url" or a transport factory to reconnect on a new transport: StreamableHTTPClientTransport already started!'
       ),
     })
     expect(backoffDelays()).toEqual([500, 1000, 2000])
@@ -647,6 +647,69 @@ describe('McpClient autoReconnect', () => {
     await expect(pending).rejects.toThrow('MCP client disconnected')
     expect(vi.getTimerCount()).toBe(0)
     expect(server.transports).toHaveLength(2)
+  })
+
+  describe('transport factory', () => {
+    function factoryClient(createTransport: () => InMemoryTransport = () => server.createTransport()): McpClient {
+      return new McpClient({ transport: createTransport, autoReconnect: true })
+    }
+
+    it('reconnects on a new transport from the factory', async () => {
+      const client = factoryClient()
+      const [tool] = await client.listTools()
+      await server.drop()
+
+      await expect(call(client, tool!)).resolves.toMatchObject(ok())
+
+      expect(server.transports).toHaveLength(2)
+    })
+
+    it('does not rebuild a stdio transport', async () => {
+      const client = factoryClient(() => Object.assign(server.createTransport(), { stderr: null, pid: 1234 }))
+      const [tool] = await client.listTools()
+      await server.drop()
+
+      await expect(call(client, tool!)).rejects.toThrow('Not connected')
+
+      expect(server.transports).toHaveLength(1)
+    })
+
+    it('closes a rebuilt connection a consumer opened once the last consumer leaves', async () => {
+      const client = factoryClient()
+      client.addConsumer('agent')
+      const [tool] = await client.loadTools()
+      await server.drop()
+      await call(client, tool!)
+
+      await client.removeConsumer('agent')
+
+      expect(client.connectionState).toBe('disconnected')
+    })
+
+    it('leaves a rebuilt connection the user opened connected after the last consumer leaves', async () => {
+      const client = factoryClient()
+      await client.connect()
+      client.addConsumer('agent')
+      const [tool] = await client.loadTools()
+      await server.drop()
+      await call(client, tool!)
+
+      await client.removeConsumer('agent')
+
+      expect(client.connectionState).toBe('connected')
+    })
+
+    it('closes a connection a consumer’s tool call reopened after a manual disconnect', async () => {
+      const client = factoryClient()
+      client.addConsumer('agent')
+      const [tool] = await client.loadTools()
+      await client.disconnect()
+      await call(client, tool!)
+
+      await client.removeConsumer('agent')
+
+      expect(client.connectionState).toBe('disconnected')
+    })
   })
 
   describe('cancellation', () => {

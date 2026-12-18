@@ -369,10 +369,11 @@ class TestAsk:
         [
             ({"error": "from error"}, "from error"),
             ({"message": "from message"}, "from message"),
+            ({"Message": "from capitalized message"}, "from capitalized message"),
             ({"detail": "from detail"}, "from detail"),
             ({"error": {"message": "nested message"}}, "nested message"),
         ],
-        ids=["error", "message", "detail", "nested-message"],
+        ids=["error", "message", "capitalized-message", "detail", "nested-message"],
     )
     async def test_raises_http_status_error_for_other_http_failures(
         self, provider: _ProviderCase, body: dict[str, Any], detail: str

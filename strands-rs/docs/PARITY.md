@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 309 (244 unit, 65 integ) |
+| TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4608 (4562 unit, 46 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5580 |
+| Ported cases | 4610 (4564 unit, 46 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -1389,9 +1389,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/agent/__tests__/agent.tracer.test.node.ts`
 
 - Rust tests: `strands/src/telemetry/tests/agent.rs`
-- Ported / total: 47 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
-- Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage", "keeps the
-  chat span active across every step of the model stream", "keeps the chat span active when the model stream throws"
+- Ported / total: 49 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
+- Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage"
 - Won't port: the baggage "consumer throws" row (a Rust stream consumer cannot throw into the generator)
 
 ### `src/interventions/__tests__/registry.test.ts`
