@@ -16,7 +16,7 @@ sourceLinks:
   - path: strands-rs/strands/src/a2a/executor.rs
 ---
 
-The [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/latest/specification/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol. All three SDKs speak [A2A 1.0](https://a2a-protocol.org/latest/specification/). The Python and TypeScript SDKs also serve and call peers that still speak A2A 0.3; the Rust SDK speaks 1.0 only.
+The [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/latest/specification/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol. All three SDKs speak [A2A 1.0](https://a2a-protocol.org/latest/specification/). The Python and TypeScript SDKs work with either major version of their A2A SDK: a fresh install gets 1.x, which also serves and calls peers that speak A2A 0.3, and a project that keeps its A2A SDK below 1.0 stays on A2A 0.3 (see [Installation](#installation)). The Rust SDK speaks A2A 1.0 only, so it reaches Python and TypeScript agents only when they run the 1.x A2A SDK.
 
 ## What is Agent-to-Agent (A2A)?
 
