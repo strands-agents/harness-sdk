@@ -1,0 +1,77 @@
+# a2a-sdk 0.3 and 1.x Support
+
+This page explains which major versions of the `a2a-sdk` package the Strands Python SDK supports, how to install each
+one, and what differs between them. The A2A guide itself is
+[Agent-to-Agent (A2A) Protocol](https://strandsagents.com/docs/user-guide/sdk/multi-agent/agent-to-agent/).
+
+## What changed in a2a-sdk 1.0
+
+`a2a-sdk` 1.0 implements the A2A protocol 1.0 and is a breaking release. The changes that affect Strands:
+
+- The A2A types are protobuf messages instead of Pydantic models. A part is `Part(text=...)` instead of
+  `Part(root=TextPart(text=...))`, task states are `TaskState.TASK_STATE_COMPLETED` instead of `TaskState.completed`,
+  and an agent card lists its endpoints in `supported_interfaces` instead of a `url` field.
+- The client stream yields one `StreamResponse` type instead of `(Task, update)` tuples and bare `Message` objects.
+- The JSON-RPC methods are `SendMessage` and `SendStreamingMessage` instead of `message/send` and `message/stream`.
+  An `a2a-sdk` 1.x server can also answer the 0.3 methods, and a 1.x client can also call a 0.3 agent.
+- Server errors are raised directly (`InvalidParamsError`) instead of wrapped in `ServerError`, and the server
+  applications (`A2AStarletteApplication`) were replaced by route factories.
+
+## What Strands does about it
+
+The SDK ships a compatibility layer (`src/strands/multiagent/a2a/_compat.py`). It detects the installed line by a
+feature, the `StreamResponse` type that only 1.x has, and builds and reads A2A objects for that line. `A2AServer`,
+`A2AAgent`, `StrandsA2AExecutor` and the `a2a_client` tool take the same arguments and behave the same on both lines,
+apart from the differences below. Code that only uses the Strands API needs no change when the installed `a2a-sdk`
+line changes.
+
+## Choosing a version
+
+The dependency range is `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`. A fresh install resolves to the newest 1.x release in that
+range.
+
+To stay on 0.3, pin it in your own project:
+
+```bash
+pip install 'strands-agents[a2a]' 'a2a-sdk<1'
+```
+
+CI covers both lines on every PR that touches the Python SDK: the regular test matrix resolves `a2a-sdk` 1.x, and the
+"A2A 0.3 Compat" job force-installs 0.3 and runs the A2A unit suites against it. Integration tests split the same way:
+the main scope runs on 1.x, and the a2a-0.3 scope forces 0.3.
+
+## What differs between the two lines
+
+The wire:
+
+- With 1.x installed, `A2AServer` speaks A2A 1.0 and 0.3. Its agent card lists the JSON-RPC endpoint for both
+  protocol versions, and `A2AAgent` calls agents that speak either version.
+- With 0.3 installed, `A2AServer` speaks A2A 0.3 only and serves a 0.3 agent card, and `A2AAgent` reaches 0.3 agents
+  only. A peer that speaks A2A 1.0 only, such as a Strands Rust agent, cannot call it or be called by it.
+- Both lines serve the agent card at `/.well-known/agent-card.json` and at `/.well-known/agent.json`.
+
+The raw A2A objects that pass through the Strands API follow the installed line:
+
+- `A2AAgent.stream_async` yields `{"type": "a2a_stream", "event": ...}` with a `StreamResponse` on 1.x, and with a
+  `(Task, update)` tuple or a `Message` on 0.3.
+- `A2AAgent.get_agent_card()` and `A2AServer.public_agent_card` return the installed line's `AgentCard`, and
+  `AgentSkill`, `ClientConfig` and the task store, queue manager and push notification types are the installed line's
+  own.
+- The `a2a_client` tool's `discover` returns the card as that line's JSON: `supportedInterfaces` on 1.x, `url` on 0.3.
+
+Behavior:
+
+- An agent without a `name` or `description` raises `ValueError` when you create the `A2AServer` on 1.x, and when you
+  build its app (`to_starlette_app()`, `to_fastapi_app()` or `serve()`) on 0.3.
+- Numbers in data parts, such as an interrupt answer: 1.x carries every number as a double, and the server turns
+  whole numbers back into ints, so a peer's `3` and `3.0` both arrive as `3`. On 0.3 a number arrives as the JSON
+  gave it.
+- A refused interrupt answer comes back as a JSON-RPC error with code `-32602` on both lines, and the task stays
+  `input-required`. On 1.x the task keeps its status message; on 0.3 the refused message moves that status message
+  into the task's `history`, so keep the interrupt ids from the reply that parked the task.
+- `app_kwargs`: the `rpc_url`, `agent_card_url` and `routes` keys place the routes on both lines. On 0.3 they are
+  passed to the SDK's own `build()`, which also serves `extended_agent_card_url` when the card supports an extended
+  card; 1.x accepts that key and adds no route.
+
+The compatibility layer only covers the Strands API. If you build A2A messages, parts or agent cards yourself, or use
+the `a2a-sdk` client or server directly, that code uses `a2a-sdk` directly and follows the installed line.
