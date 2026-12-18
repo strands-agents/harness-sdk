@@ -422,7 +422,8 @@ class OllamaModel(Model):
                 raise ContextWindowOverflowException(str(error)) from error
             raise
 
-        stop_reason = "tool_use" if tool_requested else (event.done_reason if event else None)
+        done_reason = event.done_reason if event else None
+        stop_reason = "length" if done_reason == "length" else ("tool_use" if tool_requested else done_reason)
 
         yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
         yield self.format_chunk({"chunk_type": "message_stop", "data": stop_reason})
