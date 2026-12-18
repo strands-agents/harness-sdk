@@ -119,6 +119,45 @@ async fn live_a2a_agent_invokes_a_rust_server() {
 
 #[tokio::test]
 #[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_agent_invokes_a_server_started_with_serve() {
+    require_credentials!();
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Served A2A Agent")
+            .port(port)
+            .agent_factory(|_| bedrock_agent("You answer in as few words as possible."))
+            .build(),
+    )
+    .unwrap();
+    let serving = tokio::spawn(async move { server.serve().await });
+    let url = format!("http://127.0.0.1:{port}");
+    let remote = A2AAgent::new(url.as_str());
+    let mut result = Err(strands::Error::other("not started"));
+    for _ in 0..50 {
+        result = remote.get_agent_card().await.map(|card| card.name.clone());
+        if result.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(result.unwrap(), "Served A2A Agent");
+    let answer = A2AAgent::new(url.as_str())
+        .invoke("What is 3+3? Reply with just the number.")
+        .await
+        .unwrap();
+    serving.abort();
+    println!("serve: {answer}");
+    assert!(answer.to_string().contains('6'), "{answer}");
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
 async fn live_a2a_agent_streams_a_rust_server() {
     require_credentials!();
     let http = serve_bedrock_agent().await;
