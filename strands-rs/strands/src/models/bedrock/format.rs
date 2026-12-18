@@ -228,10 +228,14 @@ impl<'a> Formatter<'a> {
         if let Some(stop_sequences) = &self.config.stop_sequences {
             config.insert("stopSequences".to_owned(), json!(stop_sequences));
         }
-        if let Some(JsonValue::Object(args)) = &self.config.additional_args
-            && let Some(JsonValue::Object(overrides)) = args.get("inferenceConfig")
-        {
-            config.extend(overrides.iter().map(|(key, value)| (key.clone(), value.clone())));
+        if let Some(JsonValue::Object(args)) = &self.config.additional_args {
+            match args.get("inferenceConfig") {
+                Some(JsonValue::Object(overrides)) => {
+                    config.extend(overrides.iter().map(|(key, value)| (key.clone(), value.clone())));
+                }
+                Some(JsonValue::Null) | None => {}
+                Some(_) => tracing::warn!("key=<inferenceConfig> | additional_args value is not an object | ignoring"),
+            }
         }
         (!config.is_empty()).then_some(config)
     }

@@ -516,6 +516,15 @@ async fn lets_additional_args_inference_config_keys_win_over_the_typed_options()
 }
 
 #[tokio::test]
+async fn ignores_a_non_object_additional_args_inference_config() {
+    let config = BedrockModelConfig {
+        additional_args: Some(json!({"inferenceConfig": "x"})),
+        ..config("anthropic.claude-sonnet-4-6", Some(1), None)
+    };
+    assert_eq!(sent_inference_config(config).await, json!({"maxTokens": 1}));
+}
+
+#[tokio::test]
 async fn re_resolves_the_default_max_tokens_when_model_id_changes() {
     let (model, transport) = provider(with_model_id("anthropic.claude-sonnet-4-6"));
     model
