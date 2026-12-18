@@ -384,6 +384,33 @@ mod resolve_model {
     }
 
     #[test]
+    fn uses_the_nova_2_bedrock_reasoning_config() {
+        assert_eq!(
+            plan("bedrock/global.amazon.nova-2-lite-v1:0", Effort::Medium).additional_request_fields,
+            Some(json!({ "reasoningConfig": { "type": "enabled", "maxReasoningEffort": "medium" } }))
+        );
+        assert_eq!(
+            plan("bedrock/amazon.nova-2-lite-v1:0", Effort::Auto).additional_request_fields,
+            Some(json!({ "reasoningConfig": { "type": "enabled", "maxReasoningEffort": "high" } }))
+        );
+        assert!(supports_thinking(Some(&"bedrock/amazon.nova-2-lite-v1:0".into())));
+        assert_eq!(
+            plan("bedrock/amazon.nova-2-lite-v1:0", Effort::Off).additional_request_fields,
+            None
+        );
+        assert!(
+            error("bedrock/amazon.nova-2-lite-v1:0", Effort::Max)
+                .contains("not supported by Bedrock model amazon.nova-2-lite-v1:0")
+        );
+    }
+
+    #[test]
+    fn keeps_nova_1_on_bedrock_without_thinking_levels() {
+        assert!(!supports_thinking(Some(&"bedrock/amazon.nova-pro-v1:0".into())));
+        assert!(error("bedrock/amazon.nova-pro-v1:0", Effort::High).contains("not supported by Bedrock model"));
+    }
+
+    #[test]
     fn does_not_attach_claude_thinking_fields_to_an_unknown_bedrock_family() {
         assert_eq!(
             plan("bedrock/amazon.nova-pro-v1:0", Effort::Auto).additional_request_fields,
@@ -578,6 +605,7 @@ mod resolve_model {
     #[test]
     fn resolves_gpt_6_effort_without_none_or_minimal_on_openai() {
         for model_id in [
+            "gpt-6.3-astra",
             "gpt-6.2-sol-healthcare",
             "gpt-6.2-sol",
             "gpt-6.1-sol-healthcare",
@@ -1225,13 +1253,14 @@ mod default_effort {
             ("bedrock/openai.gpt-5.6-cyber", "/reasoning/effort", "high"),
             ("bedrock/openai.gpt-oss-120b-1:0", "/reasoning_effort", "medium"),
             ("bedrock/qwen.qwen3-32b-v1:0", "/reasoning_effort", "high"),
-            ("bedrock/us.xai.grok-4", "/reasoning_effort", "high"),
+            ("bedrock/us.xai.grok-4.7", "/reasoning_effort", "high"),
             ("bedrock/us.amazon.ergo-1.0", "/reasoning/effort", "medium"),
             ("anthropic/claude-opus-5", "/output_config/effort", "high"),
             ("anthropic/claude-opus-5-5", "/output_config/effort", "medium"),
             ("anthropic/claude-haiku-5-5-20260601", "/output_config/effort", "medium"),
             ("openai/gpt-5.6-sol", "/reasoning/effort", "low"),
             ("openai/gpt-5.5", "/reasoning/effort", "medium"),
+            ("openai/gpt-6.3-astra", "/reasoning/effort", "low"),
             ("openai/o3", "/reasoning/effort", "high"),
             ("bedrock-mantle/openai.gpt-5.6-sol", "/reasoning/effort", "low"),
         ] {
@@ -1506,10 +1535,26 @@ mod resolve_web_fetch_model {
     }
 
     #[test]
+    fn maps_amazon_and_mistral_families_to_their_small_regional_summarizers() {
+        for (main, small) in [
+            ("bedrock/amazon.nova-2-lite-v1:0", "amazon.nova-lite-v1:0"),
+            ("bedrock/us.amazon.nova-pro-v1:0", "amazon.nova-lite-v1:0"),
+            (
+                "bedrock/mistral.mistral-large-2407-v1:0",
+                "mistral.mistral-small-2402-v1:0",
+            ),
+        ] {
+            let resolved = summarizer(Some(main), None, &offline_env());
+            assert_eq!(resolved.provider, Provider::Bedrock, "{main}");
+            assert_eq!(resolved.model_id, small, "{main}");
+        }
+    }
+
+    #[test]
     fn reuses_the_main_model_and_warns_for_a_bedrock_family_with_no_mapped_summarizer() {
         let (logs, _guard) = record_logs();
-        let resolved = summarizer(Some("bedrock/amazon.nova-pro-v1:0"), None, &offline_env());
-        assert_eq!(resolved.model_id, "amazon.nova-pro-v1:0");
+        let resolved = summarizer(Some("bedrock/meta.llama3-3-70b-instruct-v1:0"), None, &offline_env());
+        assert_eq!(resolved.model_id, "meta.llama3-3-70b-instruct-v1:0");
         assert!(
             logs.lines("WARN")
                 .iter()
@@ -1611,6 +1656,18 @@ mod supports_media {
         assert!(!media("bedrock/us.amazon.ergo-1.0"));
         assert!(!media("global.amazon.ergo-1.0"));
         assert!(!supports_media(Some(&mock("us.amazon.ergo-1.0").into())));
+    }
+
+    // https://github.com/strands-agents/harness-sdk/issues/5556
+    #[test]
+    fn disables_tool_result_media_for_grok_on_bedrock_converse() {
+        assert!(!media("xai.grok-4.7"));
+        assert!(!media("bedrock/global.xai.grok-4.7"));
+        assert!(!media("bedrock/us.xai.grok-4.6"));
+        assert!(media("bedrock-mantle/xai.grok-4.3"));
+        assert!(!supports_media(Some(&mock("us.xai.grok-4.7").into())));
+        let mixed = router(&["global.anthropic.claude-opus-4-8", "us.xai.grok-4.7"]);
+        assert!(!supports_media(Some(&mixed.into())));
     }
 
     #[test]

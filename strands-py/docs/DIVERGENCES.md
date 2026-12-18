@@ -94,3 +94,16 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   could make the call fail with an unknown tool ([#7146](https://github.com/strands-agents/harness-sdk/pull/7146)).
   strands-ts resolves the tool object once. No way to get the strands-ts behavior
 - Wire impact: None
+
+## A2A
+
+### Interrupt reason in the `input-required` text
+
+- Difference: The text part of an `input-required` message writes each reason with `str()` (`- approve: Need approval`)
+  and leaves out any falsy reason. strands-ts writes it with `JSON.stringify` (`- approve: "Need approval"`) and leaves
+  out only a `null` reason. Read the `interrupts` data part to get the same value from both servers
+- Reason: `JSON.stringify` is the usual way the strands-ts SDK turns a value into text. The strands-ts reason is a JSON
+  value, not `Any`, so the text has to show which JSON type it is, such as `"5"` for a string and `5` for a number
+  ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559),
+  [#7083](https://github.com/strands-agents/harness-sdk/issues/7083))
+- Wire impact: The A2A text part differs. The `interrupts` data part is the same

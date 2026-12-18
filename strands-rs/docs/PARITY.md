@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 309 (244 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4612 (4564 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
+| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
+| Ported cases | 4617 (4569 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5580 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -508,7 +508,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     pauses on later interrupts", "keeps a completed tool result whose toolUseId is a built-in property name".
   - The "restored interrupt state" session is stored through `InMemoryStorage` instead of `MockSnapshotStorage`.
   - Private `pendingToolExecution` checks are asserted through behaviour (re-runs, model calls, history).
-  - Rust adds an unknown-id resume and the per-tool `InterruptEvent` fan-out.
+  - Rust adds an unknown-id resume, a stale-response resume from an `AfterInvocationEvent` hook and the per-tool
+    `InterruptEvent` fan-out.
   - Not ported yet (Rust's `BeforeModelCallEvent` has no `interrupt`): "keeps waiting for the approval when invalid
     resume limits reject the invocation", "clears obsolete interrupts after resume: %s", "preserves a streamed
     interrupt through resume and model retries", "clears preemptive approvals after a request (model fails: %s)",
@@ -1957,16 +1958,16 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-tools/web-fetch/__tests__/web-fetch.test.ts`
 
 - Rust tests: `strands/src/vended_tools/web_fetch/tests.rs`
-- Ported / total: 29 / 33
+- Ported / total: 34 / 38
 - Gaps:
   - Not ported: the two non-finite limit cases (`usize`), "aborts mid-body-read when the stream reader throws an
     AbortError" (no injectable reader; cancellation is raced with the whole fetch) and "requires a model when no context
     agent" (no Rust path).
   - Pages come from a local server and the analyst is a real agent on a `MockModel`, so results are the real markdown
     rather than the `md:` stub.
-  - Each binary content `it.each` table is one test.
-  - Rust adds charset, decoding and truncation unit tests, including a charset after non-ASCII header text, ASCII-only
-    case folding of `charset=` and every WHATWG label of Windows-1252 and UTF-16
+  - Each binary content `it.each` table and the out-of-range offset `it.each` table is one test.
+  - Rust adds charset, decoding and content-window unit tests, including a charset after non-ASCII header text,
+    ASCII-only case folding of `charset=` and every WHATWG label of Windows-1252 and UTF-16
 
 ### `src/vended-tools/web-fetch/__tests__/extract.test.ts`
 

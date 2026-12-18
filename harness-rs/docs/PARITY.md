@@ -102,7 +102,7 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `models.test.ts`
 
 - Rust tests: `models/tests.rs`, `model_info/tests.rs`
-- Ported / total: 115 / 129
+- Ported / total: 119 / 129
 - Gaps:
   - TS reads the built model's `getConfig()`; Rust asserts the `ModelPlan` the provider is built from, and builds each
     provider once.
@@ -121,8 +121,6 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
     instance line.
   - The two Ergo `supportsMedia` cases are one test, `is_false_for_ergo_on_bedrock_converse`, which checks the instance
     case on a mock model with the Ergo id.
-  - Not ported yet: "uses the Nova 2 Bedrock reasoning config", "keeps Nova 1 on Bedrock without thinking levels",
-    "maps %s to the small regional summarizer %s", "disables tool-result media for Grok on Bedrock Converse"
 
 ### `model-info.test.ts`
 

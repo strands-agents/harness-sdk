@@ -59,7 +59,12 @@ const BEDROCK_GPT_NO_NONE_PREFIXES: [&str; 4] = [
     "openai.gpt-6.2-astra",
     "openai.gpt-6.2-sol",
 ];
-const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
+const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 3] = ["openai.", "amazon.ergo-", "xai.grok-"];
+// Small regional summarizers keyed by Bedrock family prefix; no inference-profile prefix is carried over.
+const BEDROCK_WEB_FETCH_FAMILY_MODELS: [(&str, &str); 2] = [
+    ("amazon.", "amazon.nova-lite-v1:0"),
+    ("mistral.", "mistral.mistral-small-2402-v1:0"),
+];
 
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPENAI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "none"];
@@ -82,14 +87,16 @@ const BEDROCK_GPT_NO_NONE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", 
 const BEDROCK_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_QWEN_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BEDROCK_XAI_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
+const BEDROCK_NOVA_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_ERGO_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) / 6.3 Astra on OpenAI only accept
 // low/medium/high/xhigh/max; they reject none/minimal.
 const OPENAI_GPT6_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const OPENAI_MODEL_LEVELS: [(&str, &[&str]); 3] = [
+const OPENAI_MODEL_LEVELS: [(&str, &[&str]); 4] = [
     ("gpt-6-astra", OPENAI_GPT6_LEVELS),
     ("gpt-6.1-sol", OPENAI_GPT6_LEVELS),
     ("gpt-6.2-", OPENAI_GPT6_LEVELS),
+    ("gpt-6.3-astra", OPENAI_GPT6_LEVELS),
 ];
 // Gemma 4 on Mantle only reasons at `high`.
 const MANTLE_MODEL_LEVELS: [(&str, &[&str]); 1] = [("google.gemma-4-", &["none", "high"])];
@@ -433,6 +440,9 @@ fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
             NO_THINKING_LEVELS
         };
     }
+    if family.starts_with("amazon.nova-2") {
+        return BEDROCK_NOVA_LEVELS;
+    }
     if family.starts_with("openai.gpt-5.4") || family.starts_with("openai.gpt-5.5") {
         return BEDROCK_GPT_NO_MAX_LEVELS;
     }
@@ -465,6 +475,9 @@ fn bedrock_thinking(model_id: &str, effort: Option<&str>) -> Option<Value> {
     let family = bedrock_family(model_id);
     if family.starts_with("anthropic.") {
         return Some(claude_thinking_block(family, effort, claude_output_tokens(model_id)));
+    }
+    if family.starts_with("amazon.nova-2") {
+        return Some(json!({ "reasoningConfig": { "type": "enabled", "maxReasoningEffort": effort } }));
     }
     if is_bedrock_gpt(family) || family.starts_with("amazon.ergo-") {
         return Some(json!({ "reasoning": { "effort": effort } }));
@@ -1007,12 +1020,15 @@ fn bedrock_web_fetch_model(name: &str) -> Option<String> {
         let prefix = &name[..name.len() - family.len()];
         return Some(format!("{prefix}openai.{}", web_fetch_small_model(Provider::OpenAI)));
     }
-    None
+    BEDROCK_WEB_FETCH_FAMILY_MODELS
+        .iter()
+        .find(|(family_prefix, _)| family.starts_with(family_prefix))
+        .map(|(_, model)| (*model).to_owned())
 }
 
 /// Whether `model` accepts image and document blocks in a tool result.
 ///
-/// OpenAI-family models on Bedrock Converse reject both, which fails the whole turn, so `read`
+/// OpenAI, Ergo and Grok models on Bedrock Converse reject both, which fails the whole turn, so `read`
 /// describes those files in text instead. Every router candidate has to accept media. A model
 /// instance is judged by its model id with the Bedrock rule; Rust cannot tell its provider.
 #[cfg_attr(not(test), allow(dead_code, reason = "the read tool's media default uses it"))]
