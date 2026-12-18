@@ -910,8 +910,9 @@ class AnthropicModel(Model):
             dynamic_trailing_blocks: How many trailing blocks of the last user message are rebuilt on
                 every call, so the cache point stays ahead of them.
             system_prompt_content: Structured system prompt content blocks, which can carry a cache point.
-            deferred_tools: Names of the tools in ``tool_specs`` the request defers. A model that defers tools
-                natively gets them with ``defer_loading``; every other model ignores it.
+            deferred_tools: Set by the SDK's deferred tool loading: names of the tools in ``tool_specs`` the request
+                defers. A model that defers tools natively gets them with ``defer_loading``; every other model
+                ignores it.
 
         Returns:
             An Anthropic streaming request.

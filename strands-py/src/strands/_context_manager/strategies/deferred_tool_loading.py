@@ -12,7 +12,7 @@ import logging
 import warnings
 import weakref
 from collections.abc import AsyncGenerator, Callable
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
 
 from typing_extensions import TypedDict
 
@@ -90,7 +90,6 @@ class DeferConditions(TypedDict, total=False):
     schema_tokens: int | str
 
 
-@runtime_checkable
 class DeferStrategy(ContextStrategy, Protocol):
     """Keeps tools' input schemas out of the model's context until the model loads them with ``load_tools``.
 
@@ -219,7 +218,7 @@ class DeferredToolLoadingStrategy:
                 "set model_info.capabilities.deferred_tool_loading to unsupported if it calls them badly",
                 stacklevel=1,
             )
-        rendered = dataclasses.replace(context, tool_specs=tools.tool_specs, deferred_tools=tools.deferred_tools)
+        rendered = dataclasses.replace(context, tool_specs=tools.tool_specs, _deferred_tools=tools.deferred_tools)
         async for event in next_fn(rendered):
             yield event
 
@@ -324,7 +323,7 @@ def _check_target(target: Any) -> None:
     """
     if target == "tool_specs":
         return
-    shown = json.dumps(target)
+    shown = json.dumps(target, default=repr)
     if not isinstance(target, list):
         raise ValueError(f"Offload.defer target {shown} is invalid: expected 'tool_specs' or a list of tool names")
     if "tool_specs" in target or "!tool_specs" in target:

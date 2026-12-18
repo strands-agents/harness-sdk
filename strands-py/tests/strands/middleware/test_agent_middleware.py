@@ -197,7 +197,7 @@ def test_passes_the_deferred_tools_to_the_model_and_records_the_tools_it_receive
     deferred_tools = frozenset({"shell"})
 
     async def defer_specs(context):
-        return replace(context, tool_specs=[shell], deferred_tools=deferred_tools)
+        return replace(context, tool_specs=[shell], _deferred_tools=deferred_tools)
 
     async def add_spec(context, next_fn):
         async for event in next_fn(replace(context, tool_specs=[*context.tool_specs, grep])):

@@ -58,8 +58,8 @@ class InvokeModelContext:
     structured_output_model: type[BaseModel] | None = None
     invocation_context: InvocationContext | None = field(default=None, repr=False)
     """The request this model call belongs to, if any; shared by reference."""
-    deferred_tools: frozenset[str] = frozenset()
-    """Names of the tools in ``tool_specs`` this call defers, set by deferred tool loading."""
+    _deferred_tools: frozenset[str] = field(default=frozenset(), repr=False)
+    """Names of the tools in ``tool_specs`` this call defers; internal to deferred tool loading."""
 
     def replace(
         self,
