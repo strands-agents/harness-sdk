@@ -42,7 +42,7 @@ describe('A2AExpressServer with a 0.3 peer', () => {
   it('answers a 0.3 message/send with a 0.3 task', async () => {
     const url = await serveStrands('pong')
 
-    const response = await fetch(
+    const response = await globalThis.fetch(
       url,
       rpc('message/send', {
         message: { kind: 'message', messageId: 'm-1', role: 'user', parts: [{ kind: 'text', text: 'ping' }] },
@@ -57,7 +57,7 @@ describe('A2AExpressServer with a 0.3 peer', () => {
   it('answers a 1.0 SendMessage with a 1.0 task', async () => {
     const url = await serveStrands('pong')
 
-    const response = await fetch(
+    const response = await globalThis.fetch(
       url,
       rpc(
         'SendMessage',
@@ -74,9 +74,12 @@ describe('A2AExpressServer with a 0.3 peer', () => {
   it('serves the 0.3 card to a peer that sends no version and the 1.0 card to one that asks for it', async () => {
     const url = await serveStrands('pong')
 
-    const legacy = (await (await fetch(`${url}/.well-known/agent-card.json`)).json()) as Record<string, unknown>
+    const legacy = (await (await globalThis.fetch(`${url}/.well-known/agent-card.json`)).json()) as Record<
+      string,
+      unknown
+    >
     const current = (await (
-      await fetch(`${url}/.well-known/agent-card.json`, { headers: { 'A2A-Version': '1.0' } })
+      await globalThis.fetch(`${url}/.well-known/agent-card.json`, { headers: { 'A2A-Version': '1.0' } })
     ).json()) as { supportedInterfaces: unknown[] }
 
     expect(legacy).toMatchObject({ name: 'Strands Agent', url, protocolVersion: '0.3' })
@@ -89,7 +92,7 @@ describe('A2AExpressServer with a 0.3 peer', () => {
   it('refuses a 1.0 request for a version the card does not list', async () => {
     const url = await serveStrands('pong')
 
-    const response = await fetch(url, rpc('SendMessage', { message: {} }, { 'A2A-Version': '2.0' }))
+    const response = await globalThis.fetch(url, rpc('SendMessage', { message: {} }, { 'A2A-Version': '2.0' }))
     const body = (await response.json()) as { error: { code: number } }
 
     expect(body.error.code).toBe(-32009)

@@ -8,7 +8,7 @@ import { RequestContext, ServerCallContext } from '@a2a-js/sdk/server'
 
 /** A file part carrying bytes. */
 export function rawPart(bytes: Uint8Array, mediaType: string, filename = ''): Part {
-  return { content: { $case: 'raw', value: Buffer.from(bytes) }, metadata: undefined, filename, mediaType }
+  return { content: { $case: 'raw', value: globalThis.Buffer.from(bytes) }, metadata: undefined, filename, mediaType }
 }
 
 /** A file part carrying a URL. */

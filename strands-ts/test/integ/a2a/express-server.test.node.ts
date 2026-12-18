@@ -68,7 +68,7 @@ describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
           role: Role.ROLE_USER,
           parts: [
             {
-              content: { $case: 'raw', value: Buffer.from(imageBytes) },
+              content: { $case: 'raw', value: globalThis.Buffer.from(imageBytes) },
               metadata: undefined,
               filename: '',
               mediaType: 'image/png',
@@ -186,7 +186,7 @@ describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
       const { url } = await startServer(agent)
 
       // No A2A-Version header and 0.3 method and part names: what an A2A 0.3 client sends.
-      const response = await fetch(url, {
+      const response = await globalThis.fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

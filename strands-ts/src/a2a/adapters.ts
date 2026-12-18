@@ -29,6 +29,9 @@ const INTERRUPT_RESPONSE_KEY = 'interruptResponse'
  */
 export const INTERRUPTS_KEY = 'interrupts'
 
+/** The bytes type of a raw part, `Buffer` in the 1.x SDK. */
+type RawBytes = Extract<NonNullable<Part['content']>, { $case: 'raw' }>['value']
+
 /** Builds a 1.x `Part` from its content, filling the fields the protobuf type requires. */
 function newPart(content: Part['content'], fields: { filename?: string; mediaType?: string } = {}): Part {
   return { content, metadata: undefined, filename: fields.filename ?? '', mediaType: fields.mediaType ?? '' }
@@ -71,7 +74,7 @@ export function textFromParts(parts: readonly Part[]): string {
  * Wraps bytes the way the 1.x SDK types a raw part. The SDK reads and writes `Buffer` itself, so a
  * runtime without the `Buffer` global cannot carry raw parts whatever this module does.
  */
-function toRaw(bytes: Uint8Array): Buffer {
+function toRaw(bytes: Uint8Array): RawBytes {
   return globalThis.Buffer.from(bytes)
 }
 
