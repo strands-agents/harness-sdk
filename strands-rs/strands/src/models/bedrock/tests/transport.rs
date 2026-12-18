@@ -19,6 +19,7 @@ use serde_json::json;
 
 use super::*;
 use crate::models::bedrock::transport::{BedrockError, BedrockErrorKind, ClientOptions, SdkTransport, build_client};
+use crate::test_support::refusing_address;
 
 fn options(sdk_config: Option<SdkConfig>) -> ClientOptions {
     ClientOptions {
@@ -256,9 +257,7 @@ async fn maps_a_service_error_to_its_name_and_message() {
 
 #[tokio::test]
 async fn maps_a_connection_failure_to_a_network_error() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let endpoint = format!("http://{}", refusing_address());
     let transport = transport_for(&endpoint, None);
     let Err(error) = transport.converse(formatted_request()).await else {
         panic!("expected an error");
