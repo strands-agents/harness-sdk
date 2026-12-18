@@ -5,6 +5,7 @@ use super::*;
 use crate::agent::InvokeLimits;
 use crate::cancel::{CancelHandle, CancelOptions};
 use crate::models::streaming::Usage;
+use crate::test_support::refusing_address;
 use crate::testing::{MockModel, MockTurn};
 use crate::tools::Tool;
 use crate::types::ReasoningBlock;
@@ -160,9 +161,7 @@ async fn rejects_response_body_exceeding_max_bytes() {
 
 #[tokio::test]
 async fn wraps_network_errors() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    drop(listener);
+    let url = format!("http://{}/", refusing_address());
     let message = error_text(
         &markdown_tool(MakeWebFetchOptions::default()),
         json!({"url": url}),

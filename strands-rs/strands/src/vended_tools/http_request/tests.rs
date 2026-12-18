@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::cancel::{CancelHandle, CancelOptions};
+use crate::test_support::refusing_address;
 use crate::types::ToolResultStatus;
 use crate::vended_tools::test_support::{
     RecordedRequest, Reply, TestServer, agent, direct_client, error_text, ok_json, run_with_signal, text,
@@ -128,9 +129,7 @@ async fn throws_timeout_error_when_request_exceeds_timeout() {
 
 #[tokio::test]
 async fn throws_error_for_network_failures() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let url = format!("http://{}", refusing_address());
     let result = crate::vended_tools::test_support::run(&tool(), json!({"method": "GET", "url": url}), &agent()).await;
     assert_eq!(result.status, ToolResultStatus::Error);
 }
