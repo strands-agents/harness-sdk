@@ -1,15 +1,20 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { A2AExecutor } from '../executor.js'
-import { A2AError, DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
-import type { AgentExecutionEvent, ExecutionEventBus, RequestContext } from '@a2a-js/sdk/server'
+import { DefaultRequestHandler, InMemoryTaskStore, RequestContext, ServerCallContext } from '@a2a-js/sdk/server'
+import type { AgentExecutionEvent, ExecutionEventBus } from '@a2a-js/sdk/server'
+import { RequestMalformedError } from '@a2a-js/sdk/errors'
+import { Role, TaskState } from '@a2a-js/sdk'
 import type {
   AgentCard,
   Message as A2AMessage,
   Part,
+  SendMessageRequest,
   Task,
   TaskArtifactUpdateEvent,
   TaskStatusUpdateEvent,
 } from '@a2a-js/sdk'
+import { dataPart, textPart } from '../adapters.js'
+import { newMessage, newRequestContext, newTask, rawPart, urlPart } from '../__fixtures__/protocol.js'
 import { Agent } from '../../agent/agent.js'
 import type { InvokableAgent } from '../../types/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
@@ -18,7 +23,7 @@ import { createMockAgent } from '../../__fixtures__/agent-helpers.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
 import { SessionManager } from '../../session/session-manager.js'
 import { TextBlock } from '../../types/messages.js'
-import { ImageBlock, encodeBase64 } from '../../types/media.js'
+import { ImageBlock } from '../../types/media.js'
 import { ContentBlockEvent, ModelStreamUpdateEvent } from '../../hooks/events.js'
 import { AgentResult } from '../../types/agent.js'
 import { Interrupt } from '../../interrupt.js'
@@ -42,16 +47,45 @@ function createMockEventBus(): ExecutionEventBus & { events: AgentExecutionEvent
 }
 
 function createRequestContext(text: string, taskId: string = 'task-1'): RequestContext {
-  return {
-    taskId,
-    contextId: 'ctx-1',
-    userMessage: {
-      kind: 'message',
-      messageId: 'msg-1',
-      role: 'user',
-      parts: [{ kind: 'text', text }],
-    },
-  }
+  return newRequestContext(newMessage('msg-1', [textPart(text)]), { taskId, contextId: 'ctx-1' })
+}
+
+/** The request context of `context` with the stored task the request handler loaded. */
+function withTask(context: RequestContext, task: Task): RequestContext {
+  return new RequestContext(context.request, context.taskId, context.contextId, context.context, task)
+}
+
+const REFUSED_NO_INTERRUPT = 'Message refused: Received interrupt responses but no interrupt is pending'
+
+/** The artifact updates published on the bus, in order. */
+function artifactUpdates(eventBus: { events: AgentExecutionEvent[] }): TaskArtifactUpdateEvent[] {
+  return eventBus.events.flatMap((event) => (event.kind === 'artifactUpdate' ? [event.data] : []))
+}
+
+/** The status updates published on the bus, in order. */
+function statusUpdates(eventBus: { events: AgentExecutionEvent[] }): TaskStatusUpdateEvent[] {
+  return eventBus.events.flatMap((event) => (event.kind === 'statusUpdate' ? [event.data] : []))
+}
+
+/** The state of each status update published on the bus. */
+function statesOf(eventBus: { events: AgentExecutionEvent[] }): (TaskState | undefined)[] {
+  return statusUpdates(eventBus).map((update) => update.status?.state)
+}
+
+/** The parts of an update's status message. */
+function statusParts(update: TaskStatusUpdateEvent): Part[] {
+  return update.status?.message?.parts ?? []
+}
+
+/** The text of every text part of an artifact. */
+function textOf(parts: Part[]): string[] {
+  return parts.flatMap((part) => (part.content?.$case === 'text' ? [part.content.value] : []))
+}
+
+/** The interrupts a parked task advertises in its data part, as a client reads them. */
+function advertisedInterrupts(update: TaskStatusUpdateEvent): { interruptId: string }[] {
+  const part = statusParts(update).find((candidate) => candidate.content?.$case === 'data')
+  return (part?.content?.value as { interrupts: { interruptId: string }[] }).interrupts
 }
 
 describe('A2AExecutor', () => {
@@ -67,24 +101,37 @@ describe('A2AExecutor', () => {
       // First event registers the task with the ResultManager
       expect(eventBus.events[0]).toStrictEqual({
         kind: 'task',
-        id: 'task-1',
-        contextId: 'ctx-1',
-        status: { state: 'working' },
+        data: {
+          id: 'task-1',
+          contextId: 'ctx-1',
+          status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: expect.any(String) },
+          artifacts: [],
+          history: [expect.objectContaining({ messageId: 'msg-1' })],
+          metadata: undefined,
+        },
       })
 
-      const artifactEvents = eventBus.events.filter((e): e is TaskArtifactUpdateEvent => e.kind === 'artifact-update')
-      const statusEvents = eventBus.events.filter((e): e is TaskStatusUpdateEvent => e.kind === 'status-update')
+      const artifactEvents = artifactUpdates(eventBus)
+      const statusEvents = statusUpdates(eventBus)
 
       // Should have at least 2 artifact events (text delta + lastChunk)
       expect(artifactEvents.length).toBeGreaterThanOrEqual(2)
 
       // First artifact: text delta, creates new artifact
       expect(artifactEvents[0]).toStrictEqual({
-        kind: 'artifact-update',
         taskId: 'task-1',
         contextId: 'ctx-1',
         append: false,
-        artifact: { artifactId: expect.any(String), parts: [{ kind: 'text', text: 'Agent response' }] },
+        lastChunk: false,
+        metadata: undefined,
+        artifact: {
+          artifactId: expect.any(String),
+          name: '',
+          description: '',
+          parts: [textPart('Agent response')],
+          metadata: undefined,
+          extensions: [],
+        },
       })
 
       // Last artifact: lastChunk marker, appends to existing artifact
@@ -93,14 +140,19 @@ describe('A2AExecutor', () => {
       )
 
       // All artifact events share the same artifactId
-      const artifactId = artifactEvents[0]!.artifact.artifactId
+      const artifactId = artifactEvents[0]!.artifact!.artifactId
       for (const event of artifactEvents) {
-        expect(event.artifact.artifactId).toBe(artifactId)
+        expect(event.artifact!.artifactId).toBe(artifactId)
       }
 
       // Only completed status — no working status (A2A-compliant streaming)
       expect(statusEvents).toStrictEqual([
-        { kind: 'status-update', taskId: 'task-1', contextId: 'ctx-1', status: { state: 'completed' }, final: true },
+        {
+          taskId: 'task-1',
+          contextId: 'ctx-1',
+          status: { state: TaskState.TASK_STATE_COMPLETED, message: undefined, timestamp: expect.any(String) },
+          metadata: undefined,
+        },
       ])
     })
 
@@ -115,7 +167,7 @@ describe('A2AExecutor', () => {
 
       await executor.execute(createRequestContext('Hello'), eventBus)
 
-      const artifactEvents = eventBus.events.filter((e): e is TaskArtifactUpdateEvent => e.kind === 'artifact-update')
+      const artifactEvents = artifactUpdates(eventBus)
 
       // 2 text deltas + 1 lastChunk
       expect(artifactEvents).toHaveLength(3)
@@ -130,20 +182,10 @@ describe('A2AExecutor', () => {
       const executor = new A2AExecutor({ agent })
       const eventBus = createMockEventBus()
 
-      const context: RequestContext = {
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        userMessage: {
-          kind: 'message',
-          messageId: 'msg-1',
-          role: 'user',
-          parts: [
-            { kind: 'text', text: 'Line 1' },
-            { kind: 'file', file: { uri: 'file://test.txt' } },
-            { kind: 'text', text: 'Line 2' },
-          ],
-        },
-      }
+      const context = newRequestContext(
+        newMessage('msg-1', [textPart('Line 1'), urlPart('file://test.txt'), textPart('Line 2')]),
+        { taskId: 'task-1', contextId: 'ctx-1' }
+      )
 
       await executor.execute(context, eventBus)
 
@@ -177,9 +219,7 @@ describe('A2AExecutor', () => {
       await expect(executor.execute(createRequestContext('Hello'), eventBus)).rejects.toThrow('Agent failed')
 
       // Only the initial task registration event is published before the error
-      expect(eventBus.events).toStrictEqual([
-        { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'working' } },
-      ])
+      expect(eventBus.events.map((event) => event.kind)).toStrictEqual(['task'])
     })
 
     it('publishes image content blocks as separate file artifacts', async () => {
@@ -215,45 +255,40 @@ describe('A2AExecutor', () => {
 
       await executor.execute(createRequestContext('Generate an image'), eventBus)
 
-      const artifactEvents = eventBus.events.filter((e): e is TaskArtifactUpdateEvent => e.kind === 'artifact-update')
+      const artifactEvents = artifactUpdates(eventBus)
 
       // text delta + image artifact + final text lastChunk = 3
       expect(artifactEvents).toHaveLength(3)
 
       // First: text delta
-      expect(artifactEvents[0]!.artifact.parts).toStrictEqual([{ kind: 'text', text: 'Here is the image:' }])
+      expect(artifactEvents[0]!.artifact!.parts).toStrictEqual([textPart('Here is the image:')])
 
       // Second: image as file part with its own artifactId
-      expect(artifactEvents[1]!.artifact.artifactId).not.toBe(artifactEvents[0]!.artifact.artifactId)
+      expect(artifactEvents[1]!.artifact!.artifactId).not.toBe(artifactEvents[0]!.artifact!.artifactId)
       expect(artifactEvents[1]!.lastChunk).toBe(true)
       expect(artifactEvents[1]!.append).toBe(false)
-      expect(artifactEvents[1]!.artifact.parts).toStrictEqual([
-        { kind: 'file', file: { bytes: encodeBase64(imageBytes), mimeType: 'image/png' } },
-      ])
+      expect(artifactEvents[1]!.artifact!.parts).toStrictEqual([rawPart(imageBytes, 'image/png')])
 
       // Third: final text lastChunk
       expect(artifactEvents[2]!.lastChunk).toBe(true)
     })
 
-    it('throws A2AError.invalidRequest when parts produce no content blocks', async () => {
+    it('throws RequestMalformedError when parts produce no content blocks', async () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
       const agent = new Agent({ model, printer: false })
       const executor = new A2AExecutor({ agent })
       const eventBus = createMockEventBus()
 
-      const context: RequestContext = {
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        userMessage: { kind: 'message', messageId: 'msg-1', role: 'user', parts: [] },
-      }
+      const context = newRequestContext(newMessage('msg-1', []), { taskId: 'task-1', contextId: 'ctx-1' })
 
+      await expect(executor.execute(context, eventBus)).rejects.toThrow(RequestMalformedError)
       await expect(executor.execute(context, eventBus)).rejects.toThrow('No content blocks available')
       expect(eventBus.events).toStrictEqual([])
     })
   })
 
   describe('cancelTask', () => {
-    it('throws A2AError.unsupportedOperation', async () => {
+    it('throws UnsupportedOperationError', async () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: '' })
       const agent = new Agent({ model, printer: false })
       const executor = new A2AExecutor({ agent })
@@ -296,24 +331,11 @@ function makeEchoAgent(): Agent {
 }
 
 function ctxRequest(contextId: string, taskId: string, text: string): RequestContext {
-  return {
-    taskId,
-    contextId,
-    userMessage: {
-      kind: 'message',
-      messageId: `msg-${taskId}`,
-      role: 'user',
-      parts: [{ kind: 'text', text }],
-    },
-  }
+  return newRequestContext(newMessage(`msg-${taskId}`, [textPart(text)]), { taskId, contextId })
 }
 
 function artifactTexts(eventBus: ReturnType<typeof createMockEventBus>): string[] {
-  return eventBus.events
-    .filter((e): e is TaskArtifactUpdateEvent => e.kind === 'artifact-update')
-    .flatMap((e) => e.artifact.parts)
-    .filter((p): p is { kind: 'text'; text: string } => p.kind === 'text')
-    .map((p) => p.text)
+  return artifactUpdates(eventBus).flatMap((update) => textOf(update.artifact?.parts ?? []))
 }
 
 describe('A2AExecutor context isolation', () => {
@@ -452,13 +474,13 @@ describe('A2AExecutor context isolation', () => {
       const executor = new A2AExecutor({ agentFactory: () => interruptingAgent(interrupts) })
       const eventBus = createMockEventBus()
       await executor.execute(createRequestContext('create the spring campaign'), eventBus)
-      return eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
+      return statusUpdates(eventBus)
     }
 
     it('parks the task instead of reporting it completed', async () => {
       const statuses = await runInterrupting([new Interrupt({ id: 'int-1', name: 'approve', source: 'tool' })])
 
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['input-required'])
+      expect(statuses.map((event) => event.status?.state)).toStrictEqual([TaskState.TASK_STATE_INPUT_REQUIRED])
     })
 
     it('advertises each interrupt id so a client can answer it', async () => {
@@ -467,21 +489,19 @@ describe('A2AExecutor context isolation', () => {
         new Interrupt({ id: 'int-2', name: 'confirm', source: 'tool' }),
       ])
 
-      const dataParts = (statuses[0]!.status.message?.parts ?? []).filter((part) => part.kind === 'data')
+      const dataParts = statusParts(statuses[0]!).filter((part) => part.content?.$case === 'data')
       expect(dataParts).toHaveLength(1)
-      expect(dataParts[0]).toStrictEqual({
-        kind: 'data',
-        data: {
+      expect(dataParts[0]).toStrictEqual(
+        dataPart({
           interrupts: [
             { interruptId: 'int-1', name: 'approve', reason: { campaign: 'spring' } },
             { interruptId: 'int-2', name: 'confirm', reason: null },
           ],
-        },
-      })
-      expect(statuses[0]!.status.message?.parts?.[0]).toStrictEqual({
-        kind: 'text',
-        text: 'Agent requires input:\n- approve: {"campaign":"spring"}\n- confirm',
-      })
+        })
+      )
+      expect(statusParts(statuses[0]!)[0]).toStrictEqual(
+        textPart('Agent requires input:\n- approve: {"campaign":"spring"}\n- confirm')
+      )
     })
 
     it('keeps the human-readable text part first', async () => {
@@ -489,8 +509,7 @@ describe('A2AExecutor context isolation', () => {
         new Interrupt({ id: 'int-1', name: 'approve', reason: 'needs sign-off', source: 'tool' }),
       ])
 
-      const parts = statuses[0]!.status.message?.parts ?? []
-      expect(parts[0]).toStrictEqual({ kind: 'text', text: 'Agent requires input:\n- approve: "needs sign-off"' })
+      expect(statusParts(statuses[0]!)[0]).toStrictEqual(textPart('Agent requires input:\n- approve: "needs sign-off"'))
     })
 
     it.each([
@@ -520,9 +539,9 @@ describe('A2AExecutor context isolation', () => {
         new Interrupt({ id: 'int-1', name: 'approve', reason: reason as unknown as JSONValue, source: 'tool' }),
       ])
 
-      expect(statuses[0]!.status.message?.parts).toStrictEqual([
-        { kind: 'text', text },
-        { kind: 'data', data: { interrupts: [{ interruptId: 'int-1', name: 'approve', reason: wire }] } },
+      expect(statusParts(statuses[0]!)).toStrictEqual([
+        textPart(text),
+        dataPart({ interrupts: [{ interruptId: 'int-1', name: 'approve', reason: wire }] }),
       ])
     })
 
@@ -532,10 +551,8 @@ describe('A2AExecutor context isolation', () => {
     ])('still parks the task when the result has $desc', async ({ interrupts }) => {
       const statuses = await runInterrupting(interrupts)
 
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['input-required'])
-      expect(statuses[0]!.status.message?.parts).toStrictEqual([
-        { kind: 'text', text: 'Agent requires additional input to continue' },
-      ])
+      expect(statuses.map((event) => event.status?.state)).toStrictEqual([TaskState.TASK_STATE_INPUT_REQUIRED])
+      expect(statusParts(statuses[0]!)).toStrictEqual([textPart('Agent requires additional input to continue')])
     })
 
     it('reports a normal completion as completed', async () => {
@@ -544,8 +561,7 @@ describe('A2AExecutor context isolation', () => {
 
       await executor.execute(createRequestContext('hello'), eventBus)
 
-      const statuses = eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['completed'])
+      expect(statesOf(eventBus)).toStrictEqual([TaskState.TASK_STATE_COMPLETED])
     })
 
     it('advertises the id a real agent is actually waiting on', async () => {
@@ -561,16 +577,14 @@ describe('A2AExecutor context isolation', () => {
       const eventBus = createMockEventBus()
       await executor.execute(createRequestContext('create the spring-launch campaign'), eventBus)
 
-      const statuses = eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['input-required'])
+      const statuses = statusUpdates(eventBus)
+      expect(statesOf(eventBus)).toStrictEqual([TaskState.TASK_STATE_INPUT_REQUIRED])
 
       // The interrupts reach the client only in the status message, never as an artifact.
-      expect(eventBus.events.map((event) => event.kind)).toStrictEqual(['task', 'status-update'])
+      expect(eventBus.events.map((event) => event.kind)).toStrictEqual(['task', 'statusUpdate'])
 
       // Read the advertised interrupts the way a client would, with no access to server internals.
-      const dataParts = (statuses[0]!.status.message?.parts ?? []).filter((part) => part.kind === 'data')
-      const advertised = (dataParts[0] as unknown as { data: { interrupts: { interruptId: string }[] } }).data
-        .interrupts
+      const advertised = advertisedInterrupts(statuses[0]!)
 
       // The advertised id must be the one the agent parked, or the client cannot answer it.
       const parked = (agent as unknown as { _interruptState: { interrupts: Record<string, unknown> } })._interruptState
@@ -582,16 +596,10 @@ describe('A2AExecutor context isolation', () => {
     })
 
     function resumeContext(interruptId: string, response: unknown): RequestContext {
-      return {
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        userMessage: {
-          kind: 'message',
-          messageId: 'msg-2',
-          role: 'user',
-          parts: [{ kind: 'data', data: { interruptResponse: { interruptId, response } } }],
-        },
-      }
+      return newRequestContext(
+        newMessage('msg-2', [dataPart({ interruptResponse: { interruptId, response } } as JSONValue)]),
+        { taskId: 'task-1', contextId: 'ctx-1' }
+      )
     }
 
     /** Records what the paused tool receives when it resumes, so the payload can be asserted. */
@@ -612,10 +620,7 @@ describe('A2AExecutor context isolation', () => {
     async function parkAndReadId(executor: A2AExecutor): Promise<string> {
       const eventBus = createMockEventBus()
       await executor.execute(createRequestContext('create the spring-launch campaign'), eventBus)
-      const statuses = eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
-      const dataParts = (statuses[0]!.status.message?.parts ?? []).filter((part) => part.kind === 'data')
-      return (dataParts[0] as unknown as { data: { interrupts: { interruptId: string }[] } }).data.interrupts[0]!
-        .interruptId
+      return advertisedInterrupts(statusUpdates(eventBus)[0]!)[0]!.interruptId
     }
 
     it.each([
@@ -628,8 +633,7 @@ describe('A2AExecutor context isolation', () => {
       const eventBus = createMockEventBus()
       await executor.execute(resumeContext(interruptId, { approved: true }), eventBus)
 
-      const statuses = eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['completed'])
+      expect(statesOf(eventBus)).toStrictEqual([TaskState.TASK_STATE_COMPLETED])
 
       // The paused tool resumed with the client's answer, not merely with the task marked done.
       expect(resumedWith).toStrictEqual([{ approved: true }])
@@ -659,8 +663,7 @@ describe('A2AExecutor context isolation', () => {
       const eventBus = createMockEventBus()
       await createExecutor().execute(resumeContext(interruptId, { approved: true }), eventBus)
 
-      const statuses = eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['completed'])
+      expect(statesOf(eventBus)).toStrictEqual([TaskState.TASK_STATE_COMPLETED])
       expect(resumedWith).toStrictEqual([{ approved: true }])
     })
 
@@ -675,8 +678,7 @@ describe('A2AExecutor context isolation', () => {
       // The refused answer must not have consumed the interrupt.
       const eventBus = createMockEventBus()
       await executor.execute(resumeContext(interruptId, { approved: true }), eventBus)
-      const statuses = eventBus.events.filter((event): event is TaskStatusUpdateEvent => event.kind === 'status-update')
-      expect(statuses.map((event) => event.status.state)).toStrictEqual(['completed'])
+      expect(statesOf(eventBus)).toStrictEqual([TaskState.TASK_STATE_COMPLETED])
     })
 
     it('refuses an answer on a new task, publishing only the initial task event', async () => {
@@ -688,33 +690,34 @@ describe('A2AExecutor context isolation', () => {
         'No pending interrupt matches id(s): guessed-id'
       )
 
-      expect(eventBus.events).toStrictEqual([
-        { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'working' } },
-      ])
+      expect(eventBus.events.map((event) => event.kind)).toStrictEqual(['task'])
     })
 
     it('refuses a second answer sent while the first resumes the task, without parking the task again', async () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
       const interruptId = await parkAndReadId(executor)
       // The request handler loaded the task for both answers while it still waited.
-      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const task: Task = newTask('task-1', 'ctx-1', TaskState.TASK_STATE_INPUT_REQUIRED)
       const firstBus = createMockEventBus()
       const secondBus = createMockEventBus()
 
       await Promise.all([
-        executor.execute({ ...resumeContext(interruptId, { approved: true }), task }, firstBus),
-        executor.execute({ ...resumeContext(interruptId, { approved: false }), task }, secondBus),
+        executor.execute(withTask(resumeContext(interruptId, { approved: true }), task), firstBus),
+        executor.execute(withTask(resumeContext(interruptId, { approved: false }), task), secondBus),
       ])
 
-      expect(firstBus.events.at(-1)).toMatchObject({ kind: 'status-update', status: { state: 'completed' } })
+      expect(firstBus.events.at(-1)).toMatchObject({
+        kind: 'statusUpdate',
+        data: { status: { state: TaskState.TASK_STATE_COMPLETED } },
+      })
       expect(secondBus.events).toStrictEqual([
         {
           kind: 'message',
-          role: 'agent',
-          messageId: expect.any(String),
-          taskId: 'task-1',
-          contextId: 'ctx-1',
-          parts: [{ kind: 'text', text: 'Message refused: Received interrupt responses but no interrupt is pending' }],
+          data: newMessage(expect.any(String), [textPart(REFUSED_NO_INTERRUPT)], {
+            role: Role.ROLE_AGENT,
+            taskId: 'task-1',
+            contextId: 'ctx-1',
+          }),
         },
       ])
       expect(resumedWith).toStrictEqual([{ approved: true }])
@@ -724,21 +727,24 @@ describe('A2AExecutor context isolation', () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent(), maxContexts: 1 })
       const interruptId = await parkAndReadId(executor)
       // A request on another context evicts ctx-1, so its next agent is built without the parked interrupt.
-      await executor.execute({ ...createRequestContext('hi', 'task-2'), contextId: 'ctx-2' }, createMockEventBus())
+      await executor.execute(
+        newRequestContext(newMessage('msg-3', [textPart('hi')]), { taskId: 'task-2', contextId: 'ctx-2' }),
+        createMockEventBus()
+      )
       // The task store still holds the task as waiting.
-      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const task: Task = newTask('task-1', 'ctx-1', TaskState.TASK_STATE_INPUT_REQUIRED)
       const eventBus = createMockEventBus()
 
-      await executor.execute({ ...resumeContext(interruptId, { approved: true }), task }, eventBus)
+      await executor.execute(withTask(resumeContext(interruptId, { approved: true }), task), eventBus)
 
       expect(eventBus.events).toStrictEqual([
         {
           kind: 'message',
-          role: 'agent',
-          messageId: expect.any(String),
-          taskId: 'task-1',
-          contextId: 'ctx-1',
-          parts: [{ kind: 'text', text: 'Message refused: Received interrupt responses but no interrupt is pending' }],
+          data: newMessage(expect.any(String), [textPart(REFUSED_NO_INTERRUPT)], {
+            role: Role.ROLE_AGENT,
+            taskId: 'task-1',
+            contextId: 'ctx-1',
+          }),
         },
       ])
       expect(resumedWith).toStrictEqual([])
@@ -747,11 +753,11 @@ describe('A2AExecutor context isolation', () => {
     it('rethrows a failed run even when the task was waiting for input', async () => {
       const model = new MockMessageModel().addTurn(new Error('Agent failed'))
       const executor = new A2AExecutor({ agentFactory: () => new Agent({ model, printer: false }) })
-      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const task: Task = newTask('task-1', 'ctx-1', TaskState.TASK_STATE_INPUT_REQUIRED)
 
-      await expect(executor.execute({ ...createRequestContext('Hello'), task }, createMockEventBus())).rejects.toThrow(
-        'Agent failed'
-      )
+      await expect(
+        executor.execute(withTask(createRequestContext('Hello'), task), createMockEventBus())
+      ).rejects.toThrow('Agent failed')
     })
 
     it('rethrows an A2AError raised by the run instead of refusing the message', async () => {
@@ -761,19 +767,26 @@ describe('A2AExecutor context isolation', () => {
         invoke: vi.fn(),
         // eslint-disable-next-line require-yield
         async *stream() {
-          throw A2AError.invalidParams('Bad tool input')
+          throw new RequestMalformedError('Bad tool input')
         },
       }
       const executor = new A2AExecutor({ agentFactory: () => agent })
-      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const task: Task = newTask('task-1', 'ctx-1', TaskState.TASK_STATE_INPUT_REQUIRED)
       const eventBus = createMockEventBus()
 
-      await expect(executor.execute({ ...createRequestContext('Hello'), task }, eventBus)).rejects.toThrow(
+      await expect(executor.execute(withTask(createRequestContext('Hello'), task), eventBus)).rejects.toThrow(
         'Bad tool input'
       )
 
+      // The task moves to working by a task event, since a stream must open with one.
       expect(eventBus.events).toStrictEqual([
-        { kind: 'status-update', taskId: 'task-1', contextId: 'ctx-1', status: { state: 'working' }, final: false },
+        {
+          kind: 'task',
+          data: {
+            ...newTask('task-1', 'ctx-1', TaskState.TASK_STATE_WORKING),
+            status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: expect.any(String) },
+          },
+        },
       ])
     })
 
@@ -823,16 +836,10 @@ describe('A2AExecutor context isolation', () => {
       const executor = new A2AExecutor({ agent })
 
       await executor.execute(
-        {
+        newRequestContext(newMessage('msg-1', [dataPart({ campaign: 'spring', budget: 100 })]), {
           taskId: 'task-1',
           contextId: 'ctx-1',
-          userMessage: {
-            kind: 'message',
-            messageId: 'msg-1',
-            role: 'user',
-            parts: [{ kind: 'data', data: { campaign: 'spring', budget: 100 } }],
-          },
-        },
+        }),
         createMockEventBus()
       )
 
@@ -847,44 +854,51 @@ describe('A2AExecutor context isolation', () => {
         name: 'Campaign Agent',
         description: '',
         version: '0.0.1',
-        protocolVersion: '0.2.0',
-        url: '',
+        supportedInterfaces: [],
+        provider: undefined,
         defaultInputModes: ['text/plain'],
         defaultOutputModes: ['text/plain'],
         skills: [],
-        capabilities: { streaming: true },
+        capabilities: { streaming: true, extensions: [] },
+        securitySchemes: {},
+        securityRequirements: [],
+        signatures: [],
       }
 
       function userMessage(messageId: string, parts: Part[], taskId?: string): A2AMessage {
+        return newMessage(messageId, parts, { contextId: 'ctx-1', ...(taskId !== undefined && { taskId }) })
+      }
+
+      function request(message: A2AMessage, returnImmediately = false): SendMessageRequest {
         return {
-          kind: 'message',
-          messageId,
-          role: 'user',
-          contextId: 'ctx-1',
-          parts,
-          ...(taskId !== undefined && { taskId }),
+          tenant: '',
+          message,
+          configuration: { acceptedOutputModes: [], taskPushNotificationConfig: undefined, returnImmediately },
+          metadata: undefined,
         }
       }
 
       function answer(interruptId: string, response: unknown): Part {
-        return { kind: 'data', data: { interruptResponse: { interruptId, response } } }
+        return dataPart({ interruptResponse: { interruptId, response } } as JSONValue)
       }
 
       /** Sends the first turn, which parks the task on the campaign approval. */
       async function park(handler: DefaultRequestHandler): Promise<Task> {
         const text = 'create the spring-launch campaign'
-        return (await handler.sendMessage({ message: userMessage('msg-1', [{ kind: 'text', text }]) })) as Task
+        return (await handler.sendMessage(
+          request(userMessage('msg-1', [textPart(text)])),
+          new ServerCallContext()
+        )) as Task
       }
 
       /** The data parts of a parked task's status message, read the way a client would. */
       function advertisement(task: Task): Part[] {
-        return (task.status.message?.parts ?? []).filter((part) => part.kind === 'data')
+        return (task.status?.message?.parts ?? []).filter((part) => part.content?.$case === 'data')
       }
 
       function advertisedId(task: Task): string {
-        const [dataPart] = advertisement(task)
-        return (dataPart as unknown as { data: { interrupts: { interruptId: string }[] } }).data.interrupts[0]!
-          .interruptId
+        const [part] = advertisement(task)
+        return (part!.content!.value as { interrupts: { interruptId: string }[] }).interrupts[0]!.interruptId
       }
 
       /** Builds a handler whose first run holds the context until the test finishes. */
@@ -913,10 +927,7 @@ describe('A2AExecutor context isolation', () => {
           new InMemoryTaskStore(),
           new A2AExecutor({ agentFactory: () => agent })
         )
-        await handler.sendMessage({
-          message: userMessage('msg-1', [{ kind: 'text', text: 'first' }]),
-          configuration: { blocking: false },
-        })
+        await handler.sendMessage(request(userMessage('msg-1', [textPart('first')]), true), new ServerCallContext())
         return handler
       }
 
@@ -924,7 +935,7 @@ describe('A2AExecutor context isolation', () => {
         ['an unknown id', (_interruptId: string) => [answer('guessed-id', { approved: true })]],
         ['a null response', (interruptId: string) => [answer(interruptId, null)]],
         ['a duplicate answer', (interruptId: string) => [answer(interruptId, true), answer(interruptId, false)]],
-        ['a new conversational turn', (_interruptId: string): Part[] => [{ kind: 'text', text: 'never mind' }]],
+        ['a new conversational turn', (_interruptId: string): Part[] => [textPart('never mind')]],
       ])('keeps the task answerable after refusing %s', async (_refusal, refusedParts) => {
         const handler = new DefaultRequestHandler(
           card,
@@ -934,25 +945,23 @@ describe('A2AExecutor context isolation', () => {
         const parked = await park(handler)
         const interruptId = advertisedId(parked)
 
-        const refused = (await handler.sendMessage({
-          message: userMessage('msg-2', refusedParts(interruptId), parked.id),
-        })) as Task
-        expect(refused.status).toStrictEqual({
-          state: 'input-required',
-          message: {
-            kind: 'message',
-            role: 'agent',
-            messageId: expect.any(String),
-            taskId: parked.id,
-            contextId: 'ctx-1',
-            parts: [{ kind: 'text', text: expect.stringMatching(/^Message refused: /) }, ...advertisement(parked)],
-          },
+        const refused = (await handler.sendMessage(
+          request(userMessage('msg-2', refusedParts(interruptId), parked.id)),
+          new ServerCallContext()
+        )) as Task
+        expect(refused.status?.state).toBe(TaskState.TASK_STATE_INPUT_REQUIRED)
+        expect(refused.status?.message).toMatchObject({
+          role: Role.ROLE_AGENT,
+          taskId: parked.id,
+          contextId: 'ctx-1',
+          parts: [textPart(expect.stringMatching(/^Message refused: /)), ...advertisement(parked)],
         })
 
-        const resumed = (await handler.sendMessage({
-          message: userMessage('msg-3', [answer(interruptId, { approved: true })], parked.id),
-        })) as Task
-        expect(resumed.status).toStrictEqual({ state: 'completed' })
+        const resumed = (await handler.sendMessage(
+          request(userMessage('msg-3', [answer(interruptId, { approved: true })], parked.id)),
+          new ServerCallContext()
+        )) as Task
+        expect(resumed.status?.state).toBe(TaskState.TASK_STATE_COMPLETED)
         expect(resumedWith).toStrictEqual([{ approved: true }])
       })
 
@@ -965,45 +974,68 @@ describe('A2AExecutor context isolation', () => {
         )
         const parked = await park(handler)
 
-        const stream = handler.sendMessageStream({
-          message: userMessage('msg-2', [answer(advertisedId(parked), { approved: true })], parked.id),
+        const stream = handler.sendMessageStream(
+          request(userMessage('msg-2', [answer(advertisedId(parked), { approved: true })], parked.id)),
+          new ServerCallContext()
+        )
+        expect((await stream.next()).value).toMatchObject({
+          payload: { $case: 'task', value: { status: { state: TaskState.TASK_STATE_WORKING } } },
         })
-        expect((await stream.next()).value).toMatchObject({ kind: 'status-update', status: { state: 'working' } })
         for await (const _event of stream) {
           // Drain the stream so the run has finished when the store is read.
         }
 
-        const stored = await taskStore.load(parked.id)
-        expect(stored?.status).toStrictEqual({ state: 'completed' })
-        expect(stored?.history?.map((message) => message.messageId)).toStrictEqual([
+        const stored = await taskStore.load(parked.id, new ServerCallContext())
+        expect(stored?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED)
+        expect(stored?.history.map((message) => message.messageId)).toStrictEqual([
           'msg-1',
-          parked.status.message?.messageId,
+          parked.status?.message?.messageId,
           'msg-2',
         ])
       })
 
+      it('streams a refusal of a parked task, opening with the task', async () => {
+        const handler = new DefaultRequestHandler(
+          card,
+          new InMemoryTaskStore(),
+          new A2AExecutor({ agentFactory: () => campaignAgent() })
+        )
+        const parked = await park(handler)
+
+        const kinds: (string | undefined)[] = []
+        for await (const event of handler.sendMessageStream(
+          request(userMessage('msg-2', [textPart('never mind')], parked.id)),
+          new ServerCallContext()
+        )) {
+          kinds.push(event.payload?.$case)
+        }
+
+        expect(kinds).toStrictEqual(['task', 'statusUpdate'])
+      })
+
       it('acknowledges a new message while an earlier run holds the context', async () => {
         const handler = await createBusyHandler()
-        const message = userMessage('msg-2', [{ kind: 'text', text: 'second' }])
+        const message = userMessage('msg-2', [textPart('second')])
 
-        let acknowledgement: unknown
-        void handler.sendMessage({ message, configuration: { blocking: false } }).then((result) => {
+        let acknowledgement: Task | A2AMessage | undefined
+        void handler.sendMessage(request(message, true), new ServerCallContext()).then((result) => {
           acknowledgement = result
         })
 
         await expect.poll(() => acknowledgement).toBeDefined()
-        expect(acknowledgement).toStrictEqual({
-          kind: 'task',
-          id: expect.any(String),
+        expect(acknowledgement).toMatchObject({
           contextId: 'ctx-1',
-          status: { state: 'working' },
-          history: [message],
+          status: { state: TaskState.TASK_STATE_WORKING },
+          history: [{ messageId: message.messageId }],
         })
       })
 
       it('streams the task event first while an earlier run holds the context', async () => {
         const handler = await createBusyHandler()
-        const stream = handler.sendMessageStream({ message: userMessage('msg-2', [{ kind: 'text', text: 'second' }]) })
+        const stream = handler.sendMessageStream(
+          request(userMessage('msg-2', [textPart('second')])),
+          new ServerCallContext()
+        )
 
         let firstEvent: unknown
         void stream.next().then((result) => {
@@ -1011,11 +1043,8 @@ describe('A2AExecutor context isolation', () => {
         })
 
         await expect.poll(() => firstEvent).toBeDefined()
-        expect(firstEvent).toStrictEqual({
-          kind: 'task',
-          id: expect.any(String),
-          contextId: 'ctx-1',
-          status: { state: 'working' },
+        expect(firstEvent).toMatchObject({
+          payload: { $case: 'task', value: { contextId: 'ctx-1', status: { state: TaskState.TASK_STATE_WORKING } } },
         })
       })
     })
