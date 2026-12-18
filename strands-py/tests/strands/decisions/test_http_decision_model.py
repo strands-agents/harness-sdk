@@ -354,6 +354,19 @@ class TestTimeout:
         assert str(caught.value.request.url) == _LOCAL_ENDPOINT
 
     @pytest.mark.asyncio
+    async def test_covers_every_step_of_an_httpx_auth_flow(self):
+        class Stalling(httpx.Auth):
+            async def async_auth_flow(self, request: httpx.Request) -> AsyncIterator[httpx.Request]:
+                yield request
+                await asyncio.Event().wait()
+                yield request
+
+        decision = _create(auth=Stalling(), timeout=0.05, http_client=_fake_client({}, status=401))
+
+        with pytest.raises(httpx.TimeoutException, match="timed out after 0.05 seconds"):
+            await decision.ask("state", _QUESTIONS)
+
+    @pytest.mark.asyncio
     async def test_covers_reading_the_response_body(self):
         decision = _create(
             http_client=_client(lambda request: httpx.Response(200, stream=_StallingStream())), timeout=0.05
@@ -546,8 +559,9 @@ class TestAuth:
 
         await _create(auth=httpx.DigestAuth("user", "secret"), http_client=_client(handler)).ask("state", _QUESTIONS)
 
+        assert len(sent) == 2
         assert sent[0] is None
-        assert len(sent) == 2 and (sent[1] or "").startswith('Digest username="user", realm="r"')
+        assert (sent[1] or "").startswith('Digest username="user", realm="r"')
 
     @pytest.mark.asyncio
     async def test_checks_every_request_an_httpx_auth_flow_sends(self):
@@ -564,20 +578,39 @@ class TestAuth:
         assert [str(request.url) for request in captured] == [_LOCAL_ENDPOINT]
 
     @pytest.mark.asyncio
-    async def test_replaces_the_http_client_auth_and_checks_it_when_there_is_none(self):
+    async def test_replaces_the_http_client_auth(self):
         captured: list[httpx.Request] = []
         client = _fake_client(captured=captured)
         client.auth = httpx.BasicAuth("client", "secret")
 
         await _create(auth=_bearer, http_client=client).ask("state", _QUESTIONS)
-        await _create(http_client=client).ask("state", _QUESTIONS)
 
-        assert [request.headers["authorization"] for request in captured] == [
-            "Bearer tok",
-            "Basic Y2xpZW50OnNlY3JldA==",
-        ]
-        with pytest.raises(ValueError, match="auth and headers require an https endpoint"):
+        assert captured[0].headers["authorization"] == "Bearer tok"
+
+    @pytest.mark.asyncio
+    async def test_runs_the_http_client_auth_of_each_request_under_the_same_checks(self):
+        captured: list[httpx.Request] = []
+        client = _fake_client({"Message": "Forbidden"}, status=403, captured=captured)
+        decision = _create(http_client=client)
+        client.auth = httpx.BasicAuth("client", "secret")
+
+        with pytest.raises(httpx.HTTPStatusError, match="check the credentials and endpoint permissions"):
+            await decision.ask("state", _QUESTIONS)
+        client.auth = lambda request: httpx.Request("POST", "http://example.com/x")
+        with pytest.raises(ValueError, match="^HttpDecisionModel auth and headers require an https endpoint"):
+            await decision.ask("state", _QUESTIONS)
+
+        assert [request.headers["authorization"] for request in captured] == ["Basic Y2xpZW50OnNlY3JldA=="]
+        with pytest.raises(ValueError, match="^HttpDecisionModel http_client auth requires an https endpoint"):
             _create(endpoint="http://example.com/v1/systemone", http_client=client)
+
+    @pytest.mark.asyncio
+    async def test_rejects_an_auth_flow_that_sends_no_request(self):
+        client = _fake_client()
+        client.auth = lambda request: None
+
+        with pytest.raises(TypeError, match="^HttpDecisionModel auth must send httpx.Request objects$"):
+            await _create(http_client=client).ask("state", _QUESTIONS)
 
     @pytest.mark.asyncio
     async def test_sends_static_headers_without_auth(self):

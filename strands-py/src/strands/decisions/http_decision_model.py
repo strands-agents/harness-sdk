@@ -105,7 +105,9 @@ class HttpDecisionModel(DecisionModel):
         gateway = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", auth=bearer)
 
         # Or any httpx.Auth, such as digest authentication.
-        digest = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", auth=httpx.DigestAuth(user, password))
+        digest = HttpDecisionModel(
+            endpoint="https://api.example.com/v1/systemone", auth=httpx.DigestAuth(user, password)
+        )
 
         # Or a static API key.
         keyed = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", headers={"x-api-key": key})
@@ -127,24 +129,26 @@ class HttpDecisionModel(DecisionModel):
 
         Args:
             endpoint: Full URL, such as ``http://localhost:8000/v1/systemone``. It must not redirect.
-            auth: Authenticates each request, such as ``sigv4_auth(service="lambda")`` or another
-                ``httpx.Auth``. It replaces ``http_client``'s own ``auth``; without it, that ``auth``
-                runs under the same checks.
+            auth: Authenticates each request: an ``httpx.Auth`` such as ``sigv4_auth(service="lambda")``,
+                or a sync or async callable that takes and returns an ``httpx.Request``. Every request
+                it sends must be https unless the host is loopback or ``allow_insecure_http`` is set,
+                with valid header values. It replaces ``http_client``'s own ``auth``.
             headers: Static request headers, such as ``Authorization`` or ``x-api-key``. Treated as secrets.
-            allow_insecure_http: Allow ``auth`` or ``headers`` over plain http outside loopback.
-                Defaults to ``False``.
+            allow_insecure_http: Allow ``auth``, ``headers``, or ``http_client``'s ``auth`` over plain http
+                outside loopback. Defaults to ``False``.
             default_min_confidence: Default minimum confidence in ``[0.0, 1.0]``. Defaults to ``0.5``.
             timeout: Seconds the whole request may take, ``auth`` and the response body included.
                 Defaults to ``60``. A given ``http_client``'s own timeouts still apply within it.
             http_client: ``httpx.AsyncClient`` used to send the request; the caller owns and closes
                 it. Its own headers, params, cookies, and timeouts apply, and ``auth`` sees them.
+                Without ``auth``, its own ``auth`` runs, read on each request, under the same checks.
                 Its ``follow_redirects`` is ignored: a redirect always fails. When omitted, a client
                 is created per request.
 
         Raises:
             ValueError: If the endpoint, headers, timeout, or confidence threshold is invalid, or
-                ``auth`` or ``headers`` is set for a plain http endpoint that is not loopback
-                without ``allow_insecure_http``.
+                ``auth``, ``headers``, or ``http_client``'s ``auth`` is set for a plain http endpoint
+                that is not loopback without ``allow_insecure_http``.
             TypeError: If ``auth`` is neither an ``httpx.Auth`` nor callable, or ``http_client`` is not an
                 ``httpx.AsyncClient``.
         """
@@ -157,14 +161,13 @@ class HttpDecisionModel(DecisionModel):
             )
         if http_client is not None and not isinstance(http_client, httpx.AsyncClient):
             raise TypeError(f"{_CLASS_NAME} http_client must be an httpx.AsyncClient")
-        if auth is None and http_client is not None:
-            auth = http_client.auth
         self._auth = None if auth is None else auth if isinstance(auth, httpx.Auth) else _CallableAuth(auth)
-        self._sends_credentials = auth is not None or bool(self._headers)
-        self._allow_insecure_http = allow_insecure_http is True
-        if self._sends_credentials:
-            _require_https(url, self._allow_insecure_http)
         self._http_client = http_client
+        self._allow_insecure_http = allow_insecure_http is True
+        if self._auth is not None or self._headers:
+            _require_https(url, self._allow_insecure_http)
+        elif http_client is not None and http_client.auth is not None:
+            _require_https(url, self._allow_insecure_http, "http_client auth requires")
         self._endpoint = url
         self._request_config = _SystemOneRequestConfig(
             provider_name=_PROVIDER_NAME,
@@ -179,7 +182,7 @@ class HttpDecisionModel(DecisionModel):
             return await _ask_system_one(self._request_config, self._transport, state, questions)
         except httpx.HTTPStatusError as error:
             # The server's own message, such as a Lambda's "Forbidden", does not say what to check.
-            if self._sends_credentials and error.response.status_code in (401, 403):
+            if (self._headers or self._request_auth() is not None) and error.response.status_code in (401, 403):
                 raise httpx.HTTPStatusError(
                     f"{error} | check the credentials and endpoint permissions",
                     request=error.request,
@@ -214,8 +217,14 @@ class HttpDecisionModel(DecisionModel):
             _raise_http_error(_PROVIDER_NAME, response, payload)
         return payload
 
+    def _request_auth(self) -> httpx.Auth | None:
+        if self._auth is None and self._http_client is not None:
+            return self._http_client.auth
+        return self._auth
+
     async def _send(self, request: httpx.Request) -> httpx.Response:
-        auth = None if self._auth is None else _CheckedAuth(self._auth, self._allow_insecure_http)
+        request_auth = self._request_auth()
+        auth = None if request_auth is None else _CheckedAuth(request_auth, self._allow_insecure_http)
         # Redirects can forward secret headers and replay the request body to another host.
         if self._http_client is not None:
             response = await self._http_client.send(request, auth=auth, follow_redirects=False)
@@ -244,7 +253,9 @@ def sigv4_auth(
 ) -> httpx.Auth:
     """Return an ``httpx.Auth`` that signs each request with AWS Signature Version 4.
 
-    Use it as the ``auth`` of ``HttpDecisionModel`` or of any httpx client.
+    Use it as the ``auth`` of ``HttpDecisionModel``, or of an httpx client that calls a service with
+    standard SigV4 signing, such as Lambda or API Gateway (S3 signs differently). A request raises
+    ``botocore.exceptions.NoCredentialsError`` when the session has no credentials.
 
     Args:
         service: Service to sign for: ``lambda`` for a Lambda Function URL with ``AWS_IAM`` auth,
@@ -286,8 +297,7 @@ class _SigV4Auth(httpx.Auth):
         self._lookup = threading.Lock()
         self._credentials: Credentials | None = None
 
-    def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
-        request.read()
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
         yield self._sign(request)
 
     async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
@@ -356,6 +366,8 @@ class _CheckedAuth(httpx.Auth):
         try:
             outgoing = await flow.__anext__()
             while True:
+                if not isinstance(outgoing, httpx.Request):
+                    raise TypeError(f"{_CLASS_NAME} auth must send httpx.Request objects")
                 # httpx quotes an invalid header value, which may be a secret, in its send error.
                 if not all(_is_valid_header(name, value) for name, value in outgoing.headers.items()):
                     raise ValueError(f"{_CLASS_NAME} auth must send headers with valid names and printable values")
@@ -413,8 +425,8 @@ def _is_valid_header(name: Any, value: Any) -> bool:
     )
 
 
-def _require_https(url: httpx.URL, allow_insecure_http: bool) -> None:
+def _require_https(url: httpx.URL, allow_insecure_http: bool, subject: str = "auth and headers require") -> None:
     """A credential or secret header sent in clear text is readable on the network."""
     if allow_insecure_http or url.scheme == "https" or url.host in _LOOPBACK_HOSTS:
         return
-    raise ValueError(f"{_CLASS_NAME} auth and headers require an https endpoint unless the host is loopback")
+    raise ValueError(f"{_CLASS_NAME} {subject} an https endpoint unless the host is loopback")
