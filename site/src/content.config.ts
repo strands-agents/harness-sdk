@@ -574,7 +574,8 @@ export const collections = {
         ],
         generateId: generateDocsId,
       }),
-      'src/content'
+      'src/content',
+      'docs'
     ),
     schema: docsSchema({
       // We have certain flags/behavior based on the following properties; see CMS-README.md for more info

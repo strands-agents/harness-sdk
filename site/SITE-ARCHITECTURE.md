@@ -544,7 +544,7 @@ it. Checks about an API page's SDK language still use the
 
 ### Folder metadata (`_meta.yml`)
 
-A `_meta.yml` in a folder under `src/content/` gives every docs page in that
+A `_meta.yml` in a folder under `src/content/docs/` gives every docs page in that
 folder and its subfolders the same frontmatter values:
 
 ```yaml

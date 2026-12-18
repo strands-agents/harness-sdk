@@ -83,9 +83,9 @@ interface LoadedFolderMeta {
   digest: string
 }
 
-function loadFolderMeta(baseDir: string): LoadedFolderMeta {
+function loadFolderMeta(baseDir: string, scope: string): LoadedFolderMeta {
   const files = fastGlob
-    .sync(`**/${FOLDER_META_FILE}`, { cwd: baseDir, followSymbolicLinks: true, onlyFiles: true })
+    .sync(`${scope}/**/${FOLDER_META_FILE}`, { cwd: baseDir, followSymbolicLinks: true, onlyFiles: true })
     .sort()
   const metas = new Map<string, FolderMeta>()
   const hash = createHash('sha256')
@@ -119,13 +119,15 @@ type ChangeListener = (changedPath: string) => unknown
  *
  * @param loader The `glob()` loader to wrap.
  * @param base The same `base` the glob loader was given, relative to the project root.
+ * @param scope The folder under `base` whose `_meta.yml` files apply (e.g. `docs`). Other
+ *   collections under `base` would load a `_meta.yml` as one of their own entries.
  */
-export function withFolderMeta(loader: Loader, base: string): Loader {
+export function withFolderMeta(loader: Loader, base: string, scope: string): Loader {
   return {
     ...loader,
     async load(context) {
       const baseDir = fileURLToPath(new URL(base.endsWith('/') ? base : `${base}/`, context.config.root))
-      let loaded = loadFolderMeta(baseDir)
+      let loaded = loadFolderMeta(baseDir, scope)
       let globOnChange: ChangeListener | undefined
 
       const watcher: Watcher | undefined = context.watcher
@@ -160,9 +162,10 @@ export function withFolderMeta(loader: Loader, base: string): Loader {
       if (!context.watcher) return
       const onMetaChange = async (changedPath: string) => {
         if (path.basename(changedPath) !== FOLDER_META_FILE) return
+        if (!toEntry(baseDir, changedPath).startsWith(`${scope}/`)) return
         const folder = path.dirname(changedPath)
         try {
-          loaded = loadFolderMeta(baseDir)
+          loaded = loadFolderMeta(baseDir, scope)
         } catch (error) {
           context.logger.error((error as Error).message)
           return

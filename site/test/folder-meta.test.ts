@@ -122,7 +122,7 @@ describe('withFolderMeta', () => {
     const root = fixture({ 'docs/api/_meta.yml': 'pageType: api\n' })
     const parsed: Record<string, unknown>[] = []
     const pages = ['content/docs/api/python/a.mdx', 'content/docs/user-guide/b.mdx']
-    await withFolderMeta(fakeGlob(pages, []), 'content').load(context(root, parsed))
+    await withFolderMeta(fakeGlob(pages, []), 'content', 'docs').load(context(root, parsed))
     expect(parsed).toEqual([{ title: pages[0], pageType: 'api' }, { title: pages[1] }])
   })
 
@@ -136,7 +136,7 @@ describe('withFolderMeta', () => {
           digest = String(ctx.generateDigest('page body'))
         },
       }
-      await withFolderMeta(loader, 'content').load(context(root, []))
+      await withFolderMeta(loader, 'content', 'docs').load(context(root, []))
       return digest
     }
     expect(await digestWith('pageType: api\n')).not.toBe(await digestWith('# none\n'))
@@ -151,7 +151,7 @@ describe('withFolderMeta', () => {
         digest = String(ctx.generateDigest('page body'))
       },
     }
-    await withFolderMeta(loader, 'content').load(context(root, []))
+    await withFolderMeta(loader, 'content', 'docs').load(context(root, []))
     expect(digest).toBe('digest:page body')
   })
 
@@ -177,7 +177,7 @@ describe('withFolderMeta', () => {
           })
         },
       }
-      await withFolderMeta(loader, 'content').load(context(root, [], watcher))
+      await withFolderMeta(loader, 'content', 'docs').load(context(root, [], watcher))
       return { reparsed, resynced }
     }
 
@@ -225,11 +225,35 @@ describe('withFolderMeta', () => {
 
       expect(reparsed.get(apiPage)).toEqual({ title: apiPage })
     })
+
+    it('ignores a _meta.yml outside the scope folder', async () => {
+      const root = pages('pageType: api\n')
+      mkdirSync(path.join(root, 'content/blog'))
+      writeFileSync(path.join(root, 'content/blog/post.mdx'), '')
+      writeFileSync(path.join(root, 'content/blog/_meta.yml'), 'pageType: api\n')
+      const watcher = new EventEmitter()
+      const { reparsed, resynced } = await devLoad(root, watcher)
+
+      watcher.emit('change', path.join(root, 'content/blog/_meta.yml'))
+      watcher.emit('change', path.join(root, 'content/docs/api/_meta.yml'))
+      await resynced
+
+      // The fake handler also sees the _meta.yml events, which the real glob loader skips.
+      expect([...reparsed.keys()].filter((entry) => entry.endsWith('.mdx'))).toEqual([apiPage])
+    })
+  })
+
+  it('reads _meta.yml files only inside the scope folder', async () => {
+    // Read outside the scope, this would fail the load: title isn't an allowed key.
+    const root = fixture({ '_meta.yml': 'title: Everything\n', 'blog/_meta.yml': 'title: Blog\n' })
+    const parsed: Record<string, unknown>[] = []
+    await withFolderMeta(fakeGlob(['content/docs/a.mdx'], []), 'content', 'docs').load(context(root, parsed))
+    expect(parsed).toEqual([{ title: 'content/docs/a.mdx' }])
   })
 
   it('fails the load on an invalid _meta.yml', async () => {
     const root = fixture({ 'docs/_meta.yml': 'slug: nope\n' })
-    await expect(withFolderMeta(fakeGlob([], []), 'content').load(context(root, []))).rejects.toThrow(
+    await expect(withFolderMeta(fakeGlob([], []), 'content', 'docs').load(context(root, []))).rejects.toThrow(
       /docs\/_meta\.yml: .*slug/
     )
   })
