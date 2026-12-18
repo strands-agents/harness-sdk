@@ -103,7 +103,7 @@ model, and a region (`AWS_REGION`, `us-west-2` when unset). Profiles signed in w
 | `openai`    |         | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock`                                                       |
 | `mantle`    |         | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
 | `mcp`       |         | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool                                                       |
-| `a2a`       |         | Agent-to-Agent (A2A 0.3): `A2AAgent`, `A2AServer` and the `a2a_client` tool                                                      |
+| `a2a`       |         | Agent-to-Agent (A2A 1.0, on a2a-rs): `A2AAgent`, `A2AServer` and the `a2a_client` tool                                           |
 | `otel`      |         | OpenTelemetry export of spans and metrics (OTLP and console)                                                                     |
 | `cedar`     |         | `CedarAuthorization`, Cedar policy authorization of tool calls                                                                   |
 | `dogwood`   |         | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls                       |
@@ -703,8 +703,9 @@ applications, see the [samples](https://github.com/strands-agents/samples) repos
 
 This is a developer preview. It covers the agent loop; Bedrock, Bedrock Mantle, Anthropic and OpenAI models; tools,
 vended tools, hooks, interventions, plugins, middleware and interrupts; agents as tools and the subagent tool; MCP,
-sessions, memory, conversation and context management, the sandbox seam and telemetry. Multi-agent orchestration (Graph,
-Swarm, A2A), bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in this version.
+sessions, memory, conversation and context management, the sandbox seam, telemetry and A2A 1.0. Multi-agent
+orchestration (Graph, Swarm), bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in
+this version.
 
 **Versions.** `strands` follows semver for 0.x crates: a minor release (0.1 to 0.2) may break the API, and a patch
 release does not.

@@ -64,7 +64,7 @@
 //! | `openai` | | `models::openai::OpenAIModel` (Responses and Chat Completions); it does not need `bedrock` |
 //! | `mantle` | | `models::openai::OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint, and `BedrockMantleConfig`; turns on `openai`, adds the AWS signing and credential crates and does not need `bedrock` |
 //! | `mcp` | | `mcp::McpClient`, Model Context Protocol clients over stdio, streamable HTTP and SSE, and the `mcp_router` tool |
-//! | `a2a` | | `a2a::A2AAgent`, `a2a::A2AServer` and `a2a::A2AExecutor`, the Agent-to-Agent protocol (A2A 0.3 over JSON-RPC), and the `a2a_client` tool |
+//! | `a2a` | | `a2a::A2AAgent`, `a2a::A2AServer` and `a2a::A2AExecutor`, the Agent-to-Agent protocol (A2A 1.0 over JSON-RPC, on a2a-rs), and the `a2a_client` tool |
 //! | `otel` | | OpenTelemetry export of the agent's spans and metrics (`telemetry::setup_tracer`, `telemetry::setup_meter`) |
 //! | `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
 //! | `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
