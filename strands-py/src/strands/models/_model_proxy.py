@@ -27,7 +27,7 @@ import logging
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -257,8 +257,6 @@ async def _count_request_tokens(agent: "Agent", messages: Messages) -> int:
     Returns:
         Total input token count for the request.
     """
-    from .._context_manager.strategies.deferred_tool_loading import _call_tools
-
     tools = _call_tools(agent, agent.tool_registry.get_all_tool_specs(), agent.model)
     return await ModelProxy(agent.model).count_tokens(
         with_tool_reference_schemas(messages, tools.tool_specs),
@@ -275,6 +273,21 @@ class _CallTools:
 
     tool_specs: list[ToolSpec]
     deferred_tools: frozenset[str] = field(default_factory=frozenset)
+
+
+_call_tools_resolvers: "weakref.WeakKeyDictionary[Agent, Callable[[Agent, list[ToolSpec], Model], _CallTools]]" = (
+    weakref.WeakKeyDictionary()
+)
+"""Each agent's ``Offload.defer`` strategy ``call_tools``, registered by the strategy's ``init``."""
+
+
+def _call_tools(agent: "Agent", tool_specs: list[ToolSpec], model: "Model") -> _CallTools:
+    """The tools an agent's model call with these tool specs sends; every spec without an ``Offload.defer`` strategy.
+
+    A count or a summary replay of the request then carries the same tools.
+    """
+    resolve = _call_tools_resolvers.get(agent)
+    return resolve(agent, tool_specs, model) if resolve is not None else _CallTools(list(tool_specs))
 
 
 _latest_tools: "weakref.WeakKeyDictionary[Agent, _CallTools]" = weakref.WeakKeyDictionary()

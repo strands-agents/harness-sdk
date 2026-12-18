@@ -10,7 +10,7 @@ from typing_extensions import TypedDict
 
 from ....agent.conversation_manager.compression.pin_message import is_pinned
 from ....event_loop.streaming import _record_usage
-from ....models._model_proxy import _CallTools, _latest_call_tools
+from ....models._model_proxy import _call_tools, _CallTools, _latest_call_tools
 from ....models._provider_name import _model_key
 from ....types.content import ContentBlock, Message, Messages, split_system_prompt
 from ....types.tools import ToolResultContent
@@ -34,7 +34,6 @@ from ...placeholder import (
     offload_placeholder,
 )
 from ...types import ContextState, is_text_block, is_tool_result_block
-from ..deferred_tool_loading import _call_tools
 from .base import BaseOffloadStrategy, current_turn_opener
 from .conditions import OffloadConditions
 from .target import OffloadTarget, media_kind

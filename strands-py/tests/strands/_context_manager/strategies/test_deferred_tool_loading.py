@@ -274,8 +274,7 @@ def test_answers_a_call_to_a_natively_deferred_tool_made_before_its_load_and_run
     agent("List the files.")
 
     assert tool_result(agent, 2)["content"][0] == {"text": NOT_RUN}
-    assert tool_result(agent, 4)["toolUseId"] == "direct"
-    assert tool_result(agent, 4)["status"] == "success"
+    assert tool_result(agent, 4) == {"toolUseId": "direct", "status": "success", "content": [{"text": "read:notes"}]}
 
 
 def test_answers_an_early_call_on_the_model_a_model_router_picked_though_its_default_model_can_not_defer_tools():
@@ -402,15 +401,13 @@ def test_runs_an_approved_call_that_resumes_on_a_restored_agent_when_nothing_was
 ):
     result, _ = resume_call([("shell", {"value": "ls"})], deferred_tool_loading, **options)
 
-    assert result["toolUseId"] == "call-0"
-    assert result["status"] == "success"
+    assert result == {"toolUseId": "call-0", "status": "success", "content": [{"text": "shell:ls"}]}
 
 
 def test_runs_a_resumed_call_on_a_restored_agent_to_a_tool_its_conversation_loaded():
     result, _ = resume_call([("load_tools", {"names": ["shell"]}), ("shell", {"value": "ls"})])
 
-    assert result["toolUseId"] == "call-1"
-    assert result["status"] == "success"
+    assert result == {"toolUseId": "call-1", "status": "success", "content": [{"text": "shell:ls"}]}
 
 
 def test_loads_no_tool_the_target_keeps_in_full_when_an_interrupted_load_resumes_on_a_restored_agent():

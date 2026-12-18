@@ -20,7 +20,7 @@ from ...background_tasks._background_tasks import _is_manage_tool
 from ...middleware.stages import ExecuteToolContext, ExecuteToolStage, InvokeModelContext, InvokeModelStage
 from ...models._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT
 from ...models._model_info import DeferredToolLoading, lookup_model
-from ...models._model_proxy import _CallTools
+from ...models._model_proxy import _call_tools_resolvers, _CallTools
 from ...models._provider_name import _model_key
 from ...models.model import _heuristic_estimate_json
 from ...tools._load_tools import LOAD_TOOLS_TOOL_NAME, is_load_tools
@@ -59,9 +59,6 @@ _CONDITION_NAMES = ("tool_count", "schema_tokens")
 
 _ANNOTATION_KEYWORDS = frozenset({"$schema", "type", "title", "description"})
 """Input schema keywords that describe no parameter."""
-
-_strategies: weakref.WeakKeyDictionary[LocalAgent, DeferredToolLoadingStrategy] = weakref.WeakKeyDictionary()
-"""The ``Offload.defer`` strategy each agent was initialized with."""
 
 DeferTarget: TypeAlias = Literal["tool_specs"] | list[str]
 """Which tools ``Offload.defer`` defers: ``"tool_specs"`` for every one, or tool names as in other offload targets.
@@ -169,7 +166,7 @@ class DeferredToolLoadingStrategy:
                 "defers every tool it targets at any tool count | use .when() to set tool_count or schema_tokens",
                 stacklevel=1,
             )
-        _strategies[agent] = self
+        _call_tools_resolvers[agent] = self.call_tools
         # Wrap, so the call's tools are final: every Input handler, such as background tasks' schema change, has run.
         agent.add_middleware(InvokeModelStage, self._render)
         agent.add_middleware(ExecuteToolStage, self._guard_unloaded)
@@ -194,20 +191,18 @@ class DeferredToolLoadingStrategy:
 
         Every spec and the names of the ones it defers, or every spec but ``load_tools`` when it defers none.
         """
-        deferred = self._to_defer(agent, tool_specs, model)
-        if not deferred or _deferred_tool_loading(model) == "unsupported":
-            return _CallTools([spec for spec in tool_specs if spec["name"] != LOAD_TOOLS_TOOL_NAME])
-        return _CallTools(list(tool_specs), deferred)
+        return _sent_tools(tool_specs, self._to_defer(agent, tool_specs, model), model)
 
     async def _render(
         self, context: InvokeModelContext, next_fn: Callable[[InvokeModelContext], AsyncGenerator[TypedEvent, None]]
     ) -> AsyncGenerator[TypedEvent, None]:
         """Defer this call's tools, or send every spec without the loader when the call defers none."""
         agent, model = context.agent, context.model
-        tools = self.call_tools(agent, context.tool_specs, model)
+        to_defer = self._to_defer(agent, context.tool_specs, model)
+        tools = _sent_tools(context.tool_specs, to_defer, model)
         self._record(agent, tools.deferred_tools, model)
         model_id = _model_key(model)[1]
-        if _deferred_tool_loading(model) == "unsupported" and self._to_defer(agent, context.tool_specs, model):
+        if _deferred_tool_loading(model) == "unsupported" and to_defer:
             warnings.warn(
                 f"model_id=<{model_id}> | model or its config can not defer tool schemas | sending every tool spec",
                 stacklevel=1,
@@ -306,13 +301,11 @@ class DeferredToolLoadingStrategy:
         )
 
 
-def _call_tools(agent: LocalAgent, tool_specs: list[ToolSpec], model: Model) -> _CallTools:
-    """The tools an agent's model call with these tool specs sends; every spec without an ``Offload.defer`` strategy.
-
-    A count or a summary replay of the request then carries the same tools.
-    """
-    strategy = _strategies.get(agent)
-    return strategy.call_tools(agent, tool_specs, model) if strategy is not None else _CallTools(list(tool_specs))
+def _sent_tools(tool_specs: list[ToolSpec], deferred: frozenset[str], model: Model) -> _CallTools:
+    """Every spec and the deferred names, or every spec but ``load_tools`` when the call defers none."""
+    if not deferred or _deferred_tool_loading(model) == "unsupported":
+        return _CallTools([spec for spec in tool_specs if spec["name"] != LOAD_TOOLS_TOOL_NAME])
+    return _CallTools(list(tool_specs), deferred)
 
 
 def _check_target(target: Any) -> None:
