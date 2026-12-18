@@ -1,4 +1,5 @@
 import { getCollection, getEntry, type CollectionEntry } from 'astro:content'
+import { isPrPreviewBase } from '../config/deployment'
 import { products } from '../config/navbar'
 import { blogProductMeta, type BlogProductMeta } from './blog-index'
 
@@ -16,6 +17,12 @@ export async function getPublishedPosts(): Promise<BlogPost[]> {
     return import.meta.env.PROD ? !data.draft : true
   })
   return posts.sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
+}
+
+/** Direct preview URLs can include opt-in drafts. Listings and feeds use getPublishedPosts. */
+export async function getBlogPostPages(): Promise<BlogPost[]> {
+  if (!import.meta.env.PROD || !isPrPreviewBase(import.meta.env.BASE_URL)) return getPublishedPosts()
+  return getCollection('blog', ({ data }) => !data.draft || data.preview === true)
 }
 
 /**

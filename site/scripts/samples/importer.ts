@@ -20,6 +20,7 @@ import {
   type SampleLanguage,
   type SampleWorkshopLessonReference,
 } from '../../src/config/samples'
+import { isPathInside } from '../../src/util/file-paths'
 
 const execFileAsync = promisify(execFile)
 
@@ -530,11 +531,6 @@ function hasErrorCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code
 }
 
-function isInside(parent: string, child: string): boolean {
-  const relative = path.relative(parent, child)
-  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
-}
-
 async function readTextFile(filePath: string, maximumBytes: number): Promise<string> {
   const fileStat = await stat(filePath)
   if (!fileStat.isFile()) throw new Error(`${filePath} must be a regular file`)
@@ -549,7 +545,7 @@ async function readTextFile(filePath: string, maximumBytes: number): Promise<str
 
 async function readManifest(sourceDir: string): Promise<SampleManifest> {
   const manifestPath = await realpath(path.join(sourceDir, 'samples.json'))
-  if (!isInside(sourceDir, manifestPath)) throw new Error('samples.json resolves outside the samples checkout')
+  if (!isPathInside(sourceDir, manifestPath)) throw new Error('samples.json resolves outside the samples checkout')
   return parseManifest(JSON.parse(await readTextFile(manifestPath, MAX_MANIFEST_BYTES)) as unknown)
 }
 
@@ -565,11 +561,13 @@ async function gitOutput(sourceDir: string, args: string[]): Promise<string> {
 
 async function resolveGuidePath(sourceDir: string, sample: ManifestSample): Promise<GuideSource> {
   const sampleRoot = await realpath(path.join(sourceDir, sample.path))
-  if (!isInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
+  if (!isPathInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
 
   try {
     const readme = await realpath(path.join(sampleRoot, 'README.md'))
-    if (!isInside(sampleRoot, readme)) throw new Error(`${sample.path} README resolves outside its sample directory`)
+    if (!isPathInside(sampleRoot, readme)) {
+      throw new Error(`${sample.path} README resolves outside its sample directory`)
+    }
     return {
       filePath: readme,
       repositoryPath: path.posix.join(sample.path, 'README.md'),
@@ -581,7 +579,9 @@ async function resolveGuidePath(sourceDir: string, sample: ManifestSample): Prom
 
   if (!sample.notebook) throw new Error(`${sample.path} has no root README.md or configured notebook`)
   const notebook = await realpath(path.join(sampleRoot, sample.notebook))
-  if (!isInside(sampleRoot, notebook)) throw new Error(`${sample.path} notebook resolves outside its sample directory`)
+  if (!isPathInside(sampleRoot, notebook)) {
+    throw new Error(`${sample.path} notebook resolves outside its sample directory`)
+  }
   return {
     filePath: notebook,
     repositoryPath: path.posix.join(sample.path, sample.notebook),
@@ -600,7 +600,7 @@ async function resolveWorkshopLessonSource(
   }
 
   const sampleRoot = await realpath(path.join(sourceDir, sample.path))
-  if (!isInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
+  if (!isPathInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
 
   let filePath: string
   try {
@@ -609,7 +609,7 @@ async function resolveWorkshopLessonSource(
     if (!hasErrorCode(error, 'ENOENT')) throw error
     throw new Error(`${sample.path} workshop lesson ${lesson.id} source does not exist: ${source.path}`)
   }
-  if (!isInside(sampleRoot, filePath)) {
+  if (!isPathInside(sampleRoot, filePath)) {
     throw new Error(`${sample.path} workshop lesson ${lesson.id} source resolves outside its sample directory`)
   }
 
@@ -667,7 +667,7 @@ async function resolveWorkshopImplementationComparison(
   }
 
   const sampleRoot = await realpath(path.join(sourceDir, sample.path))
-  if (!isInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
+  if (!isPathInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
   const sourceCache = new Map<string, string>()
 
   const resolveVariant = async (implementation: 'harness' | 'sdk'): Promise<WorkshopImplementationVariant> => {
@@ -679,7 +679,7 @@ async function resolveWorkshopImplementationComparison(
       if (!hasErrorCode(error, 'ENOENT')) throw error
       throw new Error(`${sample.path} ${implementation} implementation source does not exist: ${source.path}`)
     }
-    if (!isInside(sampleRoot, filePath)) {
+    if (!isPathInside(sampleRoot, filePath)) {
       throw new Error(`${sample.path} ${implementation} implementation source resolves outside its sample directory`)
     }
 

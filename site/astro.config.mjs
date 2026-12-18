@@ -11,9 +11,7 @@ import watchNavigationPlugin from './src/plugins/vite-plugin-watch-navigation.ts
 import legacyRedirectPages from './src/plugins/legacy-redirect-pages.ts'
 import previewIndexing from './src/plugins/preview-indexing.ts'
 import legacyRoutes from './src/config/legacy-routes.json'
-import { CODE_THEMES } from './src/config/code-themes.ts'
 import { isPrPreviewBase, PRODUCTION_ORIGIN } from './src/config/deployment.ts'
-import { DOGWOOD_GRAMMAR } from './src/config/dogwood-grammar.ts'
 
 import { loadSidebarFromConfig } from "./src/sidebar.ts"
 import { buildPublishedRedirects } from "./src/util/redirect.static.ts"
@@ -58,18 +56,7 @@ export default defineConfig({
     // Sitemap with git-based <lastmod> dates — must be before Starlight
     // so Starlight detects it and skips its own sitemap integration
     sitemapWithLastmod({ contentDir: 'src/content', sourceRoot: 'src' }),
-    astroExpressiveCode({
-      themes: Object.values(CODE_THEMES),
-      shiki: { langs: [DOGWOOD_GRAMMAR] },
-      // Follow Starlight's data-theme attribute instead of the browser's prefers-color-scheme
-      themeCssSelector: (theme) => `[data-theme='${theme.type}']`,
-      styleOverrides: {
-        // Match the accent color from the site theme
-        frames: {
-          shadowColor: 'transparent',
-        },
-      },
-    }),
+    astroExpressiveCode(),
     mdx(),
     starlight({
       // Click-to-zoom for Markdown images. The site overrides MarkdownContent, so

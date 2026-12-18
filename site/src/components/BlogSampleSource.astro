@@ -1,0 +1,47 @@
+---
+import { Code, TabItem, Tabs } from '@astrojs/starlight/components'
+import { readBlogSampleFile, type BlogSample } from '../util/blog-samples'
+import { extractSection } from '../util/code-snippet'
+
+interface SourceFile {
+  path: string
+  lang: string
+  label?: string
+}
+
+interface Props {
+  sample: BlogSample
+  files?: SourceFile[]
+  excerpt?: { path: string; lang: string; section: string }
+}
+
+const { sample, files = [], excerpt } = Astro.props
+const codeByPath = new Map<string, string>()
+const { directory } = sample
+if (directory) {
+  const paths = new Set(files.map(({ path }) => path))
+  if (excerpt) paths.add(excerpt.path)
+  await Promise.all(
+    Array.from(paths, async (path) => {
+      codeByPath.set(path, (await readBlogSampleFile(directory, path)).trimEnd())
+    })
+  )
+}
+const excerptCode = directory && excerpt ? extractSection(codeByPath.get(excerpt.path)!, excerpt.section) : null
+if (directory && excerpt && !excerptCode) throw new Error(`Missing section ${excerpt.section} in ${excerpt.path}`)
+---
+
+{!directory && <p><a href={sample.githubUrl}>Read the source on GitHub</a></p>}
+{excerpt && excerptCode && <Code code={excerptCode} lang={excerpt.lang} />}
+{directory && files.length > 0 && (
+  <details>
+    <summary>Read the complete source</summary>
+    <Tabs>
+      {files.map(({ lang, label, path }) => (
+        <TabItem label={label ?? path}>
+          <Code code={codeByPath.get(path)!} lang={lang} title={path} />
+        </TabItem>
+      ))}
+    </Tabs>
+  </details>
+)}

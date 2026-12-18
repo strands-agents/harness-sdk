@@ -2,10 +2,11 @@
 import type { GetStaticPaths } from 'astro'
 import { render } from 'astro:content'
 import BlogPostLayout from '../../layouts/BlogPostLayout.astro'
-import { getPublishedPosts, resolveAuthors } from '../../util/blog'
+import { getBlogPostPages, resolveAuthors } from '../../util/blog'
+import { resolveBlogSample } from '../../util/blog-samples'
 
 export const getStaticPaths: GetStaticPaths = async () => {
-  const posts = await getPublishedPosts()
+  const posts = await getBlogPostPages()
   return posts.map((post) => ({
     params: { slug: post.id },
     props: { post },
@@ -16,8 +17,9 @@ const { post } = Astro.props
 const authors = await resolveAuthors(post.data.authors)
 const { Content, remarkPluginFrontmatter } = await render(post)
 const readingTime = remarkPluginFrontmatter?.readingTime as string | undefined
+const sample = post.data.sample ? await resolveBlogSample(post.data.sample, { draft: post.data.draft }) : undefined
 ---
 
 <BlogPostLayout post={post} authors={authors} readingTime={readingTime}>
-  <Content />
+  <Content sample={sample} />
 </BlogPostLayout>

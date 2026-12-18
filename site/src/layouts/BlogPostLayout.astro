@@ -120,9 +120,13 @@ const extraHead: HeadEntry[] = [
 </BlogLayout>
 
 <script>
+  const content = document.querySelector<HTMLElement>('.blog-post-content')
+  for (const button of content?.querySelectorAll('.expressive-code .copy button[data-code]') ?? []) {
+    button.append('Copy code')
+  }
+
   // Fill the bar as the post body scrolls past the bottom of the viewport.
   const bar = document.querySelector<HTMLElement>('[data-reading-progress]')
-  const content = document.querySelector<HTMLElement>('.blog-post-content')
   if (bar && content) {
     let queued = false
     const update = () => {
@@ -433,6 +437,52 @@ const extraHead: HeadEntry[] = [
   .blog-post-content :global(pre) {
     margin: 1.5rem 0;
     border-radius: 8px;
+  }
+
+  @media (scripting: enabled) {
+    .blog-post-content :global(.expressive-code .frame.has-title:has(> .copy) > .header) {
+      padding-inline-end: 7.75rem;
+    }
+
+    .blog-post-content :global(.expressive-code .frame.has-title:has(> .copy) > .header > .title) {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .blog-post-content :global(.expressive-code .frame > .copy) {
+    inset-block-start: 0.0625rem;
+    z-index: 2;
+  }
+
+  /* Plain frames have no title bar, so anchor the control to the top border. */
+  .blog-post-content :global(.expressive-code .frame:not(.is-terminal, .has-title) > .copy) {
+    inset-block-start: 0;
+    transform: translateY(-50%);
+  }
+
+  .blog-post-content :global(.expressive-code .frame > .copy button[data-code]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    width: auto;
+    height: auto;
+    min-height: 2rem;
+    padding: 0.375rem 0.625rem;
+    color: var(--ec-frm-inlBtnFg);
+    font: 600 0.8125rem/1.25 var(--sl-font);
+    white-space: nowrap;
+    opacity: 1;
+  }
+
+  .blog-post-content :global(.expressive-code .frame > .copy button[data-code]::after) {
+    position: static;
+    order: -1;
+    width: 0.875rem;
+    height: 0.875rem;
+    margin: 0;
+    mask-size: contain;
   }
 
   .blog-post-content :global(img) {

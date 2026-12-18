@@ -77,6 +77,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── components/               # Custom Astro components
 │   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
 │   │   ├── CourseNotice.astro    # Course recording and example update notices
+│   │   ├── BlogSampleSource.astro # Blog code excerpts and file tabs from the samples checkout
 │   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
 │   │   ├── HarnessLandingPage.astro  # Shared landing page design for Harness and Harness SDK
 │   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
@@ -148,6 +149,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── public/
 │   └── docs/api/rust/reference/  # Generated rustdoc HTML (not committed)
 ├── astro.config.mjs              # Astro configuration
+├── ec.config.mjs                 # Shared Expressive Code config for Markdown and components
 ├── package.json                  # Node.js dependencies and scripts
 ├── tsconfig.json                 # TypeScript configuration
 ├── LICENSE
@@ -203,6 +205,14 @@ Run a local development server at http://localhost:4321/:
 ```bash
 npm run dev
 ```
+
+To embed a Strands sample in a blog post, set `sample` in frontmatter to its directory in `strands-agents/samples`.
+In MDX, pass `props.sample` to `BlogSampleSource` with the file tabs or named section to display. Use
+`props.sample.githubUrl` for the repository link. Set `SAMPLES_SOURCE_DIR` to a checkout containing the sample to preview
+the source locally.
+
+To include a draft article at its direct URL in a PR preview, set `preview: true` alongside `draft: true`. Published
+builds and feeds still exclude the draft.
 
 ### 2. Making Changes
 
