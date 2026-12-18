@@ -1081,6 +1081,12 @@ class TestConstructorValidation:
         ("options", "exp_error", "message"),
         [
             ({"endpoint": "not a url"}, ValueError, "endpoint must be a valid URL"),
+            ({"endpoint": None}, TypeError, "endpoint must be a string$"),
+            ({"headers": [("x-api-key", "k")]}, TypeError, "headers must be a mapping$"),
+            ({"headers": {"x-api-key": 1}}, TypeError, "headers must map strings to strings$"),
+            ({"allow_insecure_http": "yes"}, TypeError, "allow_insecure_http must be a bool$"),
+            ({"default_min_confidence": "0.5"}, TypeError, "default_min_confidence must be a number$"),
+            ({"timeout": "60"}, TypeError, "timeout must be a number of seconds$"),
             ({"endpoint": "http://[::1"}, ValueError, "endpoint must be a valid URL"),
             ({"endpoint": "https://exa mple.com/v1/systemone"}, ValueError, "endpoint must be a valid URL"),
             ({"endpoint": "localhost:8000/v1/systemone"}, ValueError, "endpoint must use http or https"),
@@ -1121,6 +1127,12 @@ class TestConstructorValidation:
         ],
         ids=[
             "invalid-endpoint",
+            "non-string-endpoint",
+            "headers-not-a-mapping",
+            "non-string-header-value",
+            "non-bool-allow-insecure-http",
+            "non-number-confidence",
+            "non-number-timeout",
             "unclosed-ipv6-endpoint",
             "endpoint-host-with-space",
             "endpoint-without-scheme",
@@ -1172,10 +1184,14 @@ class TestSigV4AuthValidation:
         [
             ({"service": 1, "region_name": "us-east-1"}, "service must be a string"),
             ({"service": "lambda", "region_name": 123}, "region_name must be a string"),
+            (
+                {"service": "lambda", "region_name": "us-east-1", "boto_session": object()},
+                "boto_session must be a boto3.Session",
+            ),
         ],
-        ids=["service", "region"],
+        ids=["service", "region", "session"],
     )
-    def test_rejects_a_service_or_region_that_is_not_a_string(self, options: dict[str, Any], message: str):
+    def test_rejects_options_of_the_wrong_type(self, options: dict[str, Any], message: str):
         with pytest.raises(TypeError, match=f"^AWSSigV4Auth {message}$"):
             AWSSigV4Auth(**options)
 

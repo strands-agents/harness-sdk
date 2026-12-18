@@ -140,9 +140,16 @@ class HttpDecisionModel(DecisionModel):
             ValueError: If the endpoint, headers, timeout, or confidence threshold is invalid, or
                 ``auth``, ``headers``, or ``http_client``'s ``auth`` is set for a plain http endpoint
                 that is not loopback without ``allow_insecure_http``.
-            TypeError: If ``auth`` is not an ``httpx.Auth`` or ``http_client`` is not an ``httpx.AsyncClient``.
+            TypeError: If an option has the wrong type, such as a non-string ``endpoint``, an ``auth``
+                that is not an ``httpx.Auth``, or an ``http_client`` that is not an ``httpx.AsyncClient``.
         """
         super().__init__()
+        if not isinstance(allow_insecure_http, bool):
+            raise TypeError(f"{_CLASS_NAME} allow_insecure_http must be a bool")
+        if isinstance(default_min_confidence, bool) or not isinstance(default_min_confidence, (int, float)):
+            raise TypeError(f"{_CLASS_NAME} default_min_confidence must be a number")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise TypeError(f"{_CLASS_NAME} timeout must be a number of seconds")
         url = _parse_endpoint(endpoint)
         self._headers = _parse_headers(headers)
         if auth is not None and not isinstance(auth, httpx.Auth):
@@ -151,7 +158,7 @@ class HttpDecisionModel(DecisionModel):
             raise TypeError(f"{_CLASS_NAME} http_client must be an httpx.AsyncClient")
         self._auth = auth
         self._http_client = http_client
-        self._allow_insecure_http = allow_insecure_http is True
+        self._allow_insecure_http = allow_insecure_http
         if self._auth is not None or self._headers:
             _require_https(url, self._allow_insecure_http)
         elif http_client is not None and http_client.auth is not None:
@@ -161,7 +168,7 @@ class HttpDecisionModel(DecisionModel):
             provider_name=_PROVIDER_NAME,
             default_min_confidence=_resolve_default_min_confidence(default_min_confidence, _CLASS_NAME),
         )
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < math.inf:
+        if not 0 < timeout < math.inf:
             raise ValueError(f"{_CLASS_NAME} timeout must be a positive finite number of seconds")
         self._timeout = timeout
 
@@ -255,13 +262,16 @@ class AWSSigV4Auth(httpx.Auth):
                 profile. Defaults to a session over the standard AWS credential chain.
 
         Raises:
-            TypeError: If the service or the region is not a string.
+            TypeError: If the service or the region is not a string, or ``boto_session`` is not a
+                ``boto3.Session``.
             ValueError: If the service is empty, or no region is given or set in the environment.
         """
         if not isinstance(service, str):
             raise TypeError("AWSSigV4Auth service must be a string")
         if region_name is not None and not isinstance(region_name, str):
             raise TypeError("AWSSigV4Auth region_name must be a string")
+        if boto_session is not None and not isinstance(boto_session, boto3.Session):
+            raise TypeError("AWSSigV4Auth boto_session must be a boto3.Session")
         self._service = service.strip()
         if not self._service:
             raise ValueError("AWSSigV4Auth requires a service")
@@ -323,10 +333,12 @@ class AWSSigV4Auth(httpx.Auth):
 
 
 def _parse_endpoint(endpoint: str) -> httpx.URL:
+    if not isinstance(endpoint, str):
+        raise TypeError(f"{_CLASS_NAME} endpoint must be a string")
     url: httpx.URL | None
     try:
         url = httpx.URL(endpoint)
-    except (httpx.InvalidURL, TypeError):
+    except httpx.InvalidURL:
         url = None
     # Raised outside the except block so the error carries no reference to the input.
     if url is None or not url.scheme:
@@ -343,23 +355,19 @@ def _parse_endpoint(endpoint: str) -> httpx.URL:
 
 
 def _parse_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    if headers is not None and not isinstance(headers, Mapping):
+        raise TypeError(f"{_CLASS_NAME} headers must be a mapping")
     parsed: dict[str, str] = {}
     for name, value in (headers or {}).items():
-        # Surrounding whitespace is trimmed, as fetch does; the value is never echoed, as it may be a secret.
-        trimmed = value.strip(" \t\r\n") if isinstance(value, str) else value
-        if not _is_valid_header(name, trimmed):
+        # The value is never echoed, as it may be a secret.
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise TypeError(f"{_CLASS_NAME} headers must map strings to strings")
+        # Surrounding whitespace is trimmed, as fetch does.
+        trimmed = value.strip(" \t\r\n")
+        if _HEADER_NAME.fullmatch(name) is None or _HEADER_VALUE.fullmatch(trimmed) is None:
             raise ValueError(f"{_CLASS_NAME} headers must have valid names and printable values")
         parsed[name.lower()] = trimmed
     return parsed
-
-
-def _is_valid_header(name: Any, value: Any) -> bool:
-    return (
-        isinstance(name, str)
-        and isinstance(value, str)
-        and _HEADER_NAME.fullmatch(name) is not None
-        and _HEADER_VALUE.fullmatch(value) is not None
-    )
 
 
 def _require_https(url: httpx.URL, allow_insecure_http: bool, subject: str = "auth and headers require") -> None:
