@@ -5,6 +5,21 @@
 import { Role, TaskState } from '@a2a-js/sdk'
 import type { Message, Part, StreamResponse, Task } from '@a2a-js/sdk'
 import { RequestContext, ServerCallContext } from '@a2a-js/sdk/server'
+import { loadProtocol } from '../compat.js'
+import { dataPart as anyDataPart, textPart as anyTextPart } from '../adapters.js'
+import type { JSONValue } from '../../types/json.js'
+
+await loadProtocol()
+
+/** A text part, typed as a 1.x part. */
+export function textPart(text: string): Part {
+  return anyTextPart(text) as Part
+}
+
+/** A data part, typed as a 1.x part. */
+export function dataPart(data: JSONValue): Part {
+  return anyDataPart(data) as Part
+}
 
 /** A file part carrying bytes. */
 export function rawPart(bytes: Uint8Array, mediaType: string, filename = ''): Part {

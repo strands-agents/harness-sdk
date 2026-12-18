@@ -13,8 +13,15 @@ import type {
   TaskArtifactUpdateEvent,
   TaskStatusUpdateEvent,
 } from '@a2a-js/sdk'
-import { dataPart, textPart } from '../adapters.js'
-import { newMessage, newRequestContext, newTask, rawPart, urlPart } from '../__fixtures__/protocol.js'
+import {
+  dataPart,
+  newMessage,
+  newRequestContext,
+  newTask,
+  rawPart,
+  textPart,
+  urlPart,
+} from '../__fixtures__/protocol-v1.js'
 import { Agent } from '../../agent/agent.js'
 import type { InvokableAgent } from '../../types/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'

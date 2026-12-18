@@ -6,6 +6,7 @@ import { A2AAgent } from '../a2a-agent.js'
 import { A2AExpressServer } from '../express-server.js'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { major } from '../__fixtures__/protocol.js'
 
 /**
  * Wire-level checks of the A2A 0.3 compat layer: a real HTTP server and client on 127.0.0.1, with
@@ -54,7 +55,7 @@ describe('A2AExpressServer with a 0.3 peer', () => {
     expect(JSON.stringify(body.result)).toContain('{"kind":"text","text":"pong"}')
   })
 
-  it('answers a 1.0 SendMessage with a 1.0 task', async () => {
+  it.skipIf(major !== 'v1')('answers a 1.0 SendMessage with a 1.0 task', async () => {
     const url = await serveStrands('pong')
 
     const response = await globalThis.fetch(
@@ -71,25 +72,36 @@ describe('A2AExpressServer with a 0.3 peer', () => {
     expect(JSON.stringify(body.result.task)).toContain('{"text":"pong"}')
   })
 
-  it('serves the 0.3 card to a peer that sends no version and the 1.0 card to one that asks for it', async () => {
+  it('serves the 0.3 card to a peer that sends no version', async () => {
     const url = await serveStrands('pong')
 
     const legacy = (await (await globalThis.fetch(`${url}/.well-known/agent-card.json`)).json()) as Record<
       string,
       unknown
     >
+
+    // The SDK derives the 0.3 card of 1.x; with 0.3 installed Strands adds the fields itself.
+    expect(legacy).toMatchObject({
+      name: 'Strands Agent',
+      url,
+      protocolVersion: major === 'v1' ? '0.3' : '0.3.0',
+    })
+  })
+
+  it.skipIf(major !== 'v1')('serves the 1.0 card to a peer that asks for it', async () => {
+    const url = await serveStrands('pong')
+
     const current = (await (
       await globalThis.fetch(`${url}/.well-known/agent-card.json`, { headers: { 'A2A-Version': '1.0' } })
     ).json()) as { supportedInterfaces: unknown[] }
 
-    expect(legacy).toMatchObject({ name: 'Strands Agent', url, protocolVersion: '0.3' })
     expect(current.supportedInterfaces).toStrictEqual([
       { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
       { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
     ])
   })
 
-  it('refuses a 1.0 request for a version the card does not list', async () => {
+  it.skipIf(major !== 'v1')('refuses a 1.0 request for a version the card does not list', async () => {
     const url = await serveStrands('pong')
 
     const response = await globalThis.fetch(url, rpc('SendMessage', { message: {} }, { 'A2A-Version': '2.0' }))

@@ -3,7 +3,6 @@ import { A2AStreamUpdateEvent, A2AResultEvent } from '../events.js'
 import { AgentResult } from '../../types/agent.js'
 import { Message, TextBlock } from '../../types/messages.js'
 import { AgentMetrics } from '../../telemetry/meter.js'
-import { TaskState } from '@a2a-js/sdk'
 import type { A2AEventData } from '../events.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 
@@ -14,7 +13,7 @@ function statusEvent(): A2AEventData {
       value: {
         taskId: 'task-1',
         contextId: 'ctx-1',
-        status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: undefined },
+        status: { state: 2, message: undefined, timestamp: undefined },
         metadata: undefined,
       },
     },

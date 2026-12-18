@@ -2,8 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { makeA2AClient } from '../a2a-client.js'
 import { AgentCard, Role, TaskState } from '@a2a-js/sdk'
 import type { StreamResponse } from '@a2a-js/sdk'
-import { textPart } from '../../../a2a/adapters.js'
-import { newMessage, newTask } from '../../../a2a/__fixtures__/protocol.js'
+import { newMessage, newTask, textPart } from '../../../a2a/__fixtures__/protocol-v1.js'
 import type { ClientFactory as ClientFactoryType } from '@a2a-js/sdk/client'
 
 const mockGetAgentCard = vi.fn()

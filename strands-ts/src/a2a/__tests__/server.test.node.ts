@@ -122,7 +122,7 @@ describe('A2AExpressServer', () => {
       expect(router.use).toHaveBeenCalledWith('/', 'json-rpc-handler')
       // The compat layer lets 0.3 peers use the same routes.
       expect(mockAgentCardHandler).toHaveBeenCalledWith({
-        agentCardProvider: expect.objectContaining({ getAgentCard: expect.any(Function) }),
+        agentCardProvider: expect.any(Function),
         legacyCompat: { enabled: true },
       })
       expect(mockJsonRpcHandler).toHaveBeenCalledWith({

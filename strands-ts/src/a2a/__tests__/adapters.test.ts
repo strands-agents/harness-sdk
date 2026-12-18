@@ -1,5 +1,4 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { RequestMalformedError } from '@a2a-js/sdk/errors'
 import {
   extractInterruptResponses,
   partsToContentBlocks,
@@ -8,15 +7,14 @@ import {
   textPart,
   textFromParts,
 } from '../adapters.js'
-import { rawPart, urlPart } from '../__fixtures__/protocol.js'
+import { major, rawPart, urlPart } from '../__fixtures__/protocol.js'
 import { TextBlock, ToolUseBlock, ReasoningBlock, OffloadedBlock } from '../../types/messages.js'
 import type { ContentBlock } from '../../types/messages.js'
 import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/media.js'
 import { InterruptResponseContent } from '../../types/interrupt.js'
-import type { Part } from '@a2a-js/sdk'
 import type { JSONValue } from '../../types/json.js'
 
-// The 1.x SDK reads and writes raw parts with the Node `Buffer` global, which a browser does not have.
+// A browser has no Node `Buffer` global, which `@a2a-js/sdk` 1.x needs to read and write raw parts.
 const itRaw = it.skipIf(typeof globalThis.Buffer === 'undefined')
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
@@ -24,7 +22,7 @@ const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
 describe('adapters', () => {
   describe('extractInterruptResponses', () => {
     it('returns undefined when no part carries an interrupt response', () => {
-      const parts: Part[] = [textPart('Hello'), dataPart({ campaign: 'spring', budget: 100 })]
+      const parts: unknown[] = [textPart('Hello'), dataPart({ campaign: 'spring', budget: 100 })]
 
       expect(extractInterruptResponses(parts)).toBeUndefined()
     })
@@ -39,12 +37,12 @@ describe('adapters', () => {
       const parts = [dataPart(null), dataPart({ interruptResponse: { interruptId: 'int-1', response: 'yes' } })]
 
       expect(() => extractInterruptResponses(parts)).toThrow(
-        new RequestMalformedError('A message carrying interrupt responses must not contain other content parts')
+        'A message carrying interrupt responses must not contain other content parts'
       )
     })
 
     it('extracts one response per part, in order', () => {
-      const parts: Part[] = [
+      const parts: unknown[] = [
         dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: true } } }),
         dataPart({ interruptResponse: { interruptId: 'int-2', response: 'no' } }),
       ]
@@ -60,7 +58,7 @@ describe('adapters', () => {
       { desc: 'zero', response: 0 },
       { desc: 'an empty string', response: '' },
     ])('accepts a falsy answer: $desc', ({ response }) => {
-      const parts: Part[] = [dataPart({ interruptResponse: { interruptId: 'int-1', response } })]
+      const parts: unknown[] = [dataPart({ interruptResponse: { interruptId: 'int-1', response } })]
 
       expect(extractInterruptResponses(parts)).toStrictEqual([
         new InterruptResponseContent({ interruptId: 'int-1', response }),
@@ -104,28 +102,26 @@ describe('adapters', () => {
         message: "Interrupt response for 'int-1' must provide a non-null 'response'",
       },
     ])('rejects $desc', ({ data, message }) => {
-      expect(() => extractInterruptResponses([dataPart(data as JSONValue)])).toThrow(new RequestMalformedError(message))
+      expect(() => extractInterruptResponses([dataPart(data as JSONValue)])).toThrow(message)
     })
 
     it('rejects two answers for the same interrupt', () => {
-      const parts: Part[] = [
+      const parts: unknown[] = [
         dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: true } } }),
         dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: false } } }),
       ]
 
-      expect(() => extractInterruptResponses(parts)).toThrow(
-        new RequestMalformedError("Duplicate interrupt response for 'int-1'")
-      )
+      expect(() => extractInterruptResponses(parts)).toThrow("Duplicate interrupt response for 'int-1'")
     })
 
     it('rejects an answer sent together with other content', () => {
-      const parts: Part[] = [
+      const parts: unknown[] = [
         dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: true } } }),
         textPart('and also do something else'),
       ]
 
       expect(() => extractInterruptResponses(parts)).toThrow(
-        new RequestMalformedError('A message carrying interrupt responses must not contain other content parts')
+        'A message carrying interrupt responses must not contain other content parts'
       )
     })
   })
@@ -144,13 +140,11 @@ describe('adapters', () => {
 
   describe('partsToContentBlocks', () => {
     it('ignores a part with no content', () => {
-      const empty: Part = { content: undefined, metadata: undefined, filename: '', mediaType: '' }
-
-      expect(partsToContentBlocks([empty])).toStrictEqual([])
+      expect(partsToContentBlocks([{}])).toStrictEqual([])
     })
 
     it('converts text parts to TextBlocks', () => {
-      const parts: Part[] = [textPart('Hello'), textPart('World')]
+      const parts: unknown[] = [textPart('Hello'), textPart('World')]
 
       const blocks = partsToContentBlocks(parts)
 
@@ -174,7 +168,7 @@ describe('adapters', () => {
     ])(
       'converts file with bytes and MIME $mimeType to correct block with format $format',
       ({ mimeType, BlockClass, format }) => {
-        const parts: Part[] = [rawPart(bytes('fake-data'), mimeType, 'test')]
+        const parts: unknown[] = [rawPart(bytes('fake-data'), mimeType, 'test')]
 
         const blocks = partsToContentBlocks(parts)
 
@@ -189,7 +183,7 @@ describe('adapters', () => {
       { mimeType: 'application/pdf; name=x', BlockClass: DocumentBlock, format: 'pdf' },
       { mimeType: 'audio/mpeg; charset=binary', BlockClass: AudioBlock, format: 'mp3' },
     ])('ignores MIME parameters in $mimeType', ({ mimeType, BlockClass, format }) => {
-      const parts: Part[] = [rawPart(bytes('fake-data'), mimeType)]
+      const parts: unknown[] = [rawPart(bytes('fake-data'), mimeType)]
 
       const [block] = partsToContentBlocks(parts)
 
@@ -238,7 +232,7 @@ describe('adapters', () => {
     })
 
     it('converts data parts to TextBlock with JSON', () => {
-      const parts: Part[] = [dataPart({ key: 'value', count: 42 })]
+      const parts: unknown[] = [dataPart({ key: 'value', count: 42 })]
 
       const blocks = partsToContentBlocks(parts)
 
@@ -250,7 +244,7 @@ describe('adapters', () => {
     })
 
     it('handles mixed part types', () => {
-      const parts: Part[] = [textPart('Hello'), urlPart('file://test.txt'), dataPart({ foo: 'bar' })]
+      const parts: unknown[] = [textPart('Hello'), urlPart('file://test.txt'), dataPart({ foo: 'bar' })]
 
       const blocks = partsToContentBlocks(parts)
 
@@ -266,7 +260,7 @@ describe('adapters', () => {
   })
 
   describe('contentBlocksToParts', () => {
-    it('names the missing Buffer when a runtime has none', () => {
+    it.skipIf(major !== 'v1')('names the missing Buffer when a runtime has none', () => {
       vi.stubGlobal('Buffer', undefined)
       onTestFinished(() => {
         vi.unstubAllGlobals()

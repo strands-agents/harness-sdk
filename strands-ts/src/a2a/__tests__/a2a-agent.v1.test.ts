@@ -5,8 +5,7 @@ import { Role, TaskState } from '@a2a-js/sdk'
 import type { AgentCard, Part, StreamResponse } from '@a2a-js/sdk'
 import { TextBlock, Message } from '../../types/messages.js'
 import type { InvokeArgs } from '../../types/agent.js'
-import { dataPart, textPart } from '../adapters.js'
-import { newMessage, newTask, urlPart } from '../__fixtures__/protocol.js'
+import { dataPart, newMessage, newTask, textPart, urlPart } from '../__fixtures__/protocol-v1.js'
 
 // Mock the A2A SDK client
 const mockSendMessageStream = vi.fn()
