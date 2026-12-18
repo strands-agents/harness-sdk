@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import uvicorn
 from a2a.server.events import QueueManager
-from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.request_handlers import DefaultRequestHandler, LegacyRequestHandler
 from a2a.server.routes import add_a2a_routes_to_fastapi, create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, PushNotificationConfigStore, PushNotificationSender, TaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
@@ -87,7 +87,7 @@ class A2AServer:
             task_store: Custom task store implementation for managing agent tasks. If None,
                 uses InMemoryTaskStore.
             queue_manager: Custom queue manager for handling message queues. If None,
-                no queue management is used.
+                the request handler streams events in memory.
             push_config_store: Custom store for push notification configurations. If None,
                 no push notification configuration is used.
             push_sender: Custom push notification sender implementation. If None,
@@ -132,22 +132,35 @@ class A2AServer:
         self.capabilities = AgentCapabilities(streaming=True)
         self._agent_skills = skills
         self._agent_card_url: str | None = None
-        self.request_handler = DefaultRequestHandler(
-            agent_executor=StrandsA2AExecutor(
-                agent,
-                agent_factory=agent_factory,
-                enable_a2a_compliant_streaming=enable_a2a_compliant_streaming,
-                max_contexts=max_contexts,
-            ),
-            task_store=task_store or InMemoryTaskStore(),
-            queue_manager=queue_manager,
-            push_config_store=push_config_store,
-            push_sender=push_sender,
-            # The handler keeps this copy of the card: a later change through the
-            # ``agent_card_url`` or ``agent_skills`` setter, or of ``capabilities``, reaches the
-            # served card and not the handler, which reads only capabilities and input modes.
-            agent_card=self.public_agent_card,
+        executor = StrandsA2AExecutor(
+            agent,
+            agent_factory=agent_factory,
+            enable_a2a_compliant_streaming=enable_a2a_compliant_streaming,
+            max_contexts=max_contexts,
         )
+        # The handler keeps this copy of the card: a later change through the
+        # ``agent_card_url`` or ``agent_skills`` setter, or of ``capabilities``, reaches the
+        # served card and not the handler, which reads only capabilities and input modes.
+        handler_card = self.public_agent_card
+        self.request_handler: DefaultRequestHandler | LegacyRequestHandler
+        if queue_manager is None:
+            self.request_handler = DefaultRequestHandler(
+                agent_executor=executor,
+                task_store=task_store or InMemoryTaskStore(),
+                push_config_store=push_config_store,
+                push_sender=push_sender,
+                agent_card=handler_card,
+            )
+        else:
+            # The default handler of a2a-sdk 1.x ignores a queue manager; this one still uses it.
+            self.request_handler = LegacyRequestHandler(
+                agent_executor=executor,
+                task_store=task_store or InMemoryTaskStore(),
+                queue_manager=queue_manager,
+                push_config_store=push_config_store,
+                push_sender=push_sender,
+                agent_card=handler_card,
+            )
         logger.info("Strands' integration with A2A is experimental. Be aware of frequent breaking changes.")
 
     def _parse_public_url(self, url: str) -> tuple[str, str]:

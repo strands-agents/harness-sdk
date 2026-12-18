@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from a2a.client import ClientConfig
+from a2a.server.events import InMemoryQueueManager
+from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -1262,3 +1264,37 @@ async def test_a2a_agent_gets_the_interrupt_question_from_non_streaming_server()
         {"text": "I am about to delete report.txt."},
         {"text": "Agent requires input:\n- approval: Delete report.txt?"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a2a_server_uses_the_given_queue_manager():
+    """A queue manager passed to A2AServer carries the events of a request, as it did on a2a-sdk 0.3."""
+    queue_manager = InMemoryQueueManager()
+    create_or_tap = MagicMock(wraps=queue_manager.create_or_tap)
+    queue_manager.create_or_tap = create_or_tap
+    server = A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="Echo agent",
+            description="Says hello",
+            model=MockedModelProvider([{"role": "assistant", "content": [{"text": "hello"}]}]),
+            callback_handler=None,
+        ),
+        http_url="http://a2a.test",
+        queue_manager=queue_manager,
+        enable_a2a_compliant_streaming=True,
+    )
+    transport = httpx.ASGITransport(app=server.to_starlette_app())
+
+    async with httpx.AsyncClient(transport=transport) as httpx_client:
+        a2a_agent = A2AAgent(endpoint="http://a2a.test", client_config=ClientConfig(httpx_client=httpx_client))
+        result = await a2a_agent.invoke_async("Hi")
+
+    assert result.message["content"] == [{"text": "hello"}]
+    assert result.state == {"a2a_task_state": "completed"}
+    create_or_tap.assert_called()
+
+
+def test_a2a_server_without_a_queue_manager_uses_the_default_handler(mock_strands_agent):
+    server = A2AServer(mock_strands_agent, skills=[])
+
+    assert isinstance(server.request_handler, DefaultRequestHandler)
