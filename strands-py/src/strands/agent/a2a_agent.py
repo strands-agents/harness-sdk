@@ -220,19 +220,27 @@ class A2AAgent(AgentBase):
         """
         agent_card = await self.get_agent_card()
 
+        # Each client is closed after its message. Closing leaves an ``httpx_client`` that came in
+        # through a ``ClientConfig`` open, and closes the one a ``ClientFactory`` made on its own.
         if self._a2a_client_factory is not None:
-            yield self._a2a_client_factory.create(agent_card)
+            client = self._a2a_client_factory.create(agent_card)
+            async with client:
+                yield client
             return
 
         if self._client_config is not None:
             config = dataclasses.replace(self._client_config, streaming=True)
-            yield ClientFactory(config).create(agent_card)
+            client = ClientFactory(config).create(agent_card)
+            async with client:
+                yield client
             return
 
         # No client_config — create a managed httpx client, consistent with get_agent_card() path
         async with httpx.AsyncClient(timeout=self.timeout) as httpx_client:
             config = ClientConfig(httpx_client=httpx_client, streaming=True)
-            yield ClientFactory(config).create(agent_card)
+            client = ClientFactory(config).create(agent_card)
+            async with client:
+                yield client
 
     async def _send_message(self, prompt: AgentInput) -> AsyncIterator[A2AResponse]:
         """Send message to A2A agent.

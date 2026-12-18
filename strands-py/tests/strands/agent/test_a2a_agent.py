@@ -681,3 +681,27 @@ async def test_invoke_async_input_required_maps_to_interrupt(a2a_agent, mock_age
     assert tru_result.stop_reason == "interrupt"
     assert tru_result.state == {"a2a_task_state": "input-required"}
     assert tru_result.message == {"role": "assistant", "content": [{"text": "need approval"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["default", "client_config", "factory"])
+async def test_get_a2a_client_closes_the_client_after_use(setup, mock_agent_card):
+    """The client of a message is closed once the message is done, so its own HTTP client does not leak."""
+    a2a_client = MagicMock()
+    factory = MagicMock()
+    factory.create.return_value = a2a_client
+    if setup == "factory":
+        with pytest.warns(DeprecationWarning):
+            agent = A2AAgent(endpoint="http://localhost:8000", a2a_client_factory=factory)
+    elif setup == "client_config":
+        agent = A2AAgent(endpoint="http://localhost:8000", client_config=ClientConfig())
+    else:
+        agent = A2AAgent(endpoint="http://localhost:8000")
+
+    with patch.object(agent, "get_agent_card", return_value=mock_agent_card):
+        with patch("strands.agent.a2a_agent.ClientFactory", return_value=factory):
+            async with agent._get_a2a_client() as tru_client:
+                a2a_client.__aexit__.assert_not_called()
+
+    assert tru_client is a2a_client
+    a2a_client.__aexit__.assert_awaited_once()
