@@ -119,4 +119,16 @@ describe('under a non-root site base', () => {
     expect(pageSearchLanguages('/pr-cms-42/changelog/sdk/python/')).toEqual(['Python'])
     expect(pageSearchProducts('/pr-cms-42/blog/launch/', ['box'])).toEqual([BLOG_SEARCH_PRODUCT, 'Box'])
   })
+
+  it('reads SDK-specific routes and topic routes under the site base', () => {
+    vi.stubEnv('BASE_URL', '/pr-cms-42/')
+    expect(pageSearchLanguages('/pr-cms-42/docs/user-guide/sdk/quickstart/python/')).toEqual(['Python'])
+    expect(pageSearchLanguages('/pr-cms-42/examples/typescript/workshop/')).toEqual(['TypeScript'])
+    expect(pageSearchLanguages('/pr-cms-42/docs/user-guide/box/reference/python/')).toEqual([
+      'Python',
+      'TypeScript',
+      'Rust',
+    ])
+    expect(pageSearchLanguages('/pr-cms-42/blog/tags/rust/')).toEqual(['Python', 'TypeScript', 'Rust'])
+  })
 })

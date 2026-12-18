@@ -1,5 +1,5 @@
 /**
- * Build-time resolution of where the header language toggle should navigate.
+ * Build-time SDK language detection and counterpart resolution.
  *
  * Pages live under language-specific path segments (e.g.
  * `docs/api/python/...`, `docs/user-guide/quickstart/typescript`). When the
@@ -18,13 +18,27 @@
  *      (e.g. `docs/api/typescript`), if it exists.
  *   4. Otherwise don't navigate at all.
  */
-import { normalizePathToSlug } from './links'
-import { SDK_LANGUAGES, type SdkLanguage } from '../config/languages'
+import { getBase, normalizePathToSlug } from './links'
+import { isSdkLanguage, type SdkLanguage } from '../config/languages'
+import { EXTERNAL_DOCS_SECTIONS } from '../external-docs-navigation'
 
 export type LanguageSlug = SdkLanguage
 
-function isLanguageSlug(segment: string): segment is LanguageSlug {
-  return (SDK_LANGUAGES as readonly string[]).includes(segment)
+/**
+ * Read the SDK version in a docs or sample route. Imported product docs use
+ * language segments for topics such as the Box Python runtime.
+ *
+ * @param pathname - URL pathname with or without the configured site base.
+ */
+export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
+  const base = getBase()
+  const path = base && pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : pathname
+  if (!path.startsWith('/docs/') && !path.startsWith('/examples/')) return undefined
+  if (EXTERNAL_DOCS_SECTIONS.some((section) => path.startsWith(section))) return undefined
+  return path
+    .split('/')
+    .map((segment) => segment.trim().toLowerCase())
+    .find(isSdkLanguage)
 }
 
 /**
@@ -50,7 +64,7 @@ export function getLanguageSwitchTarget(
 
   // First language segment wins: assumes no page nests a language-named
   // segment under a tree of the other language (true of today's structure).
-  const langIndex = segments.findIndex(isLanguageSlug)
+  const langIndex = segments.findIndex(isSdkLanguage)
   if (langIndex === -1) return null
   const currentLang = segments[langIndex]
   if (currentLang === targetLang) return null
