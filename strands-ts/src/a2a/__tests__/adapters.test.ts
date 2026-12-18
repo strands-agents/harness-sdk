@@ -284,35 +284,35 @@ describe('adapters', () => {
       {
         desc: 'ImageBlock with bytes',
         block: new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([137, 80, 78, 71]) } }),
-        expected: rawPart(new Uint8Array([137, 80, 78, 71]), 'image/png'),
+        expected: () => rawPart(new Uint8Array([137, 80, 78, 71]), 'image/png'),
       },
       {
         desc: 'ImageBlock with URL',
         block: new ImageBlock({ format: 'jpeg', source: { url: 'https://example.com/img.jpg' } }),
-        expected: urlPart('https://example.com/img.jpg', 'image/jpeg'),
+        expected: () => urlPart('https://example.com/img.jpg', 'image/jpeg'),
       },
       {
         desc: 'VideoBlock with bytes',
         block: new VideoBlock({ format: 'mp4', source: { bytes: new Uint8Array([0, 0, 0]) } }),
-        expected: rawPart(new Uint8Array([0, 0, 0]), 'video/mp4'),
+        expected: () => rawPart(new Uint8Array([0, 0, 0]), 'video/mp4'),
       },
       {
         desc: 'AudioBlock with bytes',
         block: new AudioBlock({ format: 'mp3', source: { bytes: new Uint8Array([0, 0, 0]) } }),
-        expected: rawPart(new Uint8Array([0, 0, 0]), 'audio/mpeg'),
+        expected: () => rawPart(new Uint8Array([0, 0, 0]), 'audio/mpeg'),
       },
       {
         desc: 'DocumentBlock with bytes',
         block: new DocumentBlock({ name: 'doc.pdf', format: 'pdf', source: { bytes: new Uint8Array([37, 80]) } }),
-        expected: rawPart(new Uint8Array([37, 80]), 'application/pdf', 'doc.pdf'),
+        expected: () => rawPart(new Uint8Array([37, 80]), 'application/pdf', 'doc.pdf'),
       },
       {
         desc: 'DocumentBlock with text source',
         block: new DocumentBlock({ name: 'readme', format: 'txt', source: { text: 'Hello doc' } }),
-        expected: textPart('Hello doc'),
+        expected: () => textPart('Hello doc'),
       },
     ])('converts $desc to file part', ({ block, expected }) => {
-      expect(contentBlocksToParts([block])).toStrictEqual([expected])
+      expect(contentBlocksToParts([block])).toStrictEqual([expected()])
     })
 
     itRaw('handles mixed text and media blocks', () => {
