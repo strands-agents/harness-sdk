@@ -407,15 +407,26 @@ fn extract_text_from_event(event: Option<&A2AEventData>) -> String {
                 .flatten()
                 .flat_map(|artifact| artifact.parts.iter().cloned())
                 .collect();
-            let text = text_from_parts(&parts);
-            if !text.is_empty() {
-                return text;
-            }
-            task.status
+            let artifact_text = text_from_parts(&parts);
+            let status_text = task
+                .status
                 .message
                 .as_ref()
                 .map(|message| text_from_parts(&message.parts))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if task.status.state == TaskState::Completed {
+                return if artifact_text.is_empty() {
+                    status_text
+                } else {
+                    artifact_text
+                };
+            }
+            // A task that stopped for another reason (input required) keeps the message that says why.
+            [artifact_text, status_text]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
         }
         Some(A2AEventData::ArtifactUpdate(update)) => text_from_parts(&update.artifact.parts),
         Some(A2AEventData::StatusUpdate(update)) => update

@@ -407,6 +407,14 @@ async fn falls_back_to_task_status_message_when_no_artifacts() {
 }
 
 #[tokio::test]
+async fn keeps_the_status_message_of_a_task_that_stopped_for_input_after_its_artifacts() {
+    let task = task(json!({"status": {"state": "TASK_STATE_INPUT_REQUIRED",
+            "message": agent_message_body("Agent requires input: approve")},
+        "artifacts": [{"artifactId": "art-1", "parts": [{"text": "Draft"}]}]}));
+    assert_eq!(invoke_text(vec![task]).await, "Draft\nAgent requires input: approve");
+}
+
+#[tokio::test]
 async fn returns_empty_text_for_task_with_no_text_content() {
     let task = task(json!({"status": {"state": "TASK_STATE_COMPLETED"}}));
     assert_eq!(invoke_text(vec![task]).await, "");
