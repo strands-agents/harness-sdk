@@ -62,7 +62,7 @@ The second request is worth it. Without it, the 26B-A4B model boxes 3.3 points f
 
 ### Object boxes in photos in one or two requests
 
-A photo has no OCR output to choose from. Instead, the script asks the model a separate choice question for each of the four edges of the box. The options for each edge are 51 positions, 0, 20, 40 and so on up to 1,000, measured in thousandths of the image's width or height. Figure 3 shows the four questions for one phrase.
+A photo has no OCR output to choose from. Instead, the script asks the model a separate choice question for each of the four edges of the box. The options for each edge are 51 positions, 0, 20, 40 and so on up to 1,000, measured in thousandths of the image's width or height. Figure 3 shows the four questions for one phrase as a ruler along each axis.
 
 ![The desk photo with a ruler along each axis: bars show the probability of each of the 51 positions for the four sides of the box around the potted succulent](./resources/strands-decider-point-dont-write/photo-rulers.png)
 
@@ -100,7 +100,7 @@ _Figure 4: The boxes that the 31B model (4-bit preview build) returned with `--p
 
 ## How does it perform?
 
-To check the quality of the results, we ran each example with the five released models on public benchmarks: six text datasets for spans, ExtractBench and FUNSD for page fields, and RefCOCO for photos. The text test has 1,100 questions: 200 each from Few-NERD, Nemotron-PII, SQuAD 2.0, CrossNER, and Kleister-NDA, and 100 from CUAD. Of those, 334 ask for a field the document does not state. The page sets use 200 fields each, 150 the page fills in and 50 it leaves blank, with the default presence cutoff of 0.5. The photo set uses 480 RefCOCO phrases. We picked each design among several we tried on the same questions, so the numbers can be somewhat optimistic.
+To check the quality of the results, we ran each example with the five released models on public benchmarks: six text datasets for spans, [ExtractBench](https://huggingface.co/datasets/llamaindex/ExtractBench) and [FUNSD](https://guillaumejaume.github.io/FUNSD/) for page fields, and [RefCOCO](https://github.com/lichengunc/refer) for photos. The text test has 1,100 questions: 200 each from [Few-NERD](https://huggingface.co/datasets/DFKI-SLT/few-nerd), [Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII), [SQuAD 2.0](https://rajpurkar.github.io/SQuAD-explorer/), [CrossNER](https://github.com/zliucr/CrossNER), and [Kleister-NDA](https://github.com/applicaai/kleister-nda), and 100 from [CUAD](https://github.com/TheAtticusProject/cuad). Of those, 334 ask for a field the document does not state. The page sets use 200 fields each, 150 the page fills in and 50 it leaves blank, with the default presence cutoff of 0.5. The photo set uses 480 RefCOCO phrases. We picked each design among several we tried on the same questions, so the numbers can be somewhat optimistic.
 
 For context, we put these numbers next to the published results of three other models: Drex Max from Nace, Perplexity Decider 1.3, and VGSE-32B, as listed on the [Drex page](https://www.nace.ai/drex/extraction). Those results come from their own samples, so read the comparisons as directional, not as a controlled ranking.
 
