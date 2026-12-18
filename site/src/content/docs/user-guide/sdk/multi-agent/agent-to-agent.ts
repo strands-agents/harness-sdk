@@ -33,6 +33,21 @@ async function streamingExample() {
   // --8<-- [end:streaming]
 }
 
+async function agentCardExample() {
+  // --8<-- [start:agent_card]
+  const remoteAgent = new A2AAgent({ url: 'http://localhost:9000' })
+
+  // The first call connects to the remote agent and caches its card
+  const card = await remoteAgent.getAgentCard()
+  console.log(`Agent: ${card.name}`)
+  console.log(`Description: ${card.description}`)
+  console.log(
+    `Endpoints: ${card.supportedInterfaces.map((entry) => `${entry.url} (A2A ${entry.protocolVersion})`)}`
+  )
+  console.log(`Skills: ${card.skills.map((skill) => skill.name)}`)
+  // --8<-- [end:agent_card]
+}
+
 async function asToolExample() {
   // --8<-- [start:as_tool]
   const calculatorAgent = new A2AAgent({
@@ -149,6 +164,7 @@ async function answerInterruptsExample() {
 
 void basicUsageExample()
 void streamingExample()
+void agentCardExample()
 void asToolExample()
 void basicServerExample()
 void factoryServerExample()

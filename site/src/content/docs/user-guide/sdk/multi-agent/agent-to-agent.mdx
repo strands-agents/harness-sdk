@@ -297,7 +297,11 @@ asyncio.run(main())
 </Tab>
 <Tab label="TypeScript">
 
-The agent card is fetched and cached internally on the first `invoke()` or `stream()` call. There is no separate public method to retrieve it.
+```typescript
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:agent_card"
+```
+
+`getAgentCard()` connects on its first call, as `invoke()` and `stream()` do, and caches the card. It returns the A2A 1.0 card from `@a2a-js/sdk`: the endpoint is in `supportedInterfaces`, and there is no top-level `url`. For a 0.3 agent, the card is converted to this shape.
 
 </Tab>
 <Tab label="Rust">
