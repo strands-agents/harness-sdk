@@ -123,6 +123,8 @@ export class ConcurrentInvocationError extends Error {
 export class RetryableModelError extends ModelError {
   /**
    * Whether a retry waits for the backoff delay first.
+   *
+   * Override it as a field (`override readonly shouldBackoff = false`); a getter is hidden by this field.
    */
   readonly shouldBackoff: boolean = true
 
