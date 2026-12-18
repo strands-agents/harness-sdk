@@ -28,7 +28,7 @@ pub mod server_config {
                         .id("math")
                         .name("Math")
                         .description("Performs calculations")
-                        .tags(vec!["math".to_owned()])
+                        .tags(["math"])
                         .build(),
                 ])
                 .build(),
