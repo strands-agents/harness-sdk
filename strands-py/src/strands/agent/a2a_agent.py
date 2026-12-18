@@ -19,7 +19,7 @@ from a2a.types import AgentCard
 
 from .._async import run_async
 from ..multiagent.a2a import _compat
-from ..multiagent.a2a._converters import convert_input_to_message, convert_responses_to_agent_result
+from ..multiagent.a2a._converters import _ResponseAccumulator, convert_input_to_message
 from ..types._events import AgentResultEvent
 from ..types.a2a import A2AResponse, A2AStreamEvent
 from ..types.agent import AgentInput
@@ -165,15 +165,17 @@ class A2AAgent(AgentBase):
                     print(f"Final result: {event['result'].message}")
             ```
         """
-        responses: list[A2AResponse] = []
+        accumulator = _ResponseAccumulator()
+        received = False
 
         async for response in self._send_message(prompt):
-            responses.append(response)
+            # A 0.3 client folds later chunks into an earlier update's artifact, so read each response on arrival.
+            accumulator.ingest(response)
+            received = True
             yield A2AStreamEvent(response)
 
-        if responses:
-            result = convert_responses_to_agent_result(responses)
-            yield AgentResultEvent(result)
+        if received:
+            yield AgentResultEvent(accumulator.to_agent_result())
 
     async def get_agent_card(self) -> AgentCard:
         """Fetch and return the remote agent's card.

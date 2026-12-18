@@ -250,6 +250,23 @@ class _ResponseAccumulator:
             return artifact_content + self.terminal_message_content
         return self.task_content or self.message_content or self.narration_content
 
+    def to_agent_result(self) -> AgentResult:
+        """Build the AgentResult from everything ingested so far."""
+        task_state = self.task_state
+        stop_reason: StopReason = (
+            _STATE_TO_STOP_REASON.get(task_state, "end_turn") if task_state is not None else "end_turn"
+        )
+        message: Message = {"role": "assistant", "content": self.content}
+        state_dict: dict[str, str] = {}
+        if task_state is not None:
+            state_dict["a2a_task_state"] = _task_state_to_str(task_state)
+        return AgentResult(
+            stop_reason=stop_reason,
+            message=message,
+            metrics=EventLoopMetrics(),
+            state=state_dict,
+        )
+
 
 def convert_responses_to_agent_result(responses: Sequence[A2AResponse]) -> AgentResult:
     """Convert the full sequence of A2A StreamResponse events from one call into an AgentResult.
@@ -286,25 +303,4 @@ def convert_responses_to_agent_result(responses: Sequence[A2AResponse]) -> Agent
     accumulator = _ResponseAccumulator()
     for response in responses:
         accumulator.ingest(response)
-
-    task_state = accumulator.task_state
-    stop_reason: StopReason = (
-        _STATE_TO_STOP_REASON.get(task_state, "end_turn") if task_state is not None else "end_turn"
-    )
-
-    message: Message = {
-        "role": "assistant",
-        "content": accumulator.content,
-    }
-
-    # Build state dict with A2A metadata
-    state_dict: dict[str, str] = {}
-    if task_state is not None:
-        state_dict["a2a_task_state"] = _task_state_to_str(task_state)
-
-    return AgentResult(
-        stop_reason=stop_reason,
-        message=message,
-        metrics=EventLoopMetrics(),
-        state=state_dict,
-    )
+    return accumulator.to_agent_result()

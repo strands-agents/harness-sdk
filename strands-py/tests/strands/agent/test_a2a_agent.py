@@ -705,3 +705,46 @@ async def test_get_a2a_client_closes_the_client_after_use(setup, mock_agent_card
 
     assert tru_client is a2a_client
     a2a_client.__aexit__.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["invoke_async", "stream_async"])
+async def test_chunked_artifact_stream_reads_reply_once(a2a_agent, mock_agent_card, method):
+    """A reply streamed as one artifact in appended chunks, closed by an empty last chunk, reads once."""
+    chunks = ["I'm Claude,", " an AI assistant", " made by Anthropic.", ""]
+    responses = [
+        StreamResponse(
+            artifact_update=TaskArtifactUpdateEvent(
+                task_id="t1",
+                context_id="c1",
+                artifact=Artifact(artifact_id="a1", parts=[Part(text=chunk)]),
+                append=index > 0,
+                last_chunk=index == len(chunks) - 1,
+            )
+        )
+        for index, chunk in enumerate(chunks)
+    ]
+    responses.append(
+        StreamResponse(
+            status_update=TaskStatusUpdateEvent(
+                task_id="t1", context_id="c1", status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED)
+            )
+        )
+    )
+
+    async def mock_send_message(*args, **kwargs):
+        for response in responses:
+            yield response
+
+    with patch.object(a2a_agent, "get_agent_card", return_value=mock_agent_card):
+        async with mock_a2a_client_context(mock_send_message):
+            if method == "invoke_async":
+                tru_result = await a2a_agent.invoke_async("Hello")
+            else:
+                events = [event async for event in a2a_agent.stream_async("Hello")]
+                tru_result = events[-1]["result"]
+
+    assert tru_result.stop_reason == "end_turn"
+    assert "".join(block["text"] for block in tru_result.message["content"]) == (
+        "I'm Claude, an AI assistant made by Anthropic."
+    )

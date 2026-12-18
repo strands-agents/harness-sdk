@@ -712,3 +712,66 @@ async def test_get_a2a_client_keeps_the_callers_httpx_client_open(mock_agent_car
                 pass
 
             mock_factory_class.return_value.create.return_value.close.assert_not_awaited()
+
+
+def _chunked_artifact_events() -> list:
+    """Build the update sequence of a peer that streams its reply as one artifact in appended chunks."""
+    from a2a.types import Artifact, TaskArtifactUpdateEvent
+
+    chunks = ["I'm Claude,", " an AI assistant", " made by Anthropic."]
+    updates: list = [
+        TaskArtifactUpdateEvent(
+            task_id="t1",
+            context_id="c1",
+            artifact=Artifact(artifact_id="a1", parts=[Part(TextPart(text=chunk))]),
+            append=index > 0,
+        )
+        for index, chunk in enumerate(chunks)
+    ]
+    updates.append(
+        TaskArtifactUpdateEvent(
+            task_id="t1",
+            context_id="c1",
+            artifact=Artifact(artifact_id="a1", parts=[Part(TextPart(text=""))]),
+            append=True,
+            last_chunk=True,
+        )
+    )
+    updates.append(
+        TaskStatusUpdateEvent(task_id="t1", context_id="c1", status=TaskStatus(state=TaskState.completed), final=True)
+    )
+    return updates
+
+
+def _mock_send_message_through_task_manager(updates: list):
+    """Yield ``(task, update)`` the way the 0.3 client does, folding each update into one shared task."""
+    from a2a.client.client_task_manager import ClientTaskManager
+
+    async def mock_send_message(*args, **kwargs):
+        manager = ClientTaskManager()
+        await manager.process(Task(id="t1", context_id="c1", status=TaskStatus(state=TaskState.working)))
+        for update in updates:
+            await manager.process(update)
+            yield (manager.get_task_or_raise(), update)
+
+    return mock_send_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["invoke_async", "stream_async"])
+async def test_chunked_artifact_stream_reads_reply_once(a2a_agent, mock_agent_card, method):
+    """The 0.3 client folds appended chunks into the first update's artifact, which must not count them twice."""
+    send_message = _mock_send_message_through_task_manager(_chunked_artifact_events())
+
+    with patch.object(a2a_agent, "get_agent_card", return_value=mock_agent_card):
+        async with mock_a2a_client_context(send_message):
+            if method == "invoke_async":
+                tru_result = await a2a_agent.invoke_async("Hello")
+            else:
+                events = [event async for event in a2a_agent.stream_async("Hello")]
+                tru_result = events[-1]["result"]
+
+    assert tru_result.stop_reason == "end_turn"
+    assert "".join(block["text"] for block in tru_result.message["content"]) == (
+        "I'm Claude, an AI assistant made by Anthropic."
+    )
