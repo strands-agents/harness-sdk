@@ -1,0 +1,262 @@
+/**
+ * The A2A protocol on `@a2a-js/sdk` 0.3: plain objects with a `kind` discriminator, string task
+ * states, raw server events, and `A2AError` from the server entry point.
+ *
+ * Loaded by {@link loadProtocol} only when 0.3 is installed. It does not import types from the SDK:
+ * the shapes below are local, so this file compiles whichever major is installed for development,
+ * and `v0-3.test-d.ts` checks them against the 0.3 types.
+ *
+ * @internal
+ */
+
+import type { JSONValue } from '../types/json.js'
+import { decodeBase64, encodeBase64 } from '../types/media.js'
+import type {
+  A2AProtocol,
+  A2AStateName,
+  EventIds,
+  EventSink,
+  EventView,
+  FileSpec,
+  PartView,
+  TaskView,
+} from './compat.js'
+
+/** The file of a 0.3 file part, by bytes (base64) or by URI. */
+export type V03File =
+  { bytes: string; mimeType?: string; name?: string } | { uri: string; mimeType?: string; name?: string }
+
+/** A 0.3 task state. */
+export type V03State =
+  | 'submitted'
+  | 'working'
+  | 'input-required'
+  | 'completed'
+  | 'canceled'
+  | 'failed'
+  | 'rejected'
+  | 'auth-required'
+  | 'unknown'
+
+/** A 0.3 part. */
+export type V03Part =
+  { kind: 'text'; text: string } | { kind: 'data'; data: Record<string, unknown> } | { kind: 'file'; file: V03File }
+
+/** A 0.3 message. */
+export interface V03Message {
+  kind: 'message'
+  messageId: string
+  role: 'user' | 'agent'
+  parts: V03Part[]
+  taskId?: string
+  contextId?: string
+}
+
+/** A 0.3 task. */
+export interface V03Task {
+  kind: 'task'
+  id: string
+  contextId: string
+  status: { state: V03State; message?: V03Message }
+  artifacts?: { artifactId: string; parts: V03Part[] }[]
+  history?: V03Message[]
+}
+
+/** A 0.3 event of a stream. */
+export type V03Event =
+  | V03Message
+  | V03Task
+  | {
+      kind: 'status-update'
+      taskId?: string
+      contextId?: string
+      status: { state: V03State; message?: V03Message }
+      final?: boolean
+    }
+  | {
+      kind: 'artifact-update'
+      taskId?: string
+      contextId?: string
+      artifact: { artifactId: string; parts: V03Part[] }
+      append?: boolean
+      lastChunk?: boolean
+    }
+
+/** The `A2AError` class of `@a2a-js/sdk/server` 0.3. */
+interface V03ErrorClass {
+  new (...args: never[]): Error
+  invalidParams(message: string): Error
+  invalidRequest(message: string): Error
+  unsupportedOperation(message: string): Error
+}
+
+function textOf(parts: readonly V03Part[]): string {
+  return parts.flatMap((part) => (part.kind === 'text' ? [part.text] : [])).join('\n')
+}
+
+function sink(bus: EventSink): { publish(event: unknown): void } {
+  return bus as unknown as { publish(event: unknown): void }
+}
+
+/**
+ * Creates the protocol object for `@a2a-js/sdk` 0.3.
+ *
+ * @returns The protocol
+ */
+export async function createV03Protocol(): Promise<A2AProtocol> {
+  const server = (await import('@a2a-js/sdk/server')) as unknown as { A2AError: V03ErrorClass }
+  const { ClientFactory } = await import('@a2a-js/sdk/client')
+  const { A2AError } = server
+
+  function agentMessage(parts: unknown[], ids: EventIds): V03Message {
+    return {
+      kind: 'message',
+      role: 'agent',
+      messageId: globalThis.crypto.randomUUID(),
+      taskId: ids.taskId,
+      contextId: ids.contextId,
+      parts: parts as V03Part[],
+    }
+  }
+
+  return {
+    major: 'v0_3',
+
+    textPart: (text) => ({ kind: 'text', text }),
+    // 0.3 types a data part as an object; Strands only builds object data parts.
+    dataPart: (data) => ({ kind: 'data', data: data as Record<string, unknown> }),
+    filePart: (file: FileSpec): unknown => {
+      const fields = {
+        ...(file.mimeType !== undefined && { mimeType: file.mimeType }),
+        ...(file.name !== undefined && { name: file.name }),
+      }
+      if (file.bytes !== undefined) return { kind: 'file', file: { bytes: encodeBase64(file.bytes), ...fields } }
+      return { kind: 'file', file: { uri: file.uri ?? '', ...fields } }
+    },
+    readPart: (raw): PartView | undefined => {
+      const part = raw as V03Part
+      switch (part.kind) {
+        case 'text':
+          return { type: 'text', text: part.text }
+        case 'data':
+          return { type: 'data', data: part.data }
+        case 'file': {
+          const { file } = part
+          const fields = {
+            ...(file.mimeType !== undefined && { mimeType: file.mimeType }),
+            ...(file.name !== undefined && { name: file.name }),
+          }
+          if ('bytes' in file) return { type: 'file', bytes: decodeBase64(file.bytes), ...fields }
+          return { type: 'file', uri: file.uri, ...fields }
+        }
+        default:
+          return undefined
+      }
+    },
+
+    invalidParams: (message) => A2AError.invalidParams(message),
+    invalidRequest: (message) => A2AError.invalidRequest(message),
+    unsupportedOperation: (message) => A2AError.unsupportedOperation(message),
+    isA2AError: (error): error is Error => error instanceof A2AError,
+
+    taskView: (raw): TaskView => {
+      const task = raw as V03Task
+      return {
+        id: task.id,
+        contextId: task.contextId,
+        state: task.status.state as A2AStateName,
+        statusParts: task.status.message?.parts ?? [],
+      }
+    },
+    publishWorking: (bus, ids, start): void => {
+      if (start.existing) {
+        sink(bus).publish({ kind: 'status-update', ...ids, status: { state: 'working' }, final: false })
+      } else {
+        // Register the task with the ResultManager; without this, later events are ignored as "unknown task".
+        sink(bus).publish({ kind: 'task', id: ids.taskId, contextId: ids.contextId, status: { state: 'working' } })
+      }
+    },
+    publishArtifact: (bus, ids, artifact): void => {
+      sink(bus).publish({
+        kind: 'artifact-update',
+        ...ids,
+        artifact: { artifactId: artifact.artifactId, parts: artifact.parts },
+        append: artifact.append,
+        ...(artifact.lastChunk && { lastChunk: true }),
+      })
+    },
+    publishCompleted: (bus, ids): void => {
+      sink(bus).publish({ kind: 'status-update', ...ids, status: { state: 'completed' }, final: true })
+    },
+    publishInputRequired: (bus, ids, parts): void => {
+      sink(bus).publish({
+        kind: 'status-update',
+        ...ids,
+        status: { state: 'input-required', message: agentMessage(parts, ids) },
+        final: true,
+      })
+    },
+    publishMessage: (bus, ids, parts): void => {
+      sink(bus).publish(agentMessage(parts, ids))
+    },
+    publishStoredTask: (): void => {
+      // A 0.3 stream does not need to open with the task.
+    },
+    adaptCard: (card): void => {
+      // Adds the top-level fields a 0.3 client reads; the 1.x fields beside them are ignored by it.
+      const interfaces = (card as { supportedInterfaces: { url: string }[] }).supportedInterfaces
+      Object.assign(card, { url: interfaces[0]?.url ?? '', protocolVersion: '0.3.0', preferredTransport: 'JSONRPC' })
+    },
+
+    createDefaultClientFactory: () => Promise.resolve(new ClientFactory()),
+    textRequest: (text) => ({
+      message: {
+        kind: 'message',
+        messageId: globalThis.crypto.randomUUID(),
+        role: 'user',
+        parts: [{ kind: 'text', text }],
+      },
+    }),
+    eventView: (raw): EventView => {
+      const event = raw as V03Event
+      switch (event.kind) {
+        case 'message':
+          return { kind: 'message', complete: true, text: textOf(event.parts), statusText: '' }
+        case 'task': {
+          const artifactText = textOf(event.artifacts?.flatMap((artifact) => artifact.parts) ?? [])
+          const statusText = textOf(event.status?.message?.parts ?? [])
+          return {
+            kind: 'task',
+            complete: true,
+            text: artifactText || statusText,
+            statusText,
+            state: event.status.state as A2AStateName,
+          }
+        }
+        case 'artifact-update': {
+          const text = textOf(event.artifact.parts)
+          return {
+            kind: 'artifactUpdate',
+            complete: event.lastChunk === true,
+            text,
+            statusText: '',
+            artifact: { id: event.artifact.artifactId, append: event.append === true, text },
+          }
+        }
+        case 'status-update': {
+          const statusText = textOf(event.status.message?.parts ?? [])
+          return {
+            kind: 'statusUpdate',
+            complete: event.status.state === 'completed',
+            text: statusText,
+            statusText,
+            state: event.status.state as A2AStateName,
+          }
+        }
+        default:
+          return { kind: 'statusUpdate', complete: false, text: '', statusText: '' }
+      }
+    },
+    cardToJSON: (card) => card as JSONValue,
+  }
+}

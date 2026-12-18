@@ -7,10 +7,6 @@
 
 import type { ExecutionEventBus, RequestContext } from '@a2a-js/sdk/server'
 import type { AgentExecutor } from '@a2a-js/sdk/server'
-import { AgentEvent } from '@a2a-js/sdk/server'
-import { A2AError, RequestMalformedError, UnsupportedOperationError } from '@a2a-js/sdk/errors'
-import { Role, TaskState } from '@a2a-js/sdk'
-import type { Artifact, Message, Part, Task, TaskStatus } from '@a2a-js/sdk'
 import type { AgentResult, InvokableAgent, LocalAgent } from '../types/agent.js'
 import type { Snapshot } from '../types/snapshot.js'
 import type { ContentBlock } from '../types/messages.js'
@@ -29,6 +25,7 @@ import {
 import { normalizeError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { AsyncLock } from './async-lock.js'
+import { loadProtocol, protocol } from './compat.js'
 
 /** Builds a fresh agent for a given A2A `contextId`, invoked once per context. */
 export type AgentFactory = (contextId: string) => InvokableAgent
@@ -109,35 +106,6 @@ function asSnapshotAgent(agent: InvokableAgent): SnapshotAgent {
 /** Whether the agent has a configured `sessionManager` (a field not declared on {@link InvokableAgent}). */
 function hasSessionManager(agent: InvokableAgent): boolean {
   return (agent as { sessionManager?: unknown }).sessionManager !== undefined
-}
-
-/** Builds a task status stamped with the current time. */
-function newStatus(state: TaskState, message?: Message): TaskStatus {
-  return { state, message, timestamp: new Date().toISOString() }
-}
-
-/** Builds an agent message, filling the fields the protobuf type requires. */
-function newAgentMessage(parts: Part[], taskId: string, contextId: string): Message {
-  return {
-    messageId: globalThis.crypto.randomUUID(),
-    contextId,
-    taskId,
-    role: Role.ROLE_AGENT,
-    parts,
-    metadata: undefined,
-    extensions: [],
-    referenceTaskIds: [],
-  }
-}
-
-/** Builds an artifact, filling the fields the protobuf type requires. */
-function newArtifact(artifactId: string, parts: Part[]): Artifact {
-  return { artifactId, name: '', description: '', parts, metadata: undefined, extensions: [] }
-}
-
-/** Builds a task with no artifacts; the request handler merges history and artifacts with the stored task. */
-function newTask(taskId: string, contextId: string, status: TaskStatus, history: Message[] = []): Task {
-  return { id: taskId, contextId, status, artifacts: [], history, metadata: undefined }
 }
 
 /**
@@ -273,14 +241,13 @@ export class A2AExecutor implements AgentExecutor {
    * @param eventBus - The event bus for publishing A2A artifact and status events
    */
   async execute(context: RequestContext, eventBus: ExecutionEventBus): Promise<void> {
+    await loadProtocol()
     const prompt = this._readPrompt(context)
 
     if (context.task === undefined) {
       // Register the task with the ResultManager; without this, later events are ignored as "unknown task".
       const { taskId, contextId } = context
-      // The user message goes in the history so that a client told the task started sees what it was asked.
-      const status = newStatus(TaskState.TASK_STATE_WORKING)
-      eventBus.publish(AgentEvent.task(newTask(taskId, contextId, status, [context.userMessage])))
+      protocol().publishWorking(eventBus, { taskId, contextId }, { existing: false, userMessage: context.userMessage })
     }
 
     if (this._agentFactory !== undefined) {
@@ -300,17 +267,17 @@ export class A2AExecutor implements AgentExecutor {
    * @returns The prompt, or the error that refuses the message
    * @throws A2AError when the message has no task and cannot be converted
    */
-  private _readPrompt(context: RequestContext): AgentPrompt | A2AError {
+  private _readPrompt(context: RequestContext): AgentPrompt | Error {
     try {
       const { parts } = context.userMessage
       // The generic conversion would flatten interrupt responses into text.
       const prompt: AgentPrompt = extractInterruptResponses(parts) ?? partsToContentBlocks(parts)
       if (prompt.length === 0) {
-        throw new RequestMalformedError('No content blocks available')
+        throw protocol().invalidRequest('No content blocks available')
       }
       return prompt
     } catch (error) {
-      if (!(error instanceof A2AError) || context.task === undefined) {
+      if (!protocol().isA2AError(error) || context.task === undefined) {
         throw error
       }
       return error
@@ -320,7 +287,7 @@ export class A2AExecutor implements AgentExecutor {
   /** Factory mode: run against this context's dedicated agent, serialized only per context. */
   private async _runWithContextAgent(
     context: RequestContext,
-    prompt: AgentPrompt | A2AError,
+    prompt: AgentPrompt | Error,
     eventBus: ExecutionEventBus
   ): Promise<void> {
     const { agent, lock } = this._acquireContextAgent(context.contextId)
@@ -335,7 +302,7 @@ export class A2AExecutor implements AgentExecutor {
   /** Single-agent mode: swap this context's snapshot on/off the shared agent under a lock. */
   private async _runWithSharedAgent(
     context: RequestContext,
-    prompt: AgentPrompt | A2AError,
+    prompt: AgentPrompt | Error,
     eventBus: ExecutionEventBus
   ): Promise<void> {
     const agent = this._agent!
@@ -366,11 +333,11 @@ export class A2AExecutor implements AgentExecutor {
   private async _serveMessage(
     agent: InvokableAgent,
     context: RequestContext,
-    prompt: AgentPrompt | A2AError,
+    prompt: AgentPrompt | Error,
     eventBus: ExecutionEventBus
   ): Promise<void> {
     try {
-      if (prompt instanceof A2AError) {
+      if (prompt instanceof Error) {
         throw prompt
       }
       this._validatePrompt(agent, prompt)
@@ -409,15 +376,10 @@ export class A2AExecutor implements AgentExecutor {
           event.event.type === 'modelContentBlockDeltaEvent' &&
           event.event.delta.type === 'textDelta'
         ) {
-          eventBus.publish(
-            AgentEvent.artifactUpdate({
-              taskId,
-              contextId,
-              artifact: newArtifact(artifactId, [textPart(event.event.delta.text)]),
-              append: !isFirstChunk,
-              lastChunk: false,
-              metadata: undefined,
-            })
+          protocol().publishArtifact(
+            eventBus,
+            { taskId, contextId },
+            { artifactId, parts: [textPart(event.event.delta.text)], append: !isFirstChunk, lastChunk: false }
           )
           isFirstChunk = false
         }
@@ -426,15 +388,10 @@ export class A2AExecutor implements AgentExecutor {
         if (event instanceof ContentBlockEvent && event.contentBlock.type !== 'textBlock') {
           const parts = contentBlocksToParts([event.contentBlock])
           if (parts.length > 0) {
-            eventBus.publish(
-              AgentEvent.artifactUpdate({
-                taskId,
-                contextId,
-                artifact: newArtifact(globalThis.crypto.randomUUID(), parts),
-                append: false,
-                lastChunk: true,
-                metadata: undefined,
-              })
+            protocol().publishArtifact(
+              eventBus,
+              { taskId, contextId },
+              { artifactId: globalThis.crypto.randomUUID(), parts, append: false, lastChunk: true }
             )
           }
         }
@@ -463,7 +420,7 @@ export class A2AExecutor implements AgentExecutor {
       return
     }
     if (interruptStateOf(agent)?.activated === true) {
-      throw new RequestMalformedError('Task is awaiting an interrupt response and cannot accept a new message')
+      throw protocol().invalidParams('Task is awaiting an interrupt response and cannot accept a new message')
     }
   }
 
@@ -478,7 +435,7 @@ export class A2AExecutor implements AgentExecutor {
   private _validateInterruptResume(agent: InvokableAgent, responses: InterruptResponseContent[]): void {
     const state = interruptStateOf(agent)
     if (state?.activated !== true) {
-      throw new RequestMalformedError('Received interrupt responses but no interrupt is pending')
+      throw protocol().invalidParams('Received interrupt responses but no interrupt is pending')
     }
 
     const unknownIds = responses
@@ -486,15 +443,16 @@ export class A2AExecutor implements AgentExecutor {
       .filter((id) => !Object.hasOwn(state.interrupts, id))
       .sort()
     if (unknownIds.length > 0) {
-      throw new RequestMalformedError(`No pending interrupt matches id(s): ${unknownIds.join(', ')}`)
+      throw protocol().invalidParams(`No pending interrupt matches id(s): ${unknownIds.join(', ')}`)
     }
   }
 
   /**
    * Moves a task that already exists to `working` once the request is known to be servable.
    *
-   * A stream must open with a `task` or `message` event, so the task moves by a `task` event carrying
-   * no history or artifacts; the request handler merges those with the stored task, which keeps them.
+   * On 1.x a stream must open with a `task` or `message` event, so the task moves by a `task` event
+   * carrying no history or artifacts; the request handler merges those with the stored task, which
+   * keeps them. On 0.3 it moves by a status update.
    *
    * @param context - The A2A request context, holding the stored task when the message continues one
    * @param eventBus - The event bus for publishing status events
@@ -504,7 +462,7 @@ export class A2AExecutor implements AgentExecutor {
     if (task === undefined) {
       return
     }
-    eventBus.publish(AgentEvent.task(newTask(taskId, contextId, newStatus(TaskState.TASK_STATE_WORKING))))
+    protocol().publishWorking(eventBus, { taskId, contextId }, { existing: true, userMessage: undefined })
   }
 
   /**
@@ -533,26 +491,19 @@ export class A2AExecutor implements AgentExecutor {
     }
 
     // Publish final artifact chunk to signal end of artifact
-    eventBus.publish(
-      AgentEvent.artifactUpdate({
-        taskId,
-        contextId,
+    protocol().publishArtifact(
+      eventBus,
+      { taskId, contextId },
+      {
+        artifactId,
         // If no deltas were streamed, publish the full result; otherwise empty to close the artifact
-        artifact: newArtifact(artifactId, [textPart(isFirstChunk && result ? result.toString() : '')]),
+        parts: [textPart(isFirstChunk && result ? result.toString() : '')],
         append: !isFirstChunk,
         lastChunk: true,
-        metadata: undefined,
-      })
+      }
     )
 
-    eventBus.publish(
-      AgentEvent.statusUpdate({
-        taskId,
-        contextId,
-        status: newStatus(TaskState.TASK_STATE_COMPLETED),
-        metadata: undefined,
-      })
-    )
+    protocol().publishCompleted(eventBus, { taskId, contextId })
   }
 
   /**
@@ -587,7 +538,7 @@ export class A2AExecutor implements AgentExecutor {
         : 'Agent requires additional input to continue'
 
     // The text part stays first so clients that only read prose are unaffected.
-    const parts: Part[] = [textPart(text)]
+    const parts: unknown[] = [textPart(text)]
     if (pending.length > 0) {
       parts.push(dataPart({ [INTERRUPTS_KEY]: pending }))
     }
@@ -612,16 +563,15 @@ export class A2AExecutor implements AgentExecutor {
    */
   private _refuse(error: unknown, agent: InvokableAgent, context: RequestContext, eventBus: ExecutionEventBus): void {
     const { task, taskId, contextId } = context
-    if (!(error instanceof A2AError) || task?.status?.state !== TaskState.TASK_STATE_INPUT_REQUIRED) {
+    const { isA2AError, taskView } = protocol()
+    if (!isA2AError(error) || task === undefined || taskView(task).state !== 'input-required') {
       throw error
     }
     if (interruptStateOf(agent)?.activated === true) {
       this._publishRefusal(task, error.message, eventBus)
       return
     }
-    eventBus.publish(
-      AgentEvent.message(newAgentMessage([textPart(`Message refused: ${error.message}`)], taskId, contextId))
-    )
+    protocol().publishMessage(eventBus, { taskId, contextId }, [textPart(`Message refused: ${error.message}`)])
   }
 
   /**
@@ -634,11 +584,13 @@ export class A2AExecutor implements AgentExecutor {
    * @param reason - Why the message was refused
    * @param eventBus - The event bus for publishing status events
    */
-  private _publishRefusal(task: Task, reason: string, eventBus: ExecutionEventBus): void {
-    const advertised = (task.status?.message?.parts ?? []).filter((part) => part.content?.$case === 'data')
-    // A stream must open with the task before its status can change.
-    eventBus.publish(AgentEvent.task(task))
-    this._parkTask([textPart(`Message refused: ${reason}`), ...advertised], task.id, task.contextId, eventBus)
+  private _publishRefusal(task: RequestContext['task'], reason: string, eventBus: ExecutionEventBus): void {
+    const { taskView, readPart, publishStoredTask } = protocol()
+    const view = taskView(task)
+    const advertised = view.statusParts.filter((part) => readPart(part)?.type === 'data')
+    // On 1.x a stream must open with the task before its status can change.
+    publishStoredTask(eventBus, task)
+    this._parkTask([textPart(`Message refused: ${reason}`), ...advertised], view.id, view.contextId, eventBus)
   }
 
   /**
@@ -649,15 +601,8 @@ export class A2AExecutor implements AgentExecutor {
    * @param contextId - The A2A context the task belongs to
    * @param eventBus - The event bus for publishing status events
    */
-  private _parkTask(parts: Part[], taskId: string, contextId: string, eventBus: ExecutionEventBus): void {
-    eventBus.publish(
-      AgentEvent.statusUpdate({
-        taskId,
-        contextId,
-        status: newStatus(TaskState.TASK_STATE_INPUT_REQUIRED, newAgentMessage(parts, taskId, contextId)),
-        metadata: undefined,
-      })
-    )
+  private _parkTask(parts: unknown[], taskId: string, contextId: string, eventBus: ExecutionEventBus): void {
+    protocol().publishInputRequired(eventBus, { taskId, contextId }, parts)
   }
 
   /**
@@ -667,6 +612,7 @@ export class A2AExecutor implements AgentExecutor {
    * @param eventBus - The event bus for publishing status events
    */
   async cancelTask(_taskId: string, _eventBus: ExecutionEventBus): Promise<void> {
-    throw new UnsupportedOperationError('Task cancellation is not supported')
+    await loadProtocol()
+    throw protocol().unsupportedOperation('Task cancellation is not supported')
   }
 }

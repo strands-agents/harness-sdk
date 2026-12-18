@@ -1,11 +1,11 @@
 /**
  * Conversion utilities between Strands SDK content blocks and A2A protocol parts.
  *
- * Supports text, audio, images, videos, documents, and structured data.
+ * Supports text, audio, images, videos, documents, and structured data. The part shapes of the
+ * installed `@a2a-js/sdk` major stay behind {@link protocol}, so these functions are the same on
+ * 0.3 and on 1.x. Call `loadProtocol()` before the first use.
  */
 
-import type { Part } from '@a2a-js/sdk'
-import { RequestMalformedError } from '@a2a-js/sdk/errors'
 import type { ContentBlock } from '../types/messages.js'
 import { TextBlock } from '../types/messages.js'
 import type { ImageFormat, DocumentFormat, VideoFormat, AudioFormat } from '../mime.js'
@@ -14,6 +14,8 @@ import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../types/medi
 import { InterruptResponseContent } from '../types/interrupt.js'
 import type { JSONValue } from '../types/json.js'
 import { logger } from '../logging/logger.js'
+import { protocol } from './compat.js'
+import type { FileSpec, PartView } from './compat.js'
 
 /**
  * Key identifying a data part that carries a Strands interrupt response. The A2A payload mirrors
@@ -29,14 +31,6 @@ const INTERRUPT_RESPONSE_KEY = 'interruptResponse'
  */
 export const INTERRUPTS_KEY = 'interrupts'
 
-/** The bytes type of a raw part, `Buffer` in the 1.x SDK. */
-type RawBytes = Extract<NonNullable<Part['content']>, { $case: 'raw' }>['value']
-
-/** Builds a 1.x `Part` from its content, filling the fields the protobuf type requires. */
-function newPart(content: Part['content'], fields: { filename?: string; mediaType?: string } = {}): Part {
-  return { content, metadata: undefined, filename: fields.filename ?? '', mediaType: fields.mediaType ?? '' }
-}
-
 /**
  * Builds a text part.
  *
@@ -44,8 +38,8 @@ function newPart(content: Part['content'], fields: { filename?: string; mediaTyp
  * @returns An A2A text part
  * @internal
  */
-export function textPart(text: string): Part {
-  return newPart({ $case: 'text', value: text })
+export function textPart(text: string): unknown {
+  return protocol().textPart(text)
 }
 
 /**
@@ -55,8 +49,8 @@ export function textPart(text: string): Part {
  * @returns An A2A data part
  * @internal
  */
-export function dataPart(data: JSONValue): Part {
-  return newPart({ $case: 'data', value: data })
+export function dataPart(data: JSONValue): unknown {
+  return protocol().dataPart(data)
 }
 
 /**
@@ -66,22 +60,14 @@ export function dataPart(data: JSONValue): Part {
  * @returns The text parts' text, joined by newlines
  * @internal
  */
-export function textFromParts(parts: readonly Part[]): string {
-  return parts.flatMap((part) => (part.content?.$case === 'text' ? [part.content.value] : [])).join('\n')
-}
-
-/**
- * Wraps bytes the way the 1.x SDK types a raw part. The SDK reads and writes `Buffer` itself, so a
- * runtime without the `Buffer` global cannot carry raw parts whatever this module does.
- */
-function toRaw(bytes: Uint8Array): RawBytes {
-  if (globalThis.Buffer === undefined) {
-    throw new Error(
-      'A2A raw file parts need the global `Buffer`, which @a2a-js/sdk 1.x uses to encode bytes. ' +
-        'Install a Buffer polyfill before sending images, audio, video or documents as bytes in this runtime.'
-    )
-  }
-  return globalThis.Buffer.from(bytes)
+export function textFromParts(parts: readonly unknown[]): string {
+  const { readPart } = protocol()
+  return parts
+    .flatMap((part) => {
+      const view = readPart(part)
+      return view?.type === 'text' ? [view.text] : []
+    })
+    .join('\n')
 }
 
 /**
@@ -99,11 +85,11 @@ function toRaw(bytes: Uint8Array): RawBytes {
  * @param parts - Array of A2A protocol parts from the inbound message
  * @returns The interrupt responses carried by `parts`, or undefined when none are present and the
  *   caller should fall back to generic content-block conversion
- * @throws RequestMalformedError when an interrupt response is malformed, carries a null response, repeats an
+ * @throws A2AError when an interrupt response is malformed, carries a null response, repeats an
  *   interrupt id, or is accompanied by unrelated content in the same message
  * @internal
  */
-export function extractInterruptResponses(parts: Part[]): InterruptResponseContent[] | undefined {
+export function extractInterruptResponses(parts: readonly unknown[]): InterruptResponseContent[] | undefined {
   const responses: InterruptResponseContent[] = []
   const seenIds = new Set<string>()
   let unrelatedParts = 0
@@ -118,7 +104,7 @@ export function extractInterruptResponses(parts: Part[]): InterruptResponseConte
     // Two answers for one interrupt are ambiguous.
     const { interruptId } = response.interruptResponse
     if (seenIds.has(interruptId)) {
-      throw new RequestMalformedError(`Duplicate interrupt response for '${interruptId}'`)
+      throw protocol().invalidParams(`Duplicate interrupt response for '${interruptId}'`)
     }
 
     seenIds.add(interruptId)
@@ -131,7 +117,7 @@ export function extractInterruptResponses(parts: Part[]): InterruptResponseConte
 
   // The agent resumes from interrupt responses alone and would silently drop any other content.
   if (unrelatedParts > 0) {
-    throw new RequestMalformedError('A message carrying interrupt responses must not contain other content parts')
+    throw protocol().invalidParams('A message carrying interrupt responses must not contain other content parts')
   }
 
   return responses
@@ -144,26 +130,27 @@ export function extractInterruptResponses(parts: Part[]): InterruptResponseConte
  * @param parts - Array of A2A protocol parts
  * @returns Array of Strands content blocks
  */
-export function partsToContentBlocks(parts: Part[]): ContentBlock[] {
+export function partsToContentBlocks(parts: readonly unknown[]): ContentBlock[] {
   const blocks: ContentBlock[] = []
+  const { readPart } = protocol()
 
   for (const part of parts) {
-    const content = part.content
+    const view = readPart(part)
+    if (view === undefined) continue
     try {
-      switch (content?.$case) {
+      switch (view.type) {
         case 'text':
-          blocks.push(new TextBlock(content.value))
+          blocks.push(new TextBlock(view.text))
           break
-        case 'raw':
-        case 'url':
-          blocks.push(_convertFilePart(part))
+        case 'file':
+          blocks.push(_convertFilePart(view))
           break
         case 'data':
-          blocks.push(new TextBlock(`[Structured Data]\n${JSON.stringify(content.value, null, 2)}`))
+          blocks.push(new TextBlock(`[Structured Data]\n${JSON.stringify(view.data, null, 2)}`))
           break
       }
     } catch {
-      logger.warn(`part_kind=<${content?.$case}> | failed to convert A2A part to content block`)
+      logger.warn(`part_kind=<${view.type}> | failed to convert A2A part to content block`)
     }
   }
 
@@ -174,14 +161,14 @@ export function partsToContentBlocks(parts: Part[]): ContentBlock[] {
  * Converts Strands SDK content blocks to A2A protocol parts.
  *
  * Supports text, audio, image, video, and document blocks. Media blocks
- * with byte sources are encoded as base64 file parts; URL-based sources
+ * with byte sources are encoded as file parts carrying bytes; URL-based sources
  * become URI file parts. Unsupported block types are silently skipped.
  *
  * @param blocks - Array of Strands content blocks
  * @returns Array of A2A parts
  */
-export function contentBlocksToParts(blocks: ContentBlock[]): Part[] {
-  const parts: Part[] = []
+export function contentBlocksToParts(blocks: ContentBlock[]): unknown[] {
+  const parts: unknown[] = []
 
   for (const block of blocks) {
     switch (block.type) {
@@ -190,18 +177,18 @@ export function contentBlocksToParts(blocks: ContentBlock[]): Part[] {
         break
       case 'imageBlock':
       case 'videoBlock': {
-        const filePart = _mediaBlockToFilePart(block)
-        if (filePart) parts.push(filePart)
+        const file = _mediaBlockToFile(block)
+        if (file) parts.push(protocol().filePart(file))
         break
       }
       case 'audioBlock': {
-        const filePart = _audioBlockToFilePart(block)
-        if (filePart) parts.push(filePart)
+        const file = _audioBlockToFile(block)
+        if (file) parts.push(protocol().filePart(file))
         break
       }
       case 'documentBlock': {
-        const filePart = _documentBlockToFilePart(block)
-        if (filePart) parts.push(filePart)
+        const part = _documentBlockToPart(block)
+        if (part !== undefined) parts.push(part)
         break
       }
     }
@@ -215,45 +202,46 @@ export function contentBlocksToParts(blocks: ContentBlock[]): Part[] {
  *
  * @param part - A part of the inbound message
  * @returns The interrupt response the part carries, or undefined for any other part
- * @throws RequestMalformedError when the part carries a malformed interrupt response or a null response
+ * @throws A2AError when the part carries a malformed interrupt response or a null response
  */
-function parseInterruptResponse(part: Part): InterruptResponseContent | undefined {
+function parseInterruptResponse(part: unknown): InterruptResponseContent | undefined {
+  const { readPart, invalidParams } = protocol()
   // `data` is unvalidated wire input and can arrive as null or a primitive.
-  const data: unknown = part.content?.$case === 'data' ? part.content.value : undefined
+  const view = readPart(part)
+  const data: unknown = view?.type === 'data' ? view.data : undefined
   if (typeof data !== 'object' || data === null || !Object.hasOwn(data, INTERRUPT_RESPONSE_KEY)) {
     return undefined
   }
 
   const payload = (data as Record<string, unknown>)[INTERRUPT_RESPONSE_KEY]
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
-    throw new RequestMalformedError(`'${INTERRUPT_RESPONSE_KEY}' must be an object with 'interruptId' and 'response'`)
+    throw invalidParams(`'${INTERRUPT_RESPONSE_KEY}' must be an object with 'interruptId' and 'response'`)
   }
 
   const { interruptId, response } = payload as { interruptId?: unknown; response?: unknown }
   if (typeof interruptId !== 'string' || interruptId.length === 0) {
-    throw new RequestMalformedError("Interrupt response is missing a non-empty 'interruptId'")
+    throw invalidParams("Interrupt response is missing a non-empty 'interruptId'")
   }
 
   // Null is refused for parity with the Python server, where a null response means "not answered yet".
   if (response === undefined || response === null) {
-    throw new RequestMalformedError(`Interrupt response for '${interruptId}' must provide a non-null 'response'`)
+    throw invalidParams(`Interrupt response for '${interruptId}' must provide a non-null 'response'`)
   }
 
   return new InterruptResponseContent({ interruptId, response: response as JSONValue })
 }
 
 /**
- * Converts an A2A file part (`raw` bytes or a `url`) to the appropriate Strands content block.
+ * Converts an A2A file part (bytes or a URI) to the appropriate Strands content block.
  *
- * @param part - A part whose content is `raw` or `url`
+ * @param file - The file view of a part
  * @returns ContentBlock for the file
  */
-function _convertFilePart(part: Part): ContentBlock {
-  const content = part.content
-  if (content?.$case === 'raw') {
-    const decoded = new Uint8Array(content.value)
-    const fileType = _getFileType(part.mediaType)
-    const format = _getFormat(part.mediaType, fileType)
+function _convertFilePart(file: Extract<PartView, { type: 'file' }>): ContentBlock {
+  if (file.bytes !== undefined) {
+    const decoded = file.bytes
+    const fileType = _getFileType(file.mimeType)
+    const format = _getFormat(file.mimeType, fileType)
 
     if (fileType === 'image') {
       return new ImageBlock({ format: format as ImageFormat, source: { bytes: decoded } })
@@ -269,14 +257,14 @@ function _convertFilePart(part: Part): ContentBlock {
 
     // Document or unknown — treat as document
     return new DocumentBlock({
-      name: part.filename || 'document',
+      name: file.name ?? 'document',
       format: format as DocumentFormat,
       source: { bytes: decoded },
     })
   }
 
-  const name = part.filename || 'file'
-  return new TextBlock(`[File: ${name} (${content?.$case === 'url' ? content.value : ''})]`)
+  const name = file.name ?? 'file'
+  return new TextBlock(`[File: ${name} (${file.uri ?? ''})]`)
 }
 
 /**
@@ -343,51 +331,51 @@ function _normalizeMimeType(mimeType: string): string {
 }
 
 /**
- * Converts an AudioBlock with a byte source to an A2A file part.
+ * Describes an AudioBlock with a byte source as a file.
  *
  * @param block - The audio block
- * @returns A2A file part, or undefined if the source type is unsupported
+ * @returns The file, or undefined if the source type is unsupported
  */
-function _audioBlockToFilePart(block: AudioBlock): Part | undefined {
+function _audioBlockToFile(block: AudioBlock): FileSpec | undefined {
   if (block.source.type !== 'audioSourceBytes') {
     logger.warn(`source_type=<${block.source.type}> | unsupported audio source, skipping A2A conversion`)
     return undefined
   }
 
-  return newPart({ $case: 'raw', value: toRaw(block.source.bytes) }, { mediaType: toAudioMimeType(block.format) })
+  return { bytes: block.source.bytes, mimeType: toAudioMimeType(block.format) }
 }
 
 /**
- * Converts an ImageBlock or VideoBlock to an A2A file part.
+ * Describes an ImageBlock or VideoBlock as a file.
  *
  * @param block - The image or video block
- * @returns A2A file part, or undefined if the source type is unsupported
+ * @returns The file, or undefined if the source type is unsupported
  */
-function _mediaBlockToFilePart(block: ImageBlock | VideoBlock): Part | undefined {
+function _mediaBlockToFile(block: ImageBlock | VideoBlock): FileSpec | undefined {
   const mimeType = toMimeType(block.format)!
 
   if (block.source.type === 'imageSourceBytes' || block.source.type === 'videoSourceBytes') {
-    return newPart({ $case: 'raw', value: toRaw(block.source.bytes) }, { mediaType: mimeType })
+    return { bytes: block.source.bytes, mimeType }
   }
 
   if (block.source.type === 'imageSourceUrl') {
-    return newPart({ $case: 'url', value: block.source.url }, { mediaType: mimeType })
+    return { uri: block.source.url, mimeType }
   }
 
   return undefined
 }
 
 /**
- * Converts a DocumentBlock to an A2A file part.
+ * Converts a DocumentBlock to an A2A part: a file part for bytes, a text part for text.
  *
  * @param block - The document block
- * @returns A2A file part, or undefined if the source type is unsupported
+ * @returns The A2A part, or undefined if the source type is unsupported
  */
-function _documentBlockToFilePart(block: DocumentBlock): Part | undefined {
+function _documentBlockToPart(block: DocumentBlock): unknown {
   const mimeType = toMimeType(block.format)!
 
   if (block.source.type === 'documentSourceBytes') {
-    return newPart({ $case: 'raw', value: toRaw(block.source.bytes) }, { mediaType: mimeType, filename: block.name })
+    return protocol().filePart({ bytes: block.source.bytes, mimeType, name: block.name })
   }
 
   if (block.source.type === 'documentSourceText') {

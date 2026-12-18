@@ -9,12 +9,11 @@
  */
 
 import type { AgentCard, AgentSkill } from '@a2a-js/sdk'
-import { A2A_PROTOCOL_VERSION } from '@a2a-js/sdk'
-import { duplicateInterfacesForLegacy } from '@a2a-js/sdk/compat/v0_3'
 import type { TaskStore, A2ARequestHandler } from '@a2a-js/sdk/server'
 import { DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
 import type { InvokableAgent } from '../types/agent.js'
 import { A2AExecutor, type AgentFactory } from './executor.js'
+import { loadProtocol } from './compat.js'
 
 /** Placeholder context id used to build a representative agent for card metadata in factory mode. */
 const AGENT_CARD_CONTEXT_ID = '__agent_card__'
@@ -82,6 +81,7 @@ export interface A2AServerConfig {
 export class A2AServer {
   protected _agentCard: AgentCard
   protected _requestHandler: A2ARequestHandler
+  private _cardReady: Promise<void> | undefined
 
   /**
    * Creates a new A2AServer.
@@ -98,17 +98,18 @@ export class A2AServer {
     // Build a representative agent for card metadata (via the factory in factory mode).
     const cardAgent = config.agent ?? config.agentFactory!(AGENT_CARD_CONTEXT_ID)
 
-    // The JSON-RPC endpoint is advertised for 1.0 and again for 0.3: a 0.3 client reads the 0.3 card
-    // the SDK derives from the second entry. The 0.3 wire itself is served by the compat layer in
-    // `A2AExpressServer`.
+    // The card has the 1.x shape. The JSON-RPC endpoint is advertised for 1.0 and again for 0.3: with
+    // `@a2a-js/sdk` 1.x a 0.3 client reads the 0.3 card the SDK derives from the second entry, and the
+    // 0.3 wire is served by its compat layer in `A2AExpressServer`. With 0.3 installed, `_ensureCard`
+    // adds the fields a 0.3 client reads.
     this._agentCard = {
       name: config.name,
       description: config.description ?? cardAgent.description ?? '',
       version: config.version ?? '0.0.1',
-      supportedInterfaces: duplicateInterfacesForLegacy(
-        [{ url: httpUrl, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: A2A_PROTOCOL_VERSION }],
-        ['JSONRPC']
-      ),
+      supportedInterfaces: [
+        { url: httpUrl, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+        { url: httpUrl, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+      ],
       provider: undefined,
       defaultInputModes: ['text/plain'],
       defaultOutputModes: ['text/plain'],
@@ -133,6 +134,16 @@ export class A2AServer {
       ...(config.maxContexts !== undefined && { maxContexts: config.maxContexts }),
     })
     this._requestHandler = new DefaultRequestHandler(this._agentCard, taskStore, executor)
+  }
+
+  /**
+   * Adapts the card to the installed `@a2a-js/sdk` major once, before it is served.
+   *
+   * @returns A promise that resolves when the card is ready
+   */
+  protected _ensureCard(): Promise<void> {
+    this._cardReady ??= loadProtocol().then((protocol) => protocol.adaptCard(this._agentCard))
+    return this._cardReady
   }
 
   /**

@@ -1,0 +1,264 @@
+/**
+ * The A2A protocol on `@a2a-js/sdk` 1.x: protobuf-typed objects, parts as a `content.$case` oneof,
+ * enum task states and roles, wrapped server events, and the 0.3 compat layer of the SDK.
+ *
+ * Loaded by {@link loadProtocol} only when 1.x is installed.
+ *
+ * @internal
+ */
+
+import { AgentCard, Role, TaskState, taskStateToJSON } from '@a2a-js/sdk'
+import type { Artifact, Message, Part, SendMessageRequest, StreamResponse, Task, TaskStatus } from '@a2a-js/sdk'
+import {
+  ClientFactory,
+  ClientFactoryOptions,
+  DefaultAgentCardResolver,
+  JsonRpcTransportFactory,
+  RestTransportFactory,
+} from '@a2a-js/sdk/client'
+import { A2AError, RequestMalformedError, UnsupportedOperationError } from '@a2a-js/sdk/errors'
+import { AgentEvent } from '@a2a-js/sdk/server'
+import type { ExecutionEventBus } from '@a2a-js/sdk/server'
+import type { JSONValue } from '../types/json.js'
+import type {
+  A2AProtocol,
+  A2AStateName,
+  EventIds,
+  EventSink,
+  EventView,
+  FileSpec,
+  PartView,
+  TaskView,
+} from './compat.js'
+
+/** The bytes type of a raw part, `Buffer` in the 1.x SDK. */
+type RawBytes = Extract<NonNullable<Part['content']>, { $case: 'raw' }>['value']
+
+/** Builds a 1.x `Part` from its content, filling the fields the protobuf type requires. */
+function newPart(content: Part['content'], fields: { filename?: string; mediaType?: string } = {}): Part {
+  return { content, metadata: undefined, filename: fields.filename ?? '', mediaType: fields.mediaType ?? '' }
+}
+
+/**
+ * Wraps bytes the way the 1.x SDK types a raw part. The SDK reads and writes `Buffer` itself, so a
+ * runtime without the `Buffer` global cannot carry raw parts whatever this module does.
+ */
+function toRaw(bytes: Uint8Array): RawBytes {
+  if (globalThis.Buffer === undefined) {
+    throw new Error(
+      'A2A raw file parts need the global `Buffer`, which @a2a-js/sdk 1.x uses to encode bytes. ' +
+        'Install a Buffer polyfill before sending images, audio, video or documents as bytes in this runtime.'
+    )
+  }
+  return globalThis.Buffer.from(bytes)
+}
+
+function textOf(parts: readonly Part[]): string {
+  return parts.flatMap((part) => (part.content?.$case === 'text' ? [part.content.value] : [])).join('\n')
+}
+
+/** Builds a task status stamped with the current time. */
+function newStatus(state: TaskState, message?: Message): TaskStatus {
+  return { state, message, timestamp: new Date().toISOString() }
+}
+
+/** Builds an agent message, filling the fields the protobuf type requires. */
+function newAgentMessage(parts: Part[], ids: EventIds): Message {
+  return {
+    messageId: globalThis.crypto.randomUUID(),
+    contextId: ids.contextId,
+    taskId: ids.taskId,
+    role: Role.ROLE_AGENT,
+    parts,
+    metadata: undefined,
+    extensions: [],
+    referenceTaskIds: [],
+  }
+}
+
+/** Builds an artifact, filling the fields the protobuf type requires. */
+function newArtifact(artifactId: string, parts: Part[]): Artifact {
+  return { artifactId, name: '', description: '', parts, metadata: undefined, extensions: [] }
+}
+
+/** Builds a task with no artifacts; the request handler merges history and artifacts with the stored task. */
+function newTask(ids: EventIds, status: TaskStatus, history: Message[] = []): Task {
+  return { id: ids.taskId, contextId: ids.contextId, status, artifacts: [], history, metadata: undefined }
+}
+
+/** The state's name as Strands reports it: `TASK_STATE_INPUT_REQUIRED` as `input-required`. */
+function stateName(state: TaskState | undefined): A2AStateName | undefined {
+  if (state === undefined) return undefined
+  return taskStateToJSON(state).replace('TASK_STATE_', '').toLowerCase().replaceAll('_', '-') as A2AStateName
+}
+
+function bus(sink: EventSink): ExecutionEventBus {
+  return sink as unknown as ExecutionEventBus
+}
+
+/**
+ * Creates the protocol object for `@a2a-js/sdk` 1.x.
+ *
+ * @returns The protocol
+ */
+export function createV1Protocol(): A2AProtocol {
+  return {
+    major: 'v1',
+
+    textPart: (text) => newPart({ $case: 'text', value: text }),
+    dataPart: (data) => newPart({ $case: 'data', value: data }),
+    filePart: (file: FileSpec): unknown => {
+      const fields = { filename: file.name ?? '', mediaType: file.mimeType ?? '' }
+      if (file.bytes !== undefined) return newPart({ $case: 'raw', value: toRaw(file.bytes) }, fields)
+      return newPart({ $case: 'url', value: file.uri ?? '' }, fields)
+    },
+    readPart: (raw): PartView | undefined => {
+      const part = raw as Part
+      const content = part.content
+      const fields = {
+        ...(part.mediaType !== '' && { mimeType: part.mediaType }),
+        ...(part.filename !== '' && { name: part.filename }),
+      }
+      switch (content?.$case) {
+        case 'text':
+          return { type: 'text', text: content.value }
+        case 'data':
+          return { type: 'data', data: content.value }
+        case 'raw':
+          return { type: 'file', bytes: new Uint8Array(content.value), ...fields }
+        case 'url':
+          return { type: 'file', uri: content.value, ...fields }
+        default:
+          return undefined
+      }
+    },
+
+    invalidParams: (message) => new RequestMalformedError(message),
+    invalidRequest: (message) => new RequestMalformedError(message),
+    unsupportedOperation: (message) => new UnsupportedOperationError(message),
+    isA2AError: (error): error is Error => error instanceof A2AError,
+
+    taskView: (raw): TaskView => {
+      const task = raw as Task
+      return {
+        id: task.id,
+        contextId: task.contextId,
+        state: stateName(task.status?.state),
+        statusParts: task.status?.message?.parts ?? [],
+      }
+    },
+    publishWorking: (sink, ids, start): void => {
+      // A stream must open with a `task` event, also for a stored task, which the handler merges. A
+      // new task carries the user message in its history so a client told it started sees the request.
+      const history = start.existing ? [] : [start.userMessage as Message]
+      bus(sink).publish(AgentEvent.task(newTask(ids, newStatus(TaskState.TASK_STATE_WORKING), history)))
+    },
+    publishArtifact: (sink, ids, artifact): void => {
+      bus(sink).publish(
+        AgentEvent.artifactUpdate({
+          ...ids,
+          artifact: newArtifact(artifact.artifactId, artifact.parts as Part[]),
+          append: artifact.append,
+          lastChunk: artifact.lastChunk,
+          metadata: undefined,
+        })
+      )
+    },
+    publishCompleted: (sink, ids): void => {
+      bus(sink).publish(
+        AgentEvent.statusUpdate({ ...ids, status: newStatus(TaskState.TASK_STATE_COMPLETED), metadata: undefined })
+      )
+    },
+    publishInputRequired: (sink, ids, parts): void => {
+      const message = newAgentMessage(parts as Part[], ids)
+      bus(sink).publish(
+        AgentEvent.statusUpdate({
+          ...ids,
+          status: newStatus(TaskState.TASK_STATE_INPUT_REQUIRED, message),
+          metadata: undefined,
+        })
+      )
+    },
+    publishMessage: (sink, ids, parts): void => {
+      bus(sink).publish(AgentEvent.message(newAgentMessage(parts as Part[], ids)))
+    },
+    publishStoredTask: (sink, task): void => {
+      bus(sink).publish(AgentEvent.task(task as Task))
+    },
+    adaptCard: (): void => {
+      // The card is built in the 1.x shape, which is what this major serves.
+    },
+
+    createDefaultClientFactory: (): Promise<unknown> => {
+      const legacyCompat = { enabled: true }
+      return Promise.resolve(
+        new ClientFactory(
+          ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
+            cardResolver: new DefaultAgentCardResolver({ legacyCompat }),
+            transports: [new JsonRpcTransportFactory({ legacyCompat }), new RestTransportFactory({ legacyCompat })],
+          })
+        )
+      )
+    },
+    textRequest: (text): SendMessageRequest => ({
+      tenant: '',
+      message: {
+        messageId: globalThis.crypto.randomUUID(),
+        contextId: '',
+        taskId: '',
+        role: Role.ROLE_USER,
+        parts: [newPart({ $case: 'text', value: text })],
+        metadata: undefined,
+        extensions: [],
+        referenceTaskIds: [],
+      },
+      configuration: undefined,
+      metadata: undefined,
+    }),
+    eventView: (raw): EventView => {
+      const payload = (raw as StreamResponse).payload
+      switch (payload?.$case) {
+        case 'message':
+          return { kind: 'message', complete: true, text: textOf(payload.value.parts), statusText: '' }
+        case 'task': {
+          const { artifacts, status } = payload.value
+          const artifactText = textOf(artifacts.flatMap((artifact) => artifact.parts))
+          const statusText = textOf(status?.message?.parts ?? [])
+          const state = stateName(status?.state)
+          // A task that stopped for another reason (input-required) keeps the message that says why.
+          const text =
+            state === 'completed'
+              ? artifactText || statusText
+              : [artifactText, statusText].filter((chunk) => chunk !== '').join('\n')
+          return { kind: 'task', complete: true, text, statusText, ...(state !== undefined && { state }) }
+        }
+        case 'artifactUpdate': {
+          const { artifact, append, lastChunk } = payload.value
+          const text = textOf(artifact?.parts ?? [])
+          return {
+            kind: 'artifactUpdate',
+            complete: lastChunk,
+            text,
+            statusText: '',
+            ...(artifact !== undefined && { artifact: { id: artifact.artifactId, append, text } }),
+          }
+        }
+        case 'statusUpdate': {
+          const status = payload.value.status
+          const statusText = textOf(status?.message?.parts ?? [])
+          const state = stateName(status?.state)
+          return {
+            kind: 'statusUpdate',
+            complete: status?.state === TaskState.TASK_STATE_COMPLETED,
+            text: statusText,
+            statusText,
+            ...(state !== undefined && { state }),
+          }
+        }
+        default:
+          return { kind: 'statusUpdate', complete: false, text: '', statusText: '' }
+      }
+    },
+    cardToJSON: (card) => AgentCard.toJSON(card as AgentCard) as JSONValue,
+  }
+}

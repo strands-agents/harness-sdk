@@ -7,53 +7,15 @@
  * may require breaking changes in this module.
  */
 
-import { Role, TaskState } from '@a2a-js/sdk'
-import type { AgentCard, SendMessageRequest } from '@a2a-js/sdk'
-import type { Client as A2AClientSdk } from '@a2a-js/sdk/client'
-import {
-  ClientFactory,
-  ClientFactoryOptions,
-  DefaultAgentCardResolver,
-  JsonRpcTransportFactory,
-  RestTransportFactory,
-} from '@a2a-js/sdk/client'
+import type { AgentCard } from '@a2a-js/sdk'
+import type { Client as A2AClientSdk, ClientFactory } from '@a2a-js/sdk/client'
 import type { InvocationState, InvokableAgent, InvokeArgs, InvokeOptions } from '../types/agent.js'
 import { AgentResult } from '../types/agent.js'
 import { Message, TextBlock, type ContentBlock, type ContentBlockData, type MessageData } from '../types/messages.js'
 import { A2AStreamUpdateEvent, A2AResultEvent, type A2AEventData, type A2AStreamEvent } from './events.js'
 import { logger } from '../logging/logger.js'
 import { logExperimentalWarning } from './logging.js'
-import { textFromParts, textPart } from './adapters.js'
-
-/** Builds the default client factory, which also talks to peers that still speak A2A 0.3. */
-function createDefaultClientFactory(): ClientFactory {
-  const legacyCompat = { enabled: true }
-  return new ClientFactory(
-    ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
-      cardResolver: new DefaultAgentCardResolver({ legacyCompat }),
-      transports: [new JsonRpcTransportFactory({ legacyCompat }), new RestTransportFactory({ legacyCompat })],
-    })
-  )
-}
-
-/** Builds the request that sends one user text message. */
-function newTextRequest(text: string): SendMessageRequest {
-  return {
-    tenant: '',
-    message: {
-      messageId: globalThis.crypto.randomUUID(),
-      contextId: '',
-      taskId: '',
-      role: Role.ROLE_USER,
-      parts: [textPart(text)],
-      metadata: undefined,
-      extensions: [],
-      referenceTaskIds: [],
-    },
-    configuration: undefined,
-    metadata: undefined,
-  }
-}
+import { loadProtocol, protocol } from './compat.js'
 
 /**
  * Configuration options for creating an A2AAgent.
@@ -161,6 +123,7 @@ export class A2AAgent implements InvokableAgent {
    */
   async *stream(args: InvokeArgs, options?: InvokeOptions): AsyncGenerator<A2AStreamEvent, AgentResult, undefined> {
     const client = await this._getClient()
+    const { eventView, textRequest } = protocol()
     const text = this._extractTextFromArgs(args)
     const invocationState = options?.invocationState ?? {}
 
@@ -168,26 +131,23 @@ export class A2AAgent implements InvokableAgent {
     let lastCompleteEvent: A2AEventData | undefined
     const artifactTexts = new Map<string, string[]>()
 
-    const eventStream = client.sendMessageStream(newTextRequest(text))
+    const eventStream = client.sendMessageStream(textRequest(text) as Parameters<A2AClientSdk['sendMessageStream']>[0])
 
     for await (const event of eventStream) {
+      const view = eventView(event)
       lastEvent = event
-      if (this._isCompleteEvent(event)) {
+      if (view.complete) {
         lastCompleteEvent = event
       }
-      if (event.payload?.$case === 'artifactUpdate') {
-        const { artifact, append } = event.payload.value
-        if (artifact !== undefined) {
-          const id = artifact.artifactId
-          if (!append) {
-            artifactTexts.set(id, [])
-          }
-          const chunks = artifactTexts.get(id) ?? []
-          const chunkText = textFromParts(artifact.parts)
-          if (chunkText) {
-            chunks.push(chunkText)
-            artifactTexts.set(id, chunks)
-          }
+      if (view.artifact !== undefined) {
+        const { id, append, text: chunkText } = view.artifact
+        if (!append) {
+          artifactTexts.set(id, [])
+        }
+        const chunks = artifactTexts.get(id) ?? []
+        if (chunkText) {
+          chunks.push(chunkText)
+          artifactTexts.set(id, chunks)
         }
       }
       yield new A2AStreamUpdateEvent(event)
@@ -224,7 +184,8 @@ export class A2AAgent implements InvokableAgent {
 
     logExperimentalWarning()
 
-    const factory = this._config.clientFactory ?? createDefaultClientFactory()
+    await loadProtocol()
+    const factory = this._config.clientFactory ?? ((await protocol().createDefaultClientFactory()) as ClientFactory)
     const client = await factory.createFromUrl(this._config.url, this._config.agentCardPath)
     this._agentCard = await client.getAgentCard()
     if (this.name === undefined && this._agentCard?.name) {
@@ -274,27 +235,6 @@ export class A2AAgent implements InvokableAgent {
   }
 
   /**
-   * Checks whether an A2A streaming event represents a complete response.
-   *
-   * @param event - The A2A streaming event
-   * @returns True if the event is a terminal/complete event
-   */
-  private _isCompleteEvent(event: A2AEventData): boolean {
-    const payload = event.payload
-    switch (payload?.$case) {
-      case 'message':
-      case 'task':
-        return true
-      case 'artifactUpdate':
-        return payload.value.lastChunk
-      case 'statusUpdate':
-        return payload.value.status?.state === TaskState.TASK_STATE_COMPLETED
-      default:
-        return false
-    }
-  }
-
-  /**
    * Builds an AgentResult from the final A2A streaming event.
    *
    * @param event - The final A2A event, or undefined if no events were received
@@ -322,24 +262,6 @@ export class A2AAgent implements InvokableAgent {
    * @returns Extracted text content
    */
   private _extractTextFromEvent(event: A2AEventData | undefined): string {
-    const payload = event?.payload
-    switch (payload?.$case) {
-      case 'message':
-        return textFromParts(payload.value.parts)
-      case 'task': {
-        const { artifacts, status } = payload.value
-        const artifactText = textFromParts(artifacts.flatMap((artifact) => artifact.parts))
-        const statusText = textFromParts(status?.message?.parts ?? [])
-        if (status?.state === TaskState.TASK_STATE_COMPLETED) return artifactText || statusText
-        // A task that stopped for another reason (input-required) keeps the message that says why.
-        return [artifactText, statusText].filter((text) => text !== '').join('\n')
-      }
-      case 'artifactUpdate':
-        return textFromParts(payload.value.artifact?.parts ?? [])
-      case 'statusUpdate':
-        return textFromParts(payload.value.status?.message?.parts ?? [])
-      default:
-        return ''
-    }
+    return event === undefined ? '' : protocol().eventView(event).text
   }
 }
