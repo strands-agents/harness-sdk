@@ -800,6 +800,8 @@ async def _handle_model_execution(
             }
 
             if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+                # Meter the chain result, which middleware may have produced without calling the terminal.
+                finished_call.stop_event = stop_event
                 raise EmptyToolUseException()
 
             after_model_call_event = AfterModelCallEvent(

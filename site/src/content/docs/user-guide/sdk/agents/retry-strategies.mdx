@@ -232,8 +232,16 @@ The default strategy retries errors that may succeed on another attempt:
 
 The default strategy retries any `RetryableModelException`: `ModelThrottledException`, `ModelNetworkException`, and
 `EmptyToolUseException`, which the agent raises when a reply stops for tool use but contains no tool use block.
-`EmptyToolUseException` is retried at once, because its `should_backoff` is `False`. Other errors propagate
-immediately unless you expand the retryable set.
+`EmptyToolUseException` is retried at once, because its `should_backoff` is `False`. To make your own error
+retryable, subclass `RetryableModelException` from `strands.types.exceptions`. Override `should_backoff` to
+return `False` to retry it without waiting. Other errors propagate immediately unless you expand the retryable set.
+
+```python
+from strands.types.exceptions import RetryableModelException
+
+class GatewayBusyException(RetryableModelException):
+    pass  # retried by the default strategy, with backoff
+```
 
 </Tab>
 <Tab label="TypeScript">
