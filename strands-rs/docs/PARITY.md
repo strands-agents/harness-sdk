@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 307 (242 unit, 65 integ) |
-| In-scope spec files | 216 |
+| TS spec files | 309 (244 unit, 65 integ) |
+| In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5560 (5279 unit, 281 integ) |
-| Ported cases | 4577 (4529 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5533 |
+| TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
+| Ported cases | 4612 (4564 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -508,7 +508,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     pauses on later interrupts", "keeps a completed tool result whose toolUseId is a built-in property name".
   - The "restored interrupt state" session is stored through `InMemoryStorage` instead of `MockSnapshotStorage`.
   - Private `pendingToolExecution` checks are asserted through behaviour (re-runs, model calls, history).
-  - Rust adds an unknown-id resume and the per-tool `InterruptEvent` fan-out.
+  - Rust adds an unknown-id resume, a stale-response resume from an `AfterInvocationEvent` hook and the per-tool
+    `InterruptEvent` fan-out.
   - Not ported yet (Rust's `BeforeModelCallEvent` has no `interrupt`): "keeps waiting for the approval when invalid
     resume limits reject the invocation", "clears obsolete interrupts after resume: %s", "preserves a streamed
     interrupt through resume and model retries", "clears preemptive approvals after a request (model fails: %s)",
@@ -1772,10 +1773,36 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   total (as in TS), so it checks all five updates arrive under a timeout covering the call;
   `times_out_a_call_without_progress` checks expiry
 
+### `src/mcp/__tests__/client-reconnect.test.ts`
+
+- Rust tests: `strands/src/mcp/tests/reconnect.rs`, the `decides_a_lost_session_by_the_error` table in
+  `strands/src/mcp/error.rs`
+- Ported / total: 35 / 39
+- Gaps:
+  - Not ported: "rebuilds the session for a call that runs through tasksConfig" (MCP tasks are out of v0.1); "resends
+    without rebuilding when a closed connection leaves the session ready" (rmcp raises `ConnectionClosed` only once the
+    transport is closed); "backs off when a call finds the server down and a new session once it is back" (the
+    network-failure rule is covered by a real refused `reqwest` request in `error.rs`, not a server restart); "replaces
+    a terminated session on the first call of a client that connected lazily" (a TS-only ordering fix).
+  - The streamable HTTP 404 row of "replaces a session the server no longer knows" is first recovered by rmcp itself
+    (DIVERGENCES.md). "restarts a caller-supplied transport in place" is every case's `McpTransport::from_fn`
+    transport; "says how to reconnect when a caller-supplied transport cannot start again" is a one-shot
+    `McpTransport::new`, whose rebuild fails at once without backoff.
+  - Rust adds a disconnect during the backoff, a `-32000 Connection closed` reply, a streamable HTTP 500 after the tool
+    ran and a custom transport send that failed in transit, none of which is resent, a first connect that failed under
+    `continueOnError`, a failed manual `connect(true)` that is not rebuilt, and a second call rebuilding from the failed
+    state.
+
+### `src/mcp/__tests__/client-reconnect-stdio.test.node.ts`
+
+- Rust tests: `strands/tests/mcp.rs`
+- Ported / total: 1 / 1
+- Gaps: "does not restart a stdio server that exits" is `does_not_restart_a_stdio_server_that_exits`.
+
 ### `src/mcp/__tests__/config.test.node.ts`
 
 - Rust tests: `strands/src/mcp/tests/config.rs`, `strands/tests/mcp.rs` (file config with the stdio test server)
-- Ported / total: 46 / 51
+- Ported / total: 47 / 52
 - Gaps:
   - Not ported: the 3 `tasksConfig` cases (MCP tasks are out of v0.1).
   - The environment and home directory come through `LoadEnv` (no `process.env` mutation); transports are checked as the
@@ -1784,6 +1811,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Rust adds typed `McpServerConfig` maps (`IndexMap` and `BTreeMap`), a client that fails to build under
     `continueOnError`, the `Unsupported transport type: <value>` failure (TS reaches it only with an untyped config),
     `allowPrivateAddresses` and `rejects_a_zero_or_over_cap_startup_timeout`.
+  - "passes autoReconnect from a server entry over the defaults" is
+    `passes_auto_reconnect_from_a_server_entry_over_the_defaults`.
   - "passes startupTimeout from config through to the client options" is
     `passes_startup_timeout_from_config_to_the_client_options`.
   - Not ported yet: "interpolates the auth issuer and passes it to the provider", "treats a null auth issuer as
@@ -2515,13 +2544,15 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `test/integ/mcp/{mcp-connect-abort,mcp-legacy-fallback,mcp-reconnect}.test.node.ts`
 
 - Rust tests: `strands/tests/mcp.rs`
-- Ported / total: 1 / 9
+- Ported / total: 1 / 10
 - Gaps:
   - Ported: "connects again after disconnect" (`reconnects_a_stdio_server_on_a_new_process`).
   - Not ported: "recovers with connect(true) once the server becomes available" (`supports_forced_reconnection` in
     `mcp/client.test.ts` covers `connect(true)` on a live transport), the aborted-creator case (no creator callback; a
     dropped connect future drops the transport), the five legacy-fallback cases (the TS SDK 2.0 protocol revisions and
-    its version probe; `rmcp` negotiates its own revision and runs no probe), and the task rerun (MCP tasks come later,
+    its version probe; `rmcp` negotiates its own revision and runs no probe), "autoReconnect backs off until a stopped
+    server is back and resends the call" (the Rust test HTTP server keeps open connections alive after it stops
+    accepting, so it cannot simulate a server going away), and the task rerun (MCP tasks come later,
     [RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope))
 
 ### `test/integ/mcp/mcp-programmatic-tool-caller.test.node.ts`
