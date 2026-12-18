@@ -3308,9 +3308,35 @@ async def test_agent_lock_released_on_exception():
         await agent.invoke_async("test")
 
 
-def test_agent_direct_tool_call_during_invocation_raises_exception(tool_decorated):
-    """Test that direct tool call during agent invocation raises ConcurrencyException."""
-
+@pytest.mark.parametrize(
+    ("record_direct_tool_call", "expected_tool_calls", "expected_tool_result"),
+    [
+        pytest.param(
+            True,
+            0,
+            {
+                "content": [
+                    {
+                        "text": "Error: ConcurrencyException - Direct tool call cannot be made while the agent is "
+                        "in the middle of an invocation. Set record_direct_tool_call=False to allow direct tool "
+                        "calls during agent invocation."
+                    }
+                ],
+                "status": "error",
+                "toolUseId": "test-123",
+            },
+            id="record_true_raises",
+        ),
+        pytest.param(
+            False,
+            1,
+            {"content": [{"text": "tool result"}], "status": "success", "toolUseId": "test-123"},
+            id="record_false_succeeds",
+        ),
+    ],
+)
+def test_agent_direct_tool_call_during_invocation(record_direct_tool_call, expected_tool_calls, expected_tool_result):
+    """Test that a direct tool call during an invocation is rejected only when it would be recorded."""
     tool_calls = []
 
     @strands.tool
@@ -3320,7 +3346,7 @@ def test_agent_direct_tool_call_during_invocation_raises_exception(tool_decorate
 
     @strands.tool(context=True)
     def agent_tool(tool_context: ToolContext) -> str:
-        tool_context.agent.tool.tool_to_invoke(record_direct_tool_call=True)
+        tool_context.agent.tool.tool_to_invoke(record_direct_tool_call=record_direct_tool_call)
         return "tool result"
 
     model = MockedModelProvider(
@@ -3343,77 +3369,10 @@ def test_agent_direct_tool_call_during_invocation_raises_exception(tool_decorate
     agent = Agent(model=model, tools=[agent_tool, tool_to_invoke])
     agent("Hi")
 
-    # Tool call should have not succeeded
-    assert len(tool_calls) == 0
+    assert len(tool_calls) == expected_tool_calls
 
     assert agent.messages[-2] == {
-        "content": [
-            {
-                "toolResult": {
-                    "content": [
-                        {
-                            "text": "Error: ConcurrencyException - Direct tool call cannot be made while the agent is "
-                            "in the middle of an invocation. Set record_direct_tool_call=False to allow direct tool "
-                            "calls during agent invocation."
-                        }
-                    ],
-                    "status": "error",
-                    "toolUseId": "test-123",
-                }
-            }
-        ],
-        "role": "user",
-        "tracking_id": unittest.mock.ANY,
-    }
-
-
-def test_agent_direct_tool_call_during_invocation_succeeds_with_record_false(tool_decorated):
-    """Test that direct tool call during agent invocation succeeds when record_direct_tool_call=False."""
-    tool_calls = []
-
-    @strands.tool
-    def tool_to_invoke():
-        tool_calls.append("tool_to_invoke")
-        return "called"
-
-    @strands.tool(context=True)
-    def agent_tool(tool_context: ToolContext) -> str:
-        tool_context.agent.tool.tool_to_invoke(record_direct_tool_call=False)
-        return "tool result"
-
-    model = MockedModelProvider(
-        [
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "toolUse": {
-                            "toolUseId": "test-123",
-                            "name": "agent_tool",
-                            "input": {},
-                        }
-                    }
-                ],
-            },
-            {"role": "assistant", "content": [{"text": "Done"}]},
-        ]
-    )
-    agent = Agent(model=model, tools=[agent_tool, tool_to_invoke])
-    agent("Hi")
-
-    # Tool call should have succeeded
-    assert len(tool_calls) == 1
-
-    assert agent.messages[-2] == {
-        "content": [
-            {
-                "toolResult": {
-                    "content": [{"text": "tool result"}],
-                    "status": "success",
-                    "toolUseId": "test-123",
-                }
-            }
-        ],
+        "content": [{"toolResult": expected_tool_result}],
         "role": "user",
         "tracking_id": unittest.mock.ANY,
     }
