@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest'
 import type { Span, SpanAttributeValue } from '@opentelemetry/api'
 import { SpanStatusCode, trace, context } from '@opentelemetry/api'
-import { Tracer } from '../tracer.js'
+import { Tracer, REDACTED_VALUE } from '../tracer.js'
 import { logger } from '../../logging/index.js'
 import {
   Message,
@@ -1800,6 +1800,133 @@ describe('Tracer', () => {
       const span = { isRecording: () => true, spanContext: () => valid }
       vi.mocked(trace.getActiveSpan).mockReturnValue(span as unknown as Span)
       expect(new Tracer().currentSpanContext()).toBe(valid)
+    })
+  })
+
+  describe('content redaction', () => {
+    /** The attribute's value across the latest-convention details events, wherever it was emitted. */
+    function detailsAttr(key: string): string | undefined {
+      return mockSpan.calls.addEvent
+        .filter((event) => event.name === 'gen_ai.client.inference.operation.details')
+        .map((event) => (event.attributes as Record<string, string>)[key])
+        .find((value) => value !== undefined)
+    }
+
+    it('redacts every sensitive attribute with an empty allowlist', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      const span = tracer.startModelInvokeSpan({
+        messages: [textMessage('user', 'secret user input')],
+        modelId: 'model-1',
+        systemPrompt: 'secret system',
+      })
+      tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'secret output'), stopReason: 'end_turn' })
+
+      expect(eventAttr(mockSpan.getEvents('gen_ai.system.message')[0]!, 'content')).toBe(REDACTED_VALUE)
+      expect(eventAttr(mockSpan.getEvents('gen_ai.user.message')[0]!, 'content')).toBe(REDACTED_VALUE)
+      expect(eventAttr(mockSpan.getEvents('gen_ai.choice')[0]!, 'message')).toBe(REDACTED_VALUE)
+      expect(eventAttr(mockSpan.getEvents('gen_ai.choice')[0]!, 'finish_reason')).toBe('end_turn')
+      expect(mockSpan.getAttributeValue('gen_ai.request.model')).toBeUndefined()
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['gen_ai.request.model']).toBe('model-1')
+    })
+
+    it('keeps allowlisted attributes and redacts the rest under latest conventions', () => {
+      vi.stubEnv(
+        'OTEL_SEMCONV_STABILITY_OPT_IN',
+        'gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.input.messages;gen_ai.system_instructions'
+      )
+      const tracer = new Tracer()
+
+      const span = tracer.startModelInvokeSpan({
+        messages: [textMessage('user', 'secret user input')],
+        systemPrompt: 'visible system',
+      })
+      tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'secret output'), stopReason: 'end_turn' })
+
+      expect(detailsAttr('gen_ai.system_instructions')).toContain('visible system')
+      expect(detailsAttr('gen_ai.input.messages')).toContain('secret user input')
+      expect(detailsAttr('gen_ai.output.messages')).toBe(REDACTED_VALUE)
+    })
+
+    it('matches a trailing-star glob by prefix', () => {
+      vi.stubEnv(
+        'OTEL_SEMCONV_STABILITY_OPT_IN',
+        'gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.output.*'
+      )
+      const tracer = new Tracer()
+
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'secret user input')] })
+      tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'visible output'), stopReason: 'end_turn' })
+
+      expect(detailsAttr('gen_ai.input.messages')).toBe(REDACTED_VALUE)
+      expect(detailsAttr('gen_ai.output.messages')).toContain('visible output')
+    })
+
+    it('redacts tool payloads but keeps tool metadata', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental,gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      const span = tracer.startToolCallSpan({
+        tool: { name: 'calculator', toolUseId: 'call-1', input: { expr: 'secret expr' } },
+      })
+      tracer.endToolCallSpan(span, {
+        toolResult: new ToolResultBlock({
+          toolUseId: 'call-1',
+          status: 'success',
+          content: [new TextBlock('secret result')],
+        }),
+      })
+
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['gen_ai.tool.name']).toBe('calculator')
+      expect(mockSpan.getAttributeValue('gen_ai.tool.call.arguments')).toBe(REDACTED_VALUE)
+      expect(mockSpan.getAttributeValue('gen_ai.tool.call.result')).toBe(REDACTED_VALUE)
+      expect(mockSpan.getAttributeValue('gen_ai.tool.status')).toBe('success')
+      expect(detailsAttr('gen_ai.input.messages')).toBe(REDACTED_VALUE)
+      expect(detailsAttr('gen_ai.output.messages')).toBe(REDACTED_VALUE)
+    })
+
+    it('redacts the agent span system_prompt attribute under the system-instructions policy', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_unredacted_attributes=')
+      const tracer = new Tracer()
+
+      tracer.startAgentSpan({
+        messages: [textMessage('user', 'Hello')],
+        agentName: 'test-agent',
+        systemPrompt: 'secret system',
+      })
+
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['system_prompt']).toBe(REDACTED_VALUE)
+      expect(options.attributes['gen_ai.agent.name']).toBe('test-agent')
+    })
+
+    it('uses the output policy for assistant messages in legacy per-message events', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_unredacted_attributes=gen_ai.input.messages')
+      const tracer = new Tracer()
+
+      tracer.startModelInvokeSpan({
+        messages: [textMessage('user', 'visible user input'), textMessage('assistant', 'secret assistant reply')],
+      })
+
+      expect(eventAttr(mockSpan.getEvents('gen_ai.user.message')[0]!, 'content')).toContain('visible user input')
+      expect(eventAttr(mockSpan.getEvents('gen_ai.assistant.message')[0]!, 'content')).toBe(REDACTED_VALUE)
+    })
+
+    it('trims allowlist tokens and coexists with other opt-ins', () => {
+      vi.stubEnv(
+        'OTEL_SEMCONV_STABILITY_OPT_IN',
+        ' gen_ai_latest_experimental ,gen_ai_unredacted_attributes=gen_ai.input.messages ,gen_ai_tool_definitions'
+      )
+      const tracer = new Tracer()
+
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'visible user input')] })
+      tracer.endModelInvokeSpan(span, { output: textMessage('assistant', 'secret output'), stopReason: 'end_turn' })
+
+      expect(detailsAttr('gen_ai.input.messages')).toContain('visible user input')
+      expect(detailsAttr('gen_ai.output.messages')).toBe(REDACTED_VALUE)
     })
   })
 })
