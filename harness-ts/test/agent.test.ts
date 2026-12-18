@@ -13,12 +13,13 @@ import {
   type InterventionHandler,
   McpClient,
   MemoryManager,
-  type Message,
+  Message,
   Model,
   ModelRouter,
   type ModelStreamEvent,
   type Plugin,
   SessionManager,
+  TextBlock,
   Tool,
   tool,
   type ToolContext,
@@ -46,7 +47,7 @@ import { buildDefaultSubagent } from '../src/builtin-tools.js'
 import { DEFAULT_SUBAGENT_MAX_DEPTH } from '../src/defaults.js'
 import { exaWebSearch } from '../src/tools/web-search.js'
 import type { HarnessAgentOptions } from '../src/agent.js'
-import { storeOf } from './memory-internals.js'
+import { extractionModel, storeOf } from './memory-internals.js'
 
 // Wrap the configurable built-ins' factories so tests can see the config each was built with.
 vi.mock('@strands-agents/sdk/vended-tools/shell', async (importOriginal) => {
@@ -60,6 +61,10 @@ vi.mock('../src/tools/programmatic-tool-caller.js', async (importOriginal) => {
 vi.mock('@strands-agents/sdk/vended-tools/subagent', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@strands-agents/sdk/vended-tools/subagent')>()
   return { ...actual, makeSubagent: vi.fn(actual.makeSubagent) }
+})
+vi.mock('../src/tools/web-fetch.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/tools/web-fetch.js')>()
+  return { ...actual, makeWebFetch: vi.fn(actual.makeWebFetch) }
 })
 
 const sampleTool = tool({
@@ -164,6 +169,34 @@ class RetrievingModel extends Model {
   }
 }
 
+/** Answers every call with one text block and counts the calls. */
+class RecordingModel extends Model {
+  calls = 0
+  private _config: BaseModelConfig
+
+  constructor(contextWindowLimit: number) {
+    super()
+    this._config = { modelId: 'recording', contextWindowLimit }
+  }
+
+  updateConfig(modelConfig: BaseModelConfig): void {
+    this._config = { ...this._config, ...modelConfig }
+  }
+
+  getConfig(): BaseModelConfig {
+    return this._config
+  }
+
+  async *stream(): AsyncGenerator<ModelStreamEvent> {
+    this.calls += 1
+    yield { type: 'modelMessageStartEvent', role: 'assistant' }
+    yield { type: 'modelContentBlockStartEvent' }
+    yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'summary' } }
+    yield { type: 'modelContentBlockStopEvent' }
+    yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+  }
+}
+
 const tempDirs: string[] = []
 
 function makeTempDir(): string {
@@ -200,6 +233,107 @@ describe('createHarness', () => {
 
     expect((agent as unknown as { _modelRouter: unknown })._modelRouter).toBe(router)
     expect(agent.model).toBe(defaultModel)
+  })
+
+  it('defaults auxModel to the small model of the main provider', async () => {
+    const agent = await createHarness()
+    expect(agent.auxModel.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
+    expect(agent.auxModel).not.toBe(agent.model)
+    const anthropic = await createHarness({ model: 'anthropic/claude-opus-4-5-20251101' })
+    expect(anthropic.auxModel.getConfig().modelId).toBe('claude-haiku-4-5-20251001')
+  })
+
+  it.each(['auto', 'agentic'] as const)('runs %s context summarization on the main model', async (contextManager) => {
+    // A small main window so 'auto' compacts on the next turn; 'agentic' summarizes when the model calls the tool.
+    const main = new RecordingModel(4_000)
+    const aux = new RecordingModel(200_000)
+    const agent = await createHarness({
+      model: main,
+      auxModel: aux,
+      contextManager,
+      builtinTools: [],
+      memory: false,
+      session: false,
+      printer: false,
+    })
+    for (let i = 0; i < 16; i++) {
+      const text = `turn ${i} ` + 'word '.repeat(200)
+      agent.messages.push(new Message({ role: i % 2 === 0 ? 'user' : 'assistant', content: [new TextBlock(text)] }))
+    }
+    if (contextManager === 'agentic') {
+      const result = await agent.tool.summarize_context!.invoke({ keepRecent: 2 }, { recordDirectToolCall: false })
+      expect(JSON.stringify(result.content)).toContain('Summarized')
+    } else {
+      await agent.invoke('next')
+    }
+    expect(agent.messages.length).toBeLessThan(16)
+    expect(main.calls).toBeGreaterThan(0)
+    expect(aux.calls).toBe(0)
+  })
+
+  it('gives the auxModel only to the harness side calls in agentic mode', async () => {
+    const { makeWebFetch } = await import('../src/tools/web-fetch.js')
+    const aux = new BedrockModel({ modelId: 'us.amazon.nova-lite-v1:0' })
+    const agent = await createHarness({ auxModel: aux, contextManager: 'agentic', memory: { dir: makeTempDir() } })
+    expect(agent.auxModel).toBe(agent.model)
+    expect(extractionModel(agent.memoryManager as MemoryManager)).toBe(aux)
+    expect(vi.mocked(makeWebFetch).mock.lastCall?.[0]?.model).toBe(aux)
+  })
+
+  it('still rejects a ModelRouter as auxModel in agentic mode', async () => {
+    const router = new ModelRouter([new BedrockModel({ modelId: 'fast' }), new BedrockModel({ modelId: 'deep' })])
+    await expect(createHarness({ auxModel: router as unknown as Model, contextManager: 'agentic' })).rejects.toThrow(
+      /ModelRouter/
+    )
+  })
+
+  it('sets no auxModel when null, so side calls follow the main model', async () => {
+    const agent = await createHarness({ auxModel: null })
+    expect(agent.auxModel).toBe(agent.model)
+    const explicit = await createHarness({ auxModel: 'auto' })
+    expect(explicit.auxModel.getConfig()).toEqual((await createHarness()).auxModel.getConfig())
+  })
+
+  it('accepts auxModel as a provider string or a Model instance', async () => {
+    const fromString = await createHarness({ auxModel: 'openai/gpt-5-mini' })
+    expect(fromString.auxModel.getConfig().modelId).toBe('gpt-5-mini')
+    const aux = new BedrockModel({ modelId: 'us.amazon.nova-lite-v1:0' })
+    const fromInstance = await createHarness({ auxModel: aux })
+    expect(fromInstance.auxModel).toBe(aux)
+  })
+
+  it('leaves memory extraction and the web_fetch summarizer on auxModel unless web_fetch overrides it', async () => {
+    const { makeWebFetch } = await import('../src/tools/web-fetch.js')
+    const aux = new BedrockModel({ modelId: 'us.amazon.nova-lite-v1:0' })
+    const agent = await createHarness({ auxModel: aux, memory: { dir: makeTempDir() } })
+    expect(agent.auxModel).toBe(aux)
+    expect(extractionModel(agent.memoryManager as MemoryManager)).toBeUndefined()
+    expect(vi.mocked(makeWebFetch).mock.lastCall?.[0]?.model).toBeUndefined()
+
+    const overridden = await createHarness({
+      auxModel: aux,
+      builtinTools: { web_fetch: { model: 'openai/gpt-5-mini' } },
+    })
+    expect(overridden.auxModel).toBe(aux)
+    expect(vi.mocked(makeWebFetch).mock.lastCall?.[0]?.model?.getConfig().modelId).toBe('gpt-5-mini')
+  })
+
+  it('rejects a ModelRouter as auxModel like the SDK does', async () => {
+    const router = new ModelRouter([new BedrockModel({ modelId: 'fast' }), new BedrockModel({ modelId: 'deep' })])
+    await expect(createHarness({ auxModel: router as unknown as Model })).rejects.toThrow(/ModelRouter/)
+  })
+
+  it('forwards auxModel to subagent children, and a child with its own model re-resolves it', async () => {
+    const aux = new BedrockModel({ modelId: 'us.amazon.nova-lite-v1:0' })
+    await createHarness({ auxModel: aux })
+    const builder = vi.mocked(makeSubagent).mock.lastCall?.[0].builder
+    const child = await builder!(new AgentSpec({ name: 'go' }))
+    expect(child.auxModel).toBe(aux)
+
+    await createHarness()
+    const rebuilder = vi.mocked(makeSubagent).mock.lastCall?.[0].builder
+    const rerouted = await rebuilder!(new AgentSpec({ name: 'go', model: 'openai/gpt-5.6-sol' }))
+    expect(rerouted.auxModel.getConfig().modelId).toBe('gpt-5.6-luna')
   })
 
   it('backgrounds the subagent and leaves other compatible tools agent-selectable', async () => {
