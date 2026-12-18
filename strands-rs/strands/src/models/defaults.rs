@@ -53,7 +53,7 @@ pub(crate) fn default_model_warning_message(default_model_id: &str) -> String {
 /// The warning logged when the default max tokens value is used.
 pub(crate) fn default_max_tokens_warning_message(default_max_tokens: u64) -> String {
     format!(
-        "max_tokens=<{default_max_tokens}> | using default maxTokens, which is subject to change | set maxTokens explicitly to pin the value"
+        "max_tokens=<{default_max_tokens}> | using default max_tokens, which is subject to change | set max_tokens explicitly to pin the value"
     )
 }
 
@@ -78,7 +78,7 @@ mod tests {
         );
         assert_eq!(
             default_max_tokens_warning_message(64_000),
-            "max_tokens=<64000> | using default maxTokens, which is subject to change | set maxTokens explicitly to pin the value"
+            "max_tokens=<64000> | using default max_tokens, which is subject to change | set max_tokens explicitly to pin the value"
         );
     }
 }

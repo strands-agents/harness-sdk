@@ -80,6 +80,14 @@ describe('McpClient.loadServers', () => {
     expect(clients).toHaveLength(1)
   })
 
+  it('passes startupTimeout from config through to the client options', async () => {
+    const { resolveServerConfigs } = await import('../config.node.js')
+    const configs = await resolveServerConfigs({
+      server: { url: 'https://example.com/mcp', startupTimeout: 5000 },
+    })
+    expect(configs[0]!.startupTimeout).toBe(5000)
+  })
+
   describe('transport detection', () => {
     it('creates StdioClientTransport when command is present', async () => {
       const clients = await McpClient.loadServers({
@@ -348,6 +356,20 @@ describe('McpClient.loadServers', () => {
 
       expect(clients[0]!.continueOnError).toBe(false)
       expect(clients[1]!.continueOnError).toBe(true)
+    })
+
+    it('passes autoReconnect from a server entry over the defaults', async () => {
+      const configs = await mcpServerLoader.get()(
+        {
+          enabled: { command: 'node', autoReconnect: true },
+          disabled: { command: 'node', autoReconnect: false },
+          inherited: { command: 'node' },
+        },
+        { autoReconnect: true }
+      )
+
+      expect(configs.map((config) => config.autoReconnect)).toEqual([true, false, true])
+      expect((await mcpServerLoader.get()({ server: { command: 'node' } }))[0]!.autoReconnect).toBeUndefined()
     })
 
     it('applies default continueOnError when server does not override', async () => {

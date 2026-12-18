@@ -864,7 +864,7 @@ class StrandsA2AExecutor(AgentExecutor):
                     # Handle FilePart
                     file_obj = part_root.file
                     mime_type = getattr(file_obj, "mime_type", None)
-                    raw_file_name = getattr(file_obj, "name", "FileNameNotProvided")
+                    raw_file_name = getattr(file_obj, "name", None) or "FileNameNotProvided"
                     file_name = self._strip_file_extension(raw_file_name)
                     file_type = self._get_file_type_from_mime_type(mime_type)
                     file_format = self._get_file_format_from_mime_type(mime_type, file_type)

@@ -8,7 +8,8 @@ import RouteLanguageAside from '../RouteLanguageAside.astro';
 import ExperimentalAside from '../ExperimentalAside.astro';
 import ExternalDocsPreviewAside from '../ExternalDocsPreviewAside.astro';
 import PageTags from '../PageTags.astro';
-import { sdkLanguageFromPath } from '../../config/languages';
+import SearchFacets from '../SearchFacets.astro';
+import { documentedSdkLanguages, sdkLanguageFromPath } from '../../config/languages';
 
 const { starlightRoute } = Astro.locals;
 const { languages, unsupportedLanguages, community, experimental, externalDocs } =
@@ -45,6 +46,7 @@ const isIntegrationsPage =
     <PageTags />
   </div>
 </div>
+<SearchFacets languages={documentedSdkLanguages(languages, unsupportedLanguages)} />
 
 <style is:global>
   html[data-sdk-language-availability='unsupported'] [data-language-page-content],
