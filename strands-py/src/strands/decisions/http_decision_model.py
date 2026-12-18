@@ -364,7 +364,10 @@ class _CheckedAuth(httpx.Auth):
     async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
         flow = self._auth.async_auth_flow(request)
         try:
-            outgoing = await flow.__anext__()
+            try:
+                outgoing = await flow.__anext__()
+            except StopAsyncIteration:
+                outgoing = None
             while True:
                 if not isinstance(outgoing, httpx.Request):
                     raise TypeError(f"{_CLASS_NAME} auth must send httpx.Request objects")

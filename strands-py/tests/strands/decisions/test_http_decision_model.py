@@ -606,11 +606,17 @@ class TestAuth:
 
     @pytest.mark.asyncio
     async def test_rejects_an_auth_flow_that_sends_no_request(self):
+        class Empty(httpx.Auth):
+            async def async_auth_flow(self, request: httpx.Request) -> AsyncIterator[httpx.Request]:
+                return
+                yield request
+
         client = _fake_client()
         client.auth = lambda request: None
 
-        with pytest.raises(TypeError, match="^HttpDecisionModel auth must send httpx.Request objects$"):
-            await _create(http_client=client).ask("state", _QUESTIONS)
+        for decision in (_create(http_client=client), _create(auth=Empty(), http_client=_fake_client())):
+            with pytest.raises(TypeError, match="^HttpDecisionModel auth must send httpx.Request objects$"):
+                await decision.ask("state", _QUESTIONS)
 
     @pytest.mark.asyncio
     async def test_sends_static_headers_without_auth(self):
