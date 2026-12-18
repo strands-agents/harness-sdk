@@ -2718,6 +2718,19 @@ async def test_cancel_parked_interrupt_clears_session_of_evicted_context(evict_b
 
 
 @pytest.mark.asyncio
+async def test_cancel_of_evicted_context_keeps_cached_contexts(mock_event_queue):
+    """Cancelling a task of an evicted context leaves the contexts still cached in place."""
+    executor = StrandsA2AExecutor(agent_factory=_approval_agent_factory([]), max_contexts=1)
+    park = _make_request_context("ctx", "m1", "create the campaign")
+    await executor.execute(park, mock_event_queue)
+    await executor.execute(_make_request_context("other", "m2", "hi"), mock_event_queue)
+
+    await executor.cancel(park, mock_event_queue)
+
+    assert list(executor._contexts) == ["other"]
+
+
+@pytest.mark.asyncio
 async def test_cancel_keeps_interrupt_state_of_running_agent(mock_event_queue):
     """Cancel leaves a running agent's interrupt state to the run that owns it."""
     executor = StrandsA2AExecutor(agent_factory=_approval_agent_factory([]))
