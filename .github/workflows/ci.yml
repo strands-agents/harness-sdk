@@ -133,11 +133,13 @@ jobs:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
               - '.github/workflows/ci.yml'
-            # The Rust parity map and the TS specs it counts.
+            # The Rust parity maps and the TS specs they count.
             parity:
               - 'strands-rs/docs/**'
+              - 'harness-rs/docs/PARITY.md'
               - 'strands-ts/src/**/__tests__/**'
               - 'strands-ts/test/integ/**'
+              - 'harness-ts/test/**'
               - '.github/workflows/ci.yml'
 
   dependency-review:
@@ -336,6 +338,8 @@ jobs:
       # Fails only on mistakes in PARITY.md; TS specs it hasn't caught up with are warnings.
       - name: Check PARITY.md against strands-ts
         run: python3 strands-rs/docs/parity-sweep.py
+      - name: Check harness-rs PARITY.md against harness-ts
+        run: python3 strands-rs/docs/parity-sweep.py --harness
 
   ci-gate:
     name: CI Gate

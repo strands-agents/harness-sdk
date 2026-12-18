@@ -136,7 +136,7 @@ async fn mcp_tool(model: &str) {
     agent.shutdown().await.unwrap();
 }
 
-async fn interrupt_and_resume(model: &str) {
+async fn allows_an_approved_tool_call_via_interventions(model: &str) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("approved.txt");
     let options = HarnessAgentOptions {
@@ -168,7 +168,7 @@ async fn interrupt_and_resume(model: &str) {
     agent.shutdown().await.unwrap();
 }
 
-async fn session_resume(model: &str) {
+async fn persists_sessions_across_agents(model: &str) {
     let dir = tempfile::tempdir().unwrap();
     let session = || -> SessionOption {
         SessionConfig::builder()
@@ -232,18 +232,18 @@ macro_rules! live_provider {
             #[cfg(feature = $feature)]
             #[tokio::test(flavor = "multi_thread")]
             #[ignore = "live: needs provider credentials"]
-            async fn live_interrupt_and_resume() {
+            async fn live_allows_an_approved_tool_call_via_interventions() {
                 if credentials($model) {
-                    interrupt_and_resume($model).await;
+                    allows_an_approved_tool_call_via_interventions($model).await;
                 }
             }
 
             #[cfg(feature = $feature)]
             #[tokio::test(flavor = "multi_thread")]
             #[ignore = "live: needs provider credentials"]
-            async fn live_session_resume() {
+            async fn live_persists_sessions_across_agents() {
                 if credentials($model) {
-                    session_resume($model).await;
+                    persists_sessions_across_agents($model).await;
                 }
             }
         }
@@ -298,7 +298,7 @@ async fn live_agentcore_backend_returns_parsed_results() {
 #[cfg(feature = "bedrock")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live: needs AWS credentials with bedrock-agentcore:InvokeWebSearch"]
-async fn live_serves_web_search_on_bedrock_from_agentcore() {
+async fn live_serves_web_search_on_bedrock_from_agent_core() {
     let model = "bedrock/global.anthropic.claude-opus-5-5";
     if !credentials(model) {
         return;
