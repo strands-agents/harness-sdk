@@ -323,6 +323,44 @@ describe('A2AExecutor', () => {
       expect(events.at(-1)).toMatchObject({ kind: 'status-update', status: { state: 'failed' }, final: true })
     })
 
+    describe('a message refused on a new task', () => {
+      const answer: A2AMessage = {
+        ...message,
+        parts: [{ kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response: { approved: true } } } }],
+      }
+
+      function idleExecutor(): A2AExecutor {
+        return new A2AExecutor({ agentFactory: () => new Agent({ model: new MockMessageModel(), printer: false }) })
+      }
+
+      it('ends the task the client holds as failed', async () => {
+        const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), idleExecutor())
+
+        const accepted = (await handler.sendMessage({ message: answer, configuration: { blocking: false } })) as Task
+
+        await vi.waitFor(async () => {
+          expect((await handler.getTask({ id: accepted.id })).status.state).toBe('failed')
+        })
+        const failed = await handler.getTask({ id: accepted.id })
+        expect(failed.status.message?.parts).toStrictEqual([
+          { kind: 'text', text: 'Agent execution error: Received interrupt responses but no interrupt is pending' },
+        ])
+      })
+
+      it('reports a streamed refusal under the id of the task', async () => {
+        const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), idleExecutor())
+
+        const events = []
+        for await (const event of handler.sendMessageStream({ message: answer })) {
+          events.push(event)
+        }
+
+        const taskIds = events.map((event) => (event.kind === 'task' ? event.id : event.taskId))
+        expect(new Set(taskIds).size).toBe(1)
+        expect(events.at(-1)).toMatchObject({ kind: 'status-update', status: { state: 'failed' }, final: true })
+      })
+    })
+
     it('ends the task as failed when the agent cannot be created', async () => {
       const executor = new A2AExecutor({
         agentFactory: () => {
@@ -685,6 +723,14 @@ describe('A2AExecutor context isolation', () => {
       }
     }
 
+    function expectFailedWith(eventBus: { events: AgentExecutionEvent[] }, reason: string): void {
+      expect(eventBus.events.at(-1)).toMatchObject({
+        kind: 'status-update',
+        status: { state: 'failed', message: { parts: [{ kind: 'text', text: `Agent execution error: ${reason}` }] } },
+        final: true,
+      })
+    }
+
     /** Records what the paused tool receives when it resumes, so the payload can be asserted. */
     const resumedWith: unknown[] = []
 
@@ -759,9 +805,9 @@ describe('A2AExecutor context isolation', () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
       const interruptId = await parkAndReadId(executor)
 
-      await expect(
-        executor.execute(resumeContext('guessed-id', { approved: true }), createMockEventBus())
-      ).rejects.toThrow('No pending interrupt matches id(s): guessed-id')
+      const refused = createMockEventBus()
+      await executor.execute(resumeContext('guessed-id', { approved: true }), refused)
+      expectFailedWith(refused, 'No pending interrupt matches id(s): guessed-id')
 
       // The refused answer must not have consumed the interrupt.
       const eventBus = createMockEventBus()
@@ -770,17 +816,32 @@ describe('A2AExecutor context isolation', () => {
       expect(statuses.map((event) => event.status.state)).toStrictEqual(['completed'])
     })
 
-    it('refuses an answer on a new task, publishing only the initial task event', async () => {
+    it('ends a new task as failed when its answer is refused', async () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
       await parkAndReadId(executor)
 
       const eventBus = createMockEventBus()
-      await expect(executor.execute(resumeContext('guessed-id', { approved: true }), eventBus)).rejects.toThrow(
-        'No pending interrupt matches id(s): guessed-id'
-      )
+      await executor.execute(resumeContext('guessed-id', { approved: true }), eventBus)
 
       expect(eventBus.events).toStrictEqual([
         { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'working' } },
+        {
+          kind: 'status-update',
+          taskId: 'task-1',
+          contextId: 'ctx-1',
+          status: {
+            state: 'failed',
+            message: {
+              kind: 'message',
+              role: 'agent',
+              messageId: expect.any(String),
+              taskId: 'task-1',
+              contextId: 'ctx-1',
+              parts: [{ kind: 'text', text: 'Agent execution error: No pending interrupt matches id(s): guessed-id' }],
+            },
+          },
+          final: true,
+        },
       ])
     })
 
@@ -890,17 +951,19 @@ describe('A2AExecutor context isolation', () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
       await parkAndReadId(executor)
 
-      await expect(executor.execute(createRequestContext('never mind'), createMockEventBus())).rejects.toThrow(
-        'Task is awaiting an interrupt response and cannot accept a new message'
-      )
+      const eventBus = createMockEventBus()
+      await executor.execute(createRequestContext('never mind'), eventBus)
+
+      expectFailedWith(eventBus, 'Task is awaiting an interrupt response and cannot accept a new message')
     })
 
     it('refuses interrupt responses when nothing is pending', async () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
 
-      await expect(executor.execute(resumeContext('int-1', { approved: true }), createMockEventBus())).rejects.toThrow(
-        'Received interrupt responses but no interrupt is pending'
-      )
+      const eventBus = createMockEventBus()
+      await executor.execute(resumeContext('int-1', { approved: true }), eventBus)
+
+      expectFailedWith(eventBus, 'Received interrupt responses but no interrupt is pending')
     })
 
     it('refuses an interrupt id that only exists on Object.prototype', async () => {
@@ -910,9 +973,10 @@ describe('A2AExecutor context isolation', () => {
       const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
       await parkAndReadId(executor)
 
-      await expect(
-        executor.execute(resumeContext('__proto__', { approved: true }), createMockEventBus())
-      ).rejects.toThrow('No pending interrupt matches id(s): __proto__')
+      const eventBus = createMockEventBus()
+      await executor.execute(resumeContext('__proto__', { approved: true }), eventBus)
+
+      expectFailedWith(eventBus, 'No pending interrupt matches id(s): __proto__')
       expect(({} as { response?: unknown }).response).toBeUndefined()
     })
 

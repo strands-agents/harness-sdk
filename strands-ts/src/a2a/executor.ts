@@ -231,7 +231,8 @@ export class A2AExecutor implements AgentExecutor {
    * reason for the refusal, instead of rejecting. A message refused after the task stopped waiting is
    * answered with a message, so the task keeps its result.
    *
-   * A failed run ends the task as `failed`, with the error text in its status message.
+   * A failed run ends the task as `failed`, with the error text in its status message. So does a
+   * message refused on a new task.
    *
    * @param context - The A2A request context containing the user message
    * @param eventBus - The event bus for publishing A2A artifact and status events
@@ -251,13 +252,14 @@ export class A2AExecutor implements AgentExecutor {
   /**
    * Serves the message on the agent that holds its context, and fails the task if the run fails.
    *
-   * A rejection is not left to the request handler: for a task that has no id yet it records the
-   * failure under a new id, and the task the client holds stays `working`.
+   * A rejection on a new task is not left to the request handler: it records the failure under a new
+   * id, and the task the client holds stays `working`. For an existing task the handler fails the
+   * task under its own id.
    *
    * @param context - The A2A request context containing the user message
    * @param prompt - The prompt the message converts to, or the error that refuses it
    * @param eventBus - The event bus for publishing A2A artifact and status events
-   * @throws A2AError raised while serving the message, which answers the request itself
+   * @throws A2AError raised while serving a message sent to an existing task, which answers the request itself
    */
   private async _runMessage(
     context: RequestContext,
@@ -271,7 +273,7 @@ export class A2AExecutor implements AgentExecutor {
         await this._runWithSharedAgent(context, prompt, eventBus)
       }
     } catch (error) {
-      if (error instanceof A2AError) {
+      if (error instanceof A2AError && context.task !== undefined) {
         throw error
       }
       this._publishFailure(error, context, eventBus)
