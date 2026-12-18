@@ -7,7 +7,7 @@ import math
 import os
 import re
 import threading
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from typing import Any
 from urllib.parse import unquote_plus
 
@@ -60,11 +60,12 @@ _UNSIGNABLE_HEADERS = frozenset(
     }
 )
 
-HttpDecisionModelAuth = Callable[[httpx.Request], httpx.Request | Awaitable[httpx.Request]]
-"""Authenticates one request: receives the request about to be sent and returns it authenticated.
+HttpDecisionModelAuth = httpx.Auth | Callable[[httpx.Request], httpx.Request | Awaitable[httpx.Request]]
+"""Authenticates each request: an ``httpx.Auth``, or a sync or async callable that receives the request
+about to be sent and returns it authenticated.
 
-It may be sync or async, and runs on every request under the request's ``timeout``. A returned URL
-must still be https unless its host is loopback or ``allow_insecure_http`` is enabled.
+It runs on every request under the request's ``timeout``. Every request it sends must still be https
+unless its host is loopback or ``allow_insecure_http`` is enabled.
 """
 
 
@@ -103,6 +104,9 @@ class HttpDecisionModel(DecisionModel):
 
         gateway = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", auth=bearer)
 
+        # Or any httpx.Auth, such as digest authentication.
+        digest = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", auth=httpx.DigestAuth(user, password))
+
         # Or a static API key.
         keyed = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", headers={"x-api-key": key})
         ```
@@ -123,7 +127,9 @@ class HttpDecisionModel(DecisionModel):
 
         Args:
             endpoint: Full URL, such as ``http://localhost:8000/v1/systemone``. It must not redirect.
-            auth: Authenticates each request, such as ``sigv4_auth(service="lambda")``.
+            auth: Authenticates each request, such as ``sigv4_auth(service="lambda")`` or another
+                ``httpx.Auth``. It replaces ``http_client``'s own ``auth``; without it, that ``auth``
+                runs under the same checks.
             headers: Static request headers, such as ``Authorization`` or ``x-api-key``. Treated as secrets.
             allow_insecure_http: Allow ``auth`` or ``headers`` over plain http outside loopback.
                 Defaults to ``False``.
@@ -139,20 +145,25 @@ class HttpDecisionModel(DecisionModel):
             ValueError: If the endpoint, headers, timeout, or confidence threshold is invalid, or
                 ``auth`` or ``headers`` is set for a plain http endpoint that is not loopback
                 without ``allow_insecure_http``.
-            TypeError: If ``auth`` is not callable or ``http_client`` is not an ``httpx.AsyncClient``.
+            TypeError: If ``auth`` is neither an ``httpx.Auth`` nor callable, or ``http_client`` is not an
+                ``httpx.AsyncClient``.
         """
         super().__init__()
         url = _parse_endpoint(endpoint)
         self._headers = _parse_headers(headers)
-        if auth is not None and not callable(auth):
-            raise TypeError(f"{_CLASS_NAME} auth must be a callable that takes and returns an httpx.Request")
-        self._auth = auth
+        if auth is not None and not isinstance(auth, httpx.Auth) and not callable(auth):
+            raise TypeError(
+                f"{_CLASS_NAME} auth must be an httpx.Auth or a callable that takes and returns an httpx.Request"
+            )
+        if http_client is not None and not isinstance(http_client, httpx.AsyncClient):
+            raise TypeError(f"{_CLASS_NAME} http_client must be an httpx.AsyncClient")
+        if auth is None and http_client is not None:
+            auth = http_client.auth
+        self._auth = None if auth is None else auth if isinstance(auth, httpx.Auth) else _CallableAuth(auth)
         self._sends_credentials = auth is not None or bool(self._headers)
         self._allow_insecure_http = allow_insecure_http is True
         if self._sends_credentials:
             _require_https(url, self._allow_insecure_http)
-        if http_client is not None and not isinstance(http_client, httpx.AsyncClient):
-            raise TypeError(f"{_CLASS_NAME} http_client must be an httpx.AsyncClient")
         self._http_client = http_client
         self._endpoint = url
         self._request_config = _SystemOneRequestConfig(
@@ -204,25 +215,14 @@ class HttpDecisionModel(DecisionModel):
         return payload
 
     async def _send(self, request: httpx.Request) -> httpx.Response:
-        if self._auth is not None:
-            authenticated = self._auth(request)
-            if inspect.isawaitable(authenticated):
-                authenticated = await authenticated
-            if not isinstance(authenticated, httpx.Request):
-                raise TypeError(f"{_CLASS_NAME} auth must return an httpx.Request")
-            # httpx quotes an invalid header value, which may be a secret, in its send error.
-            if not all(_is_valid_header(name, value) for name, value in authenticated.headers.items()):
-                raise ValueError(f"{_CLASS_NAME} auth must return headers with valid names and printable values")
-            _require_https(_check_endpoint(authenticated.url), self._allow_insecure_http)
-            request = authenticated
-
+        auth = None if self._auth is None else _CheckedAuth(self._auth, self._allow_insecure_http)
         # Redirects can forward secret headers and replay the request body to another host.
         if self._http_client is not None:
-            response = await self._http_client.send(request, follow_redirects=False)
+            response = await self._http_client.send(request, auth=auth, follow_redirects=False)
         else:
             # Created per call: a client held across calls breaks when reused over separate event loops.
             async with httpx.AsyncClient(timeout=None) as client:
-                response = await client.send(request, follow_redirects=False)
+                response = await client.send(request, auth=auth, follow_redirects=False)
 
         if 300 <= response.status_code < 400:
             ignored = (
@@ -241,8 +241,10 @@ class HttpDecisionModel(DecisionModel):
 
 def sigv4_auth(
     *, service: str, region_name: str | None = None, boto_session: boto3.Session | None = None
-) -> HttpDecisionModelAuth:
-    """Return an ``auth`` for ``HttpDecisionModel`` that signs each request with AWS Signature Version 4.
+) -> httpx.Auth:
+    """Return an ``httpx.Auth`` that signs each request with AWS Signature Version 4.
+
+    Use it as the ``auth`` of ``HttpDecisionModel`` or of any httpx client.
 
     Args:
         service: Service to sign for: ``lambda`` for a Lambda Function URL with ``AWS_IAM`` auth,
@@ -271,26 +273,45 @@ def sigv4_auth(
     if not signing_region:
         raise ValueError("sigv4_auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION")
 
-    lookup = threading.Lock()
-    resolved: list[Credentials] = []
+    return _SigV4Auth(signing_service, signing_region, session)
 
-    def sign(request: httpx.Request) -> httpx.Request:
+
+class _SigV4Auth(httpx.Auth):
+    requires_request_body = True
+
+    def __init__(self, service: str, region: str, session: boto3.Session) -> None:
+        self._service = service
+        self._region = region
+        self._session = session
+        self._lookup = threading.Lock()
+        self._credentials: Credentials | None = None
+
+    def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        request.read()
+        yield self._sign(request)
+
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        await request.aread()
+        # Credential resolution can block on IMDS or STS, so it runs off the event loop.
+        yield await asyncio.to_thread(self._sign, request)
+
+    def _sign(self, request: httpx.Request) -> httpx.Request:
         # One shared lookup: boto3 sessions are not thread-safe, so concurrent first requests would each run the chain.
-        with lookup:
-            if not resolved:
-                credentials = session.get_credentials()
-                if credentials is None:
+        with self._lookup:
+            if self._credentials is None:
+                self._credentials = self._session.get_credentials()
+                if self._credentials is None:
                     raise NoCredentialsError()
-                resolved.append(credentials)
-        credentials = resolved[0]
+            credentials = self._credentials
+        # botocore 1.29 signs hop-by-hop headers such as connection, so the TypeScript SDK's set is skipped here.
         headers = {
             name: value
             for name, value in request.headers.items()
             if name.lower() not in _UNSIGNABLE_HEADERS and not name.lower().startswith(("proxy-", "sec-"))
         }
         headers["X-Amz-Content-SHA256"] = hashlib.sha256(request.content).hexdigest()
-        # Decoded pairs let botocore encode the query in the strict canonical form AWS expects. AWS
-        # decodes a raw + as a space; a list keeps repeated keys, though botocore's stubs say Mapping.
+        # botocore signs a raw query as written (a/b, a+b), so it gets decoded pairs to encode strictly.
+        # AWS decodes a raw + as a space; a list keeps repeated keys, though botocore's stubs say Mapping.
         params = [
             (unquote_plus(key), unquote_plus(value))
             for key, _, value in (pair.partition("=") for pair in request.url.query.decode().split("&") if pair)
@@ -302,16 +323,50 @@ def sigv4_auth(
             data=request.content,
             params=params,  # type: ignore[arg-type]
         )
-        SigV4Auth(credentials.get_frozen_credentials(), signing_service, signing_region).add_auth(signed)
+        SigV4Auth(credentials.get_frozen_credentials(), self._service, self._region).add_auth(signed)
         for name, value in signed.headers.items():
             request.headers[name] = value
         return request
 
-    async def auth(request: httpx.Request) -> httpx.Request:
-        # Credential resolution can block on IMDS or STS, so it runs off the event loop.
-        return await asyncio.to_thread(sign, request)
 
-    return auth
+class _CallableAuth(httpx.Auth):
+    """Runs a sync or async callable ``auth``, which httpx's own function auth cannot await."""
+
+    def __init__(self, auth: Callable[[httpx.Request], httpx.Request | Awaitable[httpx.Request]]) -> None:
+        self._auth = auth
+
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        authenticated = self._auth(request)
+        if inspect.isawaitable(authenticated):
+            authenticated = await authenticated
+        if not isinstance(authenticated, httpx.Request):
+            raise TypeError(f"{_CLASS_NAME} auth must return an httpx.Request")
+        yield authenticated
+
+
+class _CheckedAuth(httpx.Auth):
+    """Checks every request an auth flow yields before httpx sends it."""
+
+    def __init__(self, auth: httpx.Auth, allow_insecure_http: bool) -> None:
+        self._auth = auth
+        self._allow_insecure_http = allow_insecure_http
+
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        flow = self._auth.async_auth_flow(request)
+        try:
+            outgoing = await flow.__anext__()
+            while True:
+                # httpx quotes an invalid header value, which may be a secret, in its send error.
+                if not all(_is_valid_header(name, value) for name, value in outgoing.headers.items()):
+                    raise ValueError(f"{_CLASS_NAME} auth must send headers with valid names and printable values")
+                _require_https(_check_endpoint(outgoing.url), self._allow_insecure_http)
+                response = yield outgoing
+                try:
+                    outgoing = await flow.asend(response)
+                except StopAsyncIteration:
+                    return
+        finally:
+            await flow.aclose()
 
 
 def _parse_endpoint(endpoint: str) -> httpx.URL:

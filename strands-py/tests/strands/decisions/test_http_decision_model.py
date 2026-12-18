@@ -76,6 +76,11 @@ def _passthrough(request: httpx.Request) -> httpx.Request:
     return request
 
 
+def _bearer(request: httpx.Request) -> httpx.Request:
+    request.headers["authorization"] = "Bearer tok"
+    return request
+
+
 def _hmac(key: bytes, message: str) -> bytes:
     return hmac.new(key, message.encode(), hashlib.sha256).digest()
 
@@ -462,7 +467,7 @@ class TestAuth:
         with pytest.raises(ValueError) as caught:
             await decision.ask("state", _QUESTIONS)
 
-        assert str(caught.value) == "HttpDecisionModel auth must return headers with valid names and printable values"
+        assert str(caught.value) == "HttpDecisionModel auth must send headers with valid names and printable values"
         assert caught.value.__context__ is None
         assert captured == []
 
@@ -528,6 +533,51 @@ class TestAuth:
         with pytest.raises(ValueError, match="^HttpDecisionModel endpoint must use http or https$"):
             await decision.ask("state", _QUESTIONS)
         assert captured == []
+
+    @pytest.mark.asyncio
+    async def test_runs_a_multi_step_httpx_auth_flow(self):
+        sent: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(request.headers.get("authorization"))
+            if "authorization" not in request.headers:
+                return httpx.Response(401, headers={"WWW-Authenticate": 'Digest realm="r", nonce="n", qop="auth"'})
+            return httpx.Response(200, json=_system_one_body())
+
+        await _create(auth=httpx.DigestAuth("user", "secret"), http_client=_client(handler)).ask("state", _QUESTIONS)
+
+        assert sent[0] is None
+        assert len(sent) == 2 and (sent[1] or "").startswith('Digest username="user", realm="r"')
+
+    @pytest.mark.asyncio
+    async def test_checks_every_request_an_httpx_auth_flow_sends(self):
+        class Redirecting(httpx.Auth):
+            def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+                yield request
+                yield httpx.Request("POST", "http://example.com/v1/systemone", content=request.content)
+
+        captured: list[httpx.Request] = []
+        decision = _create(auth=Redirecting(), http_client=_fake_client({}, status=401, captured=captured))
+
+        with pytest.raises(ValueError, match="^HttpDecisionModel auth and headers require an https endpoint"):
+            await decision.ask("state", _QUESTIONS)
+        assert [str(request.url) for request in captured] == [_LOCAL_ENDPOINT]
+
+    @pytest.mark.asyncio
+    async def test_replaces_the_http_client_auth_and_checks_it_when_there_is_none(self):
+        captured: list[httpx.Request] = []
+        client = _fake_client(captured=captured)
+        client.auth = httpx.BasicAuth("client", "secret")
+
+        await _create(auth=_bearer, http_client=client).ask("state", _QUESTIONS)
+        await _create(http_client=client).ask("state", _QUESTIONS)
+
+        assert [request.headers["authorization"] for request in captured] == [
+            "Bearer tok",
+            "Basic Y2xpZW50OnNlY3JldA==",
+        ]
+        with pytest.raises(ValueError, match="auth and headers require an https endpoint"):
+            _create(endpoint="http://example.com/v1/systemone", http_client=client)
 
     @pytest.mark.asyncio
     async def test_sends_static_headers_without_auth(self):
@@ -725,6 +775,24 @@ class TestSigV4Auth:
             "SignedHeaders=accept;accept-encoding;content-type;host;x-amz-content-sha256;x-amz-date;"
             "x-amz-security-token, "
         ) in captured[0].headers["authorization"]
+
+    @pytest.mark.asyncio
+    async def test_signs_as_the_auth_of_any_httpx_client(self):
+        captured: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(request)
+            return httpx.Response(200)
+
+        url = f"{_LAMBDA_ENDPOINT}?x=a/b&q=a+b"
+        async with httpx.AsyncClient(auth=_sigv4(), transport=httpx.MockTransport(handler)) as client:
+            await client.post(url, content=b"async")
+        with httpx.Client(auth=_sigv4(), transport=httpx.MockTransport(handler)) as sync_client:
+            sync_client.post(url, content=b"sync")
+
+        assert [request.content for request in captured] == [b"async", b"sync"]
+        for request in captured:
+            assert request.headers["authorization"] == _expected_authorization(request, "lambda", "us-east-1")
 
     @pytest.mark.asyncio
     async def test_signs_repeated_query_parameters(self, frozen_signing_time: None):
@@ -1052,7 +1120,7 @@ class TestConstructorValidation:
             (
                 {"auth": {"type": "bearer", "token": "t"}},
                 TypeError,
-                "auth must be a callable that takes and returns an httpx.Request",
+                "auth must be an httpx.Auth or a callable that takes and returns an httpx.Request",
             ),
             (
                 {"endpoint": "http://example.com/v1/systemone", "auth": _passthrough},
