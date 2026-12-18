@@ -31,6 +31,7 @@ import type { Tool } from '../tools/tool.js'
 import type { Archive } from './archive.js'
 import { flattenMessagesToContent } from './content-rendering.js'
 import { isOffloaded } from './placeholder.js'
+import { isFieldRef } from './split.js'
 
 /** What an archive entry holds: one stored block, or the messages removed together. */
 type ArchiveEntry = ToolResultContent | ContentBlock | Message[]
@@ -178,6 +179,11 @@ function searchEntries(
  * references a tool result by id, and an id may itself end like a key (`tool_1`).
  */
 async function resolveReference(archive: Archive, reference: string): Promise<ArchiveEntry[]> {
+  if (isFieldRef(reference)) {
+    // A split-out field is raw text, so it is searched and paged by its own lines.
+    const field = await archive.retrieve(reference)
+    return field ? [new TextBlock(field.data as string)] : []
+  }
   const keys = await archive.keysOf(reference)
   if (keys.length > 0) return entriesFrom(await Promise.all(keys.map((key) => archive.retrieve(key))))
 

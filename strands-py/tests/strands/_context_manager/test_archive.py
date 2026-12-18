@@ -339,6 +339,105 @@ class TestRedactMessage:
         assert "failed to delete archived blocks" in caplog.text
 
 
+class TestSplitLargeStrings:
+    """Large strings in tool results are archived as raw text under a field ref (#4741)."""
+
+    BIG = "\n".join(f"line {i}" for i in range(1, 2001))
+
+    @staticmethod
+    def _tool_result_message(content):
+        return Message(
+            role="user",
+            content=[ContentBlock(toolResult=ToolResult(toolUseId="tu", status="success", content=content))],
+        )
+
+    @pytest.mark.asyncio
+    async def test_stores_large_field_as_raw_text_and_marker_in_parent(self, archive, storage):
+        shell_json = json.dumps({"output": self.BIG, "error": "", "exit_code": 0})
+        await archive.store_message(self._tool_result_message([{"text": shell_json}]))
+
+        raw = await storage.read("context/test-session/scopes/agent/test-agent/fields/tu_0/output")
+        assert raw == self.BIG.encode("utf-8")
+        assert await archive.retrieve("fields/tu_0/output") == self.BIG
+        parent = await archive.retrieve("tu_0")
+        assert json.loads(parent["text"]) == {
+            "output": "[ref: fields/tu_0/output (2,000 lines, 18,892 chars)]",
+            "error": "",
+            "exit_code": 0,
+        }
+
+    @pytest.mark.asyncio
+    async def test_ensure_archived_writes_field_entries(self, archive):
+        message = self._tool_result_message([{"text": "small"}, {"json": {"output": self.BIG, "exit_code": 0}}])
+        assert await archive.ensure_archived(message["content"][0], message, 0) == "tu"
+        assert await archive.list() == ["fields/tu_1/output", "tu_0", "tu_1"]
+        assert await archive.keys_of("tu") == ["tu_0", "tu_1"]
+
+    @pytest.mark.asyncio
+    async def test_small_results_are_stored_as_before(self, archive):
+        item = {"text": json.dumps({"output": "ok", "error": "", "exit_code": 0})}
+        await archive.store_message(self._tool_result_message([item]))
+        assert await archive.retrieve("tu_0") == item
+        assert await archive.list() == ["tu_0"]
+
+    @pytest.mark.asyncio
+    async def test_keep_existing_leaves_field_entries_untouched(self, archive):
+        await archive.store_message(self._tool_result_message([{"text": self.BIG}]))
+        await archive.store_message(self._tool_result_message([{"text": "replaced " * 1000}]), keep_existing=True)
+        assert await archive.retrieve("fields/tu_0/text") == self.BIG
+
+    @pytest.mark.asyncio
+    async def test_keep_existing_skips_a_block_that_is_already_stored_unsplit(self, archive):
+        # A pre-split archive entry (e.g. from before an upgrade) is left as-is and no field is written next to it.
+        await archive.store("tu", 0, json.dumps({"text": self.BIG}).encode("utf-8"))
+        await archive.store_message(self._tool_result_message([{"text": self.BIG}]), keep_existing=True)
+        assert await archive.list() == ["tu_0"]
+
+    @pytest.mark.asyncio
+    async def test_stores_block_unsplit_when_a_field_write_fails(self, archive, storage):
+        original_write = storage.write
+
+        async def failing_write(key, data):
+            if key.endswith("/text"):
+                raise RuntimeError("quota")
+            await original_write(key, data)
+
+        with unittest.mock.patch.object(storage, "write", failing_write):
+            await archive.store_message(self._tool_result_message([{"text": self.BIG}]))
+        assert await archive.retrieve("tu_0") == {"text": self.BIG}
+
+    @pytest.mark.asyncio
+    async def test_round_trips_lone_surrogates(self, archive):
+        text = "x" * 5000 + "\udc80"
+        await archive.store_message(self._tool_result_message([{"text": text}]))
+        assert await archive.retrieve("fields/tu_0/text") == text
+        restored = Archive(InMemoryStorage(), "test-session", "test-agent")
+        await restored.load_snapshot(await archive.take_snapshot())
+        assert await restored.retrieve("fields/tu_0/text") == text
+
+    @pytest.mark.asyncio
+    async def test_snapshot_round_trips_raw_field_entries(self, archive):
+        await archive.store_message(self._tool_result_message([{"json": {"output": self.BIG, "exit_code": 1}}]))
+        snapshot = await archive.take_snapshot()
+        assert snapshot["fields/tu_0/output"] == self.BIG
+
+        restored = Archive(InMemoryStorage(), "test-session", "test-agent")
+        await restored.load_snapshot(snapshot)
+        assert await restored.retrieve("fields/tu_0/output") == self.BIG
+        assert await restored.retrieve("tu_0") == await archive.retrieve("tu_0")
+
+    @pytest.mark.asyncio
+    async def test_redaction_deletes_split_fields(self, archive):
+        message = self._tool_result_message([{"text": self.BIG}])
+        await archive.store_message(message)
+
+        owner_ids = archive.owner_ids_of(message)
+        message["content"][0]["toolResult"]["content"] = [{"text": "redacted"}]
+        await archive.redact_message(message, owner_ids)
+
+        assert await archive.take_snapshot() == {"tu_0": {"text": "redacted"}}
+
+
 class TestNamespacing:
     """Tests for storage namespace isolation."""
 
