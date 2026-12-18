@@ -595,7 +595,7 @@ async fn live_count_tokens_grows_with_tools_and_system_prompt() {
 
 #[tokio::test]
 #[ignore = "calls the Anthropic API"]
-async fn live_handles_tool_invocation() {
+async fn live_agent_tool_round_trip() {
     if !has_key() {
         return;
     }

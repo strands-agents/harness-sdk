@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4609 (4561 unit, 48 integ) |
+| Ported cases | 4605 (4559 unit, 46 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -115,8 +115,10 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/models/__tests__/model.test.ts`
 
 - Rust tests: `strands/src/models/model/tests.rs`
-- Ported / total: 83 / 94
+- Ported / total: 82 / 94
 - Not ported yet:
+  - "resets tool-use state after malformed tool input so a following text block is preserved on maxTokens"
+    (Rust leaves the malformed tool use out of the partial message)
   - "resets tool-use state after malformed tool input and still surfaces parse error on endTurn" and "resets tool-use
     state after malformed tool input before a subsequent valid tool-use block"
     ([#6436](https://github.com/strands-agents/harness-sdk/pull/6436))
@@ -324,11 +326,12 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/tests/agent.rs`, `strands/src/agent/event_loop/tests.rs`, `strands/src/agent/printer/tests.rs`,
   `strands/src/mcp/tests/agent.rs`, `strands/src/memory/extraction/tests.rs`
-- Ported / total: 154 / 168 (hand count, 167 call sites)
+- Ported / total: 153 / 168 (hand count, 167 call sites)
 - Not ported yet:
   - The checkpoint case (comes later, [RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope))
-  - Tool refresh: "keeps the tool list a running tool batch started with", "sends the tool list the
-    BeforeModelCallEvent hooks saw", "applies each client's latest pending refresh in configured order"
+  - Tool refresh: "applies a refresh at once while the agent is idle", "keeps the tool list a running tool batch
+    started with", "sends the tool list the BeforeModelCallEvent hooks saw", "applies each client's latest pending
+    refresh in configured order"
   - Partial messages: "adds the recovered partial message to history and continues on the next invocation", "replaces
     every tool use, keeps metadata, and leaves partialMessage unmodified", "does not add an empty partial message to
     history", "does not add the partial message when a hook retries the model call", "does not add a message for
@@ -1559,9 +1562,9 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `test/integ/agent.test.ts`
 
-- Rust tests: `strands/tests/live_bedrock.rs`, `live_anthropic.rs`, `live_openai.rs`, `live_bedrock_mantle.rs`
-- Ported / total: 2 / 18
-- Not ported yet: every case except "handles tool invocation" and "handles tool use with thinking model"
+- Rust tests: none
+- Ported / total: 0 / 18
+- Not ported yet: all 18 live cases
 
 ### `test/integ/agent-as-tool.test.ts`, `test/integ/agent.cancel.test.ts`, `test/integ/interrupt.test.ts`, `test/integ/session-manager.test.node.ts`, `test/integ/skills/agent-skills.test.node.ts`
 

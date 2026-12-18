@@ -201,7 +201,7 @@ async fn live_mantle_tool_call_round_trip() {
 
 #[tokio::test]
 #[ignore = "calls Amazon Bedrock Mantle"]
-async fn live_mantle_handles_tool_invocation() {
+async fn live_mantle_agent_tool_round_trip() {
     if !has_credentials().await {
         return;
     }
