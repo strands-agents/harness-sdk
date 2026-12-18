@@ -23,7 +23,7 @@ from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec
 from ._validation import validate_config_keys, warn_on_cache_config_not_supported, warn_on_tool_choice_not_supported
 from .model import BaseModelConfig, CacheConfig
-from .openai import OpenAIModel
+from .openai import OpenAIModel, _load_json_allowing_repeats
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -774,12 +774,15 @@ class SageMakerAIModel(OpenAIModel):
 
             if message.get("content"):
                 try:
-                    # Parse the JSON content and create the output model instance
-                    content_data = json.loads(message["content"])
+                    content_data, document_count = _load_json_allowing_repeats(message["content"])
                     parsed_output = output_model(**content_data)
-                    yield {"output": parsed_output}
-                except (json.JSONDecodeError, TypeError, ValueError) as e:
+                except (json.JSONDecodeError, TypeError, ValueError, RecursionError) as e:
                     raise ValueError(f"Failed to parse structured output: {e}") from e
+                if document_count > 1:
+                    logger.warning(
+                        "document_count=<%d> | SageMaker returned the structured output repeated", document_count
+                    )
+                yield {"output": parsed_output}
             else:
                 raise ValueError("No content found in SageMaker response")
 

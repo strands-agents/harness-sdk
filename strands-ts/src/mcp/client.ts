@@ -6,6 +6,8 @@ import {
   ProtocolErrorCode,
   SdkError,
   SdkErrorCode,
+  SdkHttpError,
+  SSEClientTransport,
   StreamableHTTPClientTransport,
   specTypeSchemas,
 } from '@modelcontextprotocol/client'
@@ -132,6 +134,37 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647
 const ABANDONED_CONNECT_SETTLE_MS = 1000
 const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks'
 const TASKS_PROTOCOL_VERSION = '2026-07-28'
+
+// autoReconnect: connection attempts per rebuild, with the delay doubling between them (0.5s, 1s, 2s).
+// A rebuild within the cooldown of the previous failure makes a single attempt, so queued callers fail fast.
+const RECONNECT_MAX_ATTEMPTS = 4
+const RECONNECT_INITIAL_DELAY_MS = 500
+const RECONNECT_FAILURE_COOLDOWN_MS = 5000
+
+// A server that no longer knows the session: a 404 from the streamable HTTP transport, or a JSON-RPC
+// error carrying one of these codes. -32001 also means request timeout, which matches no pattern.
+const SESSION_LOST_ERROR_CODES = new Set([-32600, 32600, -32001])
+const SESSION_LOST_ERROR_PATTERNS = ['session terminated', 'session not found']
+// Network errors under a `fetch failed`: before the request was sent, or a connection cut mid-request (resent like
+// Python). Timeouts after the request was sent are left out.
+const NETWORK_FAILURE_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+])
+
+interface Rebuild {
+  promise: Promise<void>
+  controller: AbortController
+  waiters: number
+}
 
 interface ExtTasks {
   client: typeof import('@modelcontextprotocol/ext-tasks/client')
@@ -309,6 +342,21 @@ export interface McpClientOptions extends RuntimeConfig {
   /** Timeout in milliseconds for the whole connect: transport start, the version probe (on stdio a separate short-lived launch that gets a quarter of the budget), and the `initialize` handshake. Defaults to 30000; on expiry the client and transport are closed and connect fails with `McpStartupTimeoutError`. */
   startupTimeout?: number
 
+  /**
+   * When true, a tool call that finds the session dropped (the connection closed, or the server no
+   * longer knows the session) reconnects and re-sends the call once before failing. This covers
+   * streamable HTTP; a stdio server process that exits is not restarted, and a dropped SSE connection
+   * is not reconnected. A refused connection is attempted up to four times with backoff (0.5s, 1s,
+   * 2s), within one `startupTimeout` budget for the whole reconnect. Concurrent calls share one
+   * reconnect. A client configured with `url` or a `transport` factory reconnects on a new transport;
+   * a `transport` instance is restarted in place, which fails when it cannot start again (a `StreamableHTTPClientTransport`
+   * cannot). A call that already reached the server may run twice, and with `tasksConfig` a call
+   * re-sent while its task was running starts a second task, so leave this off for servers whose
+   * tools are not safe to repeat or that keep per-session state. A call's `timeoutMs` does not bound
+   * the reconnect on the direct (non-tasks) path. Defaults to false.
+   */
+  autoReconnect?: boolean
+
   /** Called when the server emits a log message. Defaults to routing through the Strands logger. */
   logHandler?: (params: LoggingMessageNotificationParams) => void
 }
@@ -459,6 +507,16 @@ export class McpClient extends ToolProvider {
   private readonly _taskControllers = new Set<AbortController>()
   private readonly _consumers = new Set<string>()
   private _providerConnected = false
+  private readonly _autoReconnectRequested: boolean
+  /** Whether `autoReconnect` applies to the installed transport; set with each transport. */
+  private _autoReconnect = false
+  /** Incremented on every successful connect, so a caller can tell whether its session was replaced. */
+  private _sessionEpoch = 0
+  /** Set when a rebuild failed, so the next tool call rebuilds instead of connecting lazily. */
+  private _sessionLost = false
+  private _reconnectFailedAt: number | undefined
+  /** The rebuild in flight, owned by the client: it stops once every caller waiting on it has left. */
+  private _rebuild: Rebuild | undefined
 
   constructor(args: McpClientConfig) {
     super()
@@ -476,6 +534,7 @@ export class McpClient extends ToolProvider {
     this._prefix = args.prefix
     this._listMaxPages = args.listMaxPages
     this._toolFilters = args.toolFilters
+    this._autoReconnectRequested = args.autoReconnect ?? false
     this._callerSuppliedTransport = !!args.transport
     if (typeof args.transport === 'function') {
       McpClient._assertTransportConfig(args)
@@ -490,6 +549,10 @@ export class McpClient extends ToolProvider {
   /** Wraps the transport for task traffic when tasks are configured; reused on rebuilds. */
   private _installTransport(transport: McpTransport): void {
     this._taskRoutingUnavailable = this._callerSuppliedTransport && transport instanceof StreamableHTTPClientTransport
+    // Not reconnected: a stdio server that exits would restart without its state, and an SSE
+    // transport cannot start again.
+    this._autoReconnect =
+      this._autoReconnectRequested && !isStdioShapedTransport(transport) && !(transport instanceof SSEClientTransport)
     if (this._tasksConfig) {
       this._taskTransport = new TaskTransport(transport, () => this._client.outboundMetadata())
       this._transport = this._taskTransport
@@ -678,7 +741,15 @@ export class McpClient extends ToolProvider {
    *                                `continueOnError` is false.
    */
   public async connect(reconnect: boolean = false, options?: { signal?: AbortSignal }): Promise<void> {
-    const signal = options?.signal
+    await this._connectShared(reconnect, options?.signal, this._startupTimeoutMs)
+  }
+
+  /** `connect` with the startup budget of this attempt, which a reconnect shrinks to what its rebuild has left. */
+  private async _connectShared(
+    reconnect: boolean,
+    signal: AbortSignal | undefined,
+    startupTimeoutMs: number
+  ): Promise<void> {
     if (signal?.aborted) throw abortReason(signal)
     const generation = this._connectionGeneration
     const pending = this._currentAttempt()
@@ -694,7 +765,7 @@ export class McpClient extends ToolProvider {
 
     if (this._state !== 'disconnected' && !reconnect) return
 
-    const connectionPromise = this._connect(reconnect).finally(() => {
+    const connectionPromise = this._connect(reconnect, startupTimeoutMs).finally(() => {
       if (this._connectionPromise === connectionPromise) {
         this._connectionPromise = undefined
       }
@@ -710,7 +781,7 @@ export class McpClient extends ToolProvider {
     return this._connectionPromiseGeneration === this._connectionGeneration ? this._connectionPromise : undefined
   }
 
-  private async _connect(reconnect: boolean): Promise<void> {
+  private async _connect(reconnect: boolean, startupTimeoutMs: number): Promise<void> {
     const generation = this._connectionGeneration
     if (this._closing) await this._closing
     this._assertConnectionCurrent(generation)
@@ -738,9 +809,12 @@ export class McpClient extends ToolProvider {
       }
 
       this._connectAttempted = true
-      await this._connectWithinStartupBudget(client, this._transport as Transport)
+      await this._connectWithinStartupBudget(client, this._transport as Transport, startupTimeoutMs)
       this._assertConnectionCurrent(generation)
       this._state = 'connected'
+      this._sessionEpoch++
+      this._sessionLost = false
+      this._reconnectFailedAt = undefined
     } catch (error) {
       if (generation !== this._connectionGeneration) {
         await client.close()
@@ -761,15 +835,12 @@ export class McpClient extends ToolProvider {
    * transport so a hung server does not keep a half-open connection or child process. It closes the
    * attempt's own instances, since a disconnect may have let a newer attempt replace them.
    */
-  private async _connectWithinStartupBudget(client: TaskClient, transport: Transport): Promise<void> {
+  private async _connectWithinStartupBudget(client: TaskClient, transport: Transport, budgetMs: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const expiry = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new McpStartupTimeoutError(this._clientName, this._startupTimeoutMs)),
-        this._startupTimeoutMs
-      )
+      timer = setTimeout(() => reject(new McpStartupTimeoutError(this._clientName, this._startupTimeoutMs)), budgetMs)
     })
-    const connecting = client.connect(transport, { timeout: this._startupTimeoutMs })
+    const connecting = client.connect(transport, { timeout: budgetMs })
     try {
       await Promise.race([connecting, expiry])
     } catch (error) {
@@ -829,6 +900,8 @@ export class McpClient extends ToolProvider {
     this._connectionGeneration++
     this._state = 'disconnected'
     this._providerConnected = false
+    this._sessionLost = false
+    this._rebuild?.controller.abort(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected'))
     for (const controller of this._taskControllers) {
       controller.abort(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected'))
     }
@@ -1144,7 +1217,8 @@ export class McpClient extends ToolProvider {
    *
    * When `tasksConfig` is set, task-backed execution is completed automatically on both
    * server generations: SEP-2663 tasks on servers that advertise the tasks extension, and the
-   * legacy 2025-11-25 task protocol. Direct tool results are returned unchanged.
+   * legacy 2025-11-25 task protocol. Direct tool results are returned unchanged. With `autoReconnect`,
+   * a dropped session is rebuilt and the call re-sent once.
    *
    * @param tool - The McpTool instance to invoke.
    * @param args - The arguments to pass to the tool.
@@ -1156,26 +1230,31 @@ export class McpClient extends ToolProvider {
   public async callTool(tool: McpTool, args: JSONValue, options?: McpCallToolOptions): Promise<JSONValue> {
     if (options?.timeoutMs !== undefined) assertPositiveDuration(options.timeoutMs, 'MCP call timeout')
     if (!this._tasksConfig) {
-      const outcome = await this._invokeTool(tool, args, {
-        ...(options?.signal && { signal: options.signal }),
-        ...(options?.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
-        ...(options?.progressCallback && { progressCallback: options.progressCallback }),
-      })
+      const outcome = await this._withReconnect(tool, options?.signal, () =>
+        this._invokeTool(tool, args, {
+          ...(options?.signal && { signal: options.signal }),
+          ...(options?.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
+          ...(options?.progressCallback && { progressCallback: options.progressCallback }),
+        })
+      )
       return outcome.result as JSONValue
     }
 
-    const operation = this._createTaskOperation(options?.signal, options?.timeoutMs ?? this._tasksConfig.pollTimeoutMs)
+    const tasksConfig = this._tasksConfig
+    const operation = this._createTaskOperation(options?.signal, options?.timeoutMs ?? tasksConfig.pollTimeoutMs)
     try {
-      const outcome = await this._invokeTool(
-        tool,
-        args,
-        {
-          signal: operation.signal,
-          timeoutMs: this._tasksConfig.requestTimeoutMs,
-          ...(options?.progressCallback && { progressCallback: options.progressCallback }),
-        },
-        operation,
-        true
+      const outcome = await this._withReconnect(tool, operation.signal, () =>
+        this._invokeTool(
+          tool,
+          args,
+          {
+            signal: operation.signal,
+            timeoutMs: tasksConfig.requestTimeoutMs,
+            ...(options?.progressCallback && { progressCallback: options.progressCallback }),
+          },
+          operation,
+          true
+        )
       )
       return outcome.result as JSONValue
     } catch (error) {
@@ -1371,6 +1450,130 @@ export class McpClient extends ToolProvider {
         }),
         ...(onprogress ? { onprogress } : options.timeoutMs !== undefined && { onprogress: (): void => {} }),
       }),
+    }
+  }
+
+  /** Runs a tool call and, with `autoReconnect`, rebuilds a dropped session around it at most once. */
+  private async _withReconnect(
+    tool: McpTool,
+    signal: AbortSignal | undefined,
+    invoke: () => Promise<McpToolCallOutcome>
+  ): Promise<McpToolCallOutcome> {
+    if (!this._autoReconnect) return await invoke()
+
+    let retryAllowed = true
+    let epoch = this._sessionEpoch
+    let brokenEpoch: number | undefined
+    try {
+      if (this._canReconnect() && !this._isSessionReady()) {
+        // A rebuild this call ran uses up its retry; one another caller already finished does not.
+        retryAllowed = false
+        retryAllowed = !(await this._reconnect(undefined, signal))
+      }
+      // Connects a client that never has before, so `epoch` names the session the call runs on.
+      await this._connectForConsumer(signal)
+      epoch = this._sessionEpoch
+      return await invoke()
+    } catch (error) {
+      if (!retryAllowed || !isSessionLostError(error) || !this._canReconnect()) throw error
+      logger.warn(
+        `client=<${this._clientName}>, tool=<${tool.name}>, error=<${error}> | mcp session lost, retrying tool call once`
+      )
+      if (isSessionTerminatedError(error) || isNetworkFailure(error)) brokenEpoch = epoch
+    }
+    await this._reconnect(brokenEpoch, signal)
+    return await invoke()
+  }
+
+  /** Whether a dropped session may be rebuilt: the client connected or tried to, and was not disconnected on purpose. */
+  private _canReconnect(): boolean {
+    return this._state !== 'disconnected' || this._sessionLost || this._rebuild !== undefined
+  }
+
+  private _isSessionReady(): boolean {
+    return this._state === 'connected' && this._client.transport !== undefined
+  }
+
+  /**
+   * Rebuilds the session unless a usable one is already up. A `brokenEpoch` names a session whose
+   * transport is alive but which the server terminated; it is replaced even though it looks ready.
+   * Concurrent callers wait for one rebuild. Returns whether this call ran the rebuild.
+   */
+  private async _reconnect(brokenEpoch: number | undefined, signal: AbortSignal | undefined): Promise<boolean> {
+    if (signal?.aborted) throw abortReason(signal)
+    while (this._rebuild) {
+      try {
+        await this._awaitRebuild(this._rebuild, signal)
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+    }
+    if (this._isSessionReady() && this._sessionEpoch !== brokenEpoch) return false
+    if (!this._canReconnect()) throw new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected')
+
+    logger.warn(`client=<${this._clientName}> | mcp session lost, reconnecting`)
+    const controller = new AbortController()
+    const rebuild: Rebuild = {
+      promise: this._rebuildWithBackoff(controller.signal).finally(() => {
+        if (this._rebuild === rebuild) this._rebuild = undefined
+      }),
+      controller,
+      waiters: 0,
+    }
+    this._rebuild = rebuild
+    await this._awaitRebuild(rebuild, signal)
+    return true
+  }
+
+  /** Waits for a shared rebuild; when the last caller waiting on it cancels, the rebuild stops. */
+  private async _awaitRebuild(rebuild: Rebuild, signal: AbortSignal | undefined): Promise<void> {
+    rebuild.waiters++
+    try {
+      await (signal ? raceWithAbort(rebuild.promise, signal) : rebuild.promise)
+    } finally {
+      rebuild.waiters--
+      if (signal?.aborted && rebuild.waiters === 0) rebuild.controller.abort(abortReason(signal))
+    }
+  }
+
+  /**
+   * Reconnects with up to `RECONNECT_MAX_ATTEMPTS` attempts, or one while a recent failure is fresh.
+   * The attempts share one `startupTimeout` budget, so one that waited the server out is the last.
+   */
+  private async _rebuildWithBackoff(signal: AbortSignal): Promise<void> {
+    const generation = this._connectionGeneration
+    const recentlyFailed =
+      this._reconnectFailedAt !== undefined &&
+      globalThis.performance.now() - this._reconnectFailedAt < RECONNECT_FAILURE_COOLDOWN_MS
+    const maxAttempts = recentlyFailed ? 1 : RECONNECT_MAX_ATTEMPTS
+    const deadline = globalThis.performance.now() + this._startupTimeoutMs
+    try {
+      for (let attempt = 1; ; attempt++) {
+        this._assertConnectionCurrent(generation)
+        try {
+          if (signal.aborted) throw abortReason(signal)
+          await this._connectShared(true, undefined, Math.max(1, Math.ceil(deadline - globalThis.performance.now())))
+          if (this._state === 'failed') throw new Error('MCP server failed to connect. Call connect(true) to retry.')
+          break
+        } catch (error) {
+          const delayMs = RECONNECT_INITIAL_DELAY_MS * 2 ** (attempt - 1)
+          const isLast = attempt === maxAttempts || globalThis.performance.now() + delayMs >= deadline
+          if (signal.aborted || generation !== this._connectionGeneration || isLast) throw error
+          logger.warn(
+            `client=<${this._clientName}>, attempt=<${attempt}/${maxAttempts}>, delay=<${delayMs}ms>, error=<${error}> | mcp reconnect failed, retrying`
+          )
+          await abortableDelay(delayMs, signal)
+        }
+      }
+    } catch (error) {
+      if (generation !== this._connectionGeneration) throw error
+      if (signal.aborted) {
+        this._sessionLost = !this._isSessionReady()
+        throw abortReason(signal)
+      }
+      this._sessionLost = true
+      this._reconnectFailedAt = globalThis.performance.now()
+      throw this._buildTransport ? error : transportNotReconnectedError(error)
     }
   }
 
@@ -1785,6 +1988,47 @@ function remainingTime(deadline: number, limit: number): number {
     throw new SdkError(SdkErrorCode.RequestTimeout, 'MCP task operation timed out')
   }
   return Math.max(1, Math.min(limit, remaining))
+}
+
+/** Whether a failed tool call points at a dropped session rather than at the tool itself. */
+function isSessionLostError(error: unknown): boolean {
+  if (
+    error instanceof SdkError &&
+    (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.NotConnected)
+  ) {
+    return true
+  }
+  return isSessionTerminatedError(error) || isNetworkFailure(error)
+}
+
+/** Whether a fetch failed on the network (refused, reset, cut off) rather than with an HTTP response. */
+function isNetworkFailure(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false
+  for (let cause: unknown = error.cause, depth = 0; cause && depth < 3; depth++) {
+    const code = (cause as { code?: unknown }).code
+    if (typeof code === 'string' && NETWORK_FAILURE_CODES.has(code)) return true
+    cause = (cause as { cause?: unknown }).cause
+  }
+  return false
+}
+
+/** Whether the server rejected the call because it no longer knows the session (transport still alive). */
+function isSessionTerminatedError(error: unknown): boolean {
+  const isSessionError =
+    (error instanceof SdkHttpError && error.status === 404) ||
+    (error instanceof ProtocolError && SESSION_LOST_ERROR_CODES.has(error.code))
+  if (!isSessionError) return false
+  const message = (error as Error).message.toLowerCase()
+  return SESSION_LOST_ERROR_PATTERNS.some((pattern) => message.includes(pattern))
+}
+
+/** The failed rebuild of a caller-supplied transport, which can only be restarted in place. */
+function transportNotReconnectedError(cause: unknown): Error {
+  const reason = cause instanceof Error ? cause.message : String(cause)
+  return new Error(
+    `MCP transport could not be reconnected; pass "url" or a transport factory to reconnect on a new transport: ${reason}`,
+    { cause }
+  )
 }
 
 function abortReason(signal: AbortSignal | undefined): Error {

@@ -364,6 +364,25 @@ for every configured product, as above, to start the development server offline.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
 - **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level tables and images the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code blocks keep the column width.
 
+### 11. Site Search (`src/components/SiteSearch.astro`)
+
+**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. With no query it shows only the search box, like Starlight's dialog did. Once there's a query, a sidebar beside the results lets readers pick one entry: All, Harness + SDK (both Harness products, which are one stack, as a single entry), each other navbar product, or Blog. While Harness + SDK is selected, it also offers an SDK language. The language starts as the one the header's language toggle shows, until the reader picks one in the dialog. Each entry shows its hit count for the current query; Harness + SDK's comes from a second, product-only search, since Pagefind counts each product separately. On phones the filters are one swipeable row above the results. Search box, results and sizes follow the Starlight dialog it replaces.
+
+**Defaults:** The dialog starts on the current page's product. On a Harness or Harness SDK page it starts on Harness + SDK, on a blog page on Blog, and on a page without a product (home, community) on All. Nothing is saved between pages.
+
+**How pages are tagged:** Starlight still builds the Pagefind index. `src/components/SearchFacets.astro` adds hidden `data-pagefind-filter` tags for `product` and `language`, from `src/util/search-facets.ts`:
+
+- **Product:** the navbar product whose `basePath` holds the page (the rule `currentProduct()` uses), a product landing page's own product, a changelog stream's product (`PRODUCT_RELEASE_STREAM`), or Blog plus the navbar products in a post's `product:` frontmatter. Course lessons (`/docs/learning/`), integrations (`/docs/integrations/`) and examples (`/examples/`) count as Harness SDK. Other pages outside every product (contribute, community) get no tag and show only under All.
+- **Language:** the language in the path (`quickstart/python`, `/docs/api/typescript/`, `/changelog/sdk/rust/`), else the languages the page documents (`languages` / `unsupportedLanguages`). Pages that don't vary by language get every language, so a language filter keeps them.
+
+`MarkdownContent.astro` renders the tags on every Starlight page (docs, blog, changelog), and `ProductLandingLayout.astro` on product landing pages. `BlogPostLayout.astro` passes the post's product keys through `Astro.locals.blogPostProducts`.
+
+**Why its own dialog:** The dialog's element lives in `src/util/site-search-element.ts`, with Pagefind passed in so `test/site-search-dialog.test.ts` can drive it against a fake index. It calls Pagefind's search API (`pagefind.js`) and renders the results itself, so neither Pagefind's UI nor its stylesheet loads. Its styles are scoped to the component and use the site's tokens from `fonts.css`, so they can't leak into the pages around it. Pagefind's default UI ANDs values of the same filter (two products return nothing) and can't start with a selection.
+
+**No load-in shift:** The filters and the starting selection are in the page HTML, and the language filter sits in the sidebar, so showing it never moves the results. Counts have reserved width, the desktop dialog keeps one width and, once there's a query, one height. Results render once per query with the filters already applied, and earlier results stay dimmed until then. A newer keystroke or filter click supersedes an older search. The index loads when a nav search button is hovered or focused, or when the dialog opens.
+
+**Analytics:** After each search the dialog dispatches a `strands:search` event (`{ term, resultCount, filters }`, with filters as `product:Box` / `language:Python` labels) on `document`, which `Analytics.astro` reports as the search's `searchFilter`.
+
 ## Configuration (`astro.config.mjs`)
 
 The main config ties everything together:

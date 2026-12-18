@@ -87,6 +87,21 @@ async fn searches_with_pattern() {
 }
 
 #[tokio::test]
+async fn adds_the_window_note_when_a_tool_result_ends_with_a_window_notice() {
+    let notice = "[Showing lines 1-20 of 4001. Use offset/limit to read more.]";
+    let lines = (1..=20).map(|index| format!("line {index}")).collect::<Vec<_>>();
+    let (archive, reference) = archive_with_text(&format!("{}\n{notice}", lines.join("\n"))).await;
+    assert_eq!(
+        invoke(&archive, json!({ "reference": reference, "pattern": "needle" })).await,
+        json!(concat!(
+            "No matches found for pattern 'needle' (searched 21 lines).\n\n",
+            "[This reference holds only a window of the original output (\"Showing lines 1-20 of 4001. Use offset/limit ",
+            "to read more.\"). The rest is not stored here; call the original tool again with an offset to get it.]"
+        ))
+    );
+}
+
+#[tokio::test]
 async fn returns_line_range() {
     let text = (1..=50)
         .map(|index| format!("line {index}"))
@@ -291,6 +306,20 @@ async fn returns_removed_messages_as_role_markers_and_their_content_and_searches
     let matches = matches.as_str().unwrap();
     assert!(matches.contains("[1 match for /ERROR/]"));
     assert!(matches.contains("> 2| beta ERROR"));
+}
+
+#[tokio::test]
+async fn adds_no_window_note_to_a_span_ending_in_a_window_notice() {
+    let archive = archive();
+    let removed = json!([
+        {"role": "user", "content": [{"text": "alpha"}]},
+        {"role": "user", "content": [{"text": "[Showing lines 91-120 of 901. Use offset/limit to read more.]"}]}
+    ]);
+    store(&archive, "removed-m1", 0, &removed).await;
+    assert_eq!(
+        invoke(&archive, json!({"reference": "removed-m1", "pattern": "needle"})).await,
+        json!("No matches found for pattern 'needle' (searched 2 lines).")
+    );
 }
 
 #[tokio::test]

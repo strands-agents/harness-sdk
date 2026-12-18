@@ -156,6 +156,16 @@ const agentMultiple = new Agent({
   void agent
 }
 
+{
+  // --8<-- [start:auto_reconnect]
+  const remoteClient = new McpClient({
+    url: 'https://example.com/mcp',
+    autoReconnect: true,
+  })
+  // --8<-- [end:auto_reconnect]
+  void remoteClient
+}
+
 // --8<-- [start:mcp_server]
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'

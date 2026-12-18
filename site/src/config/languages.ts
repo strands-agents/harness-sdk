@@ -33,6 +33,15 @@ export function normalizeSdkLanguages(values: string | readonly string[]): SdkLa
   return [...new Set(normalized)]
 }
 
+/** Languages a docs page documents, from its `languages` and `unsupportedLanguages` frontmatter. */
+export function documentedSdkLanguages(
+  languages: string | readonly string[] | undefined,
+  unsupportedLanguages: string | readonly string[] | undefined
+): SdkLanguage[] {
+  const unsupported = normalizeSdkLanguages(unsupportedLanguages ?? [])
+  return normalizeSdkLanguages(languages ?? DEFAULT_DOC_LANGUAGES.filter((language) => !unsupported.includes(language)))
+}
+
 export function sdkLanguageLabel(language: SdkLanguage): SdkLanguageLabel {
   return SDK_LANGUAGE_LABELS[language]
 }
