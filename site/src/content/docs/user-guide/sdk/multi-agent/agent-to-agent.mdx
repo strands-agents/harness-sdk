@@ -62,6 +62,8 @@ npm install @strands-agents/sdk @a2a-js/sdk express
 
 `@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands speaks A2A 1.0 through `@a2a-js/sdk` 1.x (Node.js 20 or later). Peers that still speak A2A 0.3 keep working: the server answers them on the same routes, and `A2AAgent` calls them.
 
+In browsers, raw file parts (images, audio, video and documents sent as bytes) need a `Buffer` polyfill with `@a2a-js/sdk` 1.x, because the SDK encodes bytes with the global `Buffer`. Without one, Strands throws an error that names the missing `Buffer`.
+
 </Tab>
 <Tab label="Rust">
 
