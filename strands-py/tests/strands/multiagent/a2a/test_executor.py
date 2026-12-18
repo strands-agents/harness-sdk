@@ -2569,3 +2569,18 @@ async def test_interrupt_without_details_sends_no_data_part(mock_strands_agent, 
     parts = _input_required_message(mock_event_queue).parts
     assert not [p for p in parts if p.HasField("data")]
     assert parts[0].HasField("text")
+
+
+def test_single_agent_state_restore_includes_system_prompt():
+    agent = SAAgent(
+        model=MockedModelProvider([]),
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    with pytest.warns(DeprecationWarning):
+        executor = StrandsA2AExecutor(agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    executor._restore_state(agent, executor._template_snapshot)
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
