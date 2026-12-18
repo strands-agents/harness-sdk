@@ -226,6 +226,9 @@ async fn send_streaming_message_streams_the_task_then_every_event() {
     )
     .await;
     assert!(responses.iter().all(|response| response["id"] == 7));
+    let opening = &responses[0]["result"]["task"];
+    assert_eq!(opening["status"]["state"], "TASK_STATE_WORKING");
+    assert_eq!(opening["history"][0]["messageId"], "m-1");
     let kinds: Vec<_> = responses
         .iter()
         .map(|response| response["result"].as_object().unwrap().keys().next().unwrap().clone())
@@ -234,7 +237,6 @@ async fn send_streaming_message_streams_the_task_then_every_event() {
         kinds,
         [
             "task",
-            "statusUpdate",
             "artifactUpdate",
             "artifactUpdate",
             "artifactUpdate",

@@ -70,7 +70,6 @@ async fn an_a2a_agent_invokes_and_streams_a_strands_server() {
         kinds,
         [
             "task",
-            "statusUpdate",
             "artifactUpdate",
             "artifactUpdate",
             "artifactUpdate",

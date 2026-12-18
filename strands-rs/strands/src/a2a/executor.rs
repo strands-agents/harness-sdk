@@ -79,8 +79,8 @@ type SharedAgent = Arc<tokio::sync::Mutex<Agent>>;
 /// Serves a Strands [`Agent`] over A2A (`A2AExecutor`): the a2a-rs `AgentExecutor` behind
 /// [`A2AServer`](super::A2AServer).
 ///
-/// It converts the A2A message parts to content blocks, streams the agent and emits a `working`
-/// status, its text deltas as chunks of one text artifact, non-text content blocks as their own
+/// It converts the A2A message parts to content blocks, streams the agent and emits the `working`
+/// task, its text deltas as chunks of one text artifact, non-text content blocks as their own
 /// artifacts, and a final `completed` status.
 ///
 /// Conversation state is kept per A2A `contextId`: the agent factory builds a dedicated agent for
@@ -158,7 +158,7 @@ impl AgentExecutor for A2AExecutor {
                 user_message,
                 task: context.stored_task,
             };
-            yield Ok(status_update(&request, TaskState::Working));
+            yield Ok(working_task(&request));
             let agent = match inner.context_agent(&request.context_id) {
                 Ok(agent) => agent,
                 Err(error) => {
@@ -254,6 +254,35 @@ fn to_a2a_error(error: Error) -> A2AError {
         Error::A2A(error) => error,
         error => A2AError::internal(error.to_string()),
     }
+}
+
+/// The `working` task an execution opens with, its history ending with the user's message. The
+/// a2a-rs request handler stores a task event as it is, so the history and artifacts the task
+/// already holds are kept.
+fn working_task(request: &RequestContext) -> A2AEventData {
+    let mut task = request.task.clone().unwrap_or_else(|| Task {
+        id: request.task_id.clone(),
+        context_id: request.context_id.clone(),
+        status: TaskStatus {
+            state: TaskState::Working,
+            message: None,
+            timestamp: None,
+        },
+        artifacts: None,
+        history: None,
+        metadata: None,
+    });
+    task.status = TaskStatus {
+        state: TaskState::Working,
+        message: None,
+        timestamp: None,
+    };
+    let history = task.history.get_or_insert_with(Vec::new);
+    let message_id = &request.user_message.message_id;
+    if history.iter().all(|message| &message.message_id != message_id) {
+        history.push(request.user_message.clone());
+    }
+    A2AEventData::Task(task)
 }
 
 fn status_update(request: &RequestContext, state: TaskState) -> A2AEventData {

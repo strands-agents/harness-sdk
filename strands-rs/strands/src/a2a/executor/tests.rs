@@ -164,7 +164,8 @@ async fn streams_text_deltas_as_artifact_chunks_and_publishes_completed_status()
     let events = run.json();
     assert_eq!(
         events[0],
-        json!({"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}})
+        json!({"task": {"id": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"},
+            "history": [{"messageId": "msg-task-1", "role": "ROLE_USER", "parts": [{"text": "Hello agent"}]}]}})
     );
     let artifacts = run.artifacts();
     assert!(artifacts.len() >= 2);
@@ -264,7 +265,8 @@ async fn re_throws_when_agent_throws_publishing_only_the_initial_task_event() {
     assert_eq!(
         run.json(),
         [
-            json!({"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}})
+            json!({"task": {"id": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"},
+            "history": [{"messageId": "msg-task-1", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}]}})
         ]
     );
 }
