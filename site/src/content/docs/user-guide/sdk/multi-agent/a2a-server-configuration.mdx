@@ -58,7 +58,7 @@ The `A2AExpressServer` constructor accepts a config object:
 - `port`: Port to listen on (default: `9000`)
 - `version`: Version string for the agent card (default: `'0.0.1'`)
 - `httpUrl`: Public URL override for the agent card
-- `skills`: Skills to advertise in the agent card. Each entry needs `id`, `name` and `description`; `tags`, `examples`, `inputModes`, `outputModes` and `securityRequirements` are optional and default to empty lists
+- `skills`: Skills to advertise in the agent card, typed `A2AServerSkill` (exported from `@strands-agents/sdk/a2a`). Each entry needs `id`, `name` and `description`; `tags`, `examples`, `inputModes`, `outputModes` and `securityRequirements` are optional and default to empty lists
 - `taskStore`: Task store for persisting task state (defaults to InMemoryTaskStore)
 - `userBuilder`: User builder for authentication (default: no authentication)
 
