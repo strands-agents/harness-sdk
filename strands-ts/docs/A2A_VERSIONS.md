@@ -42,7 +42,8 @@ tests again. Locally, `STRANDS_TEST_A2A_V0=1` selects the 0.3 test files once 0.
 **The wire.**
 
 - With 1.x installed, the server speaks A2A 1.0 and answers A2A 0.3 clients on the same routes, through the SDK's
-  compat layer. `A2AAgent` reaches 1.0 and 0.3 agents.
+  compat layer. `A2AAgent` reaches 1.0 and 0.3 agents. It also reaches servers whose pre-1.0 card declares 0.2.x, such
+  as @strands-agents/sdk up to 1.29.0, by reading them as 0.3.
 - With 0.3 installed, the server speaks 0.3 only, and `A2AAgent` reaches 0.3 agents only. A peer that speaks A2A 1.0
   only, such as the Strands Rust SDK, cannot talk to it.
 

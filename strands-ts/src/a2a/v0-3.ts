@@ -215,6 +215,8 @@ export async function createV03Protocol(): Promise<A2AProtocol> {
     },
 
     createDefaultClientFactory: () => Promise.resolve(new ClientFactory()),
+    createClient: (factory, url, cardPath) =>
+      (factory as InstanceType<typeof ClientFactory>).createFromUrl(url, cardPath),
     textRequest: (text) => ({
       message: {
         kind: 'message',

@@ -28,7 +28,7 @@ vi.mock('@a2a-js/sdk/client', () => ({
   },
   ClientFactoryOptions: {
     default: { transports: [] },
-    createFrom: (_original: unknown, overrides: unknown) => overrides,
+    createFrom: (original: object, overrides: object) => ({ ...original, ...overrides }),
   },
   DefaultAgentCardResolver: class {
     constructor(readonly options: unknown) {}
@@ -446,11 +446,11 @@ describe('default client factory', () => {
     await new A2AAgent({ url: 'http://localhost:9000' }).invoke('Hello')
 
     const options = mockCreateFromUrl.mock.calls[0]![0] as {
-      cardResolver: { options: unknown }
+      cardResolver: { base: { options: unknown } }
       transports: { options: unknown }[]
     }
     const compat = { legacyCompat: { enabled: true } }
-    expect(options.cardResolver.options).toStrictEqual(compat)
+    expect(options.cardResolver.base.options).toStrictEqual(compat)
     expect(options.transports.map((transport) => transport.options)).toStrictEqual([compat, compat])
   })
 

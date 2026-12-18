@@ -186,7 +186,11 @@ export class A2AAgent implements InvokableAgent {
 
     await loadProtocol()
     const factory = this._config.clientFactory ?? ((await protocol().createDefaultClientFactory()) as ClientFactory)
-    const client = await factory.createFromUrl(this._config.url, this._config.agentCardPath)
+    const client = (await protocol().createClient(
+      factory,
+      this._config.url,
+      this._config.agentCardPath
+    )) as A2AClientSdk
     this._agentCard = await client.getAgentCard()
     if (this.name === undefined && this._agentCard?.name) {
       ;(this as { name?: string }).name = this._agentCard.name

@@ -9,6 +9,7 @@
 
 import { AgentCard, Role, TaskState, taskStateToJSON } from '@a2a-js/sdk'
 import type { Artifact, Message, Part, SendMessageRequest, StreamResponse, Task, TaskStatus } from '@a2a-js/sdk'
+import type { AgentCardResolver, Client } from '@a2a-js/sdk/client'
 import {
   ClientFactory,
   ClientFactoryOptions,
@@ -100,6 +101,37 @@ function stateName(state: TaskState | undefined): A2AStateName | undefined {
 
 function bus(sink: EventSink): ExecutionEventBus {
   return sink as unknown as ExecutionEventBus
+}
+
+/**
+ * Reads pre-1.0 interfaces below 0.3 (the 0.2.0 that Strands servers up to 1.29.0 declare) as 0.3. The SDK
+ * only sends 0.3 JSON-RPC to [0.3, 1.0) and sends a 0.2.x server the 1.0 methods, which it answers with
+ * "Method not found". 0.2 and 0.3 share the methods Strands uses.
+ */
+function readPre03AsV03(base: AgentCardResolver): AgentCardResolver & { readonly base: AgentCardResolver } {
+  const bump = (card: AgentCard): AgentCard => ({
+    ...card,
+    supportedInterfaces: card.supportedInterfaces.map((iface) =>
+      /^0\.[0-2](\.|$)/.test(iface.protocolVersion) ? { ...iface, protocolVersion: '0.3' } : iface
+    ),
+  })
+  return {
+    base,
+    resolve: async (baseUrl, path) => bump(await base.resolve(baseUrl, path)),
+    normalizeAgentCard: (card) => bump(base.normalizeAgentCard?.(card) ?? (card as AgentCard)),
+  }
+}
+
+/**
+ * Creates a client from the card at `url` with the factory's own options, so its transports, interceptors
+ * and card resolver (and the fetch they carry) stay in force, plus {@link readPre03AsV03}.
+ * shortcut: a factory without public `options` (a duck-typed stand-in) is used as is, without the 0.2 fix.
+ */
+function createClient(factory: ClientFactory, url: string, cardPath?: string): Promise<Client> {
+  const { options } = factory
+  if (options === undefined) return factory.createFromUrl(url, cardPath)
+  const cardResolver = readPre03AsV03(options.cardResolver ?? new DefaultAgentCardResolver())
+  return new ClientFactory(ClientFactoryOptions.createFrom(options, { cardResolver })).createFromUrl(url, cardPath)
 }
 
 /**
@@ -208,6 +240,7 @@ export function createV1Protocol(): A2AProtocol {
         )
       )
     },
+    createClient: (factory, url, cardPath) => createClient(factory as ClientFactory, url, cardPath),
     textRequest: (text): SendMessageRequest => ({
       tenant: '',
       message: {

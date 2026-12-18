@@ -116,6 +116,8 @@ export interface A2AProtocol {
   // Client
   /** A client factory that also reaches the other major's peers. */
   createDefaultClientFactory(): Promise<unknown>
+  /** Creates a client from the card at `url`, through a client factory of the installed major. */
+  createClient(factory: unknown, url: string, cardPath?: string): Promise<unknown>
   textRequest(text: string): unknown
   eventView(event: unknown): EventView
   cardToJSON(card: unknown): JSONValue
