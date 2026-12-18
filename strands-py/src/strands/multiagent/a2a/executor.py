@@ -24,7 +24,7 @@ from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
 from a2a.types import Part, TaskState
-from a2a.utils.errors import InternalError, InvalidParamsError, UnsupportedOperationError
+from a2a.utils.errors import A2AError, InternalError, InvalidParamsError, UnsupportedOperationError
 from google.protobuf.json_format import MessageToDict
 
 from ...agent.agent import Agent as SAAgent
@@ -110,6 +110,10 @@ def _restore_ints(value: Any) -> Any:
 def _data_part_to_python(part: Part) -> Any:
     """Decode the structured data of a data Part into plain Python values."""
     return _restore_ints(MessageToDict(part.data))
+
+
+class _AgentRunError(Exception):
+    """An A2A error raised while the agent ran, such as the error of a remote peer it called."""
 
 
 @dataclass
@@ -350,6 +354,11 @@ class StrandsA2AExecutor(AgentExecutor):
                 await self._handle_interrupt_result(result, updater)
             else:
                 await self._handle_agent_result(result, updater, stream_state)
+        except A2AError as error:
+            # An agent that calls a remote A2A peer surfaces that peer's error. It fails this task;
+            # it is not an error in the request this server received.
+            logger.exception("Error in streaming execution")
+            raise _AgentRunError(str(error)) from error
         except Exception:
             logger.exception("Error in streaming execution")
             raise
@@ -384,10 +393,9 @@ class StrandsA2AExecutor(AgentExecutor):
 
         try:
             await self._execute_streaming(context, updater)
-        except (InvalidParamsError, InternalError, UnsupportedOperationError):
-            # Re-raise server-side setup failures (missing input, bad params, unsupported op).
-            # Not every ``A2AError``: the errors of an A2A client are ``A2AError`` subclasses too,
-            # so an agent whose call to a remote peer fails must end as a failed task below.
+        except A2AError:
+            # A protocol error in this request (missing input, bad params). An A2A error raised while
+            # the agent runs arrives as ``_AgentRunError`` instead and fails the task below.
             raise
         except asyncio.CancelledError:
             # asyncio.CancelledError is a BaseException (not Exception) — raised when

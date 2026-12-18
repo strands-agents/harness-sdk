@@ -1235,6 +1235,35 @@ async def test_execute_a2a_client_error_transitions_to_failed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("peer_error", [InvalidParamsError, InternalError, UnsupportedOperationError])
+async def test_execute_peer_protocol_error_transitions_to_failed(
+    peer_error, mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """A protocol error a remote peer returns to the agent fails this task instead of leaving as this server's error."""
+    from a2a.types import TaskState, TaskStatusUpdateEvent
+
+    async def mock_stream(content_blocks, **kwargs):
+        yield {"data": "calling the peer"}
+        raise peer_error(message="error of the remote peer")
+
+    mock_strands_agent.stream_async = MagicMock(side_effect=mock_stream)
+    executor = StrandsA2AExecutor(mock_strands_agent)
+    mock_task = MagicMock()
+    mock_task.id = "task-peer-err"
+    mock_task.context_id = "ctx-peer-err"
+    mock_request_context.current_task = mock_task
+    mock_message = MagicMock()
+    mock_message.parts = [Part(text="call remote agent")]
+    mock_request_context.message = mock_message
+
+    await executor.execute(mock_request_context, mock_event_queue)
+
+    enqueued_events = [call[0][0] for call in mock_event_queue.enqueue_event.call_args_list]
+    tru_states = [event.status.state for event in enqueued_events if isinstance(event, TaskStatusUpdateEvent)]
+    assert tru_states[-1] == TaskState.TASK_STATE_FAILED
+
+
+@pytest.mark.asyncio
 async def test_cancel_with_valid_task(mock_strands_agent, mock_request_context, mock_event_queue):
     """Test that cancel transitions task to canceled state when task exists."""
     from a2a.types import TaskState, TaskStatusUpdateEvent
