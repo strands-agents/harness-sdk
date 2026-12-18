@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": false,
+    "types": ["node"],
+    "paths": {
+      "@strands-agents/sdk/a2a": ["../../../dist/src/a2a/index.d.ts"],
+      "@strands-agents/sdk/a2a/express": ["../../../dist/src/a2a/express-server.d.ts"],
+      "@strands-agents/sdk/vended-tools/a2a-client": ["../../../dist/src/vended-tools/a2a-client/index.d.ts"]
+    }
+  },
+  "files": ["consumer.ts"]
+}
