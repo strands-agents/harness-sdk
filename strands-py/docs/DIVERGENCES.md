@@ -56,14 +56,13 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
 
 ### `HttpDecisionModel` `auth` and `sigv4_auth`
 
-- Difference: `auth` also takes an `httpx.Auth`, including multi-step flows such as `httpx.DigestAuth`, and
-  `sigv4_auth` returns an `httpx.Auth`, so an httpx client calling a standard SigV4 service can use it too. Without
-  `auth`, the `http_client`'s own `auth` runs. strands-ts takes only a function over a `Request`, and `sigV4Auth`
-  returns one; `HttpDecisionModelAuth` names that function type in strands-ts and the union in Python. A sync or async
-  function works in both SDKs
-- Reason: `httpx.Auth` is how httpx clients authenticate, so an existing scheme, or SigV4 for another httpx client,
-  needs no adapter ([#7313](https://github.com/strands-agents/harness-sdk/pull/7313)). Every request a flow
-  sends gets the same https and header checks as a function's result
+- Difference: `auth` takes only an `httpx.Auth`, custom or pre-built (including multi-step flows such as
+  `httpx.DigestAuth`), and `sigv4_auth` returns one, so an httpx client calling a standard SigV4 service can use it
+  too. Without `auth`, the `http_client`'s own `auth` runs. strands-ts takes a function over a `Request`, named
+  `HttpDecisionModelAuth`, and `sigV4Auth` returns one; Python has no such alias, since the type is `httpx.Auth`
+- Reason: `httpx.Auth` is how httpx clients authenticate, so a custom scheme is a small subclass and a pre-built one,
+  or SigV4 for another httpx client, needs no adapter ([#7313](https://github.com/strands-agents/harness-sdk/pull/7313)).
+  Every request a flow sends gets the https and header checks
 - Wire impact: None
 
 ## Errors

@@ -6,11 +6,12 @@ import datetime
 import hashlib
 import hmac
 import http.server
+import inspect
 import json
 import threading
 import time
 import unittest.mock
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 from urllib.parse import quote, unquote_plus
 
@@ -22,7 +23,6 @@ from botocore.credentials import Credentials, RefreshableCredentials
 from botocore.exceptions import NoCredentialsError
 
 from strands.decisions import HttpDecisionModel, Uncertain, sigv4_auth
-from strands.decisions.http_decision_model import HttpDecisionModelAuth
 from strands.types.exceptions import DecisionProviderResponseException, ModelThrottledException
 
 _LOCAL_ENDPOINT = "http://localhost:8000/v1/systemone"
@@ -67,18 +67,29 @@ def _session(credentials: Any = _CREDENTIALS, region_name: str | None = None) ->
     return session
 
 
-def _sigv4(service: str = "lambda", region_name: str | None = "us-east-1", **kwargs: Any) -> HttpDecisionModelAuth:
+def _sigv4(service: str = "lambda", region_name: str | None = "us-east-1", **kwargs: Any) -> httpx.Auth:
     kwargs.setdefault("boto_session", _session())
     return sigv4_auth(service=service, region_name=region_name, **kwargs)
 
 
-def _passthrough(request: httpx.Request) -> httpx.Request:
-    return request
+class _Auth(httpx.Auth):
+    """Sends what ``step``, sync or async, returns for the request."""
+
+    def __init__(self, step: Callable[[httpx.Request], Any]) -> None:
+        self._step = step
+
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncIterator[httpx.Request]:
+        sent = self._step(request)
+        yield await sent if inspect.isawaitable(sent) else sent
 
 
-def _bearer(request: httpx.Request) -> httpx.Request:
+def _set_bearer(request: httpx.Request) -> httpx.Request:
     request.headers["authorization"] = "Bearer tok"
     return request
+
+
+# The base httpx.Auth sends the request unchanged.
+_passthrough = httpx.Auth()
 
 
 def _hmac(key: bytes, message: str) -> bytes:
@@ -334,7 +345,7 @@ class TestTimeout:
             raise error
 
         with pytest.raises(TimeoutError) as caught:
-            await _create(auth=auth, http_client=_fake_client()).ask("state", _QUESTIONS)
+            await _create(auth=_Auth(auth), http_client=_fake_client()).ask("state", _QUESTIONS)
 
         assert caught.value is error
         assert not isinstance(caught.value, httpx.TimeoutException)
@@ -400,7 +411,7 @@ class TestAuth:
             return request
 
         captured: list[httpx.Request] = []
-        await _create(auth=auth, http_client=_fake_client(captured=captured)).ask("state", _QUESTIONS)
+        await _create(auth=_Auth(auth), http_client=_fake_client(captured=captured)).ask("state", _QUESTIONS)
 
         assert str(captured[0].url) == _LOCAL_ENDPOINT
         assert captured[0].headers["authorization"] == "Bearer tok"
@@ -421,7 +432,7 @@ class TestAuth:
             )
 
         captured: list[httpx.Request] = []
-        await _create(auth=auth, http_client=_fake_client(captured=captured)).ask("state", _QUESTIONS)
+        await _create(auth=_Auth(auth), http_client=_fake_client(captured=captured)).ask("state", _QUESTIONS)
 
         assert str(captured[0].url) == f"{_LAMBDA_ENDPOINT}?version=live"
         assert captured[0].headers["authorization"] == "Bearer tok"
@@ -436,7 +447,9 @@ class TestAuth:
             return request
 
         captured: list[httpx.Request] = []
-        decision = _create(auth=auth, headers={"x-api-key": "key-1"}, http_client=_fake_client(captured=captured))
+        decision = _create(
+            auth=_Auth(auth), headers={"x-api-key": "key-1"}, http_client=_fake_client(captured=captured)
+        )
 
         await decision.ask("state", _QUESTIONS)
 
@@ -458,7 +471,7 @@ class TestAuth:
 
         captured: list[httpx.Request] = []
         decision = _create(
-            auth=auth,
+            auth=_Auth(auth),
             headers={"content-type": "text/plain", "Authorization": "Bearer other"},
             http_client=_fake_client(captured=captured),
         )
@@ -475,7 +488,7 @@ class TestAuth:
             return request
 
         captured: list[httpx.Request] = []
-        decision = _create(auth=auth, http_client=_fake_client(captured=captured))
+        decision = _create(auth=_Auth(auth), http_client=_fake_client(captured=captured))
 
         with pytest.raises(ValueError) as caught:
             await decision.ask("state", _QUESTIONS)
@@ -485,17 +498,12 @@ class TestAuth:
         assert captured == []
 
     @pytest.mark.asyncio
-    async def test_rejects_an_auth_that_returns_no_request(self):
-        decision = _create(auth=lambda request: None, http_client=_fake_client())
-
-        with pytest.raises(TypeError, match="HttpDecisionModel auth must return an httpx.Request"):
-            await decision.ask("state", _QUESTIONS)
-
-    @pytest.mark.asyncio
     async def test_rejects_a_request_that_auth_points_at_plain_http(self):
         captured: list[httpx.Request] = []
         decision = _create(
-            auth=lambda request: httpx.Request("POST", "http://example.com/v1/systemone", content=request.content),
+            auth=_Auth(
+                lambda request: httpx.Request("POST", "http://example.com/v1/systemone", content=request.content)
+            ),
             http_client=_fake_client(captured=captured),
         )
 
@@ -512,7 +520,7 @@ class TestAuth:
             raise RuntimeError("token expired")
 
         captured: list[httpx.Request] = []
-        decision = _create(auth=auth, http_client=_fake_client(captured=captured))
+        decision = _create(auth=_Auth(auth), http_client=_fake_client(captured=captured))
 
         with pytest.raises(RuntimeError, match="^token expired$"):
             await decision.ask("state", _QUESTIONS)
@@ -526,10 +534,10 @@ class TestAuth:
             return httpx.Request("POST", "http://other-decider:8000/v1/systemone", content=request.content)
 
         with pytest.raises(ValueError, match="auth and headers require an https endpoint"):
-            _create(endpoint=endpoint, auth=auth, allow_insecure_http=False)
+            _create(endpoint=endpoint, auth=_Auth(auth), allow_insecure_http=False)
         captured: list[httpx.Request] = []
         await _create(
-            endpoint=endpoint, auth=auth, allow_insecure_http=True, http_client=_fake_client(captured=captured)
+            endpoint=endpoint, auth=_Auth(auth), allow_insecure_http=True, http_client=_fake_client(captured=captured)
         ).ask("state", _QUESTIONS)
 
         assert str(captured[0].url) == "http://other-decider:8000/v1/systemone"
@@ -538,7 +546,7 @@ class TestAuth:
     async def test_rejects_unsupported_protocols_returned_by_auth_even_with_insecure_http_enabled(self):
         captured: list[httpx.Request] = []
         decision = _create(
-            auth=lambda request: httpx.Request("POST", "ftp://localhost/v1/systemone", content=request.content),
+            auth=_Auth(lambda request: httpx.Request("POST", "ftp://localhost/v1/systemone", content=request.content)),
             allow_insecure_http=True,
             http_client=_fake_client(captured=captured),
         )
@@ -583,7 +591,7 @@ class TestAuth:
         client = _fake_client(captured=captured)
         client.auth = httpx.BasicAuth("client", "secret")
 
-        await _create(auth=_bearer, http_client=client).ask("state", _QUESTIONS)
+        await _create(auth=_Auth(_set_bearer), http_client=client).ask("state", _QUESTIONS)
 
         assert captured[0].headers["authorization"] == "Bearer tok"
 
@@ -1156,11 +1164,8 @@ class TestConstructorValidation:
                 ValueError,
                 "endpoint must not contain credentials: use auth instead",
             ),
-            (
-                {"auth": {"type": "bearer", "token": "t"}},
-                TypeError,
-                "auth must be an httpx.Auth or a callable that takes and returns an httpx.Request",
-            ),
+            ({"auth": {"type": "bearer", "token": "t"}}, TypeError, "auth must be an httpx.Auth$"),
+            ({"auth": _set_bearer}, TypeError, "auth must be an httpx.Auth$"),
             (
                 {"endpoint": "http://example.com/v1/systemone", "auth": _passthrough},
                 ValueError,
@@ -1195,7 +1200,8 @@ class TestConstructorValidation:
             "endpoint-host-with-space",
             "endpoint-without-scheme",
             "credentials-in-endpoint",
-            "auth-not-callable",
+            "auth-not-httpx-auth",
+            "auth-as-a-function",
             "auth-over-remote-http",
             "auth-over-http-to-localhost-prefix",
             "sigv4-over-remote-http",
@@ -1218,6 +1224,15 @@ class TestConstructorValidation:
 
     def test_allows_a_signature_header_name_without_sigv4(self):
         _create(headers={"x-amz-date": "x"})
+
+
+def test_exports_the_model_and_sigv4_auth_lazily():
+    import strands.decisions
+
+    assert strands.decisions.HttpDecisionModel is HttpDecisionModel
+    assert strands.decisions.sigv4_auth is sigv4_auth
+    with pytest.raises(AttributeError):
+        strands.decisions.HttpDecisionModelAuth  # noqa: B018
 
 
 class TestSigV4AuthValidation:

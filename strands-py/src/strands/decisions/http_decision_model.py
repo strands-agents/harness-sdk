@@ -2,12 +2,11 @@
 
 import asyncio
 import hashlib
-import inspect
 import math
 import os
 import re
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
+from collections.abc import AsyncGenerator, Generator, Mapping
 from typing import Any
 from urllib.parse import unquote_plus
 
@@ -60,14 +59,6 @@ _UNSIGNABLE_HEADERS = frozenset(
     }
 )
 
-HttpDecisionModelAuth = httpx.Auth | Callable[[httpx.Request], httpx.Request | Awaitable[httpx.Request]]
-"""Authenticates each request: an ``httpx.Auth``, or a sync or async callable that receives the request
-about to be sent and returns it authenticated.
-
-It runs on every request under the request's ``timeout``. Every request it sends must still be https
-unless its host is loopback or ``allow_insecure_http`` is enabled.
-"""
-
 
 class HttpDecisionModel(DecisionModel):
     """Decision model backed by any server that speaks the System One wire format over HTTP.
@@ -98,13 +89,14 @@ class HttpDecisionModel(DecisionModel):
         )
 
         # An API Gateway route, with a token fetched per request.
-        async def bearer(request: httpx.Request) -> httpx.Request:
-            request.headers["Authorization"] = f"Bearer {await get_token()}"
-            return request
+        class BearerAuth(httpx.Auth):
+            async def async_auth_flow(self, request):
+                request.headers["Authorization"] = f"Bearer {await get_token()}"
+                yield request
 
-        gateway = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", auth=bearer)
+        gateway = HttpDecisionModel(endpoint="https://api.example.com/v1/systemone", auth=BearerAuth())
 
-        # Or any httpx.Auth, such as digest authentication.
+        # Or a pre-built httpx.Auth, such as digest authentication.
         digest = HttpDecisionModel(
             endpoint="https://api.example.com/v1/systemone", auth=httpx.DigestAuth(user, password)
         )
@@ -118,7 +110,7 @@ class HttpDecisionModel(DecisionModel):
         self,
         *,
         endpoint: str,
-        auth: HttpDecisionModelAuth | None = None,
+        auth: httpx.Auth | None = None,
         headers: Mapping[str, str] | None = None,
         allow_insecure_http: bool = False,
         default_min_confidence: float = _DEFAULT_MIN_CONFIDENCE,
@@ -129,10 +121,10 @@ class HttpDecisionModel(DecisionModel):
 
         Args:
             endpoint: Full URL, such as ``http://localhost:8000/v1/systemone``. It must not redirect.
-            auth: Authenticates each request: an ``httpx.Auth`` such as ``sigv4_auth(service="lambda")``,
-                or a sync or async callable that takes and returns an ``httpx.Request``. Every request
-                it sends must be https unless the host is loopback or ``allow_insecure_http`` is set,
-                with valid header values. It replaces ``http_client``'s own ``auth``.
+            auth: ``httpx.Auth`` that authenticates each request, such as ``sigv4_auth(service="lambda")``.
+                It runs under ``timeout``. Every request its flow sends must be https unless the host is
+                loopback or ``allow_insecure_http`` is set, with valid header values. It replaces
+                ``http_client``'s own ``auth``.
             headers: Static request headers, such as ``Authorization`` or ``x-api-key``. Treated as secrets.
             allow_insecure_http: Allow ``auth``, ``headers``, or ``http_client``'s ``auth`` over plain http
                 outside loopback. Defaults to ``False``.
@@ -149,19 +141,16 @@ class HttpDecisionModel(DecisionModel):
             ValueError: If the endpoint, headers, timeout, or confidence threshold is invalid, or
                 ``auth``, ``headers``, or ``http_client``'s ``auth`` is set for a plain http endpoint
                 that is not loopback without ``allow_insecure_http``.
-            TypeError: If ``auth`` is neither an ``httpx.Auth`` nor callable, or ``http_client`` is not an
-                ``httpx.AsyncClient``.
+            TypeError: If ``auth`` is not an ``httpx.Auth`` or ``http_client`` is not an ``httpx.AsyncClient``.
         """
         super().__init__()
         url = _parse_endpoint(endpoint)
         self._headers = _parse_headers(headers)
-        if auth is not None and not isinstance(auth, httpx.Auth) and not callable(auth):
-            raise TypeError(
-                f"{_CLASS_NAME} auth must be an httpx.Auth or a callable that takes and returns an httpx.Request"
-            )
+        if auth is not None and not isinstance(auth, httpx.Auth):
+            raise TypeError(f"{_CLASS_NAME} auth must be an httpx.Auth")
         if http_client is not None and not isinstance(http_client, httpx.AsyncClient):
             raise TypeError(f"{_CLASS_NAME} http_client must be an httpx.AsyncClient")
-        self._auth = None if auth is None else auth if isinstance(auth, httpx.Auth) else _CallableAuth(auth)
+        self._auth = auth
         self._http_client = http_client
         self._allow_insecure_http = allow_insecure_http is True
         if self._auth is not None or self._headers:
@@ -337,21 +326,6 @@ class _SigV4Auth(httpx.Auth):
         for name, value in signed.headers.items():
             request.headers[name] = value
         return request
-
-
-class _CallableAuth(httpx.Auth):
-    """Runs a sync or async callable ``auth``, which httpx's own function auth cannot await."""
-
-    def __init__(self, auth: Callable[[httpx.Request], httpx.Request | Awaitable[httpx.Request]]) -> None:
-        self._auth = auth
-
-    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        authenticated = self._auth(request)
-        if inspect.isawaitable(authenticated):
-            authenticated = await authenticated
-        if not isinstance(authenticated, httpx.Request):
-            raise TypeError(f"{_CLASS_NAME} auth must return an httpx.Request")
-        yield authenticated
 
 
 class _CheckedAuth(httpx.Auth):
