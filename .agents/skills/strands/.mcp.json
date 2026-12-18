@@ -1,8 +1,14 @@
 {
   "mcpServers": {
     "strands-docs": {
-      "command": "uvx",
-      "args": ["--from", "strands-agents-mcp-server==0.3.0", "strands-agents-mcp-server"]
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory", "${CLAUDE_PLUGIN_ROOT}",
+        "--project", "${CLAUDE_PLUGIN_ROOT}",
+        "--frozen", "--isolated", "--no-dev", "--no-build", "--no-config", "--no-python-downloads",
+        "${CLAUDE_PLUGIN_ROOT}/strands_docs.py"
+      ]
     }
   }
 }

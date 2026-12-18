@@ -17,6 +17,12 @@
     "typescript"
   ],
   "skills": "./skills/",
+  "mcpServers": {
+    "strands-docs": {
+      "command": "uvx",
+      "args": ["--from", "strands-agents-mcp-server==0.3.0", "strands-agents-mcp-server"]
+    }
+  },
   "interface": {
     "displayName": "Strands Agents",
     "shortDescription": "Build agents with Strands",
