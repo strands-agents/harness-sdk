@@ -506,7 +506,7 @@ async def test_execute_creates_task_when_none_exists(mock_strands_agent, mock_re
     mock_message.parts = [Part(text="Test input")]
     mock_request_context.message = mock_message
 
-    with patch("strands.multiagent.a2a.executor.new_task_from_user_message") as mock_new_task:
+    with patch("strands.multiagent.a2a._compat.new_task") as mock_new_task:
         mock_new_task.return_value = MagicMock(id="new-task-id", context_id="new-context-id")
 
         await executor.execute(mock_request_context, mock_event_queue)
@@ -713,7 +713,7 @@ def test_convert_a2a_parts_to_content_blocks_data_part_serialization_error():
 
     part = new_data_part({"key": "value"})
 
-    with patch("strands.multiagent.a2a.executor.MessageToDict", side_effect=Exception("boom")):
+    with patch("strands.multiagent.a2a._compat.MessageToDict", side_effect=Exception("boom")):
         # Should not raise an exception, should handle gracefully
         result = executor._convert_a2a_parts_to_content_blocks([part])
 
@@ -1118,7 +1118,7 @@ async def test_invocation_state_context_when_no_task(mock_strands_agent, mock_re
 
     executor = StrandsA2AExecutor(mock_strands_agent)
 
-    with patch("strands.multiagent.a2a.executor.new_task_from_user_message") as mock_new_task:
+    with patch("strands.multiagent.a2a._compat.new_task") as mock_new_task:
         mock_new_task.return_value = MagicMock(id="generated-id", context_id="generated-ctx")
         await executor.execute(mock_request_context, mock_event_queue)
 

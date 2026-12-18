@@ -19,13 +19,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from a2a.helpers import new_data_part, new_task_from_user_message, new_text_message, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
-from a2a.types import Part, TaskState
-from a2a.utils.errors import A2AError, InternalError, InvalidParamsError, UnsupportedOperationError
-from google.protobuf.json_format import MessageToDict
+from a2a.types import Part
 
 from ...agent.agent import Agent as SAAgent
 from ...agent.agent_result import AgentResult as SAAgentResult
@@ -44,6 +41,8 @@ from ...types.media import (
     VideoContent,
     VideoSource,
 )
+from . import _compat
+from ._compat import ProtocolError
 
 logger = logging.getLogger(__name__)
 
@@ -84,32 +83,6 @@ def _jsonable(value: Any) -> Any:
     # A non-finite float is not valid JSON, and a protobuf ``Value`` that holds one fails to
     # serialize. Each one degrades to its string form, so a structured reason keeps its shape.
     return json.loads(encoded, parse_constant=lambda name: str(float(name)))
-
-
-# Every whole number up to this magnitude is exactly one double, so it survives a protobuf ``Value``.
-_MAX_EXACT_INT = 2**53
-
-
-def _restore_ints(value: Any) -> Any:
-    """Turn the whole-number floats of a decoded protobuf ``Value`` back into ints, at any depth.
-
-    A ``Value`` holds every number as a double, so the ``3`` a peer sent decodes as ``3.0`` and
-    breaks code that indexes or counts with it. JSON does not tell ``3`` from ``3.0`` either, so
-    the int is the faithful reading. A float that a peer sent as ``3.0`` on purpose also becomes
-    ``3``, which compares equal.
-    """
-    if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_EXACT_INT:
-        return int(value)
-    if isinstance(value, dict):
-        return {key: _restore_ints(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_restore_ints(item) for item in value]
-    return value
-
-
-def _data_part_to_python(part: Part) -> Any:
-    """Decode the structured data of a data Part into plain Python values."""
-    return _restore_ints(MessageToDict(part.data))
 
 
 class _AgentRunError(Exception):
@@ -335,8 +308,8 @@ class StrandsA2AExecutor(AgentExecutor):
         if _is_interrupt_resume(prompt):
             self._validate_interrupt_resume(agent, cast(list[InterruptResponseContent], prompt))
         elif agent._interrupt_state.activated:
-            raise InvalidParamsError(
-                message="Task is awaiting an interrupt response and cannot accept a new message"
+            raise _compat.invalid_params(
+                "Task is awaiting an interrupt response and cannot accept a new message"
             ) from None
 
         try:
@@ -354,7 +327,7 @@ class StrandsA2AExecutor(AgentExecutor):
                 await self._handle_interrupt_result(result, updater)
             else:
                 await self._handle_agent_result(result, updater, stream_state)
-        except A2AError as error:
+        except ProtocolError as error:
             # An agent that calls a remote A2A peer surfaces that peer's error. It fails this task;
             # it is not an error in the request this server received.
             logger.exception("Error in streaming execution")
@@ -383,17 +356,19 @@ class StrandsA2AExecutor(AgentExecutor):
             InvalidParamsError: If the request carries malformed or unresolvable parameters.
             InternalError: If the request is missing required content.
             UnsupportedOperationError: If the operation is not supported in the current state.
+
+            On a2a-sdk 0.3 each of these arrives wrapped in a ``ServerError``.
         """
         task = context.current_task
         if not task:
-            task = new_task_from_user_message(context.message)  # type: ignore
+            task = _compat.new_task(context.message)  # type: ignore[arg-type]
             await event_queue.enqueue_event(task)
 
         updater = TaskUpdater(event_queue, task.id, task.context_id)
 
         try:
             await self._execute_streaming(context, updater)
-        except A2AError:
+        except ProtocolError:
             # A protocol error in this request (missing input, bad params). An A2A error raised while
             # the agent runs arrives as ``_AgentRunError`` instead and fails the task below.
             raise
@@ -405,7 +380,7 @@ class StrandsA2AExecutor(AgentExecutor):
             try:
                 await updater.cancel(
                     message=updater.new_agent_message(
-                        parts=[new_text_part("Task cancelled due to connection termination")]
+                        parts=[_compat.text_part("Task cancelled due to connection termination")]
                     )
                 )
             except RuntimeError:
@@ -416,7 +391,9 @@ class StrandsA2AExecutor(AgentExecutor):
             # Agent execution failures transition to failed state
             logger.exception("task_id=<%s> | agent execution failed, transitioning to failed state", task.id)
             try:
-                await updater.failed(message=updater.new_agent_message(parts=[new_text_part("Agent execution failed")]))
+                await updater.failed(
+                    message=updater.new_agent_message(parts=[_compat.text_part("Agent execution failed")])
+                )
             except RuntimeError:
                 # Task already in terminal state (e.g., completed before error in cleanup)
                 logger.debug("task_id=<%s> | task already in terminal state, cannot transition to failed", task.id)
@@ -436,7 +413,7 @@ class StrandsA2AExecutor(AgentExecutor):
             InvalidParamsError: If the message carries malformed interrupt responses.
         """
         if not (context.message and hasattr(context.message, "parts")):
-            raise InternalError(message="Request message is missing or has no parts") from None
+            raise _compat.internal_error("Request message is missing or has no parts") from None
 
         # Interrupt responses resume a parked task, so they are recognized before the generic
         # conversion below would flatten them into text.
@@ -444,7 +421,7 @@ class StrandsA2AExecutor(AgentExecutor):
         if prompt is None:
             prompt = self._convert_a2a_parts_to_content_blocks(context.message.parts)
             if not prompt:
-                raise InternalError(message="No valid content found in request message parts") from None
+                raise _compat.internal_error("No valid content found in request message parts") from None
 
         if not self.enable_a2a_compliant_streaming:
             warnings.warn(
@@ -465,7 +442,7 @@ class StrandsA2AExecutor(AgentExecutor):
         # The framework always populates context_id before execute() runs; isolation is keyed on it.
         context_id = context.context_id
         if not context_id:
-            raise InternalError(message="Request is missing a context_id") from None
+            raise _compat.internal_error("Request is missing a context_id") from None
 
         if self._agent_factory is not None:
             await self._run_with_context_agent(context_id, prompt, invocation_state, updater, stream_state)
@@ -507,9 +484,9 @@ class StrandsA2AExecutor(AgentExecutor):
             input_message = "Agent requires additional input to continue"
 
         # The text Part stays first so clients that only read prose are unaffected.
-        parts = [new_text_part(input_message)]
+        parts = [_compat.text_part(input_message)]
         if pending_interrupts:
-            parts.append(new_data_part({INTERRUPTS_KEY: pending_interrupts}))
+            parts.append(_compat.data_part({INTERRUPTS_KEY: pending_interrupts}))
 
         await updater.requires_input(message=updater.new_agent_message(parts=parts))
 
@@ -533,7 +510,7 @@ class StrandsA2AExecutor(AgentExecutor):
             if text_content := event["data"]:
                 if stream_state is not None:
                     await updater.add_artifact(
-                        [new_text_part(text_content)],
+                        [_compat.text_part(text_content)],
                         artifact_id=stream_state.artifact_id,
                         name="agent_response",
                         append=not stream_state.is_first_chunk,
@@ -542,12 +519,8 @@ class StrandsA2AExecutor(AgentExecutor):
                 else:
                     # Legacy use update_status with agent message
                     await updater.update_status(
-                        TaskState.TASK_STATE_WORKING,
-                        new_text_message(
-                            text_content,
-                            context_id=updater.context_id,
-                            task_id=updater.task_id,
-                        ),
+                        _compat.WORKING,
+                        _compat.agent_text_message(text_content, updater.context_id, updater.task_id),
                     )
 
     async def _handle_agent_result(
@@ -572,14 +545,14 @@ class StrandsA2AExecutor(AgentExecutor):
             if stream_state.is_first_chunk:
                 final_content = str(result) if result else ""
                 await updater.add_artifact(
-                    [new_text_part(final_content)],
+                    [_compat.text_part(final_content)],
                     artifact_id=stream_state.artifact_id,
                     name="agent_response",
                     last_chunk=True,
                 )
             else:
                 await updater.add_artifact(
-                    [new_text_part("")],
+                    [_compat.text_part("")],
                     artifact_id=stream_state.artifact_id,
                     name="agent_response",
                     append=True,
@@ -587,7 +560,7 @@ class StrandsA2AExecutor(AgentExecutor):
                 )
         elif final_content := str(result):
             await updater.add_artifact(
-                [new_text_part(final_content)],
+                [_compat.text_part(final_content)],
                 name="agent_response",
             )
         await updater.complete()
@@ -613,7 +586,7 @@ class StrandsA2AExecutor(AgentExecutor):
         task = context.current_task
         if not task:
             logger.warning("context_id=<%s> | cancel requested but no current task found", context.context_id)
-            raise UnsupportedOperationError() from None
+            raise _compat.unsupported_operation() from None
 
         # Cooperatively cancel the agent's execution (best-effort). In factory mode, resolve the
         # agent for this context; in single-agent mode, the shared agent.
@@ -631,12 +604,12 @@ class StrandsA2AExecutor(AgentExecutor):
 
         try:
             await updater.cancel(
-                message=updater.new_agent_message(parts=[new_text_part("Task cancelled by client request")])
+                message=updater.new_agent_message(parts=[_compat.text_part("Task cancelled by client request")])
             )
         except RuntimeError:
             # TaskUpdater raises RuntimeError when task is already in a terminal state
             logger.warning("task_id=<%s> | cannot cancel, already in terminal state", task.id)
-            raise UnsupportedOperationError() from None
+            raise _compat.unsupported_operation() from None
 
     def _get_file_type_from_mime_type(
         self, mime_type: str | None
@@ -738,10 +711,10 @@ class StrandsA2AExecutor(AgentExecutor):
         an ordinary data Part still reaches the generic content-block path unchanged.
 
         Note:
-            A2A data parts use protobuf ``Value``, which has no integer type — all numbers are
-            IEEE 754 doubles. A whole number is turned back into an ``int`` (see
-            ``_restore_ints``), so an integer a peer sent (e.g. ``3``) arrives as ``3``, as it did
-            on the v0.3 wire. The one difference is that ``3.0`` also arrives as ``3``.
+            On a2a-sdk 1.x, data parts use protobuf ``Value``, which has no integer type — all
+            numbers are IEEE 754 doubles. A whole number is turned back into an ``int``, so an
+            integer a peer sent (e.g. ``3``) arrives as ``3``, as it does on a2a-sdk 0.3. The one
+            difference is that ``3.0`` also arrives as ``3``.
 
         Args:
             parts: List of A2A Part objects from the inbound message.
@@ -759,32 +732,32 @@ class StrandsA2AExecutor(AgentExecutor):
         unrelated_parts = 0
 
         for part in parts:
-            data = _data_part_to_python(part) if part.HasField("data") else None
+            data = _compat.part_data(part)
             if not isinstance(data, dict) or INTERRUPT_RESPONSE_KEY not in data:
                 unrelated_parts += 1
                 continue
 
             response = data[INTERRUPT_RESPONSE_KEY]
             if not isinstance(response, dict):
-                raise InvalidParamsError(
-                    message=f"'{INTERRUPT_RESPONSE_KEY}' must be an object with 'interruptId' and 'response'"
+                raise _compat.invalid_params(
+                    f"'{INTERRUPT_RESPONSE_KEY}' must be an object with 'interruptId' and 'response'"
                 ) from None
 
             interrupt_id = response.get("interruptId")
             if not isinstance(interrupt_id, str) or not interrupt_id:
-                raise InvalidParamsError(message="Interrupt response is missing a non-empty 'interruptId'") from None
+                raise _compat.invalid_params("Interrupt response is missing a non-empty 'interruptId'") from None
 
             # `Interrupt.response` of None means "not yet answered", so a null answer would leave
             # the interrupt unsatisfied and re-raise it — the client would see an identical
             # input_required and no error. Falsy answers such as False are fine.
             if response.get("response") is None:
-                raise InvalidParamsError(
-                    message=f"Interrupt response for '{interrupt_id}' must provide a non-null 'response'"
+                raise _compat.invalid_params(
+                    f"Interrupt response for '{interrupt_id}' must provide a non-null 'response'"
                 ) from None
 
             # Two answers for one interrupt are ambiguous; reject rather than silently choosing one.
             if interrupt_id in seen_ids:
-                raise InvalidParamsError(message=f"Duplicate interrupt response for '{interrupt_id}'") from None
+                raise _compat.invalid_params(f"Duplicate interrupt response for '{interrupt_id}'") from None
 
             seen_ids.add(interrupt_id)
             responses.append(
@@ -799,8 +772,8 @@ class StrandsA2AExecutor(AgentExecutor):
         # The agent resumes from interrupt responses alone; delivering both would mean dropping the
         # conversational content, which is exactly the silent behavior the resume path must avoid.
         if unrelated_parts:
-            raise InvalidParamsError(
-                message="A message carrying interrupt responses must not contain other content parts"
+            raise _compat.invalid_params(
+                "A message carrying interrupt responses must not contain other content parts"
             ) from None
 
         logger.debug("interrupt_ids=<%s> | extracted interrupt responses from request", sorted(seen_ids))
@@ -820,7 +793,7 @@ class StrandsA2AExecutor(AgentExecutor):
         interrupt_state = agent._interrupt_state
 
         if not interrupt_state.activated:
-            raise InvalidParamsError(message="Received interrupt responses but no interrupt is pending") from None
+            raise _compat.invalid_params("Received interrupt responses but no interrupt is pending") from None
 
         unknown_ids = sorted(
             content["interruptResponse"]["interruptId"]
@@ -828,7 +801,7 @@ class StrandsA2AExecutor(AgentExecutor):
             if content["interruptResponse"]["interruptId"] not in interrupt_state.interrupts
         )
         if unknown_ids:
-            raise InvalidParamsError(message=f"No pending interrupt matches id(s): {', '.join(unknown_ids)}") from None
+            raise _compat.invalid_params(f"No pending interrupt matches id(s): {', '.join(unknown_ids)}") from None
 
     def _convert_a2a_parts_to_content_blocks(self, parts: Sequence[Part]) -> list[ContentBlock]:
         """Convert A2A message parts to Strands ContentBlocks.
@@ -843,16 +816,20 @@ class StrandsA2AExecutor(AgentExecutor):
 
         for part in parts:
             try:
-                if part.HasField("text"):
-                    content_blocks.append(ContentBlock(text=part.text))
+                text = _compat.part_text(part)
+                file = _compat.part_file(part) if text is None else None
+                data = _compat.part_data(part) if text is None and file is None else None
 
-                elif part.HasField("raw"):
-                    mime_type = part.media_type or None
-                    raw_file_name = part.filename or "FileNameNotProvided"
+                if text is not None:
+                    content_blocks.append(ContentBlock(text=text))
+
+                elif file is not None and file.data is not None:
+                    mime_type = file.media_type
+                    raw_file_name = file.filename or "FileNameNotProvided"
                     file_name = self._strip_file_extension(raw_file_name)
                     file_type = self._get_file_type_from_mime_type(mime_type)
                     file_format = self._get_file_format_from_mime_type(mime_type, file_type)
-                    raw_bytes = part.raw
+                    raw_bytes = file.data
 
                     if file_type == "audio":
                         content_blocks.append(
@@ -892,19 +869,19 @@ class StrandsA2AExecutor(AgentExecutor):
                             )
                         )
 
-                elif part.HasField("url"):
-                    mime_type = part.media_type or None
-                    raw_file_name = part.filename or "FileNameNotProvided"
+                elif file is not None and file.url:
+                    mime_type = file.media_type
+                    raw_file_name = file.filename or "FileNameNotProvided"
                     file_name = self._strip_file_extension(raw_file_name)
                     # For URL files, create a text representation since Strands ContentBlocks expect bytes
                     content_blocks.append(
-                        ContentBlock(text=f"[File: {file_name} ({mime_type})] - Referenced file at: {part.url}")
+                        ContentBlock(text=f"[File: {file_name} ({mime_type})] - Referenced file at: {file.url}")
                     )
 
-                elif part.HasField("data"):
+                elif data is not None:
                     # Handle a data Part - convert structured data to JSON text
                     try:
-                        data_text = json.dumps(_data_part_to_python(part), indent=2)
+                        data_text = json.dumps(data, indent=2)
                         content_blocks.append(ContentBlock(text=f"[Structured Data]\n{data_text}"))
                     except Exception:
                         logger.exception("Failed to serialize data part")

@@ -269,6 +269,8 @@ warn_no_return = true
 warn_unreachable = true
 follow_untyped_imports = true
 ignore_missing_imports = false
+# mypy checks against the installed a2a-sdk line (1.x); the a2a-sdk 0.3 branches run in the 0.3 CI jobs.
+always_true = ["A2A_V1"]
 
 [[tool.mypy.overrides]]
 module = "strands.bidi.models.openai.live"

@@ -205,6 +205,7 @@ def test_import_without_protobuf_names_the_a2a_extra(monkeypatch):
         "strands.vended_tools.a2a_client._import_probe", a2a_client_module.__file__
     )
     monkeypatch.setitem(sys.modules, "google.protobuf.json_format", None)
+    monkeypatch.delitem(sys.modules, "strands.multiagent.a2a._compat")
 
     with pytest.raises(ImportError, match="requires the 'a2a' extra"):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))

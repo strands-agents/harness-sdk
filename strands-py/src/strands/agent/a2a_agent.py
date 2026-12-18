@@ -15,9 +15,10 @@ from typing import Any
 
 import httpx
 from a2a.client import A2ACardResolver, ClientConfig, ClientFactory
-from a2a.types import AgentCard, SendMessageRequest
+from a2a.types import AgentCard
 
 from .._async import run_async
+from ..multiagent.a2a import _compat
 from ..multiagent.a2a._converters import convert_input_to_message, convert_responses_to_agent_result
 from ..types._events import AgentResultEvent
 from ..types.a2a import A2AResponse, A2AStreamEvent
@@ -146,9 +147,10 @@ class A2AAgent(AgentBase):
 
         Yields:
             An async iterator that yields events. Each event is a dictionary:
-                - A2AStreamEvent: {"type": "a2a_stream", "event": StreamResponse}
-                  where the StreamResponse carries exactly one of a task, message,
-                  status_update, or artifact_update.
+                - A2AStreamEvent: {"type": "a2a_stream", "event": A2AResponse}, the raw
+                  response of the installed a2a-sdk: on 1.x a StreamResponse that carries
+                  exactly one of a task, message, status_update, or artifact_update; on 0.3
+                  a (Task, update) tuple or a Message.
                 - AgentResultEvent: {"result": AgentResult} - always emitted last.
 
         Raises:
@@ -220,27 +222,28 @@ class A2AAgent(AgentBase):
         """
         agent_card = await self.get_agent_card()
 
-        # Each client is closed after its message. Closing leaves an ``httpx_client`` that came in
-        # through a ``ClientConfig`` open, and closes the one a ``ClientFactory`` made on its own.
+        # Each client is closed after its message, and an ``httpx_client`` that came in through a
+        # ``ClientConfig`` stays open; ``client_session`` resolves how each a2a-sdk line closes.
         if self._a2a_client_factory is not None:
             client = self._a2a_client_factory.create(agent_card)
-            async with client:
-                yield client
+            async with _compat.client_session(client, owns_transport=False) as session:
+                yield session
             return
 
         if self._client_config is not None:
             config = dataclasses.replace(self._client_config, streaming=True)
             client = ClientFactory(config).create(agent_card)
-            async with client:
-                yield client
+            owns_transport = self._client_config.httpx_client is None
+            async with _compat.client_session(client, owns_transport=owns_transport) as session:
+                yield session
             return
 
         # No client_config — create a managed httpx client, consistent with get_agent_card() path
         async with httpx.AsyncClient(timeout=self.timeout) as httpx_client:
             config = ClientConfig(httpx_client=httpx_client, streaming=True)
             client = ClientFactory(config).create(agent_card)
-            async with client:
-                yield client
+            async with _compat.client_session(client, owns_transport=False) as session:
+                yield session
 
     async def _send_message(self, prompt: AgentInput) -> AsyncIterator[A2AResponse]:
         """Send message to A2A agent.
@@ -249,7 +252,7 @@ class A2AAgent(AgentBase):
             prompt: Input to send to the agent.
 
         Yields:
-            A2A StreamResponse events.
+            The responses of the A2A client stream.
 
         Raises:
             ValueError: If prompt is None.
@@ -258,9 +261,8 @@ class A2AAgent(AgentBase):
             raise ValueError("prompt is required for A2AAgent")
 
         message = convert_input_to_message(prompt)
-        request = SendMessageRequest(message=message)
         logger.debug("agent=<%s>, endpoint=<%s> | sending message", self.name, self.endpoint)
 
         async with self._get_a2a_client() as client:
-            async for response in client.send_message(request):
+            async for response in _compat.send_message(client, message):
                 yield response

@@ -6,38 +6,32 @@ from typing import cast
 from uuid import uuid4
 
 from a2a.types import Message as A2AMessage
-from a2a.types import Part, Role, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus
+from a2a.types import Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus
 
 from ...agent.agent_result import AgentResult
 from ...telemetry.metrics import EventLoopMetrics
 from ...types._mime import _MEDIA_MIME_TYPES
-from ...types.a2a import A2AResponse
 from ...types.agent import AgentInput
 from ...types.content import ContentBlock, Message
 from ...types.event_loop import StopReason
 from ...types.media import AudioSource, DocumentSource, ImageSource, VideoSource
+from . import _compat
+from ._compat import A2AResponse
 
 # Mapping from A2A TaskState to Strands stop_reason
 _STATE_TO_STOP_REASON: dict[TaskState, StopReason] = {
-    TaskState.TASK_STATE_COMPLETED: "end_turn",
-    TaskState.TASK_STATE_FAILED: "end_turn",
-    TaskState.TASK_STATE_CANCELED: "end_turn",
-    TaskState.TASK_STATE_REJECTED: "end_turn",
-    TaskState.TASK_STATE_INPUT_REQUIRED: "interrupt",
-    TaskState.TASK_STATE_AUTH_REQUIRED: "interrupt",
+    _compat.COMPLETED: "end_turn",
+    _compat.FAILED: "end_turn",
+    _compat.CANCELED: "end_turn",
+    _compat.REJECTED: "end_turn",
+    _compat.INPUT_REQUIRED: "interrupt",
+    _compat.AUTH_REQUIRED: "interrupt",
 }
 
 
 def _task_state_to_str(task_state: TaskState) -> str:
-    """Render a TaskState as the kebab-case string stored in ``AgentResult.state["a2a_task_state"]``.
-
-    TaskState's protobuf enum names are SCREAMING_SNAKE_CASE (e.g. ``TASK_STATE_INPUT_REQUIRED``);
-    this renders the kebab-case form (e.g. ``"input-required"``) that existing Strands callers expect.
-    """
-    if task_state == TaskState.TASK_STATE_UNSPECIFIED:
-        return "unknown"
-    name: str = TaskState.Name(task_state)  # type: ignore[attr-defined]
-    return name.removeprefix("TASK_STATE_").lower().replace("_", "-")
+    """Render a TaskState as the kebab-case string stored in ``AgentResult.state["a2a_task_state"]``."""
+    return _compat.task_state_name(task_state)
 
 
 def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
@@ -55,11 +49,7 @@ def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
     message_id = uuid4().hex
 
     if isinstance(prompt, str):
-        return A2AMessage(
-            role=Role.ROLE_USER,
-            parts=[Part(text=prompt)],
-            message_id=message_id,
-        )
+        return _compat.user_message([_compat.text_part(prompt)], message_id)
 
     if isinstance(prompt, list) and prompt and (isinstance(prompt[0], dict)):
         # Check for interrupt responses - not supported in A2A
@@ -71,18 +61,10 @@ def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
                 if msg.get("role") == "user":
                     content = cast(list[ContentBlock], msg.get("content", []))
                     parts = convert_content_blocks_to_parts(content)
-                    return A2AMessage(
-                        role=Role.ROLE_USER,
-                        parts=parts,
-                        message_id=message_id,
-                    )
+                    return _compat.user_message(parts, message_id)
         else:
             parts = convert_content_blocks_to_parts(prompt)
-            return A2AMessage(
-                role=Role.ROLE_USER,
-                parts=parts,
-                message_id=message_id,
-            )
+            return _compat.user_message(parts, message_id)
 
     raise ValueError(f"Unsupported input type: {type(prompt)}")
 
@@ -90,7 +72,7 @@ def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
 def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[Part]:
     """Convert Strands ContentBlocks to A2A Parts.
 
-    Image, video, audio and document blocks with a byte source become raw file parts. Blocks of other types, and
+    Image, video, audio and document blocks with a byte source become file parts. Blocks of other types, and
     media blocks with any other source, are skipped.
 
     Args:
@@ -102,7 +84,7 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
     parts = []
     for block in content_blocks:
         if "text" in block:
-            parts.append(Part(text=block["text"]))
+            parts.append(_compat.text_part(block["text"]))
         elif "image" in block:
             file_part = _media_to_file_part("image", block["image"]["format"], block["image"]["source"])
             if file_part:
@@ -138,41 +120,45 @@ def _media_to_file_part(
         name: File name, set for documents.
 
     Returns:
-        A2A part carrying the raw bytes, or None if the source has no bytes.
+        A2A part carrying the bytes, or None if the source has no bytes.
     """
     if "bytes" not in source:
         return None
 
-    return Part(
-        raw=source["bytes"],
-        media_type=_MEDIA_MIME_TYPES[kind].get(media_format.lower(), ""),
-        filename=name or "",
-    )
+    return _compat.file_part(source["bytes"], _MEDIA_MIME_TYPES[kind].get(media_format.lower()), name)
 
 
 def _extract_task_state(response: A2AResponse) -> TaskState | None:
-    """Extract the task state carried by a single A2A StreamResponse, if any.
+    """Extract the task state carried by one response of the stream, if any.
 
     Args:
-        response: A single StreamResponse from the A2A event stream.
+        response: One response of the A2A client stream.
 
     Returns:
-        The TaskState if this response carries one (a ``task`` or ``status_update``), else None.
+        The TaskState if this response carries one (a task or a status update), else None.
     """
-    if response.HasField("status_update"):
-        return response.status_update.status.state
-    if response.HasField("task") and response.task.HasField("status"):
-        return response.task.status.state
+    item = _compat.stream_item(response)
+    return _item_task_state(item) if item is not None else None
+
+
+def _item_task_state(item: _compat.StreamItem) -> TaskState | None:
+    """Extract the task state a stream item carries, if any (a ``task`` or a ``status`` item)."""
+    if item.kind == "status":
+        state: TaskState = item.payload.state
+        return state
+    if item.kind == "task" and _compat.task_has_status(item.payload):
+        task_state: TaskState = item.payload.status.state
+        return task_state
     return None
 
 
-def _parts_to_content(parts: Sequence[Part]) -> list[ContentBlock]:
+def _parts_to_content(parts: Sequence[Part] | None) -> list[ContentBlock]:
     """Convert a sequence of A2A text Parts into Strands ContentBlocks.
 
     Drops non-text parts and empty-text parts (the latter appear as a content-less
     ``last_chunk`` marker on compliant-streaming artifact updates).
     """
-    return [{"text": part.text} for part in parts if part.HasField("text") and part.text]
+    return [{"text": text} for part in parts or () if (text := _compat.part_text(part))]
 
 
 def _task_snapshot_content(task: Task) -> list[ContentBlock]:
@@ -183,11 +169,11 @@ def _task_snapshot_content(task: Task) -> list[ContentBlock]:
     streamed reply. The status message of a ``completed`` task only matters when there is no
     artifact.
     """
-    artifact_content = [content for artifact in task.artifacts for content in _parts_to_content(artifact.parts)]
-    status_content = _parts_to_content(task.status.message.parts)
+    artifact_content = [content for artifact in task.artifacts or () for content in _parts_to_content(artifact.parts)]
+    status_content = _parts_to_content(_compat.status_message_parts(task.status))
     if not artifact_content:
         return status_content
-    if task.status.state in _STATE_TO_STOP_REASON and task.status.state != TaskState.TASK_STATE_COMPLETED:
+    if task.status.state in _STATE_TO_STOP_REASON and task.status.state != _compat.COMPLETED:
         return artifact_content + status_content
     return artifact_content
 
@@ -208,19 +194,25 @@ class _ResponseAccumulator:
     task_state: TaskState | None = None
 
     def ingest(self, response: A2AResponse) -> None:
-        """Fold one StreamResponse event into the accumulated content and task state."""
-        state = _extract_task_state(response)
+        """Fold one response of the stream into the accumulated content and task state."""
+        item = _compat.stream_item(response)
+        if item is None:
+            return
+        state = _item_task_state(item)
         if state is not None:
             self.task_state = state
+        if item.task is not None:
+            # A 0.3 client sends the task as accumulated so far with every update; it is the fallback content.
+            self.task_content = _task_snapshot_content(item.task)
 
-        if response.HasField("artifact_update"):
-            self._ingest_artifact_update(response.artifact_update)
-        elif response.HasField("status_update"):
-            self._ingest_status_update(response.status_update.status)
-        elif response.HasField("task"):
-            self.task_content = _task_snapshot_content(response.task)
-        elif response.HasField("message"):
-            self.message_content = _parts_to_content(response.message.parts)
+        if item.kind == "artifact":
+            self._ingest_artifact_update(item.payload)
+        elif item.kind == "status":
+            self._ingest_status_update(item.payload)
+        elif item.kind == "task":
+            self.task_content = _task_snapshot_content(item.payload)
+        else:
+            self.message_content = _parts_to_content(item.payload.parts)
 
     def _ingest_artifact_update(self, update: TaskArtifactUpdateEvent) -> None:
         """Fold one artifact_update event, honoring ``append`` (A2A: false/unset replaces)."""
@@ -236,9 +228,10 @@ class _ResponseAccumulator:
 
     def _ingest_status_update(self, status: TaskStatus) -> None:
         """Route a status_update's message: a terminal state carries actionable text, else narration."""
-        if not status.HasField("message"):
+        message_parts = _compat.status_message_parts(status)
+        if message_parts is None:
             return
-        parts_content = _parts_to_content(status.message.parts)
+        parts_content = _parts_to_content(message_parts)
         if status.state in _STATE_TO_STOP_REASON:
             self.terminal_message_content = parts_content
         else:

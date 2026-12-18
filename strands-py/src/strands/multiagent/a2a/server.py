@@ -10,17 +10,24 @@ from urllib.parse import urlparse
 
 import uvicorn
 from a2a.server.events import QueueManager
-from a2a.server.request_handlers import LegacyRequestHandler
-from a2a.server.routes import add_a2a_routes_to_fastapi, create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, PushNotificationConfigStore, PushNotificationSender, TaskStore
-from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
-from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
+from a2a.types import AgentCapabilities, AgentCard, AgentSkill
 from fastapi import FastAPI
 from starlette.applications import Starlette
 from starlette.routing import BaseRoute
 
 from ...agent.agent import Agent as SAAgent
+from ._compat import A2A_V1
 from .executor import AgentFactory, StrandsA2AExecutor
+
+if A2A_V1:
+    from a2a.server.request_handlers import LegacyRequestHandler
+    from a2a.server.routes import add_a2a_routes_to_fastapi, create_agent_card_routes, create_jsonrpc_routes
+    from a2a.types import AgentInterface
+    from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
+else:
+    from a2a.server.apps import A2AFastAPIApplication, A2AStarletteApplication
+    from a2a.server.request_handlers import DefaultRequestHandler
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +105,9 @@ class A2AServer:
 
         Raises:
             ValueError: If neither or both of ``agent``/``agent_factory`` are provided, if
-                ``max_contexts`` is less than 1, or if the agent's ``name`` or ``description``
-                is None or empty (the AgentCard is validated at construction time).
+                ``max_contexts`` is less than 1, or, on a2a-sdk 1.x, if the agent's ``name`` or
+                ``description`` is None or empty (1.x validates the AgentCard at construction time;
+                0.3 raises the same error when the app is built).
         """
         if (agent is None) == (agent_factory is None):
             raise ValueError("Provide exactly one of 'agent' or 'agent_factory'.")
@@ -132,26 +140,36 @@ class A2AServer:
         self.capabilities = AgentCapabilities(streaming=True)
         self._agent_skills = skills
         self._agent_card_url: str | None = None
-        # The legacy handler of a2a-sdk 1.x keeps a task that the executor refuses a message for
-        # (an interrupt answer that names no pending interrupt) in its state, where the default
-        # handler fails the task, and it uses the given ``queue_manager``, which the default
-        # handler ignores.
-        self.request_handler = LegacyRequestHandler(
-            agent_executor=StrandsA2AExecutor(
-                agent,
-                agent_factory=agent_factory,
-                enable_a2a_compliant_streaming=enable_a2a_compliant_streaming,
-                max_contexts=max_contexts,
-            ),
-            task_store=task_store or InMemoryTaskStore(),
-            queue_manager=queue_manager,
-            push_config_store=push_config_store,
-            push_sender=push_sender,
-            # The handler keeps this copy of the card: a later change through the
-            # ``agent_card_url`` or ``agent_skills`` setter, or of ``capabilities``, reaches the
-            # served card and not the handler, which reads only capabilities and input modes.
-            agent_card=self.public_agent_card,
+        executor = StrandsA2AExecutor(
+            agent,
+            agent_factory=agent_factory,
+            enable_a2a_compliant_streaming=enable_a2a_compliant_streaming,
+            max_contexts=max_contexts,
         )
+        if A2A_V1:
+            # The legacy handler of a2a-sdk 1.x keeps a task that the executor refuses a message for
+            # (an interrupt answer that names no pending interrupt) in its state, where the default
+            # handler fails the task, and it uses the given ``queue_manager``, which the default
+            # handler ignores.
+            self.request_handler = LegacyRequestHandler(
+                agent_executor=executor,
+                task_store=task_store or InMemoryTaskStore(),
+                queue_manager=queue_manager,
+                push_config_store=push_config_store,
+                push_sender=push_sender,
+                # The handler keeps this copy of the card: a later change through the
+                # ``agent_card_url`` or ``agent_skills`` setter, or of ``capabilities``, reaches the
+                # served card and not the handler, which reads only capabilities and input modes.
+                agent_card=self.public_agent_card,
+            )
+        else:
+            self.request_handler = DefaultRequestHandler(
+                agent_executor=executor,
+                task_store=task_store or InMemoryTaskStore(),
+                queue_manager=queue_manager,
+                push_config_store=push_config_store,
+                push_sender=push_sender,
+            )
         logger.info("Strands' integration with A2A is experimental. Be aware of frequent breaking changes.")
 
     def _parse_public_url(self, url: str) -> tuple[str, str]:
@@ -191,6 +209,18 @@ class A2AServer:
             raise ValueError("A2A agent name cannot be None or empty")
         if not self.description:
             raise ValueError("A2A agent description cannot be None or empty")
+
+        if not A2A_V1:
+            return AgentCard(
+                name=self.name,
+                description=self.description,
+                url=self.agent_card_url,
+                version=self.version,
+                skills=self.agent_skills,
+                default_input_modes=["text/plain"],
+                default_output_modes=["text/plain"],
+                capabilities=self.capabilities,
+            )
 
         return AgentCard(
             name=self.name,
@@ -325,10 +355,15 @@ class A2AServer:
         Returns:
             Starlette: A Starlette application configured to serve this agent.
         """
-        starlette_kwargs = dict(app_kwargs or {})
-        card_routes, jsonrpc_routes = self._a2a_routes(starlette_kwargs)
-        routes = [*(starlette_kwargs.pop("routes", None) or []), *card_routes, *jsonrpc_routes]
-        a2a_app = Starlette(routes=routes, **starlette_kwargs)
+        if A2A_V1:
+            starlette_kwargs = dict(app_kwargs or {})
+            card_routes, jsonrpc_routes = self._a2a_routes(starlette_kwargs)
+            routes = [*(starlette_kwargs.pop("routes", None) or []), *card_routes, *jsonrpc_routes]
+            a2a_app = Starlette(routes=routes, **starlette_kwargs)
+        else:
+            a2a_app = A2AStarletteApplication(
+                agent_card=self.public_agent_card, http_handler=self.request_handler
+            ).build(**app_kwargs or {})
 
         if self.mount_path:
             # Create parent app and mount the A2A app at the specified path
@@ -353,10 +388,15 @@ class A2AServer:
         Returns:
             FastAPI: A FastAPI application configured to serve this agent.
         """
-        fastapi_kwargs = dict(app_kwargs or {})
-        card_routes, jsonrpc_routes = self._a2a_routes(fastapi_kwargs)
-        a2a_app = FastAPI(**fastapi_kwargs)
-        add_a2a_routes_to_fastapi(a2a_app, agent_card_routes=card_routes, jsonrpc_routes=jsonrpc_routes)
+        if A2A_V1:
+            fastapi_kwargs = dict(app_kwargs or {})
+            card_routes, jsonrpc_routes = self._a2a_routes(fastapi_kwargs)
+            a2a_app = FastAPI(**fastapi_kwargs)
+            add_a2a_routes_to_fastapi(a2a_app, agent_card_routes=card_routes, jsonrpc_routes=jsonrpc_routes)
+        else:
+            a2a_app = A2AFastAPIApplication(agent_card=self.public_agent_card, http_handler=self.request_handler).build(
+                **app_kwargs or {}
+            )
 
         if self.mount_path:
             # Create parent app and mount the A2A app at the specified path

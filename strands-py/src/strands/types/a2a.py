@@ -2,21 +2,19 @@
 
 from typing import TypeAlias
 
-from a2a.types import StreamResponse
-
+from ..multiagent.a2a._compat import A2AResponse as _A2AResponse
 from ._events import TypedEvent
 
-A2AResponse: TypeAlias = StreamResponse
+# One response of an A2A client stream: a ``StreamResponse`` on a2a-sdk 1.x, a ``(Task, update)`` tuple or a
+# ``Message`` on a2a-sdk 0.3.
+A2AResponse: TypeAlias = _A2AResponse
 
 
 class A2AStreamEvent(TypedEvent):
     """Event emitted for every update received from the remote A2A server.
 
-    This event wraps every ``StreamResponse`` received during streaming, including:
-    - The initial ``Task`` (``task`` field)
-    - Partial task updates (``artifact_update`` field)
-    - Status updates (``status_update`` field)
-    - Complete messages (``message`` field)
+    This event wraps every response received during streaming, as the installed a2a-sdk returns it
+    (see ``A2AResponse``): the initial task, artifact updates, status updates and complete messages.
 
     The event is emitted for EVERY update from the server, regardless of whether
     it represents a complete or partial response. When streaming completes, an
@@ -28,7 +26,7 @@ class A2AStreamEvent(TypedEvent):
         """Initialize with A2A event.
 
         Args:
-            a2a_event: The original A2A StreamResponse event.
+            a2a_event: The original A2A response.
         """
         super().__init__(
             {
