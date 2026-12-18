@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 309 (244 unit, 65 integ) |
+| TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4629 (4580 unit, 49 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
+| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
+| Ported cases | 4636 (4587 unit, 49 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -1944,16 +1944,16 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-tools/web-fetch/__tests__/web-fetch.test.ts`
 
 - Rust tests: `strands/src/vended_tools/web_fetch/tests.rs`
-- Ported / total: 29 / 33
+- Ported / total: 34 / 38
 - Gaps:
   - Not ported: the two non-finite limit cases (`usize`), "aborts mid-body-read when the stream reader throws an
     AbortError" (no injectable reader; cancellation is raced with the whole fetch) and "requires a model when no context
     agent" (no Rust path).
   - Pages come from a local server and the analyst is a real agent on a `MockModel`, so results are the real markdown
     rather than the `md:` stub.
-  - Each binary content `it.each` table is one test.
-  - Rust adds charset, decoding and truncation unit tests, including a charset after non-ASCII header text, ASCII-only
-    case folding of `charset=` and every WHATWG label of Windows-1252 and UTF-16
+  - Each binary content `it.each` table and the out-of-range offset `it.each` table is one test.
+  - Rust adds charset, decoding and content-window unit tests, including a charset after non-ASCII header text,
+    ASCII-only case folding of `charset=` and every WHATWG label of Windows-1252 and UTF-16
 
 ### `src/vended-tools/web-fetch/__tests__/extract.test.ts`
 
@@ -2140,7 +2140,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.tracer.test.node.ts`
 
 - Rust tests: `strands/src/telemetry/tests/agent.rs`
-- Ported / total: 47 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
+- Ported / total: 49 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
 - Gaps:
   - Real spans through the SDK layer; "defaults name" and "defaults id" are one test,
     `defaults_name_to_strands_agent_and_id_to_agent`; a per-layer filter disables one span name for the four "returns
@@ -2157,8 +2157,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     with either executor, content kept out of `fmt` span fields and concurrent tool traces in call order
     (`strands/src/telemetry/tests/agent_local.rs`), and `TracerGuard::try_init_subscriber`
     (`strands/tests/telemetry_subscriber.rs`).
-  - Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage", "keeps the
-    chat span active across every step of the model stream", "keeps the chat span active when the model stream throws"
+  - The probe model in the two "keeps the chat span active" cases also records the current span when `Model::stream`
+    creates the stream, which in TS runs lazily inside the first `next()`.
+  - Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage"
 
 ### `src/interventions/__tests__/registry.test.ts`
 
