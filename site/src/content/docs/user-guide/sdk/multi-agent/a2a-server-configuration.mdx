@@ -28,7 +28,7 @@ The `A2AServer` constructor accepts several configuration options:
 - `host`: Hostname or IP address to bind to (default: "127.0.0.1")
 - `port`: Port to bind to (default: 9000)
 - `version`: Version of the agent (default: "0.0.1")
-- `skills`: Custom list of agent skills (default: auto-generated from tools). A tool's tags, set with `@tool(tags=[...])`, become its skill's tags; a tool without tags is tagged with its name, and an agent without tools is advertised as one skill named after the agent.
+- `skills`: Custom list of `a2a.types.AgentSkill` (default: auto-generated from tools). A2A 1.0 requires at least one tag on each skill. A tool's tags, set with `@tool(tags=[...])`, become its skill's tags; a tool without tags is tagged with its name, and an agent without tools is advertised as one skill named after the agent.
 - `http_url`: Public HTTP URL where this agent will be accessible (optional, enables path-based mounting)
 - `serve_at_root`: Forces server to serve at root path regardless of http_url path (default: False)
 - `task_store`: Custom task storage implementation (defaults to InMemoryTaskStore)
@@ -114,6 +114,8 @@ The `A2AServer` provides access to the underlying FastAPI or Starlette applicati
 
 ```python
 from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from strands import Agent
 from strands.multiagent.a2a import A2AServer
 import uvicorn
@@ -135,10 +137,10 @@ async def lifespan(app: FastAPI):
 # Allows passing keyword arguments to FastAPI constructor for further customization
 fastapi_app = a2a_server.to_fastapi_app(app_kwargs={"lifespan": lifespan})
 # Add custom middleware, routes, or configuration
-fastapi_app.add_middleware(...)
+fastapi_app.add_middleware(GZipMiddleware)
 
 # Or access the Starlette app
-# Allows passing keyword arguments to FastAPI constructor for further customization
+# Allows passing keyword arguments to the Starlette constructor for further customization
 starlette_app = a2a_server.to_starlette_app(app_kwargs={"lifespan": lifespan})
 # Customize as needed
 
