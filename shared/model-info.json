@@ -2176,6 +2176,42 @@
         ]
       }
     },
+    "mistral-5-0-flash": {
+      "limits": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 256000
+      },
+      "capabilities": {
+        "nativeStructuredOutput": true
+      }
+    },
+    "mistral-5-flash": {
+      "limits": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 256000
+      },
+      "capabilities": {
+        "nativeStructuredOutput": true
+      }
+    },
+    "mistral-5-0-nano": {
+      "limits": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 256000
+      },
+      "capabilities": {
+        "nativeStructuredOutput": true
+      }
+    },
+    "mistral-5-nano": {
+      "limits": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 256000
+      },
+      "capabilities": {
+        "nativeStructuredOutput": true
+      }
+    },
     "mistral-medium-3-5": {
       "limits": {
         "contextWindow": 262144
