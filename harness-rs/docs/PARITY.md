@@ -1,9 +1,24 @@
 # Parity map: harness-ts specs to Rust tests
 
+<!-- parity-sweep:begin -->
+Sweep (`python3 strands-rs/docs/parity-sweep.py --harness --write`):
+
+| | Count |
+|---|---|
+| TS spec files | 24 (21 unit, 3 integ) |
+| In-scope spec files | 24 |
+| Out-of-scope spec files | 0 |
+| TS cases in in-scope rows | 551 (537 unit, 14 integ) |
+| Ported cases | 492 (488 unit, 4 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 511 |
+
+The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
+<!-- parity-sweep:end -->
 Counts follow harness-ts in this checkout, as in the strands-ts map. One section per harness-ts spec file; `Ported` counts TS `it(...)` cases (the tool and
 plugin sections count each `it.each` row; the core sections, `prompt.test.ts` to `agent.test.ts`, count an `it.each`
 table once)
-with a Rust test of the same intent, and `Gaps` lists the cases not ported and why. Paths are relative to
+with a Rust test of the same intent; `Not ported yet` and `Won't port` name the rest, in the format of the strands-ts
+map. Paths are relative to
 `harness-ts/test/` and `harness-rs/strands-harness/src/`. The strands-ts map is
 [`strands-rs/docs/PARITY.md`](../../strands-rs/docs/PARITY.md).
 
@@ -17,163 +32,112 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/file-tools.test.ts`
 
 - Rust tests: `tools/file_tools/tests.rs`
-- Ported / total: 48 / 49
-- Gaps:
-  - The `it.each` tables are one test each.
-  - Rust adds the past-the-end text and the spec check.
-  - Not ported yet: "defaults to a text placeholder for Bedrock Grok"
+- Ported / total: 48 / 49 (hand count, 31 call sites)
+- Not ported yet: "defaults to a text placeholder for Bedrock Grok"
 
 ### `tools/shell.test.ts`
 
 - Rust tests: `tools/file_tools/tests.rs`
 - Ported / total: 3 / 3
-- Gaps: Rust adds the configured description
 
 ### `tools/web-fetch.test.ts`
 
 - Rust tests: `tools/web_fetch/tests.rs`
-- Ported / total: 36 / 36
-- Gaps:
-  - The summarizer is a `MockModel`, the direct transport and the end-to-end run use local TCP servers.
-  - "rejects an unknown transport" asserts the serde rejection.
-  - Each binary-body marker `it.each` table loops in one test.
-  - Rust adds the TTL expiry and the `aux_model` fallback
+- Ported / total: 36 / 36 (hand count, 21 call sites)
 
 ### `tools/web-search.test.ts`
 
 - Rust tests: `tools/web_search/tests.rs`, `tools/web_search/agentcore/tests.rs`
 - Ported / total: 18 / 19
-- Gaps:
-  - "keeps the result when teardown fails": a teardown error is logged and cannot be injected through the real client.
-  - The Exa cases run the SDK `McpClient` against a local streamable HTTP rmcp server; disconnection is asserted as the
-    session `DELETE`.
-  - Rust adds the `WebSearchSetting` JSON forms and the native tool records.
-  - The AgentCore cases stub the `InvokeWebSearch` call behind a crate-internal seam and check the request, region
-    resolution and client config (2 attempts, the 30 s operation timeout) on a real client; `clientConfig` is an AWS
-    `sdk_config`, and "passes clientConfig" checks that its credentials sign the request.
-  - Rust adds the SDK error classification (`classifies_sdk_failures`) and the profile-region step
+- Won't port: "keeps the result when teardown fails" (a teardown error cannot be injected through the real client)
 
 ### `tools/programmatic-tool-caller.test.ts`
 
 - Rust tests: `tools/programmatic_tool_caller/tests.rs`, `tools/programmatic_tool_caller/tests/isolation.rs`
-- Ported / total: 46 / 49
-- Gaps:
-  - Counted by `it.each` row.
+- Ported / total: 46 / 49 (hand count, 43 call sites)
+- Won't port:
   - "keeps inner calls from changing the parent state" (`ToolAgent::call_tool_without_interrupts` takes no invocation
-    state) and "refuses inner calls when the agent hooks cannot be reached" (no Rust equivalent: the call always runs
-    the pipeline when one is attached); the `eval` row of the host-unreachable table (monty 1.5 has a sandboxed `eval`).
-  - The MCP fixture is an in-process rmcp server.
-  - The suite runs in-process; `isolation.rs` runs each isolation case in-process and, with `--ignored` and `MONTY_BIN`
-    naming a `monty` 1.5.0 binary, in a worker.
-  - Rust adds the portable config, the spec check, an inner approval inside the agent loop (the outer call completes,
-    nothing re-runs), the tool-raised interrupt refusal, and the isolation cases (deep nesting both ways, recursion, the
-    suspension limit, the worker's total memory cap, engine selection)
+    state)
+  - "refuses inner calls when the agent hooks cannot be reached" (the call always runs the pipeline when one is
+    attached)
+  - the `eval` row of the host-unreachable table (monty 1.5 has a sandboxed `eval`)
 
 ### `tools/subagent.test.ts`
 
 - Rust tests: `agent/tests/subagent_tool.rs`
-- Ported / total: 6 / 6
-- Gaps: The tool itself is the SDK's `subagent`, whose spec lives in `strands`; these cover the harness wiring. "builds
-  the delegate with its own context manager" checks the child resolves its own `Auto` strategy
+- Ported / total: 6 / 6 (hand count, 5 call sites)
 
 ### `plugins/todos.test.ts`
 
-- Rust tests: `agent/tests.rs` (`builtin_plugins`), `config/tests.rs`
+- Rust tests: `agent/tests.rs`, `config/tests.rs`
 - Ported / total: 3 / 11
-- Gaps:
-  - The harness `Todos` is deprecated in TS and not ported (no deprecated items in Rust; see DIVERGENCES): the SDK
-    `Todos` and its tests live in `strands::vended_plugins::todos`.
-  - Ported: "is disabled when not selected" and "is not in the defaults"; "throws on an unknown built-in plugin name"
-    also rejects `todos`
+- Won't port: "persists the list to app state and reports remaining count", "clears app state when given an empty
+  list", "clears safely when no list was ever set", "re-surfaces the list as a reminder when todos are present",
+  "renders no reminder when there are no todos", "contributes the todo_write tool when selected", "warns once that it
+  is moving to the SDK" and "registers a context injector on initAgent" (the harness `Todos` is deprecated in TS)
 
 ### `plugins/environment.test.ts`
 
-- Rust tests: `plugins/environment/tests.rs`, `agent/tests.rs` (`builtin_plugins`)
+- Rust tests: `plugins/environment/tests.rs`, `agent/tests.rs`
 - Ported / total: 12 / 12
-- Gaps: "reports the real working directory" uses the test process's directory (changing it would race other tests).
-  Rust adds the depth limit and an agent-level injection
 
 ### `prompt.test.ts`
 
 - Rust tests: `prompt.rs`
 - Ported / total: 3 / 3
-- Gaps: The contract text is also checked byte for byte against `prompt.ts`
 
 ### `models.test.ts`
 
 - Rust tests: `models/tests.rs`, `model_info/tests.rs`
 - Ported / total: 119 / 129
-- Gaps:
-  - TS reads the built model's `getConfig()`; Rust asserts the `ModelPlan` the provider is built from, and builds each
-    provider once.
-  - Not ported: the region fallback to the AWS config, the endpoint-override table and the `AWS_BEARER_TOKEN_BEDROCK`
-    case, which the AWS SDK resolves inside `AnthropicModel::bedrock` (see DIVERGENCES); the `google` cases
-    (`maps google auto`, `uses the google model id directly` and the `googleSearch` pair;
-    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)), replaced by the Rust
-    `not supported in Rust yet` error; the `google` rows of mixed tables are dropped.
-  - The `AWS_REGION` case asserts the planned region.
-  - Rust adds the feature-disabled error, the unknown-provider text, `supports_thinking` for `google`, and the Ollama
-    and LiteLLM base URL, provider caching and `web_fetch` summarizer cases.
-  - Not ported, because AgentCore web search is chosen from the model string only (see DIVERGENCES): "is true for a
-    BedrockModel instance and false for another Model", "covers every Bedrock API: Anthropic Bedrock/Mantle clients and
-    OpenAI bedrockMantleConfig" (its string assertions are in `web_search_kind_names_the_backend`) and "is true for an
-    all-Bedrock ModelRouter and false for a mixed one"; `web_search_kind_names_the_backend` drops the `BedrockModel`
-    instance line.
-  - The two Ergo `supportsMedia` cases are one test, `is_false_for_ergo_on_bedrock_converse`, which checks the instance
-    case on a mock model with the Ergo id.
+- Not ported yet:
+  - the `google` cases: `maps google auto`, `uses the google model id directly`, the `googleSearch` pair and the
+    `google` rows of mixed tables (come later,
+    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers))
+- Won't port:
+  - the region fallback to the AWS config, the endpoint-override table and the `AWS_BEARER_TOKEN_BEDROCK` case (the
+    AWS SDK resolves them inside `AnthropicModel::bedrock`)
+  - "is true for a BedrockModel instance and false for another Model", "covers every Bedrock API: Anthropic
+    Bedrock/Mantle clients and OpenAI bedrockMantleConfig" and "is true for an all-Bedrock ModelRouter and false for a
+    mixed one" (AgentCore web search is chosen from the model string only)
 
 ### `model-info.test.ts`
 
 - Rust tests: `model_info/tests.rs`
 - Ported / total: 6 / 6
-- Gaps: "reads a copy equal to the shared data" checks the data `build.rs` embeds against `shared/model-info.json`;
-  "matches the same entry as the SDK" compares with `AnthropicModel`'s `model_info()`
 
 ### `openai-cache.test.ts`
 
 - Rust tests: `agent/tests/openai_cache.rs`
 - Ported / total: 2 / 2
-- Gaps:
-  - The OpenAI rows of both tables, against a local server that records each Responses request and streams native events
-    through the real SDK client and loop.
-  - Not ported: the Bedrock Mantle rows (its endpoint is derived from the region and cannot be pointed at a local
-    server).
-  - The environment plugin reads the real date and working directory, so the fixed-date and project `AGENTS.md`
-    assertions become structural ones
+- Won't port: the Bedrock Mantle rows (its endpoint is derived from the region and cannot be pointed at a local server)
 
 ### `builtin-tools.test.ts`
 
 - Rust tests: `builtin_tools/tests.rs`, `config/tests.rs`
 - Ported / total: 16 / 23
-- Gaps:
-  - Typed options make six checks on untyped input compile errors (an unknown key in a mapping, a config object on
-    `write`/`edit`, an unknown config key, a non-boolean value or `*`, a non-list non-mapping value); their JSON forms
-    are rejected by the portable config schema, tested in `config/tests.rs` (`builtin_tool_config_keys`) with the
-    schema's messages.
-  - Not ported yet: "leaves process lifecycle handlers with the embedding application"
+- Not ported yet: "leaves process lifecycle handlers with the embedding application"
+- Won't port: the six checks on untyped input: an unknown key in a mapping, a config object on `write`/`edit`, an
+  unknown config key, a non-boolean value or `*`, a non-list non-mapping value (typed options make them compile
+  errors)
 
 ### `interventions.test.ts`
 
 - Rust tests: `interventions.rs`
 - Ported / total: 10 / 11
-- Gaps: "throws on an invalid value" (a number is not an `InterventionValue`). The Cedar-unavailable case runs without
-  the `cedar` feature, the Cedar-load case with it. The HITL config is asserted through the config the harness builds
+- Won't port: "throws on an invalid value" (a number is not an `InterventionValue`)
 
 ### `memory.test.ts`
 
-- Rust tests: `memory/tests.rs`, `agent/tests.rs` (`create_harness_memory`)
+- Rust tests: `memory/tests.rs`, `agent/tests.rs`
 - Ported / total: 17 / 19
-- Gaps:
-  - "leaves the injection trigger at the SDK default" (the manager's injection config is private; the harness passes
-    none); "honors a custom memory dir" through `create_harness` (the store is private;
-    `writes_memory_files_directly_under_the_memory_dir_not_a_nested_memory_path` covers the directory).
-  - Extraction models are read from what `default_store` returns
+- Won't port: "leaves the injection trigger at the SDK default" and "honors a custom memory dir" (the manager's
+  injection config and the store are private)
 
 ### `agent-generalist-memory.test.ts`
 
-- Rust tests: `agent/tests.rs` (`subagent_memory_and_plugin_forwarding`)
+- Rust tests: `agent/tests.rs`
 - Ported / total: 3 / 3
-- Gaps: The captured parent config is the `ParentConfig` `assemble` builds
 
 ### `sandbox.test.ts`
 
@@ -184,76 +148,50 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 - Rust tests: `telemetry.rs`
 - Ported / total: 9 / 9
-- Gaps: `setup_tracer` is replaced by a recorder and the selector passed in (tests never touch the process environment).
-  Rust adds two cases for the `tracing` subscriber: installed when the program has none, left alone with a warning when
-  it has one
 
 ### `internal.test.ts`
 
 - Rust tests: none
 - Ported / total: 0 / 2
-- Gaps: No `internal` module: it exists for the TS CLI, which Rust does not have
-  ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope))
+- Won't port: both cases (the `internal` module exists for the TS CLI, which Rust does not have;
+  [RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope))
 
 ### `config.test.ts`
 
 - Rust tests: `config/tests.rs`
 - Ported / total: 32 / 32
-- Gaps:
-  - The four module-loader cases ("loads executable values", the project ESM export table, the missing project package,
-    TypeScript helper imports) assert the Rust `module references are not supported in Rust yet` error
-    ([RFC: portable config](../../team/designs/0022-rust-sdk.md#decision-portable-config)).
-  - The multi-issue case replaces the non-JSON `Date` line, which a `serde_json::Value` cannot hold, with a non-object
-    `agentConfig`.
-  - Rust adds the serialized defaults, serde parsing, `define_harness_agent_config` and stdio `cwd` resolution
 
 ### `agent.test.ts`
 
 - Rust tests: `agent/tests.rs`, `agent/tests/connected_mcp_delegates.rs`
 - Ported / total: 96 / 110
-- Gaps:
-  - TS reads the built agent's private fields; Rust asserts the `AgentConfig` `assemble` resolves and builds the agent
-    where the behaviour shows (sandbox tool cleanup, session snapshots, archive retrieval).
-  - The factory-spy tables run `assemble_with` on a recording factory.
-  - The connected MCP cases (every server on a narrowed delegate, grandchildren) use an in-process rmcp server passed in
-    `tools` as an `McpClient`; the client-handoff cases also run on unconnected clients.
-  - Not ported: five rejections of untyped input (an unknown name in a list or mapping, a config on `write`, an unknown
-    config key, a bare string as a Background Tasks selector list), which are compile errors; the `google` web-search
-    case ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)); the three `todo_write`
-    collision cases, since no built-in plugin vends a tool without the deprecated `todos`.
-  - The AgentCore tool on bedrock is checked by name and, through the recording factory, by mode and the harness
-    environment its region resolves from
-    (`builds_the_agentcore_web_search_tool_on_bedrock_from_the_harness_environment`).
-  - Not ported, because AgentCore web search is chosen from the model string only (see DIVERGENCES): "serves web_search
-    on a BedrockModel instance from AgentCore, taking nothing from the model", "serves web_search from AgentCore for an
-    AnthropicModel on a Bedrock client" and "serves web_search on an all-Bedrock ModelRouter and names the router when
-    it cannot", whose second half is `names_a_model_router_when_it_cannot_serve_web_search`.
-  - Not ported yet: "is private when %s", "refuses a session folder that is a symbolic link before anything is
-    stashed"
+- Not ported yet:
+  - the `google` web-search case (comes later,
+    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers))
+  - "is private when %s", "refuses a session folder that is a symbolic link before anything is stashed"
+- Won't port:
+  - five rejections of untyped input: an unknown name in a list or mapping, a config on `write`, an unknown config
+    key, a bare string as a Background Tasks selector list (compile errors in Rust)
+  - the three `todo_write` collision cases (no built-in plugin vends a tool without the deprecated `todos`)
+  - "serves web_search on a BedrockModel instance from AgentCore, taking nothing from the model", "serves web_search
+    from AgentCore for an AnthropicModel on a Bedrock client" and "serves web_search on an all-Bedrock ModelRouter and
+    names the router when it cannot" (AgentCore web search is chosen from the model string only)
 
 ### `integration/e2e.test.ts`
 
-- Rust tests: `tests/live_harness.rs` (`#[ignore]`, per provider)
+- Rust tests: `tests/live_harness.rs`
 - Ported / total: 3 / 11
-- Gaps:
-  - "allows an approved tool call via interventions" is `live_interrupt_and_resume`, "persists sessions across agents"
-    is `live_session_resume`.
-  - Not ported: the shell tool, the two combined file/web/todos/subagent turns, `todo_write`, the project `AGENTS.md`
-    injection, the denied call, the minted session id, memory across agents (covered offline in `agent/tests.rs` and the
-    plugin tests).
-  - Rust adds a `write`/`read` round trip and an MCP tool call per provider.
-  - "serves web_search on bedrock from AgentCore" is `live_serves_web_search_on_bedrock_from_agentcore`.
+- Not ported yet: every case except "allows an approved tool call via interventions", "persists sessions across
+  agents" and "serves web_search on bedrock from AgentCore"
 
 ### `integration/caching.test.ts`
 
 - Rust tests: none
 - Ported / total: 0 / 1
-- Gaps: "reads grow across turns" needs live cache metrics; the request shapes are covered offline in `models/tests.rs`
-  and `agent/tests/openai_cache.rs`
+- Not ported yet: "reads grow across turns"
 
 ### `integration/web-search.test.ts`
 
-- Rust tests: `tests/live_harness.rs` (`live_agentcore_backend_returns_parsed_results`, `#[ignore]`)
+- Rust tests: `tests/live_harness.rs`
 - Ported / total: 1 / 2
-- Gaps: "returns parsed results" calls Exa live; the Exa backend runs against a local rmcp server in
-  `tools/web_search/tests.rs`; the AgentCore case is ported
+- Not ported yet: "returns parsed results"
