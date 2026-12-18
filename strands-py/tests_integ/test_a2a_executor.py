@@ -255,3 +255,52 @@ async def test_a2a_agent_interrupt_round_trip():
         {"text": "Let me check with you."},
         {"text": "Agent requires input:\n- ask_interrupt: Do you approve this action?"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a2a_agent_live_model_round_trip_with_a_tagged_tool():
+    """End-to-end on a live model: a factory-built agent with a tagged tool, served over A2A 1.0.
+
+    The card lists the tool as a skill with its tags, and the reply carries the tool's answer.
+    """
+    from a2a.types import AgentSkill
+
+    from strands import tool
+    from strands.agent.a2a_agent import A2AAgent
+
+    @tool(tags=["lore", "witcher"])
+    def secret_word() -> str:
+        """Return the secret word of the day."""
+        return "silverquill"
+
+    def agent_factory(context_id: str) -> Agent:
+        return Agent(
+            name="Lore Keeper",
+            description="Knows the secret word of the day",
+            system_prompt="Answer with the secret word from your tool. Reply in one short sentence.",
+            tools=[secret_word],
+            callback_handler=None,
+        )
+
+    port = 9006
+    a2a_server = A2AServer(agent_factory=agent_factory, port=port, enable_a2a_compliant_streaming=True)
+    server_thread = threading.Thread(target=lambda: uvicorn.run(a2a_server.to_starlette_app(), port=port), daemon=True)
+    server_thread.start()
+    time.sleep(1)
+
+    a2a_agent = A2AAgent(endpoint=f"http://127.0.0.1:{port}")
+    card = await a2a_agent.get_agent_card()
+    result = await a2a_agent.invoke_async("What is the secret word of the day?")
+
+    assert list(card.skills) == [
+        AgentSkill(
+            id="secret_word",
+            name="secret_word",
+            description="Return the secret word of the day.",
+            tags=["lore", "witcher"],
+        )
+    ]
+    assert result.stop_reason == "end_turn"
+    assert result.state == {"a2a_task_state": "completed"}
+    content_text = " ".join(block["text"] for block in result.message["content"] if "text" in block)
+    assert "silverquill" in content_text.lower()
