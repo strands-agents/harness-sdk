@@ -5,10 +5,22 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from a2a.client import ClientConfig
+from a2a.client import ClientConfig, ClientFactory
+from a2a.helpers import new_data_part
 from a2a.server.events import InMemoryQueueManager
-from a2a.server.request_handlers import DefaultRequestHandler
-from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentInterface,
+    AgentSkill,
+    GetTaskRequest,
+    Message,
+    Part,
+    Role,
+    SendMessageRequest,
+    TaskState,
+)
+from a2a.utils.errors import InvalidParamsError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
@@ -1294,7 +1306,38 @@ async def test_a2a_server_uses_the_given_queue_manager():
     create_or_tap.assert_called()
 
 
-def test_a2a_server_without_a_queue_manager_uses_the_default_handler(mock_strands_agent):
-    server = A2AServer(mock_strands_agent, skills=[])
+@pytest.mark.asyncio
+async def test_refused_interrupt_answer_keeps_the_task_answerable():
+    """A refused interrupt answer is a JSON-RPC error and leaves the task parked on its interrupt."""
+    server = A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="File agent",
+            description="Deletes files once a human approves",
+            model=_interrupting_model(),
+            tools=[approve_deletion],
+            callback_handler=None,
+        ),
+        http_url="http://a2a.test",
+        enable_a2a_compliant_streaming=True,
+    )
+    transport = httpx.ASGITransport(app=server.to_starlette_app())
 
-    assert isinstance(server.request_handler, DefaultRequestHandler)
+    async with httpx.AsyncClient(transport=transport) as httpx_client:
+        config = ClientConfig(httpx_client=httpx_client, streaming=False)
+        async with ClientFactory(config).create(server.public_agent_card) as client:
+            first = Message(message_id="m1", role=Role.ROLE_USER, parts=[Part(text="Delete report.txt")])
+            [parked] = [response.task async for response in client.send_message(SendMessageRequest(message=first))]
+            answer = Message(
+                message_id="m2",
+                role=Role.ROLE_USER,
+                task_id=parked.id,
+                context_id=parked.context_id,
+                parts=[new_data_part({"interruptResponse": {"interruptId": "unknown", "response": True}})],
+            )
+            with pytest.raises(InvalidParamsError, match="No pending interrupt matches id"):
+                async for _response in client.send_message(SendMessageRequest(message=answer)):
+                    pass
+            tru_task = await client.get_task(GetTaskRequest(id=parked.id))
+
+    assert tru_task.status.state == TaskState.TASK_STATE_INPUT_REQUIRED
+    assert tru_task.status.message == parked.status.message
