@@ -237,14 +237,10 @@ async def _fetch_once(
     owns_client = client is None
     active_client = client if client is not None else httpx.AsyncClient(follow_redirects=True)
     try:
+        response: httpx.Response | None = None
         try:
             request = active_client.build_request("GET", url, headers=_HEADERS)
             response = await active_client.send(request, stream=True)
-        except httpx.TimeoutException as error:
-            raise WebFetchError(f"Fetch timed out: {url!r}") from error
-        except (httpx.InvalidURL, httpx.RequestError, ValueError) as exc:
-            raise WebFetchError(f"Fetch failed: {exc}") from exc
-        try:
             content_type = response.headers.get("content-type", "")
             if response.status_code >= 400:
                 raise WebFetchError(f"HTTP {response.status_code} {response.reason_phrase}")
@@ -258,8 +254,15 @@ async def _fetch_once(
                     raise WebFetchError(f"Response body exceeded {max_bytes} bytes. Refusing to buffer more.")
                 chunks.append(chunk)
             body = b"".join(chunks)
+        except WebFetchError:
+            raise
+        except httpx.TimeoutException as error:
+            raise WebFetchError(f"Fetch timed out: {url!r}") from error
+        except (httpx.InvalidURL, httpx.RequestError, ValueError) as exc:
+            raise WebFetchError(f"Fetch failed: {exc}") from exc
         finally:
-            await response.aclose()
+            if response is not None:
+                await response.aclose()
     finally:
         if owns_client:
             await active_client.aclose()
