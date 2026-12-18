@@ -23,6 +23,7 @@ A proxy for an agent's own model calls records the tools each call sends, which 
 prompt cache.
 """
 
+import contextlib
 import logging
 import threading
 import time
@@ -152,8 +153,11 @@ class ModelProxy:
             **optional_kwargs,
         )
         model_key = _model_key(self._model)
-        async for event in process_stream(chunks, start_time, cancel_signal, invocation_context, model_key):
-            yield event
+        async with contextlib.aclosing(
+            process_stream(chunks, start_time, cancel_signal, invocation_context, model_key)
+        ) as events:
+            async for event in events:
+                yield event
 
     def structured_output(
         self, output_model: type[T], messages: Messages, system_prompt: str | None = None, **kwargs: Any
