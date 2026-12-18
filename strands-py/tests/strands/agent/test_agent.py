@@ -26,7 +26,13 @@ from strands.agent.conversation_manager.null_conversation_manager import NullCon
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
-from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+)
 from strands.interrupt import Interrupt, PendingToolExecution
 from strands.memory import MemoryManager, MemoryManagerConfig
 from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
@@ -938,6 +944,33 @@ def test_agent__call__tool_use_names_no_tool_without_retry_strategy_raises(glitc
     with pytest.raises(EmptyToolUseException):
         agent("test message")
 
+    assert mock_model.mock_stream.call_count == 1
+    assert agent.messages == [{"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY}]
+
+
+def test_agent__call__hook_that_strips_tool_use_raises_without_retry(mock_model, agenerator, tool_decorated):
+    mock_model.mock_stream.side_effect = [
+        agenerator(
+            [
+                {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "tool_decorated"}}}},
+                {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"random_string": "abc"}'}}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "tool_use"}},
+            ]
+        )
+    ]
+    agent = Agent(model=mock_model, tools=[tool_decorated])
+
+    def redact(event: AfterModelCallEvent) -> None:
+        if event.stop_response is not None:
+            event.stop_response.message["content"] = [{"text": "[redacted]"}]
+
+    agent.add_hook(redact, AfterModelCallEvent)
+
+    with pytest.raises(ValueError, match="after the AfterModelCallEvent hooks ran") as caught:
+        agent("test message")
+
+    assert not isinstance(caught.value, EmptyToolUseException)
     assert mock_model.mock_stream.call_count == 1
     assert agent.messages == [{"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY}]
 

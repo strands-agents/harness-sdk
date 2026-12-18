@@ -881,6 +881,17 @@ async def _handle_model_execution(
             yield ForceStopEvent(reason=e)
             raise e
 
+    # A hook removed every toolUse block; raised outside the loop so no second AfterModelCallEvent fires.
+    if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+        agent.event_loop_metrics.update_usage(usage)
+        agent.event_loop_metrics.update_metrics(metrics)
+        no_tool_error = ValueError(
+            'Model returned stop_reason "tool_use" but the response contains no toolUse block after the '
+            "AfterModelCallEvent hooks ran. The reply was discarded rather than reported as a completed turn."
+        )
+        yield ForceStopEvent(reason=no_tool_error)
+        raise no_tool_error
+
     try:
         # Add message in trace and mark the end of the stream messages trace
         stream_trace.add_message(message)
