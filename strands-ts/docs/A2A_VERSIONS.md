@@ -49,10 +49,11 @@ tests again. Locally, `STRANDS_TEST_A2A_V0=1` selects the 0.3 test files once 0.
 **The raw protocol objects that pass through the Strands API** are those of the installed major:
 
 - `A2AStreamUpdateEvent.event`: a 1.x `StreamResponse` (read `event.payload?.$case`, `'statusUpdate'` and so on), or a
-  0.3 event (read `event.kind`, `'status-update'` and so on). The `A2AEventData` type is derived from the installed SDK's client, so it names the shape of that major.
+  0.3 event (read `event.kind`, `'status-update'` and so on). The `A2AEventData` type is derived from the installed
+  SDK's client, so it names the shape of that major.
 - `A2AAgent.getAgentCard()` and `server.agentCard`: the card of the installed major. On 1.x the endpoints are in
-  `supportedInterfaces`. On 0.3, once the server serves it, its card also carries the top-level `url`, `protocolVersion` and
-  `preferredTransport` that a 0.3 client reads.
+  `supportedInterfaces`. On 0.3, once the server serves it, its card also carries the top-level `url`, `protocolVersion`
+  and `preferredTransport` that a 0.3 client reads.
 - The `a2a-client` tool's `discover` operation returns that card as JSON.
 - A custom `clientFactory`, `taskStore` or `userBuilder` comes from the installed `@a2a-js/sdk`. On 1.x, a custom
   `clientFactory` reaches 0.3 agents only when its card resolver and transport factories are created with
