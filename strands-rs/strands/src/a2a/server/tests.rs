@@ -21,13 +21,29 @@ fn factory_server(turns: Vec<MockTurn>) -> A2AServer {
     .unwrap()
 }
 
-/// Serves `server` on a free localhost port and returns its base URL.
+/// Mounts `server.router()` on a free localhost port and returns its base URL.
 async fn serve(server: &A2AServer) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = server.clone();
-    tokio::spawn(async move { server.serve(listener).await });
+    let router = server.router();
+    tokio::spawn(async move { axum::serve(listener, router).await });
     url
+}
+
+/// A port that was free a moment ago.
+async fn free_port() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+async fn get_json(url: &str) -> JsonValue {
+    for _ in 0..100 {
+        if let Ok(response) = reqwest::get(url).await {
+            return response.json().await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{url} did not answer")
 }
 
 /// One JSON-RPC call with the `A2A-Version: 1.0` header: the response body, or the SSE `data`
@@ -98,7 +114,7 @@ fn uses_default_values_when_optional_config_is_omitted() {
     let card = server.agent_card();
     assert_eq!(card.description, "");
     assert_eq!(card.version, "0.0.1");
-    assert_eq!(card.supported_interfaces[0].url, "");
+    assert_eq!(card.supported_interfaces[0].url, "http://127.0.0.1:9000");
     assert!(card.skills.is_empty());
 }
 
@@ -175,19 +191,98 @@ fn builds_an_agent_card_from_a_factory_built_representative_agent() {
 }
 
 #[tokio::test]
-async fn serves_the_card_with_the_listener_address_when_http_url_is_unset() {
-    let server = factory_server(vec!["unused".into()]);
-    let url = serve(&server).await;
-    let card: JsonValue = reqwest::get(format!("{url}.well-known/agent-card.json"))
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+async fn serve_binds_the_configured_port_and_advertises_it() {
+    let port = free_port().await;
+    let model = MockModel::from_turns(["unused"]);
+    let server = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Test Agent")
+            .port(port)
+            .agent_factory(move |_| Ok(agent(model.clone())))
+            .build(),
+    )
+    .unwrap();
+    let serving = tokio::spawn({
+        let server = server.clone();
+        async move { server.serve().await }
+    });
+    let card = get_json(&format!("http://127.0.0.1:{port}/.well-known/agent-card.json")).await;
+    serving.abort();
     assert_eq!(card["name"], "Test Agent");
     assert_eq!(
         card["supportedInterfaces"],
-        json!([{"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}])
+        json!([{"url": format!("http://127.0.0.1:{port}"), "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}])
+    );
+}
+
+#[tokio::test]
+async fn router_mounts_beside_your_own_routes_and_under_a_path() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let model = MockModel::from_turns(["Mounted."]);
+    let server = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Mounted Agent")
+            .http_url(format!("{base}/agent"))
+            .agent_factory(move |_| Ok(agent(model.clone())))
+            .build(),
+    )
+    .unwrap();
+    let app = axum::Router::new()
+        .route("/health", axum::routing::get(|| async { "ok" }))
+        .nest("/agent", server.router());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let health = reqwest::get(format!("{base}/health"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(health, "ok");
+    let card = get_json(&format!("{base}/agent/.well-known/agent-card.json")).await;
+    assert_eq!(card["supportedInterfaces"][0]["url"], format!("{base}/agent"));
+    let response = &call(
+        &format!("{base}/agent"),
+        "SendMessage",
+        json!({"message": user_message("m-1", "Hi")}),
+    )
+    .await[0];
+    assert_eq!(
+        response["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "{response}"
+    );
+}
+
+#[test]
+fn advertises_server_skills_as_agent_skills() {
+    let server = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Skilled Agent")
+            .skills(vec![
+                A2AServerSkill::builder()
+                    .id("math")
+                    .name("Math")
+                    .description("Performs calculations")
+                    .build(),
+                A2AServerSkill::builder()
+                    .id("dice")
+                    .name("Dice")
+                    .description("Rolls dice")
+                    .tags(vec!["games".to_owned()])
+                    .examples(vec!["Roll 2d6".to_owned()])
+                    .build(),
+            ])
+            .agent_factory(|_| Ok(agent(MockModel::new())))
+            .build(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&server.agent_card().skills).unwrap(),
+        json!([
+            {"id": "math", "name": "Math", "description": "Performs calculations", "tags": []},
+            {"id": "dice", "name": "Dice", "description": "Rolls dice", "tags": ["games"], "examples": ["Roll 2d6"]}
+        ])
     );
 }
 

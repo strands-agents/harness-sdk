@@ -9,7 +9,7 @@
 //! ```
 //!
 //! The agent runs on Amazon Bedrock with the default AWS credential chain; `MODEL_ID` overrides
-//! the model and `A2A_PORT` the port (default: any free port).
+//! the model and `A2A_PORT` the port (default: 9000).
 
 #![allow(clippy::print_stdout, reason = "an example reports to the terminal")]
 
@@ -54,21 +54,21 @@ async fn run() -> strands::Result<()> {
     let port: u16 = std::env::var("A2A_PORT")
         .ok()
         .and_then(|port| port.parse().ok())
-        .unwrap_or(0);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let url = format!("http://{}/", listener.local_addr()?);
+        .unwrap_or(9000);
     let server = A2AServer::new(
         A2AServerConfig::builder()
             .name("Rust Strands Agent")
             .description("A Strands agent written in Rust")
+            .port(port)
             .agent_factory(agent)
             .build(),
     )?;
+    let url = format!("http://127.0.0.1:{port}");
     println!("A2A server on {url}");
     if std::env::args().any(|arg| arg == "--serve") {
-        return server.serve(listener).await;
+        return server.serve().await;
     }
-    let serving = tokio::spawn(async move { server.serve(listener).await });
+    let serving = tokio::spawn(async move { server.serve().await });
 
     let remote = A2AAgent::new(url.as_str());
     let result = remote.invoke("What is the A2A protocol, in one sentence?").await?;

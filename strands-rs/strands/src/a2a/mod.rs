@@ -30,11 +30,11 @@
 //! let server = A2AServer::new(
 //!     A2AServerConfig::builder()
 //!         .name("Calculator")
+//!         .port(9001)
 //!         .agent_factory(|_context_id| Agent::builder().build())
 //!         .build(),
 //! )?;
-//! let listener = tokio::net::TcpListener::bind("127.0.0.1:9001").await?;
-//! server.serve(listener).await?;
+//! server.serve().await?;
 //! # Ok(())
 //! # }
 //! ```
@@ -58,7 +58,7 @@ pub use events::{A2AResultEvent, A2AStreamEvent, A2AStreamUpdateEvent};
 pub use executor::{
     A2AExecutor, A2AExecutorOptions, A2AExecutorOptionsBuilder, AgentFactory, DEFAULT_MAX_CONTEXTS, RequestContext,
 };
-pub use server::{A2AServer, A2AServerConfig, A2AServerConfigBuilder};
+pub use server::{A2AServer, A2AServerConfig, A2AServerConfigBuilder, A2AServerSkill, A2AServerSkillBuilder};
 
 /// Logs once that the A2A protocol is experimental.
 fn log_experimental_warning() {

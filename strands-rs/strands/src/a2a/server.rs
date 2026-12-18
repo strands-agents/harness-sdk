@@ -1,5 +1,6 @@
 //! [`A2AServer`]: serves a Strands agent over A2A 1.0, its agent card and the JSON-RPC binding,
-//! on the a2a-rs request handler.
+//! on the a2a-rs request handler, standalone ([`A2AServer::serve`]) or mounted in your own axum
+//! app ([`A2AServer::router`]).
 
 use std::fmt;
 use std::sync::Arc;
@@ -7,7 +8,6 @@ use std::sync::Arc;
 use ::a2a_server::agent_card::agent_card_router;
 use ::a2a_server::jsonrpc::jsonrpc_router;
 use ::a2a_server::task_store::TaskVersion;
-use ::a2a_server::tls::axum_server;
 use ::a2a_server::{DefaultRequestHandler, InMemoryTaskStore, StaticAgentCard, TaskStore};
 use async_trait::async_trait;
 
@@ -15,13 +15,73 @@ use super::executor::{A2AExecutor, A2AExecutorOptions, AgentFactory};
 use super::log_experimental_warning;
 use super::types::{
     A2AError, AgentCapabilities, AgentCard, AgentInterface, AgentSkill, ListTasksRequest, ListTasksResponse,
-    TRANSPORT_PROTOCOL_JSONRPC, Task,
+    SecurityRequirement, TRANSPORT_PROTOCOL_JSONRPC, Task,
 };
 use crate::agent::Agent;
 use crate::error::{Error, Result};
 
 /// The context id the factory is called with once at construction, to describe the agent.
 const AGENT_CARD_CONTEXT_ID: &str = "__agent_card__";
+
+/// The host [`A2AServer::serve`] binds by default.
+const DEFAULT_HOST: &str = "127.0.0.1";
+
+/// The port [`A2AServer::serve`] binds by default.
+const DEFAULT_PORT: u16 = 9000;
+
+/// A skill to advertise on the agent card (`A2AServerSkill`): only `id`, `name` and
+/// `description` are required.
+///
+/// ```
+/// use strands::a2a::A2AServerSkill;
+///
+/// let skill = A2AServerSkill::builder()
+///     .id("math")
+///     .name("Math")
+///     .description("Performs calculations")
+///     .tags(vec!["math".to_owned()])
+///     .build();
+/// assert_eq!(skill.tags, ["math"]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, bon::Builder)]
+#[non_exhaustive]
+pub struct A2AServerSkill {
+    /// Unique identifier of the skill.
+    #[builder(into)]
+    pub id: String,
+    /// Human-readable name.
+    #[builder(into)]
+    pub name: String,
+    /// What the skill does.
+    #[builder(into)]
+    pub description: String,
+    /// Keywords describing the skill. Defaults to none.
+    #[builder(default)]
+    pub tags: Vec<String>,
+    /// Example prompts.
+    pub examples: Option<Vec<String>>,
+    /// Media types the skill accepts, when they differ from the card's defaults.
+    pub input_modes: Option<Vec<String>>,
+    /// Media types the skill produces, when they differ from the card's defaults.
+    pub output_modes: Option<Vec<String>>,
+    /// Security requirements for calling the skill.
+    pub security_requirements: Option<Vec<SecurityRequirement>>,
+}
+
+impl From<A2AServerSkill> for AgentSkill {
+    fn from(skill: A2AServerSkill) -> Self {
+        Self {
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            tags: skill.tags,
+            examples: skill.examples,
+            input_modes: skill.input_modes,
+            output_modes: skill.output_modes,
+            security_requirements: skill.security_requirements,
+        }
+    }
+}
 
 /// Configuration of an [`A2AServer`] (`A2AServerConfig`).
 #[derive(bon::Builder)]
@@ -39,15 +99,20 @@ pub struct A2AServerConfig {
     /// The card's description. Defaults to the agent's description, then empty.
     #[builder(into)]
     pub description: Option<String>,
-    /// The public URL of the JSON-RPC interface, written to the card. Defaults to the address
-    /// [`A2AServer::serve`] listens on.
+    /// The host [`A2AServer::serve`] binds. Defaults to `127.0.0.1`.
+    #[builder(into)]
+    pub host: Option<String>,
+    /// The port [`A2AServer::serve`] binds; 0 picks a free one. Defaults to 9000.
+    pub port: Option<u16>,
+    /// The public URL of the JSON-RPC interface, written to the card. Defaults to
+    /// `http://<host>:<port>`, the address [`A2AServer::serve`] listens on.
     #[builder(into)]
     pub http_url: Option<String>,
     /// The card's version. Defaults to `0.0.1`.
     #[builder(into)]
     pub version: Option<String>,
-    /// Skills to advertise.
-    pub skills: Option<Vec<AgentSkill>>,
+    /// Skills to advertise. Defaults to none.
+    pub skills: Option<Vec<A2AServerSkill>>,
     /// Where tasks are kept. Defaults to an [`InMemoryTaskStore`].
     pub task_store: Option<Arc<dyn TaskStore>>,
 }
@@ -78,7 +143,9 @@ impl fmt::Debug for A2AServerConfig {
 /// `/.well-known/agent-card.json` and every A2A method over JSON-RPC on `/`, through the a2a-rs
 /// request handler and an [`A2AExecutor`].
 ///
-/// Clones share the executor, the task store and the card.
+/// [`serve`](Self::serve) runs it standalone on `host:port`; [`router`](Self::router) returns
+/// the routes to mount in your own axum app. Clones share the executor, the task store and the
+/// card.
 ///
 /// ```no_run
 /// use strands::Agent;
@@ -88,11 +155,11 @@ impl fmt::Debug for A2AServerConfig {
 /// let server = A2AServer::new(
 ///     A2AServerConfig::builder()
 ///         .name("Greeter")
+///         .port(9000)
 ///         .agent_factory(|_context_id| Agent::builder().printer(false).build())
 ///         .build(),
 /// )?;
-/// let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
-/// server.serve(listener).await
+/// server.serve().await
 /// # }
 /// ```
 #[derive(Clone)]
@@ -103,6 +170,10 @@ pub struct A2AServer {
 struct Inner {
     card: AgentCard,
     handler: Arc<DefaultRequestHandler>,
+    host: String,
+    port: u16,
+    /// Whether `http_url` was set, so [`A2AServer::serve`] keeps it.
+    fixed_url: bool,
 }
 
 impl A2AServer {
@@ -121,12 +192,15 @@ impl A2AServer {
             streaming: Some(true),
             ..AgentCapabilities::default()
         };
+        let host = config.host.unwrap_or_else(|| DEFAULT_HOST.to_owned());
+        let port = config.port.unwrap_or(DEFAULT_PORT);
+        let fixed_url = config.http_url.is_some();
         let card = AgentCard {
             name: config.name,
             description: config.description.or(agent_description).unwrap_or_default(),
             version: config.version.unwrap_or_else(|| "0.0.1".to_owned()),
             supported_interfaces: vec![AgentInterface {
-                url: config.http_url.unwrap_or_default(),
+                url: config.http_url.unwrap_or_else(|| format!("http://{host}:{port}")),
                 protocol_binding: TRANSPORT_PROTOCOL_JSONRPC.to_owned(),
                 protocol_version: super::types::VERSION.to_owned(),
                 tenant: None,
@@ -134,7 +208,7 @@ impl A2AServer {
             capabilities: capabilities.clone(),
             default_input_modes: vec!["text/plain".to_owned()],
             default_output_modes: vec!["text/plain".to_owned()],
-            skills: config.skills.unwrap_or_default(),
+            skills: config.skills.into_iter().flatten().map(AgentSkill::from).collect(),
             provider: None,
             documentation_url: None,
             icon_url: None,
@@ -155,40 +229,73 @@ impl A2AServer {
             inner: Arc::new(Inner {
                 card,
                 handler: Arc::new(handler),
+                host,
+                port,
+                fixed_url,
             }),
         })
     }
 
-    /// The agent card (`agentCard`). Its interface URL is `http_url`, empty when unset.
+    /// The agent card (`agentCard`).
     #[must_use]
     pub fn agent_card(&self) -> &AgentCard {
         &self.inner.card
     }
 
-    /// Serves the agent card and the JSON-RPC binding on `listener` until the server fails
-    /// (`serve`). Without `http_url`, the card advertises `http://<listener address>/`. Bind to
-    /// `127.0.0.1` unless other machines must reach the agent, and put authentication in front
-    /// of it when they do.
+    /// The A2A routes, to mount in your own axum app (`createMiddleware`): `GET
+    /// /.well-known/agent-card.json` serves the card and `POST /` takes every JSON-RPC method.
+    /// Nest it under a path with [`axum::Router::nest`] and set `http_url` to the public URL of
+    /// that path, without a trailing `/` (axum's nested `/` route answers `/path`).
+    ///
+    /// ```no_run
+    /// use strands::Agent;
+    /// use strands::a2a::{A2AServer, A2AServerConfig};
+    ///
+    /// # async fn run() -> strands::Result<()> {
+    /// let server = A2AServer::new(
+    ///     A2AServerConfig::builder()
+    ///         .name("Greeter")
+    ///         .http_url("http://127.0.0.1:9000/greeter")
+    ///         .agent_factory(|_context_id| Agent::builder().printer(false).build())
+    ///         .build(),
+    /// )?;
+    /// let app = axum::Router::new()
+    ///     .route("/health", axum::routing::get(|| async { "ok" }))
+    ///     .nest("/greeter", server.router());
+    /// let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
+    /// axum::serve(listener, app).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn router(&self) -> axum::Router {
+        log_experimental_warning();
+        self.router_with(self.inner.card.clone())
+    }
+
+    fn router_with(&self, card: AgentCard) -> axum::Router {
+        jsonrpc_router(self.inner.handler.clone()).merge(agent_card_router(Arc::new(StaticAgentCard::new(card))))
+    }
+
+    /// Binds `host:port` and serves [`router`](Self::router) until the server fails (`serve`).
+    /// With port 0 and no `http_url`, the card advertises the port the system picked. The host
+    /// defaults to `127.0.0.1`: bind another one only when other machines must reach the agent,
+    /// and put authentication in front of it when they do.
     ///
     /// # Errors
     ///
-    /// The listener cannot be read or the server fails.
-    pub async fn serve(&self, listener: tokio::net::TcpListener) -> Result<()> {
+    /// The address cannot be bound, or the server fails.
+    pub async fn serve(&self) -> Result<()> {
         log_experimental_warning();
+        let listener = tokio::net::TcpListener::bind((self.inner.host.as_str(), self.inner.port)).await?;
         let address = listener.local_addr()?;
         let mut card = self.inner.card.clone();
-        for interface in &mut card.supported_interfaces {
-            if interface.url.is_empty() {
-                interface.url = format!("http://{address}/");
+        if !self.inner.fixed_url {
+            for interface in &mut card.supported_interfaces {
+                interface.url = format!("http://{address}");
             }
         }
-        let router =
-            jsonrpc_router(self.inner.handler.clone()).merge(agent_card_router(Arc::new(StaticAgentCard::new(card))));
         tracing::info!("a2a server listening on http://{address}");
-        axum_server::from_tcp(listener.into_std()?)?
-            .serve(router.into_make_service())
-            .await
-            .map_err(Error::from)
+        axum::serve(listener, self.router_with(card)).await.map_err(Error::from)
     }
 }
 

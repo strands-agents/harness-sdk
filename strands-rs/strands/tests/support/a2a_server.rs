@@ -1,10 +1,10 @@
-//! Serves an [`A2AServer`] on localhost with [`A2AServer::serve`], and stops it when dropped.
+//! Mounts an [`A2AServer`] router on a free localhost port, and stops it when dropped.
 
 #![allow(
     dead_code,
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "a test fixture shared by the A2A tests and the a2a example"
+    reason = "a test fixture shared by the A2A tests"
 )]
 
 use strands::a2a::A2AServer;
@@ -23,22 +23,12 @@ impl Drop for A2AHttpServer {
     }
 }
 
-/// Binds an ephemeral localhost port and serves the server `build` makes for its URL.
+/// Binds an ephemeral localhost port and mounts the router of the server `build` makes for its
+/// URL.
 pub(crate) async fn serve(build: impl FnOnce(&str) -> A2AServer) -> A2AHttpServer {
-    let (listener, url) = bind(0).await;
-    let server = build(&url);
-    spawn(listener, url, server)
-}
-
-/// Binds `port` on localhost (0 for any free port) and returns the listener and its base URL.
-pub(crate) async fn bind(port: u16) -> (TcpListener, String) {
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
-    (listener, url)
-}
-
-/// Serves `server` on `listener`.
-pub(crate) fn spawn(listener: TcpListener, url: String, server: A2AServer) -> A2AHttpServer {
-    let task = tokio::spawn(async move { server.serve(listener).await });
+    let router = build(&url).router();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.map_err(strands::Error::from) });
     A2AHttpServer { url, task }
 }
