@@ -1,4 +1,4 @@
-"""HttpDecisionModel and sigv4_auth tests."""
+"""HttpDecisionModel and AWSSigV4Auth tests."""
 
 import asyncio
 import contextlib
@@ -22,7 +22,7 @@ import pytest
 from botocore.credentials import Credentials, RefreshableCredentials
 from botocore.exceptions import NoCredentialsError
 
-from strands.decisions import HttpDecisionModel, Uncertain, sigv4_auth
+from strands.decisions import AWSSigV4Auth, HttpDecisionModel, Uncertain
 from strands.types.exceptions import DecisionProviderResponseException, ModelThrottledException
 
 _LOCAL_ENDPOINT = "http://localhost:8000/v1/systemone"
@@ -69,7 +69,7 @@ def _session(credentials: Any = _CREDENTIALS, region_name: str | None = None) ->
 
 def _sigv4(service: str = "lambda", region_name: str | None = "us-east-1", **kwargs: Any) -> httpx.Auth:
     kwargs.setdefault("boto_session", _session())
-    return sigv4_auth(service=service, region_name=region_name, **kwargs)
+    return AWSSigV4Auth(service=service, region_name=region_name, **kwargs)
 
 
 class _Auth(httpx.Auth):
@@ -482,39 +482,6 @@ class TestAuth:
         assert captured[0].headers.get_list("content-type") == ["application/json"]
 
     @pytest.mark.asyncio
-    async def test_rejects_invalid_header_values_from_auth_without_echoing_them(self):
-        def auth(request: httpx.Request) -> httpx.Request:
-            request.headers["authorization"] = "Bearer private-token\nvalue"
-            return request
-
-        captured: list[httpx.Request] = []
-        decision = _create(auth=_Auth(auth), http_client=_fake_client(captured=captured))
-
-        with pytest.raises(ValueError) as caught:
-            await decision.ask("state", _QUESTIONS)
-
-        assert str(caught.value) == "HttpDecisionModel auth must send headers with valid names and printable values"
-        assert caught.value.__context__ is None
-        assert captured == []
-
-    @pytest.mark.asyncio
-    async def test_rejects_a_request_that_auth_points_at_plain_http(self):
-        captured: list[httpx.Request] = []
-        decision = _create(
-            auth=_Auth(
-                lambda request: httpx.Request("POST", "http://example.com/v1/systemone", content=request.content)
-            ),
-            http_client=_fake_client(captured=captured),
-        )
-
-        with pytest.raises(
-            ValueError,
-            match="^HttpDecisionModel auth and headers require an https endpoint unless the host is loopback$",
-        ):
-            await decision.ask("state", _QUESTIONS)
-        assert captured == []
-
-    @pytest.mark.asyncio
     async def test_propagates_an_auth_failure_without_sending_the_request(self):
         async def auth(request: httpx.Request) -> httpx.Request:
             raise RuntimeError("token expired")
@@ -543,19 +510,6 @@ class TestAuth:
         assert str(captured[0].url) == "http://other-decider:8000/v1/systemone"
 
     @pytest.mark.asyncio
-    async def test_rejects_unsupported_protocols_returned_by_auth_even_with_insecure_http_enabled(self):
-        captured: list[httpx.Request] = []
-        decision = _create(
-            auth=_Auth(lambda request: httpx.Request("POST", "ftp://localhost/v1/systemone", content=request.content)),
-            allow_insecure_http=True,
-            http_client=_fake_client(captured=captured),
-        )
-
-        with pytest.raises(ValueError, match="^HttpDecisionModel endpoint must use http or https$"):
-            await decision.ask("state", _QUESTIONS)
-        assert captured == []
-
-    @pytest.mark.asyncio
     async def test_runs_a_multi_step_httpx_auth_flow(self):
         sent: list[str | None] = []
 
@@ -572,20 +526,6 @@ class TestAuth:
         assert (sent[1] or "").startswith('Digest username="user", realm="r"')
 
     @pytest.mark.asyncio
-    async def test_checks_every_request_an_httpx_auth_flow_sends(self):
-        class Redirecting(httpx.Auth):
-            def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
-                yield request
-                yield httpx.Request("POST", "http://example.com/v1/systemone", content=request.content)
-
-        captured: list[httpx.Request] = []
-        decision = _create(auth=Redirecting(), http_client=_fake_client({}, status=401, captured=captured))
-
-        with pytest.raises(ValueError, match="^HttpDecisionModel auth and headers require an https endpoint"):
-            await decision.ask("state", _QUESTIONS)
-        assert [str(request.url) for request in captured] == [_LOCAL_ENDPOINT]
-
-    @pytest.mark.asyncio
     async def test_replaces_the_http_client_auth(self):
         captured: list[httpx.Request] = []
         client = _fake_client(captured=captured)
@@ -596,7 +536,7 @@ class TestAuth:
         assert captured[0].headers["authorization"] == "Bearer tok"
 
     @pytest.mark.asyncio
-    async def test_runs_the_http_client_auth_of_each_request_under_the_same_checks(self):
+    async def test_runs_the_http_client_auth_when_there_is_none(self):
         captured: list[httpx.Request] = []
         client = _fake_client({"Message": "Forbidden"}, status=403, captured=captured)
         decision = _create(http_client=client)
@@ -604,27 +544,10 @@ class TestAuth:
 
         with pytest.raises(httpx.HTTPStatusError, match="check the credentials and endpoint permissions"):
             await decision.ask("state", _QUESTIONS)
-        client.auth = lambda request: httpx.Request("POST", "http://example.com/x")
-        with pytest.raises(ValueError, match="^HttpDecisionModel auth and headers require an https endpoint"):
-            await decision.ask("state", _QUESTIONS)
 
         assert [request.headers["authorization"] for request in captured] == ["Basic Y2xpZW50OnNlY3JldA=="]
         with pytest.raises(ValueError, match="^HttpDecisionModel http_client auth requires an https endpoint"):
             _create(endpoint="http://example.com/v1/systemone", http_client=client)
-
-    @pytest.mark.asyncio
-    async def test_rejects_an_auth_flow_that_sends_no_request(self):
-        class Empty(httpx.Auth):
-            async def async_auth_flow(self, request: httpx.Request) -> AsyncIterator[httpx.Request]:
-                return
-                yield request
-
-        client = _fake_client()
-        client.auth = lambda request: None
-
-        for decision in (_create(http_client=client), _create(auth=Empty(), http_client=_fake_client())):
-            with pytest.raises(TypeError, match="^HttpDecisionModel auth must send httpx.Request objects$"):
-                await decision.ask("state", _QUESTIONS)
 
     @pytest.mark.asyncio
     async def test_sends_static_headers_without_auth(self):
@@ -944,7 +867,7 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint=_LAMBDA_ENDPOINT,
-            auth=sigv4_auth(service="lambda", region_name="us-east-1", boto_session=session),
+            auth=AWSSigV4Auth(service="lambda", region_name="us-east-1", boto_session=session),
             http_client=_fake_client(captured=captured),
         )
 
@@ -1039,7 +962,7 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint=_LAMBDA_ENDPOINT,
-            auth=sigv4_auth(service="lambda", boto_session=boto3.Session(profile_name="decider")),
+            auth=AWSSigV4Auth(service="lambda", boto_session=boto3.Session(profile_name="decider")),
             http_client=_fake_client(captured=captured),
         )
 
@@ -1055,7 +978,7 @@ class TestSigV4Auth:
         monkeypatch.setenv("AWS_REGION", "us-west-2")
         captured: list[httpx.Request] = []
         with unittest.mock.patch("boto3.Session", return_value=_session(region_name="sa-east-1")):
-            auth = sigv4_auth(service="lambda")
+            auth = AWSSigV4Auth(service="lambda")
         decision = _create(endpoint=_LAMBDA_ENDPOINT, auth=auth, http_client=_fake_client(captured=captured))
 
         await decision.ask("state", _QUESTIONS)
@@ -1075,7 +998,7 @@ class TestSigV4Auth:
         captured: list[httpx.Request] = []
         decision = _create(
             endpoint=_LAMBDA_ENDPOINT,
-            auth=sigv4_auth(service="lambda", region_name="us-east-1"),
+            auth=AWSSigV4Auth(service="lambda", region_name="us-east-1"),
             http_client=_fake_client(captured=captured),
         )
 
@@ -1226,30 +1149,32 @@ class TestConstructorValidation:
         _create(headers={"x-amz-date": "x"})
 
 
-def test_exports_the_model_and_sigv4_auth_lazily():
+@pytest.mark.parametrize("name", ["HttpDecisionModelAuth", "sigv4_auth"])
+def test_exports_the_model_and_aws_sigv4_auth_lazily(name: str):
     import strands.decisions
 
     assert strands.decisions.HttpDecisionModel is HttpDecisionModel
-    assert strands.decisions.sigv4_auth is sigv4_auth
+    assert strands.decisions.AWSSigV4Auth is AWSSigV4Auth
     with pytest.raises(AttributeError):
-        strands.decisions.HttpDecisionModelAuth  # noqa: B018
+        getattr(strands.decisions, name)
 
 
 class TestSigV4AuthValidation:
     @pytest.mark.parametrize("service", ["", " "])
     def test_requires_a_service(self, service: str):
-        with pytest.raises(ValueError, match="^sigv4_auth requires a service$"):
-            sigv4_auth(service=service, region_name="us-east-1")
+        with pytest.raises(ValueError, match="^AWSSigV4Auth requires a service$"):
+            AWSSigV4Auth(service=service, region_name="us-east-1")
 
     def test_rejects_a_region_that_is_not_a_string(self):
-        with pytest.raises(ValueError, match="^sigv4_auth region_name must be a string$"):
-            sigv4_auth(service="lambda", region_name=123)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="^AWSSigV4Auth region_name must be a string$"):
+            AWSSigV4Auth(service="lambda", region_name=123)  # type: ignore[arg-type]
 
     def test_requires_a_region_from_the_option_the_session_or_the_environment(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv("AWS_REGION", raising=False)
         monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
 
         with pytest.raises(
-            ValueError, match="^sigv4_auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION$"
+            ValueError,
+            match="^AWSSigV4Auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION$",
         ):
-            sigv4_auth(service="lambda", boto_session=_session())
+            AWSSigV4Auth(service="lambda", boto_session=_session())

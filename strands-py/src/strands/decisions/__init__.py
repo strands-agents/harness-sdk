@@ -38,10 +38,10 @@ def __getattr__(name: str) -> Any:
         from .http_decision_model import HttpDecisionModel
 
         return HttpDecisionModel
-    if name == "sigv4_auth":
-        from .http_decision_model import sigv4_auth
+    if name == "AWSSigV4Auth":
+        from .http_decision_model import AWSSigV4Auth
 
-        return sigv4_auth
+        return AWSSigV4Auth
     if name == "SageMakerDecisionModel":
         from .sagemaker_decision_model import SageMakerDecisionModel
 

@@ -69,15 +69,14 @@ class HttpDecisionModel(DecisionModel):
 
     ``ask`` raises ``ModelThrottledException`` on throttling (HTTP 429/503/529, with the
     ``httpx.HTTPStatusError`` as ``__cause__``), ``ContextWindowOverflowException`` for HTTP 413,
-    ``ValueError`` for request-level violations or a URL from ``auth`` that breaks the endpoint
-    rules, ``httpx.HTTPStatusError`` for a redirect or any other non-2xx response,
+    ``ValueError`` for request-level violations, ``httpx.HTTPStatusError`` for a redirect or any other non-2xx response,
     ``httpx.TimeoutException`` when the request exceeds ``timeout``, and
     ``DecisionProviderResponseException`` for a malformed response. Errors from ``auth`` and other
     transport errors propagate unchanged.
 
     Example:
         ```python
-        from strands.decisions import HttpDecisionModel, sigv4_auth
+        from strands.decisions import AWSSigV4Auth, HttpDecisionModel
 
         # A local server needs no authentication.
         local = HttpDecisionModel(endpoint="http://localhost:8000/v1/systemone")
@@ -85,7 +84,7 @@ class HttpDecisionModel(DecisionModel):
         # A Lambda Function URL with AWS_IAM auth, signed with the standard AWS credential chain.
         lambda_url = HttpDecisionModel(
             endpoint="https://abc123.lambda-url.us-east-1.on.aws/v1/systemone",
-            auth=sigv4_auth(service="lambda", region_name="us-east-1"),
+            auth=AWSSigV4Auth(service="lambda", region_name="us-east-1"),
         )
 
         # An API Gateway route, with a token fetched per request.
@@ -121,10 +120,10 @@ class HttpDecisionModel(DecisionModel):
 
         Args:
             endpoint: Full URL, such as ``http://localhost:8000/v1/systemone``. It must not redirect.
-            auth: ``httpx.Auth`` that authenticates each request, such as ``sigv4_auth(service="lambda")``.
-                It runs under ``timeout``. Every request its flow sends must be https unless the host is
-                loopback or ``allow_insecure_http`` is set, with valid header values. It replaces
-                ``http_client``'s own ``auth``.
+            auth: ``httpx.Auth`` that authenticates each request, such as ``AWSSigV4Auth(service="lambda")``.
+                It runs under ``timeout`` and replaces ``http_client``'s own ``auth``. The endpoint must
+                be https unless the host is loopback or ``allow_insecure_http`` is set; requests the
+                flow itself sends are not checked.
             headers: Static request headers, such as ``Authorization`` or ``x-api-key``. Treated as secrets.
             allow_insecure_http: Allow ``auth``, ``headers``, or ``http_client``'s ``auth`` over plain http
                 outside loopback. Defaults to ``False``.
@@ -133,7 +132,7 @@ class HttpDecisionModel(DecisionModel):
                 Defaults to ``60``. A given ``http_client``'s own timeouts still apply within it.
             http_client: ``httpx.AsyncClient`` used to send the request; the caller owns and closes
                 it. Its own headers, params, cookies, and timeouts apply, and ``auth`` sees them.
-                Without ``auth``, its own ``auth`` runs, read on each request, under the same checks.
+                Without ``auth``, its own ``auth`` runs.
                 Its ``follow_redirects`` is ignored: a redirect always fails. When omitted, a client
                 is created per request.
 
@@ -171,7 +170,8 @@ class HttpDecisionModel(DecisionModel):
             return await _ask_system_one(self._request_config, self._transport, state, questions)
         except httpx.HTTPStatusError as error:
             # The server's own message, such as a Lambda's "Forbidden", does not say what to check.
-            if (self._headers or self._request_auth() is not None) and error.response.status_code in (401, 403):
+            client_auth = self._http_client is not None and self._http_client.auth is not None
+            if (self._headers or self._auth is not None or client_auth) and error.response.status_code in (401, 403):
                 raise httpx.HTTPStatusError(
                     f"{error} | check the credentials and endpoint permissions",
                     request=error.request,
@@ -206,21 +206,15 @@ class HttpDecisionModel(DecisionModel):
             _raise_http_error(_PROVIDER_NAME, response, payload)
         return payload
 
-    def _request_auth(self) -> httpx.Auth | None:
-        if self._auth is None and self._http_client is not None:
-            return self._http_client.auth
-        return self._auth
-
     async def _send(self, request: httpx.Request) -> httpx.Response:
-        request_auth = self._request_auth()
-        auth = None if request_auth is None else _CheckedAuth(request_auth, self._allow_insecure_http)
         # Redirects can forward secret headers and replay the request body to another host.
         if self._http_client is not None:
+            auth = httpx.USE_CLIENT_DEFAULT if self._auth is None else self._auth
             response = await self._http_client.send(request, auth=auth, follow_redirects=False)
         else:
             # Created per call: a client held across calls breaks when reused over separate event loops.
             async with httpx.AsyncClient(timeout=None) as client:
-                response = await client.send(request, auth=auth, follow_redirects=False)
+                response = await client.send(request, auth=self._auth, follow_redirects=False)
 
         if 300 <= response.status_code < 400:
             ignored = (
@@ -237,59 +231,57 @@ class HttpDecisionModel(DecisionModel):
         return response
 
 
-def sigv4_auth(
-    *, service: str, region_name: str | None = None, boto_session: boto3.Session | None = None
-) -> httpx.Auth:
-    """Return an ``httpx.Auth`` that signs each request with AWS Signature Version 4.
+class AWSSigV4Auth(httpx.Auth):
+    """``httpx.Auth`` that signs each request with AWS Signature Version 4.
 
     Use it as the ``auth`` of ``HttpDecisionModel``, or of an httpx client that calls a service with
     standard SigV4 signing, such as Lambda or API Gateway (S3 signs differently). A request raises
     ``botocore.exceptions.NoCredentialsError`` when the session has no credentials.
-
-    Args:
-        service: Service to sign for: ``lambda`` for a Lambda Function URL with ``AWS_IAM`` auth,
-            ``execute-api`` for API Gateway with IAM auth.
-        region_name: AWS region to sign for. Defaults to the session's region, then the
-            ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` environment variable.
-        boto_session: Boto session whose credentials sign the request, for example one with a named
-            profile. Defaults to a session over the standard AWS credential chain.
-
-    Raises:
-        ValueError: If the service is empty, the region is not a string, or no region is given or set
-            in the environment.
     """
-    signing_service = service.strip() if isinstance(service, str) else ""
-    if not signing_service:
-        raise ValueError("sigv4_auth requires a service")
-    if region_name is not None and not isinstance(region_name, str):
-        raise ValueError("sigv4_auth region_name must be a string")
-    session = boto_session or boto3.Session()
-    signing_region = (
-        (region_name or "").strip()
-        or session.region_name
-        or os.environ.get("AWS_REGION")
-        or os.environ.get("AWS_DEFAULT_REGION")
-    )
-    if not signing_region:
-        raise ValueError("sigv4_auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION")
 
-    return _SigV4Auth(signing_service, signing_region, session)
-
-
-class _SigV4Auth(httpx.Auth):
     requires_request_body = True
 
-    def __init__(self, service: str, region: str, session: boto3.Session) -> None:
-        self._service = service
+    def __init__(
+        self, *, service: str, region_name: str | None = None, boto_session: boto3.Session | None = None
+    ) -> None:
+        """Create a SigV4 signer.
+
+        Args:
+            service: Service to sign for: ``lambda`` for a Lambda Function URL with ``AWS_IAM`` auth,
+                ``execute-api`` for API Gateway with IAM auth.
+            region_name: AWS region to sign for. Defaults to the session's region, then the
+                ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` environment variable.
+            boto_session: Boto session whose credentials sign the request, for example one with a named
+                profile. Defaults to a session over the standard AWS credential chain.
+
+        Raises:
+            ValueError: If the service is empty, the region is not a string, or no region is given or set
+                in the environment.
+        """
+        self._service = service.strip() if isinstance(service, str) else ""
+        if not self._service:
+            raise ValueError("AWSSigV4Auth requires a service")
+        if region_name is not None and not isinstance(region_name, str):
+            raise ValueError("AWSSigV4Auth region_name must be a string")
+        self._session = boto_session or boto3.Session()
+        region = (
+            (region_name or "").strip()
+            or self._session.region_name
+            or os.environ.get("AWS_REGION")
+            or os.environ.get("AWS_DEFAULT_REGION")
+        )
+        if not region:
+            raise ValueError("AWSSigV4Auth requires a region: pass region_name or set AWS_REGION or AWS_DEFAULT_REGION")
         self._region = region
-        self._session = session
         self._lookup = threading.Lock()
         self._credentials: Credentials | None = None
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        """Sign the request in place and send it."""
         yield self._sign(request)
 
     async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        """Sign the request in place, off the event loop, and send it."""
         await request.aread()
         # Credential resolution can block on IMDS or STS, so it runs off the event loop.
         yield await asyncio.to_thread(self._sign, request)
@@ -328,36 +320,6 @@ class _SigV4Auth(httpx.Auth):
         return request
 
 
-class _CheckedAuth(httpx.Auth):
-    """Checks every request an auth flow yields before httpx sends it."""
-
-    def __init__(self, auth: httpx.Auth, allow_insecure_http: bool) -> None:
-        self._auth = auth
-        self._allow_insecure_http = allow_insecure_http
-
-    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        flow = self._auth.async_auth_flow(request)
-        try:
-            try:
-                outgoing = await flow.__anext__()
-            except StopAsyncIteration:
-                outgoing = None
-            while True:
-                if not isinstance(outgoing, httpx.Request):
-                    raise TypeError(f"{_CLASS_NAME} auth must send httpx.Request objects")
-                # httpx quotes an invalid header value, which may be a secret, in its send error.
-                if not all(_is_valid_header(name, value) for name, value in outgoing.headers.items()):
-                    raise ValueError(f"{_CLASS_NAME} auth must send headers with valid names and printable values")
-                _require_https(_check_endpoint(outgoing.url), self._allow_insecure_http)
-                response = yield outgoing
-                try:
-                    outgoing = await flow.asend(response)
-                except StopAsyncIteration:
-                    return
-        finally:
-            await flow.aclose()
-
-
 def _parse_endpoint(endpoint: str) -> httpx.URL:
     url: httpx.URL | None
     try:
@@ -367,10 +329,6 @@ def _parse_endpoint(endpoint: str) -> httpx.URL:
     # Raised outside the except block so the error carries no reference to the input.
     if url is None or not url.scheme:
         raise ValueError(f"{_CLASS_NAME} endpoint must be a valid URL")
-    return _check_endpoint(url)
-
-
-def _check_endpoint(url: httpx.URL) -> httpx.URL:
     # `localhost:8000/v1` parses with the scheme `localhost`, and would only fail on the first request.
     if url.scheme not in ("http", "https"):
         raise ValueError(f"{_CLASS_NAME} endpoint must use http or https")
