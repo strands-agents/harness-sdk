@@ -40,7 +40,7 @@ use crate::models::{
 };
 use crate::state_store::StateStore;
 use crate::telemetry::{
-    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, SpanError, StartAgentSpanOptions,
+    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, InSpan, ModelSpan, SpanError, StartAgentSpanOptions,
     StartModelInvokeSpanOptions, Tracer,
 };
 use crate::tools::executors::{ExecutorItem, ToolBatch, ToolPipelineFn};
@@ -1426,7 +1426,9 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
         let request = ModelProxy::new(context.model.clone())
             .with_call_tools_record(terminal.latest_call_tools.clone())
             .prepare_request(request);
-        let mut stream = context.model.stream_aggregated(request);
+        let chat_span = span.span();
+        let stream = chat_span.in_scope(|| context.model.stream_aggregated(request));
+        let mut stream = InSpan::new(stream, chat_span);
         StageStream::new(async_stream::stream! {
             let signal = terminal.cancel_signal.clone();
             let mut span = Some(span);
