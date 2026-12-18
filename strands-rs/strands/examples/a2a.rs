@@ -1,18 +1,17 @@
-//! A Strands agent served over A2A on localhost, then called through `A2AAgent`: invoked once
-//! and streamed once. With `--serve` it keeps serving until stopped, for other A2A clients.
+//! A Strands agent served over A2A 1.0 on localhost, then called through `A2AAgent`: invoked once
+//! and streamed once. `--serve` only serves, until stopped, for other A2A clients; `--send` only
+//! sends one message to the agent at `A2A_URL` and prints the reply.
 //!
 //! ```text
 //! cargo run -p strands --features a2a,bedrock --example a2a
-//! PORT=9000 cargo run -p strands --features a2a,bedrock --example a2a -- --serve
+//! A2A_PORT=9000 cargo run -p strands --features a2a,bedrock --example a2a -- --serve
+//! A2A_URL=http://127.0.0.1:9000/ cargo run -p strands --features a2a --example a2a -- --send
 //! ```
 //!
 //! The agent runs on Amazon Bedrock with the default AWS credential chain; `MODEL_ID` overrides
-//! the model and `PORT` the port (default: any free port).
+//! the model and `A2A_PORT` the port (default: any free port).
 
 #![allow(clippy::print_stdout, reason = "an example reports to the terminal")]
-
-#[path = "../tests/support/a2a_server.rs"]
-mod a2a_server;
 
 use std::io::Write;
 
@@ -44,26 +43,34 @@ fn agent(_context_id: &str) -> strands::Result<Agent> {
 }
 
 async fn run() -> strands::Result<()> {
-    let port: u16 = std::env::var("PORT")
+    if std::env::args().any(|arg| arg == "--send") {
+        let url = std::env::var("A2A_URL").map_err(|_| strands::Error::other("set A2A_URL"))?;
+        let remote = A2AAgent::new(url);
+        let result = remote.invoke("Hello from a Rust A2A client! Who are you?").await?;
+        println!("{} said: {result}", remote.name().unwrap_or("the agent"));
+        return Ok(());
+    }
+
+    let port: u16 = std::env::var("A2A_PORT")
         .ok()
         .and_then(|port| port.parse().ok())
         .unwrap_or(0);
-    let (listener, url) = a2a_server::bind(port).await;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let url = format!("http://{}/", listener.local_addr()?);
     let server = A2AServer::new(
         A2AServerConfig::builder()
             .name("Rust Strands Agent")
             .description("A Strands agent written in Rust")
-            .http_url(url.as_str())
             .agent_factory(agent)
             .build(),
     )?;
-    let http = a2a_server::spawn(listener, url, server);
-    println!("A2A server on {}", http.url);
+    println!("A2A server on {url}");
     if std::env::args().any(|arg| arg == "--serve") {
-        std::future::pending::<()>().await;
+        return server.serve(listener).await;
     }
+    let serving = tokio::spawn(async move { server.serve(listener).await });
 
-    let remote = A2AAgent::new(http.url.as_str());
+    let remote = A2AAgent::new(url.as_str());
     let result = remote.invoke("What is the A2A protocol, in one sentence?").await?;
     println!("{} said: {result}", remote.name().unwrap_or("the agent"));
 
@@ -79,5 +86,6 @@ async fn run() -> strands::Result<()> {
         }
     }
     println!();
+    serving.abort();
     Ok(())
 }
