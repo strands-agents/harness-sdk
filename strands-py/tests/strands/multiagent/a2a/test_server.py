@@ -159,15 +159,14 @@ def test_public_agent_card_with_missing_description(mock_strands_agent):
 
 
 def test_agent_skills_empty_registry(mock_strands_agent):
-    """Test that agent_skills returns an empty list when no tools are registered."""
-    # Mock empty tool registry
+    """An agent without tools is one skill named after the agent, since A2A requires a skill."""
     mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
 
     a2a_agent = A2AServer(mock_strands_agent)
-    skills = a2a_agent.agent_skills
 
-    assert isinstance(skills, list)
-    assert len(skills) == 0
+    assert a2a_agent.agent_skills == [
+        AgentSkill(id="Test Agent", name="Test Agent", description="A test agent for unit testing", tags=["Test Agent"])
+    ]
 
 
 def test_agent_skills_with_single_tool(mock_strands_agent):
