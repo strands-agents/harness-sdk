@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 309 (244 unit, 65 integ) |
-| In-scope spec files | 228 |
+| TS spec files | 311 (245 unit, 66 integ) |
+| In-scope spec files | 230 |
 | Out-of-scope spec files | 81 |
-| TS cases in in-scope rows | 5731 (5443 unit, 288 integ) |
-| Ported cases | 4691 (4638 unit, 53 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5704 |
+| TS cases in in-scope rows | 5742 (5452 unit, 290 integ) |
+| Ported cases | 4699 (4645 unit, 54 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5715 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -2383,26 +2383,30 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/a2a-agent.test.ts`
 
 - Rust tests: `strands/src/a2a/a2a_agent/tests.rs`
-- Ported / total: 22 / 22
+- Ported / total: 25 / 26
 - Gaps:
   - The client talks to a scripted A2A 1.0 server on localhost instead of a mocked `@a2a-js/sdk` client.
   - "uses custom clientFactory when provided" checks the configured `headers` reach every request (no `ClientFactory`
-    in Rust, DIVERGENCES.md).
-  - Rust adds the `SendMessage` fallback for a card without streaming, accumulated artifact text, a streamed JSON-RPC
-    error as `A2AError`, a card without an A2A 1.0 interface and an A2A 0.3 card
+    in Rust, DIVERGENCES.md). "sends a 1.0 user message with the text part" is `sends_correct_parts_for_each_input`.
+  - Not ported: "enables the 0.3 compat layer on the card resolver and both transports" (a2a-rs speaks A2A 1.0 only,
+    DIVERGENCES.md).
+  - Rust adds the `SendMessage` fallback for a card without streaming, a streamed JSON-RPC error as `A2AError`, a card
+    without an A2A 1.0 interface and an A2A 0.3 card
 
 ### `src/a2a/__tests__/adapters.test.ts`
 
-- Rust tests: `strands/src/a2a/adapters.rs`
-- Ported / total: 12 / 24
+- Rust tests: `strands/src/a2a/adapters.rs`, `strands/src/a2a/mod.rs` (`textFromParts`)
+- Ported / total: 11 / 21
 - Gaps:
-  - Not ported in this PR: the 12 `extractInterruptResponses` cases of the interrupt round trip
+  - Not ported in this PR: the 8 `extractInterruptResponses` cases of the interrupt round trip
     ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)), which landed in TS after the Rust A2A port; Rust
-    ports it once A2A 1.0 lands in both SDKs, so it follows the migrated TS wire.
+    ports it on top of A2A 1.0 in a later PR.
+  - Not ported, TS-only: "ignores a part with no content" (an a2a-rs `Part` always holds content) and "names the
+    missing Buffer when a runtime has none" (no JavaScript runtime).
   - The file parts are A2A 1.0 `raw` and `url` parts. The `application/octet-stream` row of the file-with-bytes table
     asserts the part is skipped: the document format enum has no `octet-stream` (DIVERGENCES.md).
-  - Rust also ports the four audio cases TS added after the pin (MIME parameters, unsupported audio, `audio/x-m4a` and
-    `audio/wav` round trips)
+  - Rust also ports the raw-part cases TS guards with `itRaw`, which the sweep does not count (unsupported audio,
+    `audio/x-m4a` and `audio/wav` round trips, mixed text and media)
 
 ### `src/a2a/__tests__/async-lock.test.ts`
 
@@ -2422,12 +2426,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/executor.test.ts`
 
 - Rust tests: `strands/src/a2a/executor/tests.rs`
-- Ported / total: 12 / 40
+- Ported / total: 12 / 41
 - Gaps:
-  - Not ported in this PR: the 24 `interrupts` cases of the interrupt round trip
+  - Not ported in this PR: the 25 `interrupts` cases of the interrupt round trip
     ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)), including `behind the A2A request handler`,
-    which landed in TS after the Rust A2A port; Rust ports it once A2A 1.0 lands in both SDKs, so it follows the
-    migrated TS wire.
+    which landed in TS after the Rust A2A port; Rust ports it on top of A2A 1.0 in a later PR.
   - Not ported, deprecated API
     ([RFC: no deprecated or Rust-only APIs](../../team/designs/0022-rust-sdk.md#decision-no-deprecated-or-rust-only-apis)):
     the single-`agent` option is left out, so "throws when neither agent nor agentFactory is provided" and "throws when
@@ -2442,29 +2445,41 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/server.test.ts`
 
 - Rust tests: `strands/src/a2a/server/tests.rs`
-- Ported / total: 4 / 6
+- Ported / total: 5 / 7
 - Gaps:
   - Not ported, deprecated API
     ([RFC: no deprecated or Rust-only APIs](../../team/designs/0022-rust-sdk.md#decision-no-deprecated-or-rust-only-apis)):
     "throws when neither agent nor agentFactory is provided" and "throws when both agent and agentFactory are provided"
     (the single-`agent` option is left out and `agent_factory` is a required field).
   - The card cases run on an agent factory and check the A2A 1.0 card (`supportedInterfaces`). "accepts custom
-    taskStore" also checks the server saves tasks to it.
+    taskStore" also checks the server saves tasks to it. "fills the fields of a skill that the caller leaves out" is
+    `advertises_server_skills_as_agent_skills` (`A2AServerSkill`).
   - Rust adds requests to a served `A2AServer`: `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask` on a
-    finished task, an agent failure, a message without content and a request without `A2A-Version: 1.0`, which the
-    a2a-rs request handler refuses
+    finished task, an agent failure and a message without content
 
 ### `src/a2a/__tests__/server.test.node.ts`
 
 - Rust tests: `strands/src/a2a/server/tests.rs`
-- Ported / total: 4 / 6
+- Ported / total: 5 / 6
 - Gaps:
-  - `A2AExpressServer` is `A2AServer::serve` in Rust: "builds agent card with default values" is
-    `serves_the_card_with_the_listener_address_when_http_url_is_unset`, "uses custom config values" and "uses httpUrl
-    override when provided" are `builds_agent_card_with_provided_values` (the caller binds the host and port), and
-    "accepts custom taskStore" is `accepts_custom_task_store`.
-  - Not ported: "is an instance of A2AServer" (one type in Rust) and "createMiddleware" (no router to mount yet,
-    DIVERGENCES.md)
+  - `A2AExpressServer` is `A2AServer` in Rust, with `host`, `port`, `serve` and `router`: "builds agent card with
+    default values" is `uses_default_values_when_optional_config_is_omitted`, "uses custom config values" is
+    `serve_binds_the_configured_port_and_advertises_it`, "uses httpUrl override when provided" is
+    `builds_agent_card_with_provided_values`, "accepts custom taskStore" is `accepts_custom_task_store` and
+    "createMiddleware" is `router_mounts_beside_your_own_routes_and_under_a_path`.
+  - Not ported: "is an instance of A2AServer" (one type in Rust)
+
+### `src/a2a/__tests__/compat.test.node.ts`
+
+- Rust tests: `strands/src/a2a/server/tests.rs`, `strands/tests/a2a.rs`
+- Ported / total: 3 / 6
+- Gaps:
+  - "answers a 1.0 SendMessage with a 1.0 task" is `send_message_returns_the_completed_task_and_stores_it`, "refuses a
+    1.0 request for a version the card does not list" is `refuses_a_request_for_a_version_the_card_does_not_list`, and
+    "invokes a Strands server over 1.0" is `an_a2a_agent_invokes_and_streams_a_strands_server`.
+  - Not ported: the A2A 0.3 cases ("answers a 0.3 message/send with a 0.3 task", "serves the 0.3 card to a peer that
+    sends no version ..", and the `A2AAgent with a 0.3 peer` table): a2a-rs speaks A2A 1.0 only (DIVERGENCES.md).
+    `refuses_a_client_that_does_not_speak_a2a_1_0` checks a 0.3 request is refused instead
 
 ### `src/multiagent/__tests__/{events,graph,graph.invocation-context,graph.invocation-state,graph.tracer,interrupts,nodes,plugins,snapshot,state,swarm,swarm.invocation-context,swarm.invocation-state,swarm.tracer}.test.ts`
 
@@ -2694,14 +2709,23 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `test/integ/a2a/a2a-agent.test.ts`, `express-server.test.node.ts`
 
 - Rust tests: `strands/tests/live_a2a.rs` (`#[ignore]`)
-- Ported / total: 5 / 6
+- Ported / total: 6 / 7
 - Gaps:
-  - Live on Bedrock against a Rust `A2AServer` served on localhost: invoke with the card's name and description
-    (`live_a2a_agent_invokes_a_rust_server`, which also covers "serves agent card at well-known endpoint"), stream
+  - Live on Bedrock against a Rust `A2AServer` on localhost: invoke with the card's name and description
+    (`live_a2a_agent_invokes_a_rust_server`, which also covers "serves agent card at well-known endpoint" and the
+    `createMiddleware` invoke case, as the server is mounted with `router()`), stream
     (`live_a2a_agent_streams_a_rust_server`, covering both stream cases) and an image file part
     (`live_a2a_server_reads_an_image_sent_as_a_file_part`).
-  - Not ported: the `createMiddleware` invoke case (no router to mount yet; the invoke case runs on the same handler).
-  - Rust adds a raw A2A 1.0 `SendMessage` and the `a2a_client` tool driven by a Bedrock agent
+  - Not ported: "answers a 0.3 peer with a live model" (a2a-rs speaks A2A 1.0 only, DIVERGENCES.md).
+  - Rust adds a server started with `serve()`, a raw A2A 1.0 `SendMessage` and the `a2a_client` tool driven by a
+    Bedrock agent
+
+### `test/integ/a2a/interrupt.test.node.ts`
+
+- Rust tests: none
+- Ported / total: 0 / 1
+- Gaps: The interrupt round trip ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)) is not ported in
+  this PR; Rust ports it on top of A2A 1.0 in a later PR
 
 ### `test/integ/multiagent/{graph,swarm}.test.ts`, `test/integ/multiagent/{interrupt-hook,interrupt-node,interrupt-session,session-manager}.test.node.ts`
 

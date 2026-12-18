@@ -504,9 +504,10 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 ### A2A protocol version
 
 - Difference: Rust speaks A2A 1.0 only, through the official Rust SDK (a2a-rs: `a2a-lf`, `a2a-client-lf`,
-  `a2a-server-lf`). `A2AAgent` reads only a 1.0 agent card (`supportedInterfaces`) and sends `A2A-Version: 1.0`;
-  `A2AServer` refuses a request without that header (`-32009`, version not supported). TS and Python keep A2A 0.3 peers
-  working through their SDKs' 0.3 compatibility layers
+  `a2a-server-lf`). The agent card lists the JSON-RPC interface at `protocolVersion` 1.0 only, where TS lists it at 1.0
+  and again at 0.3. `A2AAgent` reads only a 1.0 agent card (`supportedInterfaces`) and sends `A2A-Version: 1.0`;
+  `A2AServer` refuses a request without that header, which is how a 0.3 peer calls, with `-32009` (version not
+  supported). TS and Python keep A2A 0.3 peers working through their SDKs' 0.3 compatibility layers
 - Reason: a2a-rs has no A2A 0.3 compatibility layer, and Rust A2A was never released on 0.3
 - Wire impact: Yes: a Rust client or server cannot talk to a peer that speaks only A2A 0.3. Between 1.0 peers the card,
   method names, parts, task states and error codes are the 1.0 ones
@@ -520,12 +521,11 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ### A2A server transport
 
-- Difference: `A2AServer::serve(listener)` serves the card at `/.well-known/agent-card.json` and JSON-RPC on `/` with
-  the a2a-rs axum routers, on a listener the caller binds; without `http_url` the card advertises the listener address,
-  as `A2AExpressServer` advertises its host and port. There is no `createMiddleware` to mount the routes in your own
-  app
-- Reason: The a2a-rs routers are `axum::Router`s, and returning one needs `axum` as a direct dependency, which is not
-  approved yet
+- Difference: `A2AExpressServer` is `A2AServer` itself: `host` and `port` (default `127.0.0.1:9000`) configure
+  `serve()`, and `router()` returns the axum routes to mount in your own app, as `createMiddleware()` returns an Express
+  router. There is no `userBuilder`: add authentication as axum middleware around `router()`. `serve()` runs until the
+  server fails; abort its task to stop it, where TS takes an `AbortSignal`
+- Reason: The a2a-rs transport is axum routers, so the Rust server is axum's, as the TS one is Express's
 - Wire impact: None
 
 ### A2A executor agents
@@ -561,9 +561,8 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 ### `a2a_client` error text
 
 - Difference: Failures read `Failed to send message to '<url>': <error>`; TS writes `String(error)`, which prefixes the
-  JS class (`Error: ..`), and keeps the error as `cause`. An unfinished task names its state by its A2A 1.0 wire name
-  (`task state is 'TASK_STATE_INPUT_REQUIRED'`)
-- Reason: A tool error carries its message; a2a-rs names states by their wire names
+  JS class (`Error: ..`), and keeps the error as `cause`
+- Reason: A tool error carries its message
 - Wire impact: None: model-facing text only
 
 ## Context
