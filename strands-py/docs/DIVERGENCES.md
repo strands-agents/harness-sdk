@@ -94,3 +94,13 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   could make the call fail with an unknown tool ([#7146](https://github.com/strands-agents/harness-sdk/pull/7146)).
   strands-ts resolves the tool object once. No way to get the strands-ts behavior
 - Wire impact: None
+
+## Multi-agent
+
+### Graph `max_concurrency`
+
+- Difference: The limit applies to how many nodes of one batch run at once; the next batch starts only after the whole
+  batch finishes. strands-ts launches each node as soon as it is ready, up to `maxConcurrency`
+- Reason: Python keeps its batch/OR-join scheduler ([#3156](https://github.com/strands-agents/harness-sdk/issues/3156),
+  [#7287](https://github.com/strands-agents/harness-sdk/pull/7287))
+- Wire impact: None
