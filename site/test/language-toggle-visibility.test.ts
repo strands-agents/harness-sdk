@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 
 import { JSDOM } from 'jsdom'
 import { parse } from 'node-html-parser'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
-import { hasSdkLanguageTabs, showLanguageToggle } from '../src/util/language-toggle-visibility'
+import { hasSdkLanguageTabs, languageToggleVisible, showLanguageToggle } from '../src/util/language-toggle-visibility'
 
 const visibleToggles = (page: ReturnType<typeof parse>) => page.querySelectorAll('language-toggle:not([hidden])')
 
@@ -17,7 +17,9 @@ describe('showLanguageToggle', () => {
     '/integrations/',
     '/harness/',
     '/harness-sdk/',
-    '/docs/user-guide/quickstart/python/',
+    '/shell/',
+    '/evals/',
+    '/docs/user-guide/sdk/quickstart/python/',
     '/docs/user-guide/shell/configuration/',
     '/docs/user-guide/evals-sdk/quickstart/',
     '/docs/api/typescript/Agent/',
@@ -36,9 +38,7 @@ describe('showLanguageToggle', () => {
     '/frogs/',
     '/box/',
     '/decider/',
-    '/shell/',
     '/stash/',
-    '/evals/',
     '/docs/user-guide/box/',
     '/docs/user-guide/box/getting-started/',
     '/docs/user-guide/box/reference/python/',
@@ -54,8 +54,8 @@ describe('showLanguageToggle', () => {
   })
 
   it('does not treat a shared prefix as the same section', () => {
-    expect(showLanguageToggle('/docs/user-guide/boxes/')).toBe(true)
-    expect(showLanguageToggle('/shell/extra/')).toBe(true)
+    expect(showLanguageToggle('/docs/user-guide/sdk-other/')).toBe(false)
+    expect(showLanguageToggle('/examplesx/')).toBe(false)
   })
 
   it('lets frontmatter override the path rules', () => {
@@ -90,12 +90,14 @@ describe('built pages', () => {
 
   it.each([
     ['/docs/user-guide/box/reference/python/', null],
+    ['/docs/user-guide/box/reference/python/', 'Python'],
     ['/docs/user-guide/box/reference/python/', 'TypeScript'],
     ['/docs/user-guide/box/reference/python/', 'Rust'],
     ['/blog/tags/rust/', null],
     ['/blog/tags/rust/', 'Python'],
+    ['/blog/tags/rust/', 'TypeScript'],
     ['/blog/tags/typescript/', 'Rust'],
-  ])('opens %s with %s stored', (path, storedLanguage) => {
+  ])('opens %s with %s stored, body visible and toggle hidden', (path, storedLanguage) => {
     const html = readFileSync(new URL(`../dist${path}index.html`, import.meta.url), 'utf8')
     const { window } = new JSDOM(html, { runScripts: 'outside-only', url: `https://example.test${path}` })
     const { document } = window
@@ -109,11 +111,28 @@ describe('built pages', () => {
 
     expect(document.querySelector('language-toggle:not([hidden])')).toBeNull()
     expect(document.querySelector('language-toggle[hidden]')).not.toBeNull()
+    expect(document.querySelector('language-toggle')?.hasAttribute('data-page-language')).toBe(false)
     expect(document.documentElement.dataset.sdkLanguage).toBe((storedLanguage ?? DEFAULT_LANGUAGE_LABEL).toLowerCase())
     expect(document.documentElement.dataset.sdkLanguageAvailability).toBe('available')
     expect(document.querySelector('[data-route-language-support-for]')).toBeNull()
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe(storedLanguage)
     window.close()
+  })
+
+  it('keeps the toggle and the page language on SDK pages written for one language', () => {
+    const page = builtPage('/docs/user-guide/sdk/quickstart/python/')
+    expect(visibleToggles(page).length).toBeGreaterThan(0)
+    expect(page.querySelector('language-toggle')?.getAttribute('data-page-language')).toBe('python')
+  })
+
+  it('keeps the toggle on the homepage', () => {
+    expect(visibleToggles(builtPage('/')).length).toBeGreaterThan(0)
+  })
+
+  it('hides the toggle on the 404 page, which belongs to no product', () => {
+    const page = parse(readFileSync(new URL('../dist/404.html', import.meta.url), 'utf8'))
+    expect(page.querySelector('language-toggle')).not.toBeNull()
+    expect(visibleToggles(page).length).toBe(0)
   })
 
   it('drops the toggle on frontmatter opt-out pages', () => {
@@ -126,5 +145,17 @@ describe('built pages', () => {
     expect(page.querySelectorAll('.mobile-menu__control-lang language-toggle')).toHaveLength(1)
     // Astro writes hidden="false" on custom elements, which still hides them.
     expect(page.querySelectorAll('language-toggle[hidden]')).toHaveLength(0)
+  })
+})
+
+describe('languageToggleVisible', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('removes the site base once, even when the base is also a route prefix', () => {
+    vi.stubEnv('BASE_URL', '/docs/')
+    const locals = {} as App.Locals
+    const visible = (path: string) => languageToggleVisible(new URL(`https://example.test${path}`), locals)
+    expect(visible('/docs/docs/user-guide/sdk/quickstart/python/')).toBe(true)
+    expect(visible('/docs/docs/user-guide/box/reference/python/')).toBe(false)
   })
 })
