@@ -129,6 +129,7 @@ function baseOptions(
   if (options?.prefixWithServerName) opts.prefix = name.replace(/[^A-Za-z0-9_-]/g, '_')
   if (server.continueOnError != null) opts.continueOnError = server.continueOnError
   if (server.startupTimeout != null) opts.startupTimeout = server.startupTimeout
+  if (server.autoReconnect != null) opts.autoReconnect = server.autoReconnect
   if (server.tasksConfig != null) opts.tasksConfig = server.tasksConfig
   if (server.prefix !== undefined) opts.prefix = interpolateEnv(server.prefix)
   if (server.toolFilters !== undefined) opts.toolFilters = compileToolFilters(name, server.toolFilters)

@@ -46,6 +46,8 @@ export interface McpServerConfig {
   continueOnError?: boolean
   /** Timeout in milliseconds for the whole connect: transport start, the version probe (a second launch on stdio), and the `initialize` handshake. Defaults to 30000. */
   startupTimeout?: number
+  /** When true, a tool call that finds the session dropped reconnects and re-sends the call once (see `McpClientOptions.autoReconnect`). */
+  autoReconnect?: boolean
   /** Configuration for automatic execution of legacy (2025-11-25) MCP task tools. Experimental: subject to change. */
   tasksConfig?: TasksConfig
 }
