@@ -16,6 +16,9 @@ import { InterruptResponseContent } from '../../types/interrupt.js'
 import type { Part } from '@a2a-js/sdk'
 import type { JSONValue } from '../../types/json.js'
 
+// The 1.x SDK reads and writes raw parts with the Node `Buffer` global, which a browser does not have.
+const itRaw = it.skipIf(typeof globalThis.Buffer === 'undefined')
+
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
 
 describe('adapters', () => {
@@ -157,7 +160,7 @@ describe('adapters', () => {
       expect((blocks[1] as TextBlock).text).toBe('World')
     })
 
-    it.each([
+    itRaw.each([
       { mimeType: 'image/png', BlockClass: ImageBlock, format: 'png' },
       { mimeType: 'image/jpeg', BlockClass: ImageBlock, format: 'jpeg' },
       { mimeType: 'video/mp4', BlockClass: VideoBlock, format: 'mp4' },
@@ -181,7 +184,7 @@ describe('adapters', () => {
       }
     )
 
-    it.each([
+    itRaw.each([
       { mimeType: 'text/plain; charset=utf-8', BlockClass: DocumentBlock, format: 'txt' },
       { mimeType: 'application/pdf; name=x', BlockClass: DocumentBlock, format: 'pdf' },
       { mimeType: 'audio/mpeg; charset=binary', BlockClass: AudioBlock, format: 'mp3' },
@@ -194,14 +197,14 @@ describe('adapters', () => {
       expect((block as AudioBlock | DocumentBlock).format).toBe(format)
     })
 
-    it('treats unsupported audio MIME types as documents', () => {
+    itRaw('treats unsupported audio MIME types as documents', () => {
       const [block] = partsToContentBlocks([rawPart(bytes('audio'), 'audio/aiff')])
 
       expect(block).toBeInstanceOf(DocumentBlock)
       expect(block).not.toBeInstanceOf(AudioBlock)
     })
 
-    it('round trips audio/x-m4a as AudioBlock with audio/mp4', () => {
+    itRaw('round trips audio/x-m4a as AudioBlock with audio/mp4', () => {
       const blocks = partsToContentBlocks([rawPart(bytes('audio'), 'audio/x-m4a')])
 
       expect(blocks[0]).toBeInstanceOf(AudioBlock)
@@ -209,7 +212,7 @@ describe('adapters', () => {
       expect(contentBlocksToParts(blocks)).toStrictEqual([rawPart(bytes('audio'), 'audio/mp4')])
     })
 
-    it.each(['audio/x-wav', 'audio/wave'])('canonicalizes %s to audio/wav on round trip', (mimeType) => {
+    itRaw.each(['audio/x-wav', 'audio/wave'])('canonicalizes %s to audio/wav on round trip', (mimeType) => {
       const blocks = partsToContentBlocks([rawPart(bytes('audio'), mimeType)])
 
       expect(contentBlocksToParts(blocks)).toStrictEqual([rawPart(bytes('audio'), 'audio/wav')])
@@ -277,7 +280,7 @@ describe('adapters', () => {
       expect(contentBlocksToParts(blocks)).toStrictEqual([textPart('[Dropped] [ref: tu-1]')])
     })
 
-    it.each([
+    itRaw.each([
       {
         desc: 'ImageBlock with bytes',
         block: new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([137, 80, 78, 71]) } }),
@@ -312,7 +315,7 @@ describe('adapters', () => {
       expect(contentBlocksToParts([block])).toStrictEqual([expected])
     })
 
-    it('handles mixed text and media blocks', () => {
+    itRaw('handles mixed text and media blocks', () => {
       const blocks: ContentBlock[] = [
         new TextBlock('Caption'),
         new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1, 2]) } }),

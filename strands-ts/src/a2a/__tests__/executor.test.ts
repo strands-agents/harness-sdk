@@ -222,56 +222,60 @@ describe('A2AExecutor', () => {
       expect(eventBus.events.map((event) => event.kind)).toStrictEqual(['task'])
     })
 
-    it('publishes image content blocks as separate file artifacts', async () => {
-      const imageBytes = new Uint8Array([137, 80, 78, 71])
-      const mockAgent: InvokableAgent = {
-        id: 'test-agent',
-        name: 'Test Agent',
-        invoke: vi.fn(),
-        async *stream() {
-          const agent = createMockAgent()
-          // Text delta
-          yield new ModelStreamUpdateEvent({
-            agent,
-            event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'Here is the image:' } },
-            invocationState: {},
-          })
-          // Image content block
-          yield new ContentBlockEvent({
-            agent,
-            contentBlock: new ImageBlock({ format: 'png', source: { bytes: imageBytes } }),
-            invocationState: {},
-          })
-          return new AgentResult({
-            stopReason: 'endTurn',
-            lastMessage: new Message({ role: 'assistant', content: [new TextBlock('Here is the image:')] }),
-            invocationState: {},
-          })
-        },
+    // The 1.x SDK reads and writes raw parts with the Node `Buffer` global, which a browser does not have.
+    it.skipIf(typeof globalThis.Buffer === 'undefined')(
+      'publishes image content blocks as separate file artifacts',
+      async () => {
+        const imageBytes = new Uint8Array([137, 80, 78, 71])
+        const mockAgent: InvokableAgent = {
+          id: 'test-agent',
+          name: 'Test Agent',
+          invoke: vi.fn(),
+          async *stream() {
+            const agent = createMockAgent()
+            // Text delta
+            yield new ModelStreamUpdateEvent({
+              agent,
+              event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'Here is the image:' } },
+              invocationState: {},
+            })
+            // Image content block
+            yield new ContentBlockEvent({
+              agent,
+              contentBlock: new ImageBlock({ format: 'png', source: { bytes: imageBytes } }),
+              invocationState: {},
+            })
+            return new AgentResult({
+              stopReason: 'endTurn',
+              lastMessage: new Message({ role: 'assistant', content: [new TextBlock('Here is the image:')] }),
+              invocationState: {},
+            })
+          },
+        }
+
+        const executor = new A2AExecutor({ agentFactory: () => mockAgent })
+        const eventBus = createMockEventBus()
+
+        await executor.execute(createRequestContext('Generate an image'), eventBus)
+
+        const artifactEvents = artifactUpdates(eventBus)
+
+        // text delta + image artifact + final text lastChunk = 3
+        expect(artifactEvents).toHaveLength(3)
+
+        // First: text delta
+        expect(artifactEvents[0]!.artifact!.parts).toStrictEqual([textPart('Here is the image:')])
+
+        // Second: image as file part with its own artifactId
+        expect(artifactEvents[1]!.artifact!.artifactId).not.toBe(artifactEvents[0]!.artifact!.artifactId)
+        expect(artifactEvents[1]!.lastChunk).toBe(true)
+        expect(artifactEvents[1]!.append).toBe(false)
+        expect(artifactEvents[1]!.artifact!.parts).toStrictEqual([rawPart(imageBytes, 'image/png')])
+
+        // Third: final text lastChunk
+        expect(artifactEvents[2]!.lastChunk).toBe(true)
       }
-
-      const executor = new A2AExecutor({ agentFactory: () => mockAgent })
-      const eventBus = createMockEventBus()
-
-      await executor.execute(createRequestContext('Generate an image'), eventBus)
-
-      const artifactEvents = artifactUpdates(eventBus)
-
-      // text delta + image artifact + final text lastChunk = 3
-      expect(artifactEvents).toHaveLength(3)
-
-      // First: text delta
-      expect(artifactEvents[0]!.artifact!.parts).toStrictEqual([textPart('Here is the image:')])
-
-      // Second: image as file part with its own artifactId
-      expect(artifactEvents[1]!.artifact!.artifactId).not.toBe(artifactEvents[0]!.artifact!.artifactId)
-      expect(artifactEvents[1]!.lastChunk).toBe(true)
-      expect(artifactEvents[1]!.append).toBe(false)
-      expect(artifactEvents[1]!.artifact!.parts).toStrictEqual([rawPart(imageBytes, 'image/png')])
-
-      // Third: final text lastChunk
-      expect(artifactEvents[2]!.lastChunk).toBe(true)
-    })
+    )
 
     it('throws RequestMalformedError when parts produce no content blocks', async () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
