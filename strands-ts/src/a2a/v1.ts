@@ -16,7 +16,13 @@ import {
   JsonRpcTransportFactory,
   RestTransportFactory,
 } from '@a2a-js/sdk/client'
-import { A2AError, RequestMalformedError, UnsupportedOperationError } from '@a2a-js/sdk/errors'
+import {
+  A2AError,
+  A2A_ERROR_CODE,
+  JsonRpcRequestMalformedError,
+  RequestMalformedError,
+  UnsupportedOperationError,
+} from '@a2a-js/sdk/errors'
 import { AgentEvent } from '@a2a-js/sdk/server'
 import type { ExecutionEventBus } from '@a2a-js/sdk/server'
 import type { JSONValue } from '../types/json.js'
@@ -134,7 +140,9 @@ export function createV1Protocol(): A2AProtocol {
     },
 
     invalidParams: (message) => new RequestMalformedError(message),
-    invalidRequest: (message) => new RequestMalformedError(message),
+    // A RequestMalformedError is -32602 on the wire; the JSON-RPC subclass lets the envelope code stay -32600, as on 0.3.
+    invalidRequest: (message) =>
+      new JsonRpcRequestMalformedError({ message, envelopeCode: A2A_ERROR_CODE.INVALID_REQUEST }),
     unsupportedOperation: (message) => new UnsupportedOperationError(message),
     isA2AError: (error): error is Error => error instanceof A2AError,
 

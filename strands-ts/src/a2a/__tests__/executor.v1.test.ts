@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { A2AExecutor } from '../executor.js'
 import { DefaultRequestHandler, InMemoryTaskStore, RequestContext, ServerCallContext } from '@a2a-js/sdk/server'
 import type { AgentExecutionEvent, ExecutionEventBus } from '@a2a-js/sdk/server'
-import { RequestMalformedError } from '@a2a-js/sdk/errors'
+import { RequestMalformedError, toJsonRpcError } from '@a2a-js/sdk/errors'
 import { Role, TaskState } from '@a2a-js/sdk'
 import type {
   AgentCard,
@@ -294,6 +294,9 @@ describe('A2AExecutor', () => {
 
       await expect(executor.execute(context, eventBus)).rejects.toThrow(RequestMalformedError)
       await expect(executor.execute(context, eventBus)).rejects.toThrow('No content blocks available')
+      // On the JSON-RPC wire the refusal is invalid request (-32600), as it is on 0.3.
+      const error = await executor.execute(context, eventBus).catch((caught: unknown) => caught)
+      expect(toJsonRpcError(error).code).toBe(-32600)
       expect(eventBus.events).toStrictEqual([])
     })
   })
