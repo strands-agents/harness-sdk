@@ -22,6 +22,8 @@ lookup.
 A `ContextInjector` has two parts. The callback function decides **what** text
 to fold into the next model call's input. The trigger decides **when** the
 callback is called. The injected block stays attached to the user message.
+In Python, `persist_in_history=False` instead adds the block to the model
+call only, leaving the conversation unchanged and rendering again on a retry.
 Models with temporary-message support receive it as a system message scoped
 until the next user message. Other models receive injected blocks from only the
 latest user message as text.
@@ -155,6 +157,7 @@ injector = ContextInjector(
 | <Syntax py="render_content" ts="renderContent" rs="render_content" /> | Returns the text to inject for this call, or <Syntax py="None / empty string" ts="undefined / empty string" rs="None / blank string" /> to skip. Required, and the only positional argument. |
 | `trigger` | User turn (default), every turn, or a predicate over the injection context. |
 | `name` | Plugin name for logging and duplicate detection. Defaults to `'strands:context-injector'`. Set a distinct name when registering more than one. |
+| `persist_in_history` (Python only) | Whether written blocks stay in the conversation (default `True`). When `False`, blocks are added to the model call only and rendering repeats on retries and resumes. |
 
 :::caution[Injected text reaches the model verbatim]
 The rendered text is a prompt-injection surface. If it interpolates
