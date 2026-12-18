@@ -332,11 +332,6 @@ fn select_window(content: &str, offset: i64, max_chars: usize) -> std::result::R
     let Ok(offset) = usize::try_from(offset) else {
         return Err(ToolError::msg(format!("offset must be non-negative, got {offset}")));
     };
-    if offset > 0 && offset >= total {
-        return Err(ToolError::msg(format!(
-            "offset {offset} is past the end of the content ({total} characters); omit offset or pass a value below {total}"
-        )));
-    }
     let limit = offset.saturating_add(max_chars);
     let mut start = None;
     let mut end = (content.len(), total);
@@ -352,7 +347,17 @@ fn select_window(content: &str, offset: i64, max_chars: usize) -> std::result::R
         }
         units = next;
     }
-    let (start_index, start_units) = start.unwrap_or((content.len(), total));
+    // An offset inside the last character has no character to start from, like one past the end.
+    let (start_index, start_units) = match start {
+        Some(start) => start,
+        None if offset == 0 => (0, 0),
+        None => {
+            let bound = content.chars().next_back().map_or(total, |c| total - c.len_utf16() + 1);
+            return Err(ToolError::msg(format!(
+                "offset {offset} is past the end of the content ({total} characters); omit offset or pass a value below {bound}"
+            )));
+        }
+    };
     Ok(ContentWindow {
         text: content[start_index..end.0].to_owned(),
         offset: start_units,

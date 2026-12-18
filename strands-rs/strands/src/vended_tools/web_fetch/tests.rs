@@ -451,6 +451,15 @@ async fn agentic_mode_returns_the_marker_without_running_the_analyst() {
 }
 
 #[tokio::test]
+async fn returns_the_marker_before_checking_the_offset() {
+    // An offset past the end of the decoded body would fail if the window were selected first.
+    let server = TestServer::start(|_| Reply::ok("image/png", binary_body())).await;
+    let tool = markdown_tool(MakeWebFetchOptions::default());
+    let result = ok_text(&tool, json!({"url": server.url, "offset": 1_000_000}), &agent()).await;
+    assert_eq!(result, "[binary image/png, 48,136 bytes; not shown]");
+}
+
+#[tokio::test]
 async fn requires_a_non_empty_prompt() {
     let server = serve("text/html", b"<p>content</p>").await;
     let tool = agentic_tool(Some(MockModel::new()), MakeWebFetchOptions::default());
@@ -656,4 +665,12 @@ fn windows_count_utf_16_code_units_without_splitting_characters() {
     assert_eq!(window("\u{1F600}a", 0, 1), ("\u{1F600}".to_owned(), 0, 2, 3));
     assert_eq!(window("abc", 0, 3), ("abc".to_owned(), 0, 3, 3));
     assert_eq!(window("", 0, 3), (String::new(), 0, 0, 0));
+    assert_eq!(window("a\u{1F600}b", 2, 3), ("b".to_owned(), 3, 4, 4));
+    let Err(error) = select_window("a\u{1F600}", 2, 3) else {
+        panic!("an offset inside the last character is past the end");
+    };
+    assert_eq!(
+        error.to_string(),
+        "offset 2 is past the end of the content (3 characters); omit offset or pass a value below 2"
+    );
 }

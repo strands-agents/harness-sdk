@@ -104,9 +104,8 @@ class TestWebFetchToolCall:
 
         tool = make_web_fetch(client=_client(handler), mode="markdown", max_content_chars=50)
         tru_result = await tool(url="https://example.com/")
-        assert tru_result.startswith("x" * 50)
-        assert tru_result.endswith(
-            "[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
+        assert tru_result == (
+            "x" * 50 + "\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
         )
 
     @pytest.mark.asyncio
@@ -118,8 +117,10 @@ class TestWebFetchToolCall:
 
         tool = make_web_fetch(client=_client(handler), mode="markdown", max_content_chars=50)
         middle = await tool(url="https://example.com/", offset=50)
-        assert middle.startswith("b" * 50)
-        assert "showing characters 50-100 of 120; pass offset=100 to read the next window" in middle
+        assert middle == (
+            "b" * 50
+            + "\n\n[content truncated: showing characters 50-100 of 120; pass offset=100 to read the next window]"
+        )
 
         last = await tool(url="https://example.com/", offset=100)
         assert last == "c" * 20 + "\n\n[content truncated: showing characters 100-120 of 120; end of content]"
@@ -294,10 +295,12 @@ class TestAnalyst:
             max_content_chars=50,
         )
         tru_result = await tool(url="https://example.com/", prompt="Summarize")
-        assert "x" * 50 in received_prompt[0]
-        assert "x" * 51 not in received_prompt[0]
         # The analyst sees the bounds only; the paging hint is for the calling agent.
-        assert received_prompt[0].endswith("[content truncated: showing characters 0-50 of 200]")
+        assert received_prompt == [
+            "URL: https://example.com/\n\nRequest: Summarize\n\n--- Content ---\n"
+            + "x" * 50
+            + "\n\n[content truncated: showing characters 0-50 of 200]"
+        ]
         assert tru_result == (
             "answer\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
         )
@@ -327,9 +330,11 @@ class TestAnalyst:
             max_content_chars=50,
         )
         tru_result = await tool(url="https://example.com/", prompt="Summarize", offset=50)
-        assert received_prompt[0].endswith(
-            "--- Content ---\n" + "b" * 50 + "\n\n[content truncated: showing characters 50-100 of 100]"
-        )
+        assert received_prompt == [
+            "URL: https://example.com/\n\nRequest: Summarize\n\n--- Content ---\n"
+            + "b" * 50
+            + "\n\n[content truncated: showing characters 50-100 of 100]"
+        ]
         assert tru_result == "answer\n\n[content truncated: showing characters 50-100 of 100; end of content]"
 
     @pytest.mark.asyncio
@@ -479,6 +484,13 @@ class TestBinaryContent:
             client=self._binary_client("image/png", _BINARY_BODY), model=SimpleNamespace(), mode="agentic"
         )
         tru_result = await tool(url="https://example.com/a.png", prompt="Describe it")
+        assert tru_result == "[binary image/png, 48,136 bytes; not shown]"
+
+    @pytest.mark.asyncio
+    async def test_binary_marker_comes_before_offset_check(self):
+        # An offset past the end of the decoded body would raise if the window were selected first.
+        tool = make_web_fetch(client=self._binary_client("image/png", _BINARY_BODY), mode="markdown")
+        tru_result = await tool(url="https://example.com/a.png", offset=1_000_000)
         assert tru_result == "[binary image/png, 48,136 bytes; not shown]"
 
 

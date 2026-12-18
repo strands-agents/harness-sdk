@@ -365,6 +365,16 @@ describe('webFetch tool', () => {
       expect(result).toBe('[binary image/png, 48,136 bytes; not shown]')
       expect(Agent).not.toHaveBeenCalled()
     })
+
+    it('returns the marker before checking the offset', async () => {
+      // An offset past the end of the decoded body would throw if the window were selected first.
+      mockFetch(binaryBody, { contentType: 'image/png' })
+      const result = await makeWebFetch({ mode: 'markdown' }).invoke({
+        url: 'https://example.com/a.png',
+        offset: 1_000_000,
+      })
+      expect(result).toBe('[binary image/png, 48,136 bytes; not shown]')
+    })
   })
 
   describe('agentic mode', () => {

@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 309 (244 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5606 (5324 unit, 282 integ) |
-| Ported cases | 4616 (4568 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5579 |
+| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
+| Ported cases | 4617 (4569 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5580 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -1958,7 +1958,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-tools/web-fetch/__tests__/web-fetch.test.ts`
 
 - Rust tests: `strands/src/vended_tools/web_fetch/tests.rs`
-- Ported / total: 33 / 37
+- Ported / total: 34 / 38
 - Gaps:
   - Not ported: the two non-finite limit cases (`usize`), "aborts mid-body-read when the stream reader throws an
     AbortError" (no injectable reader; cancellation is raced with the whole fetch) and "requires a model when no context
