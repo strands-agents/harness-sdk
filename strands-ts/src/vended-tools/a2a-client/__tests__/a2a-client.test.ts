@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { makeA2AClient } from '../a2a-client.js'
-import type { AgentCard } from '@a2a-js/sdk'
+import { AgentCard, Role, TaskState } from '@a2a-js/sdk'
+import type { StreamResponse } from '@a2a-js/sdk'
+import { textPart } from '../../../a2a/adapters.js'
+import { newMessage, newTask } from '../../../a2a/__fixtures__/protocol.js'
 import type { ClientFactory as ClientFactoryType } from '@a2a-js/sdk/client'
 
 const mockGetAgentCard = vi.fn()
@@ -18,18 +21,50 @@ vi.mock('@a2a-js/sdk/client', () => ({
       }
     }
   },
+  ClientFactoryOptions: {
+    default: { transports: [] },
+    createFrom: (_original: unknown, overrides: unknown) => overrides,
+  },
+  DefaultAgentCardResolver: class {},
+  JsonRpcTransportFactory: class {},
+  RestTransportFactory: class {},
 }))
 
 const FAKE_CARD: AgentCard = {
   name: 'Test Agent',
   description: 'A test agent',
   version: '1.0.0',
-  protocolVersion: '0.2.0',
-  url: 'https://agent.example.com',
+  supportedInterfaces: [
+    { url: 'https://agent.example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+  ],
+  provider: undefined,
   defaultInputModes: ['text/plain'],
   defaultOutputModes: ['text/plain'],
   skills: [],
-  capabilities: {},
+  capabilities: { extensions: [] },
+  securitySchemes: {},
+  securityRequirements: [],
+  signatures: [],
+}
+
+/** A task event in the given state, with an optional status message. */
+function taskResponse(state: TaskState, statusText?: string, artifactText?: string): StreamResponse {
+  const status =
+    statusText === undefined ? undefined : newMessage('msg-1', [textPart(statusText)], { role: Role.ROLE_AGENT })
+  const task = newTask('task-1', 'ctx-1', state, status)
+  if (artifactText !== undefined) {
+    task.artifacts = [
+      {
+        artifactId: 'art-1',
+        name: '',
+        description: '',
+        parts: [textPart(artifactText)],
+        metadata: undefined,
+        extensions: [],
+      },
+    ]
+  }
+  return { payload: { $case: 'task', value: task } }
 }
 
 const ENDPOINT = 'https://agent.example.com'
@@ -42,20 +77,7 @@ async function* mockStream(...events: unknown[]): AsyncGenerator<unknown, void, 
 }
 
 function setupSendMessageResponse(text: string): void {
-  mockSendMessageStream.mockReturnValue(
-    mockStream({
-      kind: 'task',
-      id: 'task-1',
-      contextId: 'ctx-1',
-      status: { state: 'completed' },
-      artifacts: [
-        {
-          artifactId: 'art-1',
-          parts: [{ kind: 'text', text }],
-        },
-      ],
-    })
-  )
+  mockSendMessageStream.mockReturnValue(mockStream(taskResponse(TaskState.TASK_STATE_COMPLETED, undefined, text)))
 }
 
 describe('a2a-client tool', () => {
@@ -115,10 +137,14 @@ describe('a2a-client tool', () => {
   })
 
   describe('discover', () => {
-    it('returns the agent card as a plain object', async () => {
+    it('returns the agent card as plain JSON', async () => {
       const t = makeA2AClient({ allowedEndpoints: ENDPOINTS })
       const result = await t.invoke({ operation: 'discover', endpoint: ENDPOINT })
-      expect(result).toEqual(FAKE_CARD)
+      expect(result).toStrictEqual(JSON.parse(JSON.stringify(AgentCard.toJSON(FAKE_CARD))))
+      expect(result).toMatchObject({
+        name: 'Test Agent',
+        supportedInterfaces: [{ url: 'https://agent.example.com', protocolBinding: 'JSONRPC' }],
+      })
     })
 
     it('wraps discovery errors with cause', async () => {
@@ -184,42 +210,23 @@ describe('a2a-client tool', () => {
       )
     })
 
-    it.each(['failed', 'rejected', 'canceled', 'input-required', 'auth-required'])(
-      'throws when remote task state is %s',
-      async (state) => {
-        mockSendMessageStream.mockReturnValue(
-          mockStream({
-            kind: 'task',
-            id: 'task-1',
-            contextId: 'ctx-1',
-            status: {
-              state,
-              message: {
-                kind: 'message',
-                messageId: 'msg-1',
-                role: 'agent',
-                parts: [{ kind: 'text', text: 'something went wrong' }],
-              },
-            },
-          })
-        )
+    it.each([
+      ['failed', TaskState.TASK_STATE_FAILED],
+      ['rejected', TaskState.TASK_STATE_REJECTED],
+      ['canceled', TaskState.TASK_STATE_CANCELED],
+      ['input-required', TaskState.TASK_STATE_INPUT_REQUIRED],
+      ['auth-required', TaskState.TASK_STATE_AUTH_REQUIRED],
+    ])('throws when remote task state is %s', async (name, state) => {
+      mockSendMessageStream.mockReturnValue(mockStream(taskResponse(state, 'something went wrong')))
 
-        const t = makeA2AClient({ allowedEndpoints: ENDPOINTS })
-        await expect(t.invoke({ operation: 'send_message', endpoint: ENDPOINT, message: 'Hello' })).rejects.toThrow(
-          `did not complete: task state is '${state}'. something went wrong`
-        )
-      }
-    )
+      const t = makeA2AClient({ allowedEndpoints: ENDPOINTS })
+      await expect(t.invoke({ operation: 'send_message', endpoint: ENDPOINT, message: 'Hello' })).rejects.toThrow(
+        `did not complete: task state is '${name}'. something went wrong`
+      )
+    })
 
     it('throws for a failed task with no status message', async () => {
-      mockSendMessageStream.mockReturnValue(
-        mockStream({
-          kind: 'task',
-          id: 'task-1',
-          contextId: 'ctx-1',
-          status: { state: 'failed' },
-        })
-      )
+      mockSendMessageStream.mockReturnValue(mockStream(taskResponse(TaskState.TASK_STATE_FAILED)))
 
       const t = makeA2AClient({ allowedEndpoints: ENDPOINTS })
       await expect(t.invoke({ operation: 'send_message', endpoint: ENDPOINT, message: 'Hello' })).rejects.toThrow(

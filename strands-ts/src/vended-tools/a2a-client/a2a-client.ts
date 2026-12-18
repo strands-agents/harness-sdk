@@ -1,10 +1,11 @@
 import type { ClientFactory as ClientFactoryType } from '@a2a-js/sdk/client'
-import type { AgentCard, TextPart } from '@a2a-js/sdk'
+import { AgentCard, TaskState, taskStateToJSON } from '@a2a-js/sdk'
 import { tool } from '../../tools/tool-factory.js'
 import type { JSONValue } from '../../types/json.js'
 import type { MessageData } from '../../types/messages.js'
 import { A2AAgent } from '../../a2a/a2a-agent.js'
 import { A2AStreamUpdateEvent } from '../../a2a/events.js'
+import { textFromParts } from '../../a2a/adapters.js'
 import { z } from 'zod'
 
 /**
@@ -104,7 +105,7 @@ export function makeA2AClient(options: MakeA2AClientOptions): ReturnType<typeof 
       })
 
       if (operation === 'discover') {
-        return handleDiscover(agent) as unknown as Promise<JSONValue>
+        return handleDiscover(agent)
       }
 
       if (operation === 'send_message') {
@@ -133,19 +134,22 @@ function normalizeEndpoints(entries: EndpointEntry[]): Record<string, ClientFact
   return result
 }
 
-async function handleDiscover(agent: A2AAgent): Promise<AgentCard> {
-  let agentCard: AgentCard
+/** The state's name as the tool has always reported it: `TASK_STATE_INPUT_REQUIRED` as `input-required`. */
+function stateName(state: TaskState): string {
+  return taskStateToJSON(state).replace('TASK_STATE_', '').toLowerCase().replaceAll('_', '-')
+}
+
+async function handleDiscover(agent: A2AAgent): Promise<JSONValue> {
   try {
-    agentCard = await agent.getAgentCard()
+    // The protobuf card holds `undefined` fields and enums; its JSON form is what the model should read.
+    return AgentCard.toJSON(await agent.getAgentCard()) as JSONValue
   } catch (error) {
     throw new Error(`Failed to discover agent card at '${agent.id}': ${String(error)}`, { cause: error })
   }
-
-  return agentCard
 }
 
 async function handleSendMessage(agent: A2AAgent, message: string): Promise<{ message: MessageData }> {
-  let taskState: string | undefined
+  let taskState: TaskState | undefined
   let statusText = ''
   let resultMessage: MessageData
 
@@ -154,12 +158,11 @@ async function handleSendMessage(agent: A2AAgent, message: string): Promise<{ me
     let next = await gen.next()
     while (!next.done) {
       const event = next.value instanceof A2AStreamUpdateEvent ? next.value.event : undefined
-      if (event?.kind === 'task' || event?.kind === 'status-update') {
-        taskState = event.status.state
-        statusText = (event.status.message?.parts ?? [])
-          .filter((p): p is TextPart => p.kind === 'text')
-          .map((p) => p.text)
-          .join(' ')
+      const payload = event?.payload
+      if (payload?.$case === 'task' || payload?.$case === 'statusUpdate') {
+        const { status } = payload.value
+        taskState = status?.state
+        statusText = textFromParts(status?.message?.parts ?? []).replaceAll('\n', ' ')
       }
       next = await gen.next()
     }
@@ -169,9 +172,9 @@ async function handleSendMessage(agent: A2AAgent, message: string): Promise<{ me
     throw new Error(`Failed to send message to '${agent.id}': ${String(error)}`, { cause: error })
   }
 
-  if (taskState !== undefined && taskState !== 'completed') {
+  if (taskState !== undefined && taskState !== TaskState.TASK_STATE_COMPLETED) {
     throw new Error(
-      `Remote agent at '${agent.id}' did not complete: task state is '${taskState}'. ${statusText}`.trimEnd()
+      `Remote agent at '${agent.id}' did not complete: task state is '${stateName(taskState)}'. ${statusText}`.trimEnd()
     )
   }
 
