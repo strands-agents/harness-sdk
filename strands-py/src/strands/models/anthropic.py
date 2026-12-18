@@ -12,8 +12,9 @@ import re
 import threading
 import warnings
 from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse
@@ -23,6 +24,13 @@ from pydantic import BaseModel
 from typing_extensions import Required, Unpack, override
 
 from ..event_loop.streaming import process_stream
+from ..tools._search_tools import (
+    SEARCH_TOOLS_TOOL_NAME,
+    ToolSearchMode,
+    loader_for,
+    loader_listing,
+    with_tool_listing,
+)
 from ..tools.structured_output._structured_output_context import json_object_from_message
 from ..tools.structured_output.structured_output_utils import _output_json_schema, convert_pydantic_to_tool_spec
 from ..types.citations import (
@@ -33,11 +41,11 @@ from ..types.citations import (
     WebLocation,
     WebLocationDict,
 )
-from ..types.content import ContentBlock, Message, Messages, SummaryBlock, SystemContentBlock
+from ..types.content import ContentBlock, Message, Messages, ServerToolBlock, SummaryBlock, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
-from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
+from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolResultContent, ToolSpec
 from ._cache_points import (
     SectionTTLs,
     cache_control,
@@ -46,7 +54,7 @@ from ._cache_points import (
     limit_cache_points,
     section_ttls,
 )
-from ._defaults import resolve_config_metadata, resolve_max_tokens
+from ._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT, resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
     StructuredOutputMechanism,
@@ -65,6 +73,7 @@ from ._thinking_binding import (
     replayed_thinking_keys,
     thinking_with_drop_block,
 )
+from ._tool_references import with_tool_reference_text, without_server_tools
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -156,7 +165,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 # Content blocks for tools Anthropic executes server side. They have no toolUse/toolResult equivalent
-# (the agent never runs them), so they are not streamed.
+# (the agent never runs them), so they are not streamed, but for tool search's, which _ServerToolCollector keeps.
 _SERVER_TOOL_BLOCK_TYPES = frozenset(
     {
         "bash_code_execution_tool_result",
@@ -247,6 +256,207 @@ def _with_strands_user_agent(client_args: dict[str, Any]) -> dict[str, Any]:
     # A unit test compares the two, so an SDK release that changes the format fails it.
     headers["User-Agent"] = f"AsyncAnthropic/Python {anthropic.__version__} strands-agents/{version('strands-agents')}"
     return {**client_args, "default_headers": headers}
+
+
+def _format_function_tools(
+    tool_specs: list[ToolSpec], deferred_tools: Collection[str], loader: str, listing: str | None
+) -> list[dict[str, Any]]:
+    """Format tool specs as function tools, each deferred one with ``defer_loading``.
+
+    The ``listing`` of the deferred tools goes in the loader's description, since the API hides them until they are
+    loaded.
+    """
+    return [
+        {
+            "name": spec["name"],
+            "description": with_tool_listing(spec["description"], listing)
+            if spec["name"] == loader and listing
+            else spec["description"],
+            "input_schema": spec["inputSchema"]["json"],
+            **({"defer_loading": True} if spec["name"] in deferred_tools else {}),
+        }
+        for spec in tool_specs
+    ]
+
+
+_TOOL_SEARCH_TOOL = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
+"""The provider's tool search, which takes natural-language queries."""
+
+_TOOL_SEARCH_TOOL_NAMES = frozenset({"tool_search_tool_bm25", "tool_search_tool_regex"})
+"""Names the API gives its tool search tools in ``server_tool_use`` blocks."""
+
+
+@dataclass(frozen=True)
+class _DeferredToolsRequest:
+    """How a request sends its deferred tools.
+
+    Attributes:
+        tool_specs: The request's tool specs, the loader left out where the provider's tool search takes its place.
+        deferred_tools: The tools sent with ``defer_loading``.
+        loader_listing: The listing of the deferred tools for the loader's description.
+        system_listing: The listing of the deferred tools for the system prompt, for the provider's tool search.
+        server_tools: The server tools the deferred tools need: the provider's tool search, or none.
+    """
+
+    tool_specs: list[ToolSpec]
+    deferred_tools: Collection[str]
+    loader_listing: str | None = None
+    system_listing: str | None = None
+    server_tools: tuple[dict[str, Any], ...] = ()
+
+
+def _is_tool_search_tool(server_tool: Mapping[str, Any]) -> bool:
+    """Whether a server tool is one of the provider's tool search tools."""
+    return str(server_tool.get("type", "")).startswith("tool_search_tool_")
+
+
+def _with_system_tool_listing(system: str | list[dict[str, Any]] | None, listing: str) -> str | list[dict[str, Any]]:
+    """The system prompt with the listing of the deferred tools after it, for the provider's tool search to find."""
+    text = f"Tools you can search for and load:\n{listing}"
+    if not system:
+        return text
+    blocks = [{"type": "text", "text": system}] if isinstance(system, str) else system
+    return [*blocks, {"type": "text", "text": text}]
+
+
+def _is_anthropic_server_tool(block: ContentBlock) -> bool:
+    """Whether a block is a server tool block this API wrote."""
+    return "serverTool" in block and block["serverTool"]["providerData"]["provider"] == "anthropic"
+
+
+def _with_listed_tool_search_results(messages: Messages, listed: Collection[str]) -> Messages:
+    """The messages with each tool search result from this API naming only tools the request lists.
+
+    The API rejects a reference to any other tool.
+    """
+
+    def unlisted(block: ContentBlock) -> bool:
+        return _is_anthropic_server_tool(block) and any(
+            name not in listed for name in block["serverTool"]["loadedTools"]
+        )
+
+    def listed_result(block: ContentBlock) -> ContentBlock:
+        if not unlisted(block):
+            return block
+        server_tool = block["serverTool"]
+        data = server_tool["providerData"]["data"]
+        content = data["content"]
+        references = [
+            reference for reference in content.get("tool_references") or [] if reference.get("tool_name") in listed
+        ]
+        listed_data = {**data, "content": {**content, "tool_references": references}}
+        return {
+            "serverTool": ServerToolBlock(
+                loadedTools=[reference["tool_name"] for reference in references],
+                providerData={**server_tool["providerData"], "data": listed_data},
+            )
+        }
+
+    if not any(unlisted(block) for message in messages for block in message["content"]):
+        return messages
+    return [
+        {**message, "content": [listed_result(block) for block in message["content"]]}
+        if any(unlisted(block) for block in message["content"])
+        else message
+        for message in messages
+    ]
+
+
+def _format_server_tool(block: ServerToolBlock, native_deferral: bool) -> dict[str, Any] | None:
+    """A server tool block as this API sent it, or None for another provider's.
+
+    Only a model that defers tools natively gets one back, since only such a model has the provider's tool search.
+    """
+    if native_deferral and block["providerData"]["provider"] == "anthropic":
+        return dict(block["providerData"]["data"])
+    return None
+
+
+class _ServerToolCollector:
+    """The server tool blocks of a stream.
+
+    The provider's tool search blocks are collected whole, so each reaches the history: the call, whose input streams
+    in parts, and the result, which names the tools it loaded. Every other one is left out, since it has no
+    toolUse/toolResult equivalent and the agent never runs the tool.
+    """
+
+    def __init__(self, model_id: str, log_skipped: Callable[[Any], None]) -> None:
+        """Collect the server tool blocks of a response from ``model_id``, logging each one left out."""
+        self._model_id = model_id
+        self._log_skipped = log_skipped
+        self._skipped: set[int] = set()
+        self._collected: dict[int, tuple[dict[str, Any], str]] = {}
+
+    def start(self, index: int, content_block: Any) -> bool:
+        """Take the block at this index when it is a server tool block, and report whether it is."""
+        is_search_call = (
+            content_block.type == "server_tool_use" and getattr(content_block, "name", None) in _TOOL_SEARCH_TOOL_NAMES
+        )
+        if is_search_call or content_block.type == "tool_search_tool_result":
+            self._collected[index] = (content_block.model_dump(exclude_none=True), "")
+            return True
+        if content_block.type not in _SERVER_TOOL_BLOCK_TYPES:
+            return False
+        self._skipped.add(index)
+        self._log_skipped(content_block)
+        return True
+
+    def delta(self, index: int, delta: Any) -> bool:
+        """Take a delta of the server tool block at this index, and report whether there is one."""
+        collected = self._collected.get(index)
+        if collected is not None and getattr(delta, "type", None) == "input_json_delta":
+            self._collected[index] = (collected[0], collected[1] + (delta.partial_json or ""))
+        return collected is not None or index in self._skipped
+
+    def stop(self, index: int) -> list[StreamEvent] | None:
+        """The events of the server tool block at this index once it stops: none for one left out.
+
+        None when the block is not a server tool's.
+        """
+        if index in self._skipped:
+            self._skipped.discard(index)
+            return []
+        collected = self._collected.pop(index, None)
+        if collected is None:
+            return None
+        block, partial_input = collected
+        data = (
+            {**block, "input": json.loads(partial_input) if partial_input else {}}
+            if block["type"] == "server_tool_use"
+            else block
+        )
+        server_tool = ServerToolBlock(
+            loadedTools=_loaded_by_tool_search(block) or [],
+            providerData={"provider": "anthropic", "modelId": self._model_id, "data": data},
+        )
+        return [
+            {"contentBlockStart": {"start": {}}},
+            {"contentBlockDelta": {"delta": {"serverTool": server_tool}}},
+            {"contentBlockStop": {}},
+        ]
+
+
+def _loaded_by_tool_search(block: dict[str, Any]) -> list[str] | None:
+    """The tools a tool search result loaded, or None for the call or a failed search.
+
+    A result this can't read names is logged, since its loads then don't reach a model the conversation switches to.
+    """
+    if block["type"] != "tool_search_tool_result":
+        return None
+    content = block.get("content") or {}
+    if content.get("type") == "tool_search_tool_result_error":
+        return None
+    references = (
+        content.get("tool_references") or [] if content.get("type") == "tool_search_tool_search_result" else None
+    )
+    names = [reference["tool_name"] for reference in references or [] if isinstance(reference.get("tool_name"), str)]
+    if references is None or len(names) < len(references):
+        warnings.warn(
+            f"provider=<anthropic>, content_type=<{content.get('type')}> | tool search result names tools in a shape "
+            "the sdk does not read | its loads are not tracked",
+            stacklevel=1,
+        )
+    return None if references is None else names
 
 
 def _mechanism_tool_choice(
@@ -455,6 +665,9 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
+        ``deferred_tool_loading`` is ``"native"`` where the shared model info says so (Claude 4.5 and later), since this
+        provider sends the deferral flag.
+
         ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
         accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
         Bedrock and Vertex clients. If those reject the turn-scoped system messages, set
@@ -471,6 +684,7 @@ class AnthropicModel(Model):
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
+                    deferred_tool_loading=capabilities.deferred_tool_loading,
                     accepted_mime_types=accepted_mime_types,
                     # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
                     reasoning_provider="anthropic",
@@ -606,11 +820,7 @@ class AnthropicModel(Model):
 
         if "toolResult" in content:
             formatted_results = [
-                self._format_request_message_content(
-                    {"text": json.dumps(tool_result_content["json"], ensure_ascii=False)}
-                    if "json" in tool_result_content
-                    else cast(ContentBlock, tool_result_content)
-                )
+                self._format_tool_result_content(tool_result_content)
                 for tool_result_content in content["toolResult"]["content"]
             ]
             return {
@@ -621,6 +831,14 @@ class AnthropicModel(Model):
             }
 
         raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
+
+    def _format_tool_result_content(self, content: ToolResultContent) -> dict[str, Any] | None:
+        """Format one item of a tool result's content."""
+        if "json" in content:
+            return self._format_request_message_content({"text": json.dumps(content["json"], ensure_ascii=False)})
+        if "toolReference" in content:
+            return {"type": "tool_reference", "tool_name": content["toolReference"]["name"]}
+        return self._format_request_message_content(cast(ContentBlock, content))
 
     def _format_request_messages(
         self, messages: Messages, cache_target_idx: int | None = None, dynamic_trailing_blocks: int = 0
@@ -678,6 +896,12 @@ class AnthropicModel(Model):
                     skipped[
                         "Assistant document blocks are not supported by this API version | skipping content block"
                     ] += 1
+                    continue
+
+                if "serverTool" in content:
+                    native = self.model_info.capabilities.deferred_tool_loading == "native"
+                    if (server_tool := _format_server_tool(content["serverTool"], native)) is not None:
+                        formatted_contents.append(server_tool)
                     continue
 
                 formatted_content = self._format_request_message_content(content)
@@ -868,6 +1092,8 @@ class AnthropicModel(Model):
         dynamic_trailing_blocks: int = 0,
         *,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> dict[str, Any]:
         """Format an Anthropic streaming request.
 
@@ -879,6 +1105,12 @@ class AnthropicModel(Model):
             dynamic_trailing_blocks: How many trailing blocks of the last user message are rebuilt on
                 every call, so the cache point stays ahead of them.
             system_prompt_content: Structured system prompt content blocks, which can carry a cache point.
+            deferred_tools: Set by the SDK's deferred tool loading: names of the tools in ``tool_specs`` the request
+                defers. A model that defers tools natively gets them with ``defer_loading``; every other model
+                ignores it.
+            tool_search: Set by the SDK's deferred tool loading: how the request's deferred tools are searched. Under
+                ``"auto"`` or ``"server"``, the provider's tool search takes the place of ``search_tools`` on a model
+                that defers natively.
 
         Returns:
             An Anthropic streaming request.
@@ -891,23 +1123,23 @@ class AnthropicModel(Model):
         """
         if self.model_info.capabilities.server_side_summary is True:
             messages = _from_last_compaction(messages)
+        deferral = self._deferred_tools_request(tool_specs or [], deferred_tools, tool_search)
+        tool_specs, deferred_tools = deferral.tool_specs, deferral.deferred_tools
+        # Requests that skip ModelProxy, such as server-side summaries and native token counts, can carry references.
+        messages = with_tool_reference_text(messages, tool_specs, deferred_tools)
+        messages = _with_listed_tool_search_results(messages, {spec["name"] for spec in tool_specs})
         messages, cache_target_idx = self._manage_cache_points(messages)
 
-        tools: list[dict[str, Any]] = [
-            {
-                "name": tool_spec["name"],
-                "description": tool_spec["description"],
-                "input_schema": tool_spec["inputSchema"]["json"],
-            }
-            for tool_spec in tool_specs or []
-        ]
+        tools = _format_function_tools(tool_specs, deferred_tools, loader_for(tool_search), deferral.loader_listing)
 
         params = self._format_request_params()
         server_tools = [*(self.config.get("anthropic_tools") or []), *(params.get("tools") or [])]
+        # A request takes one tool search, so one the caller configured stands in for the provider's.
+        needed = [] if any(_is_tool_search_tool(tool) for tool in server_tools) else list(deferral.server_tools)
         # Forcing a tool means this turn must call a function tool, so server tools are left out.
         if tool_choice is None or "auto" in tool_choice:
             # Copied so the cache_control below never lands on the caller's config.
-            tools.extend(dict(tool) for tool in server_tools)
+            tools.extend(dict(tool) for tool in [*server_tools, *needed])
         elif server_tools:
             logger.warning(
                 "tool_choice=<%s>, server_tools=<%s> | forced tool call, omitting server tools",
@@ -915,12 +1147,16 @@ class AnthropicModel(Model):
                 [tool.get("name") for tool in server_tools],
             )
 
-        # A cache_control on the final tool caches all of them, so one cache point suffices.
-        tools_cache_control = self._resolve_tools_cache() if tools else None
+        # A cache_control on the final tool caches all of them, so one cache point suffices. Deferred tools are left
+        # out of the cached prefix and the API rejects cache_control on them.
+        cached_tools = [tool for tool in tools if not tool.get("defer_loading")]
+        tools_cache_control = self._resolve_tools_cache() if cached_tools else None
         if tools_cache_control:
-            tools[-1]["cache_control"] = tools_cache_control
+            cached_tools[-1]["cache_control"] = tools_cache_control
 
         system = self._format_system_prompt(system_prompt, system_prompt_content)
+        if deferral.system_listing:
+            system = _with_system_tool_listing(system, deferral.system_listing)
 
         request = {
             "max_tokens": self._resolve_max_tokens(self.config),
@@ -955,6 +1191,31 @@ class AnthropicModel(Model):
             }
 
         return request
+
+    def _deferred_tools_request(
+        self, tool_specs: list[ToolSpec], deferred_tools: Collection[str], tool_search: ToolSearchMode | None
+    ) -> _DeferredToolsRequest:
+        """How a request sends its deferred tools.
+
+        A model that defers natively gets them with ``defer_loading``, and a listing of them, since the API hides them
+        until they are loaded: in the loader's description, or in the system prompt when the provider's tool search
+        takes the loader's place.
+        """
+        if self.model_info.capabilities.deferred_tool_loading != "native":
+            deferred_tools = frozenset()
+        deferred = [spec for spec in tool_specs if spec["name"] in deferred_tools]
+        if not deferred:
+            return _DeferredToolsRequest(tool_specs, deferred_tools)
+        context_window = self.model_info.limits.context_window or DEFAULT_CONTEXT_WINDOW_LIMIT
+        listing = loader_listing(tool_search, deferred, context_window)
+        if tool_search not in ("auto", "server"):
+            return _DeferredToolsRequest(tool_specs, deferred_tools, loader_listing=listing)
+        return _DeferredToolsRequest(
+            [spec for spec in tool_specs if spec["name"] != SEARCH_TOOLS_TOOL_NAME],
+            deferred_tools,
+            system_listing=listing,
+            server_tools=(_TOOL_SEARCH_TOOL,),
+        )
 
     def _format_summary(self, summary: SummaryBlock) -> dict[str, Any]:
         """Format a summary as a compaction block when Anthropic wrote it and compaction is enabled, else as text."""
@@ -1350,8 +1611,10 @@ class AnthropicModel(Model):
             return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
 
         try:
+            # The count request sends no tool search; the tool specs already hold the tools a search loaded in full.
+            counted = without_server_tools(messages)
             request = self.format_request(
-                messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content
+                counted, tool_specs, system_prompt, system_prompt_content=system_prompt_content
             )
             # Keep only fields accepted by count_tokens; strip inference params (max_tokens, temperature, etc.)
             count_tokens_fields = {"model", "messages", "tools", "tool_choice", "system", "extra_headers"}
@@ -1424,6 +1687,8 @@ class AnthropicModel(Model):
             system_prompt_content=system_prompt_content,
             tool_choice=_mechanism_tool_choice(mechanism, tool_choice),
             dynamic_trailing_blocks=kwargs.get("dynamic_trailing_blocks", 0),
+            deferred_tools=kwargs.get("deferred_tools", frozenset()),
+            tool_search=kwargs.get("tool_search"),
         )
         request = _with_native_output(request, mechanism, structured_output_model)
         logger.debug("request=<%s>", request)
@@ -1443,7 +1708,7 @@ class AnthropicModel(Model):
                     if isinstance(stream, _Cancelled):
                         return
                     logger.debug("got response from model")
-                    server_tool_block_indexes: set[int] = set()
+                    server_tools = _ServerToolCollector(self.config["model_id"], self._log_server_tool_block)
                     next_block_index = block_index_offset
                     stop_reason: str | None = None
                     events = aiter(stream)
@@ -1462,15 +1727,14 @@ class AnthropicModel(Model):
                         if event.type == "message_stop":
                             stop_reason = event.message.stop_reason
                             continue
-                        if event.type == "content_block_start" and event.content_block.type in _SERVER_TOOL_BLOCK_TYPES:
-                            server_tool_block_indexes.add(event.index)
-                            self._log_server_tool_block(event.content_block)
+                        if event.type == "content_block_start" and server_tools.start(event.index, event.content_block):
                             continue
-                        if event.type == "content_block_delta" and event.index in server_tool_block_indexes:
+                        if event.type == "content_block_delta" and server_tools.delta(event.index, event.delta):
                             continue
                         if event.type == "content_block_stop":
-                            if event.index in server_tool_block_indexes:
-                                server_tool_block_indexes.discard(event.index)
+                            if (collected := server_tools.stop(event.index)) is not None:
+                                for chunk in collected:
+                                    yield chunk
                                 continue
                             payload: dict[str, Any] = {"type": "content_block_stop", "index": event.index}
                         else:
@@ -1651,7 +1915,14 @@ class AnthropicModel(Model):
 
         try:
             result = await self._compact(
-                messages, tool_specs, system_prompt, system_prompt_content, instructions, cancel_signal
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                instructions,
+                cancel_signal,
+                kwargs.get("deferred_tools", frozenset()),
+                kwargs.get("tool_search"),
             )
         except anthropic.APIError as error:
             # A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
@@ -1678,11 +1949,20 @@ class AnthropicModel(Model):
         system_prompt_content: list[SystemContentBlock] | None,
         instructions: str | None,
         cancel_signal: threading.Event | None = None,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> SummarizeResult:
         """Send ``messages`` as a compaction request; the result is empty when the response holds no compaction."""
         if cancel_signal is not None and cancel_signal.is_set():
             return SummarizeResult()
-        request = self.format_request(messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content)
+        request = self.format_request(
+            messages,
+            tool_specs,
+            system_prompt,
+            system_prompt_content=system_prompt_content,
+            deferred_tools=deferred_tools,
+            tool_search=tool_search,
+        )
         # The API rejects these on a compaction request.
         request.pop("stop_sequences", None)
         request.pop("context_management", None)

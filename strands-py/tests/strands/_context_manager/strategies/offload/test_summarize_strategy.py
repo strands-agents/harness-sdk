@@ -20,7 +20,7 @@ from strands._context_manager.strategies.offload.summarize import BLOCK_SUMMARY_
 from strands._context_manager.types import ContextState
 from strands.agent.invocation_context import ModelUsage, _create_invocation_context
 from strands.models import Model, SummarizeResult
-from strands.models._model_proxy import _latest_tools
+from strands.models._model_proxy import ModelProxy, _CallTools, _latest_tools
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
 from strands.tools.registry import ToolRegistry
 from strands.types.content import ContentBlock, Message, Messages
@@ -34,6 +34,7 @@ from tests.fixtures.context_manager_helpers import (
     make_tool_result_message,
     without_tracking_ids,
 )
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 AGENT_PROMPT = [{"text": "You are a coding agent."}]
 AGENT_TOOLS = [{"name": "shell", "description": "Run a command", "inputSchema": {"json": {}}}]
@@ -632,7 +633,7 @@ class TestRunSummaryReplaysTheAgentRequest:
         # InvokeModelStage.Input middleware rewrites the call's tools, and the replay shares the call's cache
         # only when it sends the same ones (#6332).
         transformed = [{**AGENT_TOOLS[0], "inputSchema": {"json": {"properties": {"_background_execution": {}}}}}]
-        _latest_tools[mock_agent] = transformed
+        _latest_tools[mock_agent] = _CallTools(transformed)
         messages = self._messages()
         mock_agent.messages = messages
         strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
@@ -640,6 +641,49 @@ class TestRunSummaryReplaysTheAgentRequest:
         assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
 
         assert mock_agent.model.summarize.await_args.kwargs["tool_specs"] == transformed
+
+    @pytest.mark.asyncio
+    async def test_sends_the_tools_of_the_agents_latest_model_call_so_the_summary_shares_its_prompt_cache(
+        self, mock_agent, alist
+    ):
+        loader = {"name": "load_tools", "description": "Load tools.", "inputSchema": {"json": {"type": "object"}}}
+        model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+        messages = self._messages()
+        mock_agent.messages = messages
+        await alist(
+            ModelProxy(model, mock_agent).stream(
+                messages, [*AGENT_TOOLS, loader], None, deferred_tools=frozenset({"shell"})
+            )
+        )
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
+
+        tru_kwargs = mock_agent.model.summarize.await_args.kwargs
+        assert tru_kwargs["tool_specs"] == [*AGENT_TOOLS, loader]
+        assert tru_kwargs["deferred_tools"] == frozenset({"shell"})
+
+    @pytest.mark.asyncio
+    async def test_sends_the_tool_search_of_the_agents_latest_model_call(self, mock_agent, alist):
+        loader = {"name": "search_tools", "description": "Find tools.", "inputSchema": {"json": {"type": "object"}}}
+        model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+        messages = self._messages()
+        mock_agent.messages = messages
+        await alist(
+            ModelProxy(model, mock_agent).stream(
+                messages, [*AGENT_TOOLS, loader], None, deferred_tools=frozenset({"shell"}), tool_search="client"
+            )
+        )
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
+
+        tru_kwargs = mock_agent.model.summarize.await_args.kwargs
+        assert (tru_kwargs["tool_specs"], tru_kwargs["deferred_tools"], tru_kwargs["tool_search"]) == (
+            [*AGENT_TOOLS, loader],
+            frozenset({"shell"}),
+            "client",
+        )
 
     @pytest.mark.asyncio
     async def test_sends_the_tools_in_the_same_sorted_order_as_the_model_call(self, mock_agent):

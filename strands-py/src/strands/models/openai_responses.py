@@ -22,16 +22,19 @@ import base64
 import json
 import logging
 import mimetypes
+import os
 from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from importlib.metadata import version as get_package_version
 from types import SimpleNamespace
 from typing import Any, Protocol, TypedDict, TypeVar, cast
+from urllib.parse import urlparse
 
 from packaging.version import Version
 from pydantic import BaseModel
-from typing_extensions import Unpack, override
+from typing_extensions import NotRequired, Unpack, override
 
 # Validate OpenAI SDK version at import time - Responses API requires v2.0.0+
 # A major version bump is proposed in https://github.com/strands-agents/harness-sdk/pull/1370
@@ -56,13 +59,22 @@ except Exception as e:
 import openai  # noqa: E402 - must import after version check
 
 from ..agent.agent_metadata import AgentMetadata  # noqa: E402
+from ..tools._search_tools import (  # noqa: E402
+    SEARCH_TOOLS_TOOL_NAME,
+    ToolSearchMode,
+    loader_for,
+    loader_listing,
+    with_tool_listing,
+)
 from ..types.citations import WebLocationDict  # noqa: E402
 from ..types.content import (  # noqa: E402
     ContentBlock,
+    ContentBlockStartToolUse,
     Messages,
     ReasoningContentBlock,
     ReasoningProviderData,
     Role,
+    ServerToolBlock,
     SystemContentBlock,
 )
 from ..types.event_loop import Usage  # noqa: E402
@@ -70,16 +82,23 @@ from ..types.exceptions import ContextWindowOverflowException, ModelThrottledExc
 from ..types.media import ImageContent  # noqa: E402
 from ..types.streaming import StreamEvent  # noqa: E402
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse  # noqa: E402
-from ._defaults import resolve_config_metadata  # noqa: E402
+from ._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT, resolve_config_metadata  # noqa: E402
 from ._model_info import (  # noqa: E402
     SERVER_SIDE_SUMMARY_OFF,
     ModelCapabilities,
     ModelInfo,
+    lookup_model_info,
     lookup_system_prompt_placement,
 )
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args  # noqa: E402
 from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
+from ._tool_references import (  # noqa: E402
+    reference_text,
+    stub,
+    with_tool_reference_text,
+    without_server_tools,
+)
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
 from .openai import _format_document_filename  # noqa: E402
@@ -98,6 +117,7 @@ _RATE_LIMIT_MSG = "OpenAI Responses API threw rate limit error"
 _CACHEABLE_INPUT_TYPES = frozenset({"input_text", "input_image", "input_file"})
 # The ``providerData.provider`` tag of the reasoning items this adapter captures: their format, not the endpoint.
 _REASONING_PROVIDER = "openai_responses"
+"""The ``providerData.provider`` tag of the reasoning items and server tool blocks this provider captures."""
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
@@ -190,6 +210,193 @@ class _ToolCallInfo(TypedDict):
     arguments: str
     call_id: str
     item_id: str
+    namespace: NotRequired[str | None]
+
+
+@dataclass(frozen=True)
+class _DeferredToolsRequest:
+    """How a request to a model that defers tools natively sends its deferred tools and their loads.
+
+    With ``defer_loading``, and loaded by the provider's tool search, or by the SDK's loader as a client tool search.
+
+    Attributes:
+        deferred: The tools the request defers.
+        on_server: Whether the API searches the deferred tools itself, in place of the loader.
+        tool_specs: The request's tool specs by name, which a client tool search output loads.
+        listing: The listing of the deferred tools, which the client tool search shows.
+        search_calls: IDs of the loader calls in the messages that loaded tools, which go as client tool searches.
+        search_loaded: The tools those client tool searches loaded, which the API puts each in a namespace of its own.
+    """
+
+    deferred: Collection[str]
+    on_server: bool
+    tool_specs: dict[str, ToolSpec]
+    listing: str
+    search_calls: frozenset[str]
+    search_loaded: frozenset[str]
+
+
+def _function_tool(spec: ToolSpec, deferred: bool) -> dict[str, Any]:
+    """A tool spec as a function tool."""
+    return {
+        "type": "function",
+        "name": spec["name"],
+        "description": spec.get("description", ""),
+        "parameters": spec["inputSchema"]["json"],
+        **({"defer_loading": True} if deferred else {}),
+    }
+
+
+def _format_tools(
+    tool_specs: list[ToolSpec], deferral: _DeferredToolsRequest | None, existing_tools: list[Any]
+) -> list[dict[str, Any]]:
+    """The request's tools: a function per spec, each deferred one with ``defer_loading``.
+
+    When the request defers tools, ``search_tools`` becomes a client tool search, or the provider's tool search takes
+    its place under ``tool_search`` "auto" or "server" or when the caller configured one, since a request takes one tool
+    search.
+    """
+    deferred = deferral.deferred if deferral else frozenset()
+    configured = any(isinstance(tool, dict) and tool.get("type") == "tool_search" for tool in existing_tools)
+    tools: list[dict[str, Any]] = []
+    for spec in tool_specs:
+        if deferral is None or not deferred or spec["name"] != SEARCH_TOOLS_TOOL_NAME:
+            tools.append(_function_tool(spec, spec["name"] in deferred))
+        elif not deferral.on_server and not configured:
+            # The loader as a client tool search that lists the deferred tools, since the model can't see them.
+            description = with_tool_listing(spec["description"], deferral.listing)
+            tools.append(
+                {
+                    "type": "tool_search",
+                    "execution": "client",
+                    "description": description,
+                    "parameters": spec["inputSchema"]["json"],
+                }
+            )
+    if deferral is not None and deferral.on_server and not configured:
+        tools.append({"type": "tool_search"})
+    return tools
+
+
+def _deferred_tools_request(
+    messages: Messages,
+    tool_specs: list[ToolSpec],
+    deferred_tools: Collection[str],
+    tool_search: ToolSearchMode | None,
+    model_info: ModelInfo,
+) -> _DeferredToolsRequest | None:
+    """How the request sends deferred tools and their loads, or None when it doesn't defer them natively.
+
+    None when the model doesn't, or the model loads by name: a deferred function loads only through tool search, so
+    only a call that searches (``search_tools``) defers natively.
+    """
+    if model_info.capabilities.deferred_tool_loading != "native" or tool_search is None:
+        return None
+    context_window = model_info.limits.context_window or DEFAULT_CONTEXT_WINDOW_LIMIT
+    search_calls, search_loaded = _loading_search_calls(messages)
+    return _DeferredToolsRequest(
+        deferred=deferred_tools,
+        on_server=bool(deferred_tools) and tool_search != "client",
+        tool_specs={spec["name"]: spec for spec in tool_specs},
+        listing=loader_listing(
+            tool_search, [spec for spec in tool_specs if spec["name"] in deferred_tools], context_window
+        ),
+        search_calls=search_calls,
+        search_loaded=search_loaded,
+    )
+
+
+def _with_stubs(
+    tool_specs: list[ToolSpec],
+    deferred_tools: Collection[str],
+    tool_search: ToolSearchMode | None,
+    model_info: ModelInfo,
+) -> list[ToolSpec]:
+    """The call's tool specs, each deferred one as a stub when the model defers natively but the call loads by name.
+
+    As on a model that takes stubs; a model that takes stubs already got them from the agent.
+    """
+    loads_by_name = model_info.capabilities.deferred_tool_loading == "native" and tool_search is None
+    if not deferred_tools or not loads_by_name:
+        return tool_specs
+    loader = loader_for(tool_search)
+    return [stub(spec, loader) if spec["name"] in deferred_tools else spec for spec in tool_specs]
+
+
+def _loading_search_calls(messages: Messages) -> tuple[frozenset[str], frozenset[str]]:
+    """IDs of the loader calls whose result loaded tools, since it holds only tool references, and the tools loaded.
+
+    Any other loader call, such as a failed load, goes as a function call with its text.
+    """
+    searches: set[str] = set()
+    search_calls: set[str] = set()
+    search_loaded: set[str] = set()
+    for block in (block for message in messages for block in message["content"]):
+        if "toolUse" in block and block["toolUse"]["name"] == SEARCH_TOOLS_TOOL_NAME:
+            searches.add(block["toolUse"]["toolUseId"])
+        tool_result = block.get("toolResult")
+        if (
+            tool_result is not None
+            and tool_result["content"]
+            and all("toolReference" in content for content in tool_result["content"])
+            and tool_result["toolUseId"] in searches
+        ):
+            search_calls.add(tool_result["toolUseId"])
+            search_loaded.update(content["toolReference"]["name"] for content in tool_result["content"])
+    return frozenset(search_calls), frozenset(search_loaded)
+
+
+def _format_server_tool(block: ServerToolBlock, deferral: _DeferredToolsRequest | None) -> list[dict[str, Any]]:
+    """A server tool block this API wrote, as the item it came as; another provider's is left out.
+
+    Only a model that defers tools natively gets one back, since the API rejects a tool search item for a model without
+    tool search.
+    """
+    if deferral is not None and block["providerData"]["provider"] == _REASONING_PROVIDER:
+        return [dict(block["providerData"]["data"])]
+    return []
+
+
+def _tool_search_output(tool_result: ToolResult, deferral: _DeferredToolsRequest) -> dict[str, Any]:
+    """A loader result as the client tool search output that loads its tools, each the request still has."""
+    tools = [
+        _function_tool(deferral.tool_specs[content["toolReference"]["name"]], True)
+        for content in tool_result["content"]
+        if "toolReference" in content and content["toolReference"]["name"] in deferral.tool_specs
+    ]
+    return {
+        "type": "tool_search_output",
+        "call_id": tool_result["toolUseId"],
+        "execution": "client",
+        "status": "completed",
+        "tools": tools,
+    }
+
+
+def _loaded_functions(tools: list[Any]) -> list[str]:
+    """Names of the functions a tool search output loaded, those in a namespace included.
+
+    An output whose tools yield no name is logged, since its loads then don't reach a model the conversation switches
+    to.
+    """
+    names: list[str] = []
+    for tool in tools:
+        if tool.get("type") == "function":
+            names.append(tool["name"])
+        elif tool.get("type") == "namespace":
+            names.extend(inner["name"] for inner in tool.get("tools") or [] if inner.get("type") == "function")
+    if tools and not names:
+        logger.warning(
+            "provider=<openai>, tool_types=<%s> | tool search output loaded no function the sdk reads"
+            " | its loads are not tracked",
+            ",".join(str(tool.get("type")) for tool in tools),
+        )
+    return names
+
+
+def _is_openai_api(base_url: str | None) -> bool:
+    """Whether a client's base URL is the OpenAI API, where the shared model info's tool search marks were measured."""
+    return urlparse(base_url or "").hostname == "api.openai.com"
 
 
 class Client(Protocol):
@@ -318,11 +525,20 @@ class OpenAIResponsesModel(Model):
         """Adds whether server-side conversation storage is enabled and the reasoning this provider takes back.
 
         Server-side summary is reported as off. Storage is taken from the ``stateful`` configuration option. Only
-        reasoning from the configured model is replayed, which the request formatting checks. A ``model_info``
-        override still wins over all of these.
+        reasoning from the configured model is replayed, which the request formatting checks. Native deferred tools
+        are back on for the models the shared model info lists, on the OpenAI API, where they were measured with tool
+        search; a deferred function loads only through tool search, so a call that loads by name (``load_tools``)
+        sends stubs. A ``model_info`` override still wins over all of these.
         """
+        deferred_tool_loading = (
+            lookup_model_info(self.config.get("model_id")).capabilities.deferred_tool_loading
+            if _is_openai_api(self._base_url())
+            else None
+        )
         capabilities = ModelCapabilities(
-            stateful=bool(self.config.get("stateful")), reasoning_provider=_REASONING_PROVIDER
+            stateful=bool(self.config.get("stateful")),
+            reasoning_provider=_REASONING_PROVIDER,
+            deferred_tool_loading=deferred_tool_loading,
         )
         return ModelInfo.merge(
             super().model_info,
@@ -330,6 +546,15 @@ class OpenAIResponsesModel(Model):
             ModelInfo(capabilities=capabilities),
             cast(ModelInfo | None, self.config.get("model_info")),
         )
+
+    def _base_url(self) -> str | None:
+        """The base URL requests go to: the injected client's, or the one ``openai.AsyncOpenAI`` would use."""
+        if self._custom_client is not None:
+            base_url = getattr(self._custom_client, "base_url", None)
+            return None if base_url is None else str(base_url)
+        if self._bedrock_mantle_config is not None:
+            return None
+        return str(self.client_args.get("base_url") or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1")
 
     @override
     def update_config(self, **model_config: Unpack[OpenAIResponsesConfig]) -> None:  # type: ignore[override]
@@ -382,7 +607,9 @@ class OpenAIResponsesModel(Model):
             # system_prompt_content is not used; this provider only accepts system_prompt as a plain string,
             # matching the behavior of stream(). The caller always provides system_prompt alongside
             # system_prompt_content, so the plain string is always available.
-            request = self._format_request(messages, tool_specs, system_prompt)
+            # The count request sends no tool search; the tool specs already hold the tools a search loaded in full.
+            counted = without_server_tools(messages)
+            request = self._format_request(counted, tool_specs, system_prompt)
             # Keep only fields accepted by input_tokens.count
             count_tokens_fields = {"model", "input", "instructions", "tools"}
             request = {k: request[k] for k in request.keys() & count_tokens_fields}
@@ -444,6 +671,8 @@ class OpenAIResponsesModel(Model):
             model_state,
             agent_metadata,
             dynamic_trailing_blocks=kwargs.get("dynamic_trailing_blocks", 0),
+            deferred_tools=kwargs.get("deferred_tools", frozenset()),
+            tool_search=kwargs.get("tool_search"),
         )
         self._move_new_fields_to_extra_body(request)
         logger.debug("formatted request=<%s>", request)
@@ -547,6 +776,9 @@ class OpenAIResponsesModel(Model):
                                     chunks, data_type = self._capture_reasoning([event.item], captured, data_type)
                                     for chunk in chunks:
                                         yield chunk
+                                chunks, data_type = self._tool_search_item_chunks(event.item, tool_calls, data_type)
+                                for chunk in chunks:
+                                    yield chunk
 
                             elif event.type == "response.output_item.added":
                                 # Tool call started
@@ -561,6 +793,7 @@ class OpenAIResponsesModel(Model):
                                         "arguments": "",
                                         "call_id": call_id,
                                         "item_id": getattr(event.item, "id", ""),
+                                        "namespace": getattr(event.item, "namespace", None),
                                     }
 
                             elif event.type == "response.function_call_arguments.delta":
@@ -648,6 +881,7 @@ class OpenAIResponsesModel(Model):
                 tool_call = SimpleNamespace(
                     function=SimpleNamespace(name=call_info["name"], arguments=call_info["arguments"]),
                     id=call_info["call_id"],
+                    namespace=call_info.get("namespace"),
                 )
 
                 yield self._format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": tool_call})
@@ -720,6 +954,8 @@ class OpenAIResponsesModel(Model):
         agent_metadata: AgentMetadata | None = None,
         *,
         dynamic_trailing_blocks: int = 0,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> dict[str, Any]:
         """Format an OpenAI Responses API compatible response streaming request.
 
@@ -731,6 +967,9 @@ class OpenAIResponsesModel(Model):
             model_state: Runtime state for model providers (e.g., server-side response ids).
             agent_metadata: Invoking agent's metadata.
             dynamic_trailing_blocks: Number of temporary trailing blocks in the final user message.
+            deferred_tools: Names of the tools in ``tool_specs`` the request defers.
+            tool_search: How the request's deferred tools are searched; set, a model that defers natively sends
+                ``search_tools`` as a client tool search, or the provider's tool search in its place.
 
         Returns:
             An OpenAI Responses API compatible response streaming request.
@@ -740,7 +979,8 @@ class OpenAIResponsesModel(Model):
                 format.
         """
         cache_config = cast(CacheConfig | None, self.config.get("cache_config"))
-        cache_points = cache_config is not None and self.model_info.capabilities.prompt_caching == "cache_points"
+        model_info = self.model_info
+        cache_points = cache_config is not None and model_info.capabilities.prompt_caching == "cache_points"
         cache_messages = (
             cache_points
             and cache_config is not None
@@ -748,19 +988,27 @@ class OpenAIResponsesModel(Model):
             # A native input override stays under the caller's control.
             and "input" not in cast(dict[str, Any], self.config.get("params") or {})
         )
-        stateful = self.stateful
+        stateful = bool(model_info.capabilities.stateful)
         # A stored conversation already has its reasoning, so only a stateless request replays it.
         model_id = str(self.config["model_id"])
         reasoning_model_id = None if stateful or model_id == self._rejected_reasoning_model_id else model_id
+        deferral = _deferred_tools_request(messages, tool_specs or [], deferred_tools, tool_search, model_info)
+        # A model that defers natively gets tool references as they are; on a call that loads by name they go as text.
+        if deferral is None and model_info.capabilities.deferred_tool_loading == "native":
+            messages = with_tool_reference_text(messages, tool_specs or [])
         input_items, explicit_cache = (
             self._format_cacheable_request_messages(
                 messages,
                 dynamic_trailing_blocks,
                 cast(CacheConfig, cache_config).messages_ttl,
                 reasoning_model_id=reasoning_model_id,
+                deferral=deferral,
             )
             if cache_messages
-            else (self._format_request_messages(messages, reasoning_model_id=reasoning_model_id), False)
+            else (
+                self._format_request_messages(messages, reasoning_model_id=reasoning_model_id, deferral=deferral),
+                False,
+            )
         )
         request: dict[str, Any] = {
             "model": self.config["model_id"],
@@ -785,18 +1033,9 @@ class OpenAIResponsesModel(Model):
             # Build a new list rather than extending in place: ** unpacking above aliases
             # self.config["params"]["tools"] by reference, so mutating it would duplicate every tool
             # spec into the stored config on each call.
-            request["tools"] = [
-                *request.get("tools", []),
-                *(
-                    {
-                        "type": "function",
-                        "name": tool_spec["name"],
-                        "description": tool_spec.get("description", ""),
-                        "parameters": tool_spec["inputSchema"]["json"],
-                    }
-                    for tool_spec in tool_specs
-                ),
-            ]
+            existing_tools = request.get("tools", [])
+            sent_specs = _with_stubs(tool_specs, deferred_tools, tool_search, model_info)
+            request["tools"] = [*existing_tools, *_format_tools(sent_specs, deferral, existing_tools)]
             request.update(self._format_request_tool_choice(tool_choice))
 
         apply_cache_config(request, cache_config, agent_metadata, supports_message_caching=cache_points)
@@ -876,6 +1115,7 @@ class OpenAIResponsesModel(Model):
         messages_ttl: bool | str | None = None,
         *,
         reasoning_model_id: str | None = None,
+        deferral: _DeferredToolsRequest | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Format messages with a cache checkpoint on the last input part of each durable user message.
 
@@ -901,6 +1141,7 @@ class OpenAIResponsesModel(Model):
                 [{"role": role, "content": content[:boundary]}],
                 skipped_blocks=skipped,
                 reasoning_model_id=reasoning_model_id,
+                deferral=deferral,
             )
             cls._normalize_tool_outputs(items)
             part = cls._last_cacheable_part(items) if role == "user" else None
@@ -911,7 +1152,10 @@ class OpenAIResponsesModel(Model):
                 has_checkpoints = True
             if dynamic_count:
                 tail = cls._format_request_messages(
-                    [{"role": "user", "content": content[boundary:]}], skipped_blocks=skipped
+                    [{"role": "user", "content": content[boundary:]}],
+                    skipped_blocks=skipped,
+                    reasoning_model_id=reasoning_model_id,
+                    deferral=deferral,
                 )
                 cls._normalize_tool_outputs(tail)
                 cls._append_dynamic_content(items, tail)
@@ -954,8 +1198,12 @@ class OpenAIResponsesModel(Model):
         *,
         skipped_blocks: Counter[str] | None = None,
         reasoning_model_id: str | None = None,
+        deferral: _DeferredToolsRequest | None = None,
     ) -> list[dict[str, Any]]:
         """Format an OpenAI compatible messages array.
+
+        This API's own tool items, such as the provider's tool search, go as they came, ahead of the turn's tool calls;
+        a loader call that loaded tools goes as a client tool search.
 
         Args:
             messages: List of message objects to be processed by the model.
@@ -963,6 +1211,7 @@ class OpenAIResponsesModel(Model):
                 the skips once for the whole request; otherwise they are logged here.
             reasoning_model_id: Replay the reasoning items this adapter captured from this model, ahead of the
                 rest of their turn; ``None`` replays none.
+            deferral: How the request sends its deferred tools; None when it doesn't defer them natively.
 
         Returns:
             An OpenAI compatible messages array.
@@ -990,7 +1239,7 @@ class OpenAIResponsesModel(Model):
                 if "cachePoint" in content:
                     skipped["cachePoint content block is not supported by OpenAI Responses | skipping"] += 1
                     continue
-                if "toolResult" in content or "toolUse" in content:
+                if "toolResult" in content or "toolUse" in content or "serverTool" in content:
                     continue
                 if _has_location_source(content):
                     skipped["Location sources are not supported by OpenAI Responses | skipping content block"] += 1
@@ -1001,14 +1250,27 @@ class OpenAIResponsesModel(Model):
                 cls._format_request_message_content(content, role=role) for content in filtered_contents
             ]
 
+            server_items = [
+                item
+                for content in contents
+                if "serverTool" in content
+                for item in _format_server_tool(content["serverTool"], deferral)
+            ]
+
             formatted_tool_calls = [
-                cls._format_request_message_tool_call(content["toolUse"])
+                cls._format_request_message_tool_call(content["toolUse"], deferral)
                 for content in contents
                 if "toolUse" in content
             ]
 
             formatted_tool_messages = [
-                cls._format_request_tool_message(content["toolResult"], skipped_blocks=skipped)
+                _tool_search_output(content["toolResult"], deferral)
+                if deferral is not None and content["toolResult"]["toolUseId"] in deferral.search_calls
+                else cls._format_request_tool_message(
+                    content["toolResult"],
+                    skipped_blocks=skipped,
+                    tool_specs=deferral.tool_specs if deferral else None,
+                )
                 for content in contents
                 if "toolResult" in content
             ]
@@ -1052,6 +1314,7 @@ class OpenAIResponsesModel(Model):
                         }
                     )
 
+            formatted_messages.extend(server_items)
             formatted_messages.extend(formatted_tool_calls)
 
         if skipped_blocks is None:
@@ -1060,7 +1323,9 @@ class OpenAIResponsesModel(Model):
         return [
             message
             for message in formatted_messages
-            if message.get("content") or message.get("type") in ["function_call", "function_call_output", "reasoning"]
+            if message.get("content")
+            or message.get("type")
+            in ["function_call", "function_call_output", "reasoning", "tool_search_call", "tool_search_output"]
         ]
 
     @staticmethod
@@ -1118,25 +1383,51 @@ class OpenAIResponsesModel(Model):
         raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
 
     @classmethod
-    def _format_request_message_tool_call(cls, tool_use: ToolUse) -> dict[str, Any]:
-        """Format an OpenAI compatible tool call.
+    def _format_request_message_tool_call(
+        cls, tool_use: ToolUse, deferral: _DeferredToolsRequest | None = None
+    ) -> dict[str, Any]:
+        """Format an OpenAI compatible tool call, with its namespace, or as a client tool search that loaded tools.
 
         Args:
             tool_use: Tool use requested by the model.
+            deferral: How the request sends its deferred tools; None when it doesn't defer them natively.
 
         Returns:
             OpenAI compatible tool call.
         """
-        return {
+        if deferral is not None and tool_use["toolUseId"] in deferral.search_calls:
+            return {
+                "type": "tool_search_call",
+                "call_id": tool_use["toolUseId"],
+                "execution": "client",
+                "status": "completed",
+                "arguments": tool_use["input"],
+            }
+        call = {
             "type": "function_call",
             "call_id": tool_use["toolUseId"],
             "name": tool_use["name"],
             "arguments": json.dumps(tool_use["input"], ensure_ascii=False),
         }
+        provider_data = tool_use.get("providerData")
+        reported = (
+            provider_data["data"].get("namespace")
+            if provider_data and provider_data["provider"] == _REASONING_PROVIDER
+            else None
+        )
+        if isinstance(reported, str):
+            return {**call, "namespace": reported}
+        # A call another model made has no namespace, which the API wants for a tool a client tool search loaded.
+        if deferral is not None and tool_use["name"] in deferral.search_loaded:
+            return {**call, "namespace": tool_use["name"]}
+        return call
 
     @classmethod
     def _format_request_tool_message(
-        cls, tool_result: ToolResult, skipped_blocks: Counter[str] | None = None
+        cls,
+        tool_result: ToolResult,
+        skipped_blocks: Counter[str] | None = None,
+        tool_specs: dict[str, ToolSpec] | None = None,
     ) -> dict[str, Any]:
         """Format an OpenAI compatible tool message.
 
@@ -1144,6 +1435,7 @@ class OpenAIResponsesModel(Model):
             tool_result: Tool result collected from a tool execution.
             skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
                 the counts; otherwise they are logged before returning.
+            tool_specs: The request's tool specs by name, whose parameters a tool reference goes as.
 
         Returns:
             OpenAI compatible tool message.
@@ -1168,6 +1460,10 @@ class OpenAIResponsesModel(Model):
                 output_parts.append({"type": "input_text", "text": json.dumps(content["json"], ensure_ascii=False)})
             elif "text" in content:
                 output_parts.append({"type": "input_text", "text": content["text"]})
+            elif "toolReference" in content:
+                # A function call output can't load a tool, so a reference goes as its parameters.
+                name = content["toolReference"]["name"]
+                output_parts.append({"type": "input_text", "text": reference_text(name, (tool_specs or {}).get(name))})
             elif "image" in content:
                 has_media = True
                 output_parts.append(_format_input_image(content["image"]))
@@ -1276,6 +1572,43 @@ class OpenAIResponsesModel(Model):
             data_type = None
         return chunks, data_type
 
+    def _tool_search_item_chunks(
+        self, item: Any, tool_calls: dict[str, _ToolCallInfo], data_type: str | None
+    ) -> tuple[list[StreamEvent], str | None]:
+        """The chunks for a finished tool search item, and the open content block's data type afterwards.
+
+        A client tool search is a call to the loader the agent runs, sent with the other calls at the end; the API's own
+        search becomes a server tool block where it happened.
+        """
+        data = item.model_dump(exclude_unset=True) if isinstance(item, BaseModel) else item
+        if not isinstance(data, dict) or data.get("type") not in ("tool_search_call", "tool_search_output"):
+            return [], data_type
+        if data["type"] == "tool_search_call" and data.get("execution") == "client":
+            call_id = data.get("call_id") or data["id"]
+            tool_calls[call_id] = {
+                "name": SEARCH_TOOLS_TOOL_NAME,
+                "arguments": json.dumps(data.get("arguments") or {}),
+                "call_id": call_id,
+                "item_id": data["id"],
+            }
+            return [], data_type
+        chunks: list[StreamEvent] = []
+        if data_type is not None:
+            chunks.append(self._format_chunk({"chunk_type": "content_stop", "data_type": data_type}))
+        loaded = _loaded_functions(data.get("tools") or []) if data["type"] == "tool_search_output" else []
+        server_tool = ServerToolBlock(
+            loadedTools=loaded,
+            providerData={"provider": _REASONING_PROVIDER, "modelId": str(self.config["model_id"]), "data": data},
+        )
+        chunks.extend(
+            [
+                {"contentBlockStart": {"start": {}}},
+                {"contentBlockDelta": {"delta": {"serverTool": server_tool}}},
+                {"contentBlockStop": {}},
+            ]
+        )
+        return chunks, None
+
     def _format_chunk(self, event: dict[str, Any]) -> StreamEvent:
         """Format an OpenAI response event into a standardized message chunk.
 
@@ -1295,16 +1628,18 @@ class OpenAIResponsesModel(Model):
 
             case "content_start":
                 if event["data_type"] == "tool":
-                    return {
-                        "contentBlockStart": {
-                            "start": {
-                                "toolUse": {
-                                    "name": event["data"].function.name,
-                                    "toolUseId": event["data"].id,
-                                }
-                            }
-                        }
+                    tool_use: ContentBlockStartToolUse = {
+                        "name": event["data"].function.name,
+                        "toolUseId": event["data"].id,
                     }
+                    namespace = getattr(event["data"], "namespace", None)
+                    if isinstance(namespace, str) and namespace:
+                        tool_use["providerData"] = {
+                            "provider": _REASONING_PROVIDER,
+                            "modelId": str(self.config["model_id"]),
+                            "data": {"namespace": namespace},
+                        }
+                    return {"contentBlockStart": {"start": {"toolUse": tool_use}}}
 
                 return {"contentBlockStart": {"start": {}}}
 

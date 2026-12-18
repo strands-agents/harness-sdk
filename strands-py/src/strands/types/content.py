@@ -86,6 +86,27 @@ class ReasoningContentBlock(TypedDict, total=False):
     providerData: ReasoningProviderData
 
 
+ProviderData = ReasoningProviderData
+"""Provider-private data a block carries, which goes back only to a model that takes the provider's format."""
+
+
+class ServerToolBlock(TypedDict):
+    """A call to a tool the provider runs itself, or its result, such as the provider's tool search. Experimental.
+
+    The agent never runs it. It sits in the assistant message as the provider wrote it, unlike a ``toolReference``,
+    which an SDK tool returns in a tool result. A model that takes the provider's format and defers tools natively gets
+    it back, and every other model gets only the tools it loaded, as text.
+
+    Attributes:
+        loadedTools: Names of the tools the block loaded into the model's context, as a tool search result does; empty
+            for the call and for a search that loaded none.
+        providerData: The provider's own content block or output item.
+    """
+
+    loadedTools: list[str]
+    providerData: ProviderData
+
+
 class CachePoint(TypedDict):
     """A cache point configuration for optimizing conversation history.
 
@@ -146,6 +167,7 @@ class ContentBlock(TypedDict, total=False):
         offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
         reasoningContent: Contains content regarding the reasoning that is carried out by the model.
         searchResult: A search result that the model can cite. Only ``BedrockModel`` sends it.
+        serverTool: A call to a tool the provider runs itself, or its result. Experimental.
         summary: A summary of earlier conversation history.
         text: Text to include in the message.
         toolResult: The result for a tool request that a model makes.
@@ -163,6 +185,7 @@ class ContentBlock(TypedDict, total=False):
     offloaded: OffloadedBlock
     reasoningContent: ReasoningContentBlock
     searchResult: SearchResultBlock
+    serverTool: ServerToolBlock
     summary: SummaryBlock
     text: str
     toolResult: ToolResult
@@ -249,11 +272,13 @@ class ContentBlockStartToolUse(TypedDict):
         name: The name of the tool that the model is requesting to use.
         toolUseId: The ID for the tool request.
         reasoningSignature: Token that ties the model's reasoning to this tool call.
+        providerData: Provider-native data for the call, as ``ToolUse.providerData`` holds it. Experimental.
     """
 
     name: str
     toolUseId: str
     reasoningSignature: NotRequired[str]
+    providerData: NotRequired[ProviderData]
 
 
 class ContentBlockStart(TypedDict, total=False):

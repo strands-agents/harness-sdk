@@ -1,3 +1,4 @@
+import copy
 import json
 from collections.abc import AsyncGenerator, Iterable, Sequence
 from typing import Any, TypedDict, TypeVar
@@ -116,18 +117,16 @@ class MockedModelProvider(Model):
                     yield {"contentBlockStart": {"start": {}}}
                     yield {"contentBlockDelta": {"delta": {"text": content["text"]}}}
                     yield {"contentBlockStop": {}}
+                if "serverTool" in content:
+                    yield {"contentBlockStart": {"start": {}}}
+                    yield {"contentBlockDelta": {"delta": {"serverTool": content["serverTool"]}}}
+                    yield {"contentBlockStop": {}}
                 if "toolUse" in content:
                     stop_reason = "tool_use"
-                    yield {
-                        "contentBlockStart": {
-                            "start": {
-                                "toolUse": {
-                                    "name": content["toolUse"]["name"],
-                                    "toolUseId": content["toolUse"]["toolUseId"],
-                                }
-                            }
-                        }
-                    }
+                    start = {"name": content["toolUse"]["name"], "toolUseId": content["toolUse"]["toolUseId"]}
+                    if "providerData" in content["toolUse"]:
+                        start["providerData"] = content["toolUse"]["providerData"]
+                    yield {"contentBlockStart": {"start": {"toolUse": start}}}
                     yield {
                         "contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(content["toolUse"]["input"])}}}
                     }
@@ -136,3 +135,28 @@ class MockedModelProvider(Model):
         yield {"messageStop": {"stopReason": stop_reason}}
         if usage is not None:
             yield {"metadata": {"usage": usage, "metrics": metrics or {"latencyMs": 0}}}
+
+
+class ConfiguredModelProvider(MockedModelProvider):
+    """A MockedModelProvider with a config, such as ``model_id`` and ``model_info``, that records each stream call.
+
+    Each entry of ``calls`` holds the call's ``messages`` and ``tool_specs`` and its other keyword arguments.
+    """
+
+    def __init__(self, agent_responses: Sequence[Message | RedactionMessage], **config: Any):
+        super().__init__(agent_responses)
+        self.config: dict[str, Any] = config
+        self.calls: list[dict[str, Any]] = []
+
+    def get_config(self) -> Any:
+        return self.config
+
+    def update_config(self, **model_config: Any) -> None:
+        self.config.update(model_config)
+
+    async def stream(
+        self, messages: Messages, tool_specs: list[ToolSpec] | None = None, *args: Any, **kwargs: Any
+    ) -> AsyncGenerator[Any, None]:
+        self.calls.append({"messages": copy.deepcopy(messages), "tool_specs": tool_specs, **kwargs})
+        async for event in super().stream(messages, tool_specs, *args, **kwargs):
+            yield event

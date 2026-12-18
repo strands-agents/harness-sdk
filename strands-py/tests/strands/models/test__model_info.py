@@ -65,7 +65,6 @@ _PACKAGE_COPY = pathlib.Path(__file__).parents[3] / "src" / "strands" / "models"
 _MODEL_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.:@-]*$")
 _MIME_TYPE_PATTERN = re.compile(r"^(image|video|audio|application|text)/([a-z0-9.+-]+|\*)$")
 _LIMIT_KEYS = ("contextWindow", "maxOutputTokens")
-# The TypeScript SDK reads this key; the Python loader skips it until the port.
 _DEFERRED_TOOL_LOADING_VALUES = ("unsupported", "native")
 _BOOLEAN_CAPABILITY_KEYS = (
     "stateful",
@@ -171,7 +170,9 @@ def test_lookup_model_returns_none_for_unknown_ids():
 
 def test_lookup_model_info_returns_the_entry_facts_and_nothing_for_unknown_ids():
     assert lookup_model_info("eu.anthropic.claude-sonnet-4-6") == ModelInfo(
-        capabilities=ModelCapabilities(prompt_caching="cache_points", accepted_mime_types=_CLAUDE_MIME_TYPES),
+        capabilities=ModelCapabilities(
+            prompt_caching="cache_points", accepted_mime_types=_CLAUDE_MIME_TYPES, deferred_tool_loading="native"
+        ),
         limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
     )
     for model_id in ("anthropic.claude-opus-5-5", "global.anthropic.claude-fable-5-2", "claude-mythos-5-2"):
@@ -183,6 +184,7 @@ def test_lookup_model_info_returns_the_entry_facts_and_nothing_for_unknown_ids()
                 server_side_summary=True,
                 temporary_messages=True,
                 accepted_mime_types=_CLAUDE_MIME_TYPES,
+                deferred_tool_loading="native",
             ),
             limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
         )
@@ -191,6 +193,7 @@ def test_lookup_model_info_returns_the_entry_facts_and_nothing_for_unknown_ids()
             forced_tool_choice=True,
             native_structured_output=False,
             accepted_mime_types=_CLAUDE_MIME_TYPES + _NOVA_VIDEO_MIME_TYPES,
+            deferred_tool_loading="unsupported",
         ),
         limits=ModelLimits(context_window=300_000),
     )
@@ -229,6 +232,13 @@ def test_loader_returns_an_empty_section_when_its_only_facts_are_unknown_to_this
 @pytest.mark.parametrize("value", ["explicit", {"default": "cachePoints"}, None])
 def test_loader_treats_a_prompt_caching_value_this_version_does_not_know_as_unknown(value):
     entry = {"capabilities": {"promptCaching": value, "stateful": False}}
+
+    assert _section(entry, "capabilities", _CAPABILITY_FIELDS, ModelCapabilities) == ModelCapabilities(stateful=False)
+
+
+@pytest.mark.parametrize("value", ["server", True, None])
+def test_loader_treats_a_deferred_tool_loading_value_this_version_does_not_know_as_unknown(value):
+    entry = {"capabilities": {"deferredToolLoading": value, "stateful": False}}
 
     assert _section(entry, "capabilities", _CAPABILITY_FIELDS, ModelCapabilities) == ModelCapabilities(stateful=False)
 
@@ -398,6 +408,7 @@ def test_lookup_keeps_the_typed_fields_and_skips_the_rest():
             server_side_summary=True,
             temporary_messages=True,
             accepted_mime_types=_CLAUDE_MIME_TYPES,
+            deferred_tool_loading="native",
         ),
         limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
     )

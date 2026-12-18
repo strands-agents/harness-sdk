@@ -150,6 +150,9 @@ def _count_content_block_tokens(
     if "injected" in block:
         total += count_text(block["injected"]["text"])
 
+    if "serverTool" in block:
+        total += count_json(block["serverTool"]["providerData"]["data"])
+
     if "toolUse" in block:
         tool_use = block["toolUse"]
         total += count_text(tool_use.get("name", ""))
@@ -341,9 +344,10 @@ class Model(abc.ABC):
         """Everything the SDK knows about the configured model, resolved on each read.
 
         Layers, later ones winning: the shared model info for the configured model id,
-        ``temporary_messages`` off (a provider that can send them turns it back on), the
-        ``context_window_limit`` config value, and the ``model_info`` config override. Each read
-        returns a new record, so do not compare reads by identity.
+        ``temporary_messages`` off (a provider that can send them turns it back on),
+        ``deferred_tool_loading`` as ``"stubs"`` unless the shared info says ``"unsupported"`` (a provider that
+        defers natively says ``"native"``), the ``context_window_limit`` config value, and the ``model_info``
+        config override. Each read returns a new record, so do not compare reads by identity.
 
         A provider that knows better than the shared model info overrides this property: put its
         facts over ``super().model_info``, then the user's ``self.get_config().get("model_info")``
@@ -372,10 +376,14 @@ class Model(abc.ABC):
             context_window_limit = getattr(config, "context_window_limit", None)
             override = getattr(config, "model_info", None)
 
+        shared = lookup_model_info(model_id)
+        unsupported = shared.capabilities.deferred_tool_loading == "unsupported"
         return ModelInfo.merge(
-            lookup_model_info(model_id),
+            shared,
             ModelInfo(
-                capabilities=ModelCapabilities(temporary_messages=False),
+                capabilities=ModelCapabilities(
+                    temporary_messages=False, deferred_tool_loading="unsupported" if unsupported else "stubs"
+                ),
                 limits=ModelLimits(context_window=context_window_limit),
             ),
             override,
@@ -568,6 +576,8 @@ class Model(abc.ABC):
             instructions=instructions,
             cancel_signal=cancel_signal,
             agent_metadata=agent_metadata,
+            deferred_tools=kwargs.get("deferred_tools", frozenset()),
+            tool_search=kwargs.get("tool_search"),
         )
 
     def estimate_utilization(self, input_tokens: int) -> float:

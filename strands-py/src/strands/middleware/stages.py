@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ..agent.invocation_context import InvocationContext
     from ..interrupt import _InterruptState
     from ..models.model import Model
+    from ..tools._search_tools import ToolSearchMode
     from ..types.agent import LocalAgent
     from ..types.content import Messages, SystemPrompt
     from ..types.events import TypedEvent
@@ -58,6 +59,10 @@ class InvokeModelContext:
     structured_output_model: type[BaseModel] | None = None
     invocation_context: InvocationContext | None = field(default=None, repr=False)
     """The request this model call belongs to, if any; shared by reference."""
+    _deferred_tools: frozenset[str] = field(default=frozenset(), repr=False)
+    """Names of the tools in ``tool_specs`` this call defers; internal to deferred tool loading."""
+    _tool_search: ToolSearchMode | None = field(default=None, repr=False)
+    """The ``Offload.defer`` config's ``search`` on a call that defers tools; internal to deferred tool loading."""
 
     def replace(
         self,

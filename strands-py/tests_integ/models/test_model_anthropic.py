@@ -377,3 +377,39 @@ def test_context_injection_keeps_preserved_thinking_valid_and_the_cache_warm_whi
     assert calls >= 4
     usage = [message for message in agent.messages if message["role"] == "assistant"][-1]["metadata"]["usage"]
     assert usage.get("cacheReadInputTokens", 0) > 0
+
+
+@pytest.mark.asyncio
+async def test_caches_the_tools_on_the_last_non_deferred_tool_and_reads_the_cache_on_the_second_turn():
+    model = AnthropicModel(
+        client_args={"api_key": os.getenv("ANTHROPIC_API_KEY")},
+        model_id=MODEL_ID,
+        max_tokens=100,
+        cache_config=CacheConfig(strategy="auto", messages_ttl=False),
+    )
+    # Salted so a rerun cannot read an entry an earlier run wrote, and sized past the model's cache minimum.
+    tool_specs = [
+        {
+            "name": "load_tools",
+            "description": f"Load tool schemas by name {uuid.uuid4()}. "
+            + "The catalog is stable across requests. " * 400,
+            "inputSchema": {"json": {"type": "object", "properties": {"names": {"type": "array"}}}},
+        },
+        {
+            "name": "get_weather",
+            "description": "Get the current weather for a city.",
+            "inputSchema": {"json": {"type": "object", "properties": {"city": {"type": "string"}}}},
+        },
+    ]
+
+    async def usage(text: str) -> dict:
+        events = [
+            event
+            async for event in model.stream(
+                [{"role": "user", "content": [{"text": text}]}], tool_specs, deferred_tools=frozenset({"get_weather"})
+            )
+        ]
+        return next(event["metadata"]["usage"] for event in events if "metadata" in event)
+
+    assert (await usage("Reply ALPHA. Do not call any tool.")).get("cacheWriteInputTokens", 0) > 0
+    assert (await usage("Reply BETA. Do not call any tool.")).get("cacheReadInputTokens", 0) > 0

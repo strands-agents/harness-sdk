@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ....agent.conversation_manager.compression.pin_message import is_pinned
 from ....models._model_proxy import ModelProxy
+from ....models._tool_references import holds_tool_reference
 from ....types.content import ContentBlock, Message, Messages
 from ....types.offload import OffloadMethod
 from ....types.tools import ToolResult, ToolResultContent
@@ -277,13 +278,16 @@ class BaseOffloadStrategy(ABC):
     def _is_protected_result(
         self, tool_result: ToolResult, tool_name_map: dict[str, str], archive: Archive | None
     ) -> bool:
-        """Whether a tool result is the retrieval tool's output, or already holds a placeholder to leave alone.
+        """Whether a tool result is the retrieval tool's output, holds a tool reference, or holds a placeholder to keep.
 
         Retrieved content is left alone only while there is an archive to retrieve it from again; without one there is
         no loop to prevent, and an unbounded result is better trimmed. Only drop goes further than this, since truncate
         and summarize would read the placeholder as the content.
         """
         if archive is not None and tool_name_map.get(tool_result["toolUseId"]) == RETRIEVAL_TOOL_NAME:
+            return True
+        # A tool reference is what keeps a loaded tool's schema in the model's context.
+        if holds_tool_reference(tool_result):
             return True
         placeholder = next((item for item in tool_result["content"] if is_offloaded(item)), None)
         return placeholder is not None and (self._method != "drop" or placeholder["offloaded"]["method"] == "drop")

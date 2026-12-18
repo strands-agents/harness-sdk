@@ -4517,3 +4517,465 @@ async def test_summarize_cancel_during_compaction_is_not_a_failure(anthropic_cli
 
     assert result.content == []
     assert "compaction request failed" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("model_id", "expected"),
+    [
+        ("claude-haiku-4-5-20251001", "native"),
+        ("claude-opus-5-5", "native"),
+        ("claude-opus-4-1", "stubs"),
+        ("claude-3-5-haiku-20241022", "stubs"),
+    ],
+)
+def test_model_info_reports_deferred_tools_from_the_shared_model_info(anthropic_client, model_id, expected):
+    _ = anthropic_client
+
+    model = AnthropicModel(model_id=model_id, max_tokens=1)
+
+    assert model.model_info.capabilities.deferred_tool_loading == expected
+
+
+class TestDeferredTools:
+    shell = {"name": "shell", "description": "Run a command", "inputSchema": {"json": {"type": "object"}}}
+    read = {"name": "read", "description": "Read a file", "inputSchema": {"json": {"type": "object"}}}
+    shell_text = 'shell parameters: {"type":"object"}'
+
+    @pytest.fixture
+    def model(self, anthropic_client):
+        _ = anthropic_client
+        return AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1)
+
+    @pytest.fixture
+    def tool_specs(self):
+        return [
+            {"description": "tool one", "name": "t1", "inputSchema": {"json": {"type": "object"}}},
+            {"description": "tool two", "name": "t2", "inputSchema": {"json": {"type": "object"}}},
+        ]
+
+    def _sent_tool_result(self, model, content, deferred_tools=frozenset({"shell"})):
+        messages = [
+            {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": content}}]}
+        ]
+        request = model.format_request(messages, [self.shell, self.read], deferred_tools=deferred_tools)
+        return request["messages"][0]["content"][0]
+
+    @staticmethod
+    def _tool_result(content):
+        return {"type": "tool_result", "tool_use_id": "t1", "content": content, "is_error": False}
+
+    def test_sends_references_to_tools_the_request_defers_as_tool_reference_blocks(self, model):
+        assert self._sent_tool_result(model, [{"toolReference": {"name": "shell"}}]) == self._tool_result(
+            [{"type": "tool_reference", "tool_name": "shell"}]
+        )
+
+    def test_sends_a_reference_as_text_when_the_request_does_not_defer_the_tool_as_in_a_server_side_summary(
+        self, model
+    ):
+        assert self._sent_tool_result(model, [{"toolReference": {"name": "shell"}}], frozenset()) == self._tool_result(
+            [{"type": "text", "text": self.shell_text}]
+        )
+
+    @pytest.mark.parametrize(
+        ("other", "sent"),
+        [
+            ({"text": "note"}, {"type": "text", "text": "note"}),
+            ({"toolReference": {"name": "read"}}, {"type": "text", "text": 'read parameters: {"type":"object"}'}),
+        ],
+        ids=["other content", "a reference to a tool the request does not defer"],
+    )
+    def test_sends_every_reference_in_a_result_as_text_when_the_result_also_holds(self, model, other, sent):
+        assert self._sent_tool_result(model, [{"toolReference": {"name": "shell"}}, other]) == self._tool_result(
+            [{"type": "text", "text": self.shell_text}, sent]
+        )
+
+    @pytest.mark.asyncio
+    async def test_sends_deferred_tools_with_defer_loading_and_caches_the_last_non_deferred_tool(
+        self, anthropic_client, model, messages, tool_specs, alist
+    ):
+        model.update_config(cache_config=CacheConfig(strategy="auto", messages_ttl=False))
+        specs = [*tool_specs, {"name": "t3", "description": "tool three", "inputSchema": {"json": {"type": "object"}}}]
+        anthropic_client.messages.stream.return_value = generate_mock_stream_context(
+            [], final_message=unittest.mock.Mock(usage=unittest.mock.Mock(model_dump=lambda: {}))
+        )
+
+        await alist(model.stream(messages, specs, deferred_tools=frozenset({"t1", "t3"})))
+
+        assert anthropic_client.messages.stream.call_args.kwargs["tools"] == [
+            {"name": "t1", "description": "tool one", "input_schema": {"type": "object"}, "defer_loading": True},
+            {
+                "name": "t2",
+                "description": "tool two",
+                "input_schema": {"type": "object"},
+                "cache_control": {"type": "ephemeral"},
+            },
+            {"name": "t3", "description": "tool three", "input_schema": {"type": "object"}, "defer_loading": True},
+        ]
+
+    def test_lists_the_deferred_tools_in_the_load_tools_description_since_the_api_hides_them(
+        self, model, messages, tool_specs
+    ):
+        loader = {"name": "load_tools", "description": "Load tools.", "inputSchema": {"json": {"type": "object"}}}
+
+        request = model.format_request(messages, [loader, *tool_specs], deferred_tools=frozenset({"t1"}))
+
+        assert request["tools"][0]["description"] == "Load tools.\n\nTools you can load:\n- t1: tool one"
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"model_id": "claude-opus-4-1"},
+            {
+                "model_id": "claude-opus-5-5",
+                "model_info": ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading="unsupported")),
+            },
+        ],
+    )
+    def test_omits_defer_loading_on_a_model_without_native_deferred_tools(self, model, messages, tool_specs, config):
+        model.update_config(**config)
+
+        request = model.format_request(messages, tool_specs[:1], deferred_tools=frozenset({"t1"}))
+
+        assert request["tools"] == [{"name": "t1", "description": "tool one", "input_schema": {"type": "object"}}]
+
+    def test_omits_defer_loading_on_a_tool_the_call_does_not_defer(self, model, messages, tool_specs):
+        request = model.format_request(messages, tool_specs[:1], deferred_tools=frozenset({"t2"}))
+
+        assert request["tools"] == [{"name": "t1", "description": "tool one", "input_schema": {"type": "object"}}]
+
+    def test_adds_no_tools_breakpoint_when_every_tool_is_deferred(self, model, messages, tool_specs):
+        model.update_config(cache_config=CacheConfig(strategy="auto", messages_ttl=False))
+
+        request = model.format_request(messages, tool_specs, deferred_tools=frozenset({"t1", "t2"}))
+
+        assert TestPromptCaching._breakpoints(request) == []
+
+
+class _Block(pydantic.BaseModel):
+    """A content block of any shape, as the anthropic SDK parses one it may not know."""
+
+    model_config = pydantic.ConfigDict(extra="allow")
+
+
+class TestToolSearch:
+    search_tools = {"name": "search_tools", "description": "Load tools.", "inputSchema": {"json": {"type": "object"}}}
+    weather = {"name": "get_weather", "description": "Get the weather.", "inputSchema": {"json": {"type": "object"}}}
+    forecast = {"name": "get_forecast", "description": "Get a forecast.", "inputSchema": {"json": {"type": "object"}}}
+    tool_specs = [search_tools, weather, forecast]
+    bm25 = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
+    call = {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "tool_search_tool_bm25",
+        "input": {"query": "weather"},
+    }
+    result = {
+        "type": "tool_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": {
+            "type": "tool_search_tool_search_result",
+            "tool_references": [{"type": "tool_reference", "tool_name": "get_weather"}],
+        },
+    }
+
+    @pytest.fixture
+    def model(self, anthropic_client):
+        _ = anthropic_client
+        return AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1)
+
+    @staticmethod
+    def user(text: str) -> dict:
+        return {"role": "user", "content": [{"text": text}]}
+
+    @staticmethod
+    def server_tool(data: dict, loaded_tools: list[str] | None = None, provider: str = "anthropic") -> dict:
+        provider_data = {"provider": provider, "modelId": "claude-sonnet-4-6", "data": data}
+        return {"serverTool": {"loadedTools": loaded_tools or [], "providerData": provider_data}}
+
+    def request(self, model, messages=None, **options):
+        kwargs = {"deferred_tools": frozenset({"get_weather", "get_forecast"}), "tool_search": "auto", **options}
+        tool_specs = kwargs.pop("tool_specs", self.tool_specs)
+        return model.format_request(messages or [self.user("Hi")], tool_specs, **kwargs)
+
+    @staticmethod
+    def names(request: dict) -> list[str]:
+        return [tool["name"] for tool in request["tools"]]
+
+    async def aggregated(
+        self, model, anthropic_client, alist, agenerator, blocks: list[tuple[dict, list[str]]]
+    ) -> list[dict]:
+        """The content of the message a stream of these blocks, each with its input deltas, aggregates to."""
+
+        def event(payload, **attrs):
+            return unittest.mock.Mock(model_dump=lambda: payload, **attrs)
+
+        events = [event({"type": "message_start"}, type="message_start")]
+        for index, (block, partials) in enumerate(blocks):
+            content_block = _Block(**block)
+            events.append(
+                event(
+                    {"type": "content_block_start", "index": index, "content_block": block},
+                    type="content_block_start",
+                    index=index,
+                    content_block=content_block,
+                )
+            )
+            for partial in partials:
+                delta = {"type": "input_json_delta", "partial_json": partial}
+                events.append(
+                    event(
+                        {"type": "content_block_delta", "index": index, "delta": delta},
+                        type="content_block_delta",
+                        index=index,
+                        delta=types.SimpleNamespace(**delta),
+                    )
+                )
+            events.append(event({"type": "content_block_stop", "index": index}, type="content_block_stop", index=index))
+        events.append(unittest.mock.Mock(type="message_stop", message=types.SimpleNamespace(stop_reason="tool_use")))
+        anthropic_client.messages.stream.return_value = generate_mock_stream_context(
+            events, final_message=mock_final_message()
+        )
+
+        chunks = await alist(model.stream([self.user("Hi")], self.tool_specs))
+        stream_events = await alist(process_stream(agenerator(chunks)))
+        return stream_events[-1]["stop"][1]["content"]
+
+    def test_sends_the_providers_tool_search_in_place_of_search_tools_and_lists_the_deferred_tools_after_the_system_prompt_cache_point(  # noqa: E501
+        self, model
+    ):
+        model.update_config(cache_config=CacheConfig(strategy="auto", messages_ttl=False, tools_ttl=False))
+
+        request = self.request(model, system_prompt="Be brief.")
+
+        assert request["tools"] == [
+            {
+                "name": "get_weather",
+                "description": "Get the weather.",
+                "input_schema": {"type": "object"},
+                "defer_loading": True,
+            },
+            {
+                "name": "get_forecast",
+                "description": "Get a forecast.",
+                "input_schema": {"type": "object"},
+                "defer_loading": True,
+            },
+            self.bm25,
+        ]
+        assert request["system"] == [
+            {"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}},
+            {
+                "type": "text",
+                "text": "Tools you can search for and load:\n"
+                "- get_weather: Get the weather.\n- get_forecast: Get a forecast.",
+            },
+        ]
+
+    def test_sends_the_listing_as_the_system_prompt_when_the_call_has_none(self, model):
+        assert self.request(model)["system"] == (
+            "Tools you can search for and load:\n- get_weather: Get the weather.\n- get_forecast: Get a forecast."
+        )
+
+    def test_caches_on_a_copy_of_the_providers_tool_search_so_a_later_request_without_caching_sends_it_bare(
+        self, model
+    ):
+        model.update_config(cache_config=CacheConfig(strategy="auto", tools_ttl=True))
+        assert self.request(model)["tools"][-1] == {**self.bm25, "cache_control": {"type": "ephemeral"}}
+
+        model.update_config(cache_config=CacheConfig(strategy="auto", tools_ttl=False))
+        assert self.request(model)["tools"][-1] == self.bm25
+
+    def test_leaves_the_providers_tool_search_out_of_a_forced_turn_without_a_warning(self, model, caplog):
+        caplog.set_level(logging.WARNING, logger="strands.models.anthropic")
+
+        request = self.request(model, tool_choice={"any": {}})
+
+        assert self.names(request) == ["get_weather", "get_forecast"]
+        assert caplog.records == []
+
+    def test_keeps_a_tool_search_the_caller_configured_and_adds_no_other(self, model):
+        regex = {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
+        model.update_config(anthropic_tools=[regex])
+
+        assert self.names(self.request(model)) == ["get_weather", "get_forecast", "tool_search_tool_regex"]
+
+    def test_lists_the_deferred_tools_in_the_search_tools_description_within_1_percent_of_the_context_window(
+        self, model
+    ):
+        model.update_config(model_info=ModelInfo(limits=ModelLimits(context_window=1_000)))
+
+        request = self.request(model, tool_search="client")
+
+        assert request["tools"][0]["description"] == "Load tools.\n\nTools you can load:\nget_weather, get_forecast"
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"tool_search": "client"}, {"deferred_tools": frozenset()}],
+        ids=["with tool_search client", "on a call that defers nothing"],
+    )
+    def test_sends_search_tools_and_no_providers_tool_search(self, model, options):
+        request = self.request(model, system_prompt="Be brief.", **options)
+
+        assert self.names(request) == ["search_tools", "get_weather", "get_forecast"]
+        assert request["system"] == "Be brief."
+
+    @pytest.mark.asyncio
+    async def test_keeps_each_tool_search_block_whole_and_names_the_tools_its_result_loaded(
+        self, model, anthropic_client, alist, agenerator
+    ):
+        tool_use = {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}
+
+        content = await self.aggregated(
+            model,
+            anthropic_client,
+            alist,
+            agenerator,
+            [
+                ({**self.call, "input": {}}, ['{"query":', '"weather"}']),
+                (self.result, []),
+                (tool_use, ['{"city":"Paris"}']),
+            ],
+        )
+
+        assert content == [
+            self.server_tool(self.call),
+            self.server_tool(self.result, ["get_weather"]),
+            {"toolUse": {"toolUseId": "toolu_1", "name": "get_weather", "input": {"city": "Paris"}}},
+        ]
+
+    @pytest.mark.parametrize(
+        ("result_content", "loaded_tools", "warned"),
+        [
+            (
+                {
+                    "type": "tool_search_tool_search_result",
+                    "tool_references": [
+                        {"type": "tool_reference", "tool_name": name} for name in ["get_weather", "get_forecast"]
+                    ],
+                },
+                ["get_weather", "get_forecast"],
+                0,
+            ),
+            ({"type": "tool_search_tool_search_result", "tool_references": []}, [], 0),
+            ({"type": "tool_search_tool_future_result"}, [], 1),
+        ],
+        ids=[
+            "every tool its references name",
+            "none for a search that matched nothing",
+            "none with a warning for a result shape it can not read",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_names_as_loaded(
+        self, model, anthropic_client, alist, agenerator, result_content, loaded_tools, warned
+    ):
+        result = {"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_1", "content": result_content}
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            content = await self.aggregated(model, anthropic_client, alist, agenerator, [(result, [])])
+
+        assert content == [self.server_tool(result, loaded_tools)]
+        assert len([warning for warning in caught if "tool search result" in str(warning.message)]) == warned
+
+    @pytest.mark.asyncio
+    async def test_names_no_loaded_tools_for_a_failed_search(self, model, anthropic_client, alist, agenerator):
+        failed = {
+            "type": "tool_search_tool_result",
+            "tool_use_id": "srvtoolu_1",
+            "content": {"type": "tool_search_tool_result_error", "error_code": "unavailable"},
+        }
+
+        assert await self.aggregated(model, anthropic_client, alist, agenerator, [(failed, [])]) == [
+            self.server_tool(failed)
+        ]
+
+    def test_sends_its_own_server_tool_blocks_back_as_they_came_leaves_out_another_providers_and_drops_a_reference_to_a_tool_the_request_doesnt_list(  # noqa: E501
+        self, model
+    ):
+        references = [
+            {"type": "tool_reference", "tool_name": "get_weather"},
+            {"type": "tool_reference", "tool_name": "removed_tool"},
+        ]
+        result = {**self.result, "content": {"type": "tool_search_tool_search_result", "tool_references": references}}
+        assistant = {
+            "role": "assistant",
+            "content": [
+                self.server_tool(self.call),
+                self.server_tool(result, ["get_weather", "removed_tool"]),
+                self.server_tool({"type": "tool_search_call"}, provider="openai_responses"),
+                {"text": "Done."},
+            ],
+        }
+
+        request = self.request(model, [self.user("Hi"), assistant, self.user("Thanks")])
+
+        assert request["messages"][1]["content"] == [
+            self.call,
+            {**result, "content": {**result["content"], "tool_references": [references[0]]}},
+            {"type": "text", "text": "Done."},
+        ]
+
+    def test_drops_a_nameless_reference_from_a_result_that_loaded_a_tool_the_request_doesnt_list(self, model):
+        references = [{"type": "tool_reference"}, {"type": "tool_reference", "tool_name": "removed_tool"}]
+        result = {**self.result, "content": {"type": "tool_search_tool_search_result", "tool_references": references}}
+        assistant = {
+            "role": "assistant",
+            "content": [self.server_tool(self.call), self.server_tool(result, ["removed_tool"])],
+        }
+
+        request = self.request(model, [self.user("Hi"), assistant, self.user("Thanks")])
+
+        assert request["messages"][1]["content"] == [
+            self.call,
+            {**result, "content": {**result["content"], "tool_references": []}},
+        ]
+
+    def history(self) -> list[dict]:
+        return [
+            self.user("Hi"),
+            {
+                "role": "assistant",
+                "content": [
+                    self.server_tool(self.call),
+                    self.server_tool(self.result, ["get_weather"]),
+                    {"text": "Found it."},
+                ],
+            },
+            self.user("Answer now."),
+        ]
+
+    def test_with_its_tool_search_in_the_history_replays_it_on_a_forced_turn_which_sends_no_tool_search(self, model):
+        request = self.request(model, self.history(), tool_choice={"any": {}})
+
+        assert self.names(request) == ["get_weather", "get_forecast"]
+        assert request["messages"][1]["content"] == [self.call, self.result, {"type": "text", "text": "Found it."}]
+
+    def test_with_its_tool_search_in_the_history_leaves_it_out_for_a_model_without_tool_search(self, model):
+        model.update_config(model_info=ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading="stubs")))
+
+        request = model.format_request(self.history(), self.tool_specs)
+
+        assert request["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
+
+    @pytest.mark.asyncio
+    async def test_counts_natively_a_tool_its_tool_search_loaded_once_in_full(self, anthropic_client):
+        response = unittest.mock.MagicMock(input_tokens=7)
+        anthropic_client.messages.count_tokens = unittest.mock.AsyncMock(return_value=response)
+        model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1, use_native_token_count=True)
+        deferred = frozenset({"get_weather", "get_forecast"})
+        city = {"type": "object", "properties": {"city": {"type": "string"}}}
+        weather = {**self.weather, "inputSchema": {"json": city}}
+
+        count = await ModelProxy(model).count_tokens(
+            self.history(), [self.search_tools, weather, self.forecast], deferred_tools=deferred, tool_search="auto"
+        )
+
+        assert count == 7
+        request = anthropic_client.messages.count_tokens.call_args.kwargs
+        assert request["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
+        assert request["tools"] == [
+            {"name": "search_tools", "description": "Load tools.", "input_schema": {"type": "object"}},
+            {"name": "get_weather", "description": "Get the weather.", "input_schema": city},
+            {"name": "get_forecast", "description": "Get a forecast.", "input_schema": {"type": "object"}},
+        ]
