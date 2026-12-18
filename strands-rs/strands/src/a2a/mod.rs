@@ -68,7 +68,7 @@ fn log_experimental_warning() {
 }
 
 /// The text parts joined by newlines.
-fn text_from_parts(parts: &[types::Part]) -> String {
+pub(crate) fn text_from_parts(parts: &[types::Part]) -> String {
     parts
         .iter()
         .filter_map(types::Part::as_text)

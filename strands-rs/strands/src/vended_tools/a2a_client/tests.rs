@@ -230,9 +230,10 @@ async fn throws_when_remote_task_state_is_not_completed() {
             json!({"operation": "send_message", "endpoint": server.url, "message": "Hello"}),
         )
         .await;
+        let name = state.trim_start_matches("TASK_STATE_").to_lowercase().replace('_', "-");
         assert!(
             text.ends_with(&format!(
-                "did not complete: task state is '{state}'. something went wrong"
+                "did not complete: task state is '{name}'. something went wrong"
             )),
             "{text}"
         );
@@ -253,7 +254,7 @@ async fn throws_for_a_failed_task_with_no_status_message() {
     assert_eq!(
         text,
         format!(
-            "Error: Remote agent at '{}' did not complete: task state is 'TASK_STATE_FAILED'.",
+            "Error: Remote agent at '{}' did not complete: task state is 'failed'.",
             server.url
         )
     );

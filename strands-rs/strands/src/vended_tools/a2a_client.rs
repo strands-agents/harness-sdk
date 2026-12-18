@@ -11,8 +11,8 @@ use futures::StreamExt;
 use serde_json::json;
 
 use super::input::InputReader;
-use crate::a2a::types::{Part, TaskState};
-use crate::a2a::{A2AAgent, A2AAgentConfig, A2AEventData, A2AStreamEvent};
+use crate::a2a::types::TaskState;
+use crate::a2a::{A2AAgent, A2AAgentConfig, A2AEventData, A2AStreamEvent, text_from_parts};
 use crate::error::Result;
 use crate::tools::{FunctionTool, ToolError};
 use crate::types::{JsonSchema, JsonValue};
@@ -175,14 +175,7 @@ async fn send_message(agent: &A2AAgent, message: &str) -> std::result::Result<Js
                 status_text = status
                     .message
                     .as_ref()
-                    .map(|message| {
-                        message
-                            .parts
-                            .iter()
-                            .filter_map(Part::as_text)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
+                    .map(|message| text_from_parts(&message.parts).replace('\n', " "))
                     .unwrap_or_default();
             }
             A2AStreamEvent::A2AResult(event) => result = Some(event.result),
@@ -202,12 +195,15 @@ async fn send_message(agent: &A2AAgent, message: &str) -> std::result::Result<Js
     Ok(json!({"message": {"role": "assistant", "content": result.last_message().content}}))
 }
 
-/// The wire name of a task state, such as `TASK_STATE_INPUT_REQUIRED`.
+/// The state's name as the tool reports it: `TASK_STATE_INPUT_REQUIRED` as `input-required`.
 fn state_name(state: &TaskState) -> String {
     serde_json::to_value(state)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()
+        .trim_start_matches("TASK_STATE_")
+        .to_lowercase()
+        .replace('_', "-")
 }
 
 /// Ports `strands-ts/src/vended-tools/a2a-client/__tests__/a2a-client.test.ts`, against a scripted
