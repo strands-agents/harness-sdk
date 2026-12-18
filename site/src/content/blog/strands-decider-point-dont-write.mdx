@@ -1,0 +1,212 @@
+---
+title: "Point, don't write: exact text spans and boxes with Strands Decider v2"
+date: 2026-12-21
+description: 'Released Strands Decider v2 weights return the exact words of a field, its box on a page, or an object in a photo, without fine-tuning and without generating text.'
+authors:
+  - sungyeon-kim
+  - sangmin-woo
+  - xiangyi-chen
+  - haibo-ding
+  - fabio-nonato-de-paula
+tags:
+  - Open Source
+  - Strands Labs
+  - Strands Decider
+product:
+  - decider
+draft: false
+---
+
+When you ask a generative model for the payment terms in a contract, it writes them back to you. Most of the time the text is right. Sometimes it is reworded, normalized, or made up, and it is hard to tell which case you have without a second look at the document. The same problem applies to photos. If you ask a generative model where an object is, it gives you coordinates, and you have no easy way to know whether they are right.
+
+[Strands Decider v2](/blog/introducing-strands-decider-v2/) is a decision model. Instead of writing text, it chooses among options that you supply and returns a probability for each one. For extraction, the options can come straight from the source, such as the lines of a contract, the OCR lines of a scanned page, or a grid of positions over a photo. A text answer is then always an exact substring of the document, and a page box is always a box the OCR engine found. We found that the released v2 models can do this without additional training.
+
+Without modifications Strands Decider v2 matches specialized text extraction models. On 1,100 questions from six public datasets, the 26B-A4B model (26B parameters, 4B active) reaches a mean token F1 of 81.4. Drex Max Locate, a commercial model trained for extraction, publishes 81.5 on the same datasets. On photos, the same model finds 80.2% of the RefCOCO targets at IoU 0.5. Because the same model also answers the other choice and yes-or-no questions in your agent, one open model on your own hardware can handle extraction, grounding, and the agent's other decisions.
+
+The [Strands Decider repository](https://github.com/strands-labs/strands-decider) has one example for each recipe: text spans, page boxes, and photo boxes. Each example is a short Python script that sends ordinary [`choice` and `noul` questions](/docs/labs/strands-decider/introduction/#question-types) to the Decider server. The scripts are also a reference for how to adapt the recipes to your own use case. To try it without installing anything, open the [Strands Decider v2 playground](https://huggingface.co/spaces/StrandsAgents/strands-decider-v2-playground) on Hugging Face. Paste in a contract or upload a photo, and the playground highlights the words or draws the box that the 26B-A4B model chose, with the probability of each option.
+
+## How does it work?
+
+Every recipe asks only `choice` and yes-or-no (`noul`) questions, so the model never writes an answer. For text and pages, the script builds the options from the input itself: the lines and spans of a document, or the OCR lines of a page. Whatever the model picks is already part of the input, an exact substring or a box that OCR found. A photo has no lines of text to choose from, so the script asks four separate questions, one for each edge of the box. For each edge, the options are evenly spaced positions across the image. The script then builds the box from the positions the model thinks are most likely. Figure 1 shows what the model is asked to choose from in the text and page examples.
+
+![A script builds the options and the model picks one: three requests for a text span, two for a page box](./resources/strands-decider-point-dont-write/how-it-works.png)
+
+_Figure 1: The text and page recipes on the sample invoices of the examples. The text row shows the options that the script builds for each request. The page row shows the probabilities that the 26B-A4B model gave in the page example._
+
+### Exact text spans in three requests
+
+1. **Is the field there?** One `noul` question per field. If the answer is no, the field returns nothing and the script stops asking about it.
+2. **Pick the line.** The script splits the document into numbered lines. One `choice` question offers every line as an option, and the model picks the line that holds the field.
+3. **Pick the words.** The script lists the candidate spans of that line, the whole line and runs of its words, and the model picks one.
+
+Take the line `Invoice number: INV-2026-0042`. For the field "the invoice number", the third request offers six candidates from that line, among them `Invoice number`, `INV-2026-0042`, and the whole line. If the model picks `INV-2026-0042`, the script returns `state[50:63]`, with zero-based, end-exclusive offsets into the document.
+
+Each step is one request, and each request asks about every field of the document at once. The questions for all the fields share the request's [state](/docs/labs/strands-decider/inference/#shared-prefix-cache), and the v2 server encodes that state once per request, so an extra field only adds the tokens of its own questions and options. The script also splits lines at sentence ends, and the third request reads only the chosen line and its neighbors instead of the whole document. Both choices make the example more accurate and faster.
+
+A choice question takes at most 255 options, so a long document runs in rounds. The script picks a winner in each group of up to 255 lines, then picks among the winners. Lines with more than 255 candidate spans work the same way, except that the top two spans of each group go to the final round.
+
+### Page boxes from OCR in two requests
+
+OCR turns the page into text lines, each with its box. The example reads those lines from a JSON file of the OCR lines, so you can bring any OCR engine. Then it asks two requests.
+
+1. **Is the field there, and on which line?** One request asks two questions per field: a `noul` question on whether the page shows the value, and a `choice` question for the OCR line that holds it. The page image goes along with this request.
+2. **Pick the value.** A line such as `Invoice date: March 4, 2027` holds both the label and the value, so a second request picks the part of the line that is exactly the value. The whole line is one of the options, so a line that is all value stays whole.
+
+Figure 2 shows the results on a sample invoice. To find the invoice date, the model first picks the line `Invoice date: March 4, 2027`. It then picks `March 4, 2027` as the part of that line that is the date, with a probability of 0.998. The box the script returns therefore covers only the date, not the label. The invoice also has a label for a purchase order number, but the space next to it is blank. The model gives a probability of only 0.007 that a purchase order number is present, so the script returns no box for it.
+
+![A sample invoice with the boxes that the 26B-A4B model returned for four fields](./resources/strands-decider-point-dont-write/page-boxes.png)
+
+_Figure 2: Boxes that the 26B-A4B model returned on a sample invoice. We generated the invoice and its OCR output with a script, so the OCR text is error-free by construction. The purchase order number is blank on this invoice, so no box is drawn for it._
+
+The second request is worth it. Without it, the 26B-A4B model boxes 3.3 points fewer filled fields on ExtractBench and 8.0 points fewer on FUNSD. Keep in mind that this is still selection among OCR lines, so the box is only as good as the OCR behind it.
+
+### Object boxes in photos in one or two requests
+
+A photo has no OCR output to choose from. Instead, the script asks the model a separate choice question for each of the four edges of the box. The options for each edge are 51 positions, 0, 20, 40 and so on up to 1,000, measured in thousandths of the image's width or height. Figure 3 shows the four questions for one phrase.
+
+![The desk photo with a ruler along each axis: bars show the probability of each of the 51 positions for the four sides of the box around the potted succulent](./resources/strands-decider-point-dont-write/photo-rulers.png)
+
+_Figure 3: One request asks four choice questions for "the potted succulent", one for each side of the box. The bars are the probabilities that the 31B model (4-bit preview build) gave to the 51 positions of each side, and the box joins the most likely positions. Photo: Tatiana Lapina, Unsplash, via Wikimedia Commons (CC0)._
+
+1. **Look.** One request carries four choice questions per phrase, one for each side of the box. Each side has 51 positions on a 0 to 1,000 scale, the same coordinate convention Gemma uses for boxes. A `noul` question in the same request asks whether the image shows the object at all. On each axis, the script takes the pair of positions, low side and high side, with the largest product of probabilities. All the phrases about one image share the request.
+2. **Pick, if you want it.** Sometimes one side lands on a neighboring object, while a second, smaller peak marks the right position. With `--pick`, the script combines the two highest peaks of each side into at most 17 candidate boxes, and a second request asks the model to pick one.
+
+```json
+{
+  "state": "",
+  "images": ["<base64 JPEG>"],
+  "questions": {
+    "mug:xmin": {
+      "type": "choice",
+      "instructions": "The bounding box of the object this phrase describes: \"the red mug\" is [ymin, xmin, ymax, xmax], with coordinates normalized to 0-1000: 0 is the top or left border of the image and 1000 the bottom or right border. Which value is closest to xmin?",
+      "criteria": {"0": null, "20": null, "40": null, "...": null, "1000": null}
+    },
+    "mug:ymin": <the same question for ymin>,
+    "mug:ymax": <the same question for ymax>,
+    "mug:xmax": <the same question for xmax>,
+    "mug:present": {
+      "type": "noul",
+      "instructions": "The image shows the object this phrase describes: \"the red mug\"."
+    }
+  }
+}
+```
+
+You get back a box in the pixels of your image, plus the probability from the `noul` question that the object is there. Below a cutoff, 0.3 by default, the phrase returns no box. In Figure 4 there is no coffee mug on the desk, so "the coffee mug" gets a probability of 0.006 and no box.
+
+![A photo of a desk by a window with the boxes that the 31B model returned for the lamp, the plant, and the closed laptop](./resources/strands-decider-point-dont-write/photo-boxes.png)
+
+_Figure 4: The boxes that the 31B model (4-bit preview build) returned with `--pick` for "the desk lamp", "the potted succulent", and "the closed laptop". The photo shows no coffee mug, and the model leaves it empty. Photo: Tatiana Lapina, Unsplash, via Wikimedia Commons (CC0)._
+
+## How does it perform?
+
+To check the quality of the results, we ran each example with the five released models on public benchmarks: six text datasets for spans, ExtractBench and FUNSD for page fields, and RefCOCO for photos. The text test has 1,100 questions: 200 each from Few-NERD, Nemotron-PII, SQuAD 2.0, CrossNER, and Kleister-NDA, and 100 from CUAD. Of those, 334 ask for a field the document does not state. The page sets use 200 fields each, 150 the page fills in and 50 it leaves blank, with the default presence cutoff of 0.5. The photo set uses 480 RefCOCO phrases. We picked each design among several we tried on the same questions, so the numbers can be somewhat optimistic.
+
+For context, we put these numbers next to the published results of three other models: Drex Max from Nace, Perplexity Decider 1.3, and VGSE-32B, as listed on the [Drex page](https://www.nace.ai/drex/extraction). Those results come from their own samples, so read the comparisons as directional, not as a controlled ranking.
+
+**Text spans.** Mean token F1 over the six datasets, each weighted equally, where a correct "not in the text" scores 1. Time is the mean per question.
+
+| Model                             | Mean token F1 | Seconds per question |
+| --------------------------------- | ------------: | -------------------: |
+| Decider v2 E2B                    |          67.2 |                 0.29 |
+| Decider v2 E4B                    |          69.7 |                 0.44 |
+| Decider v2 12B                    |          77.7 |                 0.73 |
+| Decider v2 26B-A4B                |          81.4 |                 0.79 |
+| Decider v2 31B                    |          79.4 |                 1.55 |
+| Drex Max Locate, published        |      **81.5** |            not known |
+| Perplexity Decider 1.3, published |          73.9 |            not known |
+
+The 26B-A4B model is level with Drex Max Locate, and the 12B model already passes Perplexity Decider 1.3, so for text a smaller model works too. We timed the examples with a server that keeps the encoded document between the three requests. The released 0.4.0 server encodes the document again for each request, and its mean F1 over the five sizes is the same (75.2 against 75.1).
+
+**Page boxes.** Percent of fields answered right, meaning a box at IoU 0.5 for a filled field and no box for a blank one. We computed each score from the 150 filled and 50 blank fields of the run.
+
+| Benchmark    | Decider v2 26B-A4B | Decider v2 31B | Drex Max Box | VGSE-32B |
+| ------------ | -----------------: | -------------: | -----------: | -------: |
+| ExtractBench |               75.5 |           79.0 |     **84.1** |     64.1 |
+| FUNSD        |               73.5 |           75.0 |         77.8 | **80.9** |
+
+With no training for page fields, the 31B model gets 79.0% of the ExtractBench fields right. That puts it between Drex Max Box (84.1) and VGSE-32B (64.1), a 32B vision model that writes its answer as JSON. On scanned forms (FUNSD), the 31B model is 2.8 points behind Drex Max Box and 5.9 points behind VGSE-32B. Looking at filled fields alone, the 31B model boxes 74.0% of the values on ExtractBench and 70.0% on FUNSD, and it leaves 94% and 90% of the blank fields empty.
+
+The boxes are less tight at IoU 0.75, where the 31B scores on filled fields drop to 42.0% on ExtractBench and 28.7% on FUNSD. Many boxes overlap the value without fitting it closely. With 150 filled and 50 blank fields per set, the 95% margins of error are up to 8 points for filled fields and 14 points for blank ones. For models with no training on these tasks, we think the results are good enough for a first pass, with low-score fields sent to a person or a larger model.
+
+**Object boxes in photos.** Percent of RefCOCO targets at IoU 0.5 / 0.75, over 480 phrases that each name one object in the image. For these numbers we set the presence cutoff to 0, so every phrase gets a box.
+
+| Model              | One request (look) | Two requests (look and pick) |
+| ------------------ | -----------------: | ---------------------------: |
+| Decider v2 E2B     |         18.3 / 2.9 |                   16.0 / 2.3 |
+| Decider v2 E4B     |        38.5 / 12.5 |                  46.0 / 12.3 |
+| Decider v2 12B     |        65.0 / 43.1 |                  68.3 / 48.1 |
+| Decider v2 26B-A4B |        75.4 / 55.8 |                  80.2 / 63.8 |
+| Decider v2 31B     |        78.8 / 60.4 |              **80.4 / 65.4** |
+
+With the pick, the two largest models find about 80% of the targets, and 75% to 79% with one request, with 95% intervals within 5 points. The pick adds 1.6 to 7.5 points from E4B up, but it costs 2.3 points at E2B. The example leaves it off by default because it adds a second request. One request for one phrase takes a median of 0.65 s with the 26B-A4B model and 1.09 s with the 31B, on one A100 (80 GB).
+
+The presence question also works well on its own. With the default cutoff of 0.3, the 26B-A4B model tells present from absent objects with a balanced accuracy of 94.6%, on a separate set of 120 present and 60 absent phrases. If you count a rejected phrase as a miss, the default cutoff costs 2.9 points for the 26B-A4B model (77.3% with the pick) and 1.9 points for the 31B (78.5%).
+
+## What can you build with it?
+
+It fits any application that has to show where an answer came from. A contract tool can highlight the payment clause, and a forms tool can draw the box for the invoice total on the scan. When a reviewer selects a field, the evidence they see is the source itself, not a model's copy of it.
+
+An agent can also use the answer before it acts. It can accept a field with a high score, send a low-score field to a larger model, or ask a person to look at the highlighted region. With photos, the presence question and the box together can screen many images and pass only the likely matches along to a person or a larger model.
+
+None of this needs training. You serve the released Strands Decider model, run the example, and ask in plain words for the field or the object. The same model keeps answering the other `choice` and `noul` questions in your agent.
+
+## How do I run it?
+
+Each example is a Python script that talks to the standard Decider server, so you only start the server once. The 26B-A4B model needs one GPU with 80 GB of memory. We ran the page and photo examples on one A100 (80 GB) per model.
+
+```bash
+git clone https://github.com/strands-labs/strands-decider && cd strands-decider
+pip install strands-decider==0.4.0
+strands-decider serve StrandsAgents/strands-decider-26B-A4B-gemma4-v2-2611 \
+  --revision 099eb33e6c4ac0dafc967f73c0042a0cf3e78758 --port 8099
+```
+
+Then run an example against the server. You name each field or object in plain words, and one run can ask for as many as you need.
+
+```bash
+python examples/extract_text_with_choices/extract.py contract.txt \
+  --fields '{"payment": "how much is paid, and how often"}'
+python examples/ocr_page_field_boxes/find_fields.py page.json --image page.png \
+  --fields '{"total": "the total amount due", "date": "the invoice date"}' --draw boxes.png
+python examples/image_object_boxes/find_boxes.py photo.jpg \
+  --phrases '{"dog": "the dog on the left", "ball": "the red ball"}' --pick --draw boxes.png
+```
+
+Here is the result for two fields of the sample invoice in Figure 2, from the 26B-A4B model:
+
+```json
+{"invoice_date": {"field": "invoice_date", "present": 0.9949, "text": "March 4, 2027",
+                  "box": [0.7165, 0.1827, 0.8506, 0.1964], "line_text": "Invoice date: March 4, 2027",
+                  "line_score": 0.9591, "part_score": 0.998},
+ "purchase_order": {"field": "purchase_order", "present": 0.0072, "text": null, "box": null,
+                    "line_text": null, "line_score": null, "part_score": null}}
+```
+
+The box is `[left, top, right, bottom]` in fractions of the page. `present` is the answer to the `noul` question, and `line_score` and `part_score` are the probabilities of the two choices. The page leaves the PO number blank, so `present` is 0.007 and the field has no box. The text example returns `start`, `end`, and `text`, where `text` is exactly `document[start:end]`, and the photo example returns a box in the pixels of the image. Add `--show-requests` to any script to print every request and raw answer.
+
+Each example shows the exact requests, the raw model answers, and the final span or box, and it comes with tests that run offline against a stub.
+
+## What to keep in mind
+
+**Use the two largest sizes for images.** On photos, the E2B and E4B models box fewer than half of the targets, and the 12B model trails the two largest sizes on both photos and pages. For text, the 12B model also works.
+
+**Each phrase gets one box.** The recipe grounds a phrase. It does not list every object of a class the way a detector does. The ruler positions are 20 units apart on a 0 to 1,000 scale, so a side can be off by 1% of the image. That is little for a large object and a lot for a small one.
+
+**Answers follow the candidates, and scores are not calibrated yet.** A text answer lies inside one line, and a page box is only as good as its OCR line. A score is the share of one option among the options offered, so it can be high even when the right option was never offered. Phrases that share a request can also get slightly different scores than they get alone, because the server answers them in one batch. Tune the cutoff for the `noul` question on your own data, especially for the smaller models.
+
+**Adapt the recipe when your fields do not fit it.** A field that spans several lines, such as an address or a line-item table, is a good reason to adapt the example. You can use the line step to pick the first and the last line of the field, then join the lines in post-processing.
+
+## What's next
+
+These are zero-shot results, and we see four directions for the next release.
+
+**Fewer requests for text.** The presence question could go into the line request, or a single request could ask over every candidate span of a document. Either change saves a round trip, but the example keeps three requests until a shorter design is as accurate.
+
+**Clicks on screenshots.** The same ruler can choose where to click on a screen. A screen element covers only a few image tokens, so the recipe looks at the whole screen first and then at a closer crop. We will publish it as an example with its own evaluation.
+
+**Page boxes without OCR.** Simple image processing can find the text regions of a page with fewer input tokens than OCR text. We still have to measure whether its boxes are as good as the OCR boxes.
+
+**Smaller models on images.** A later release will improve the E2B, E4B, and 12B models on images.
+
+Try a recipe on a real document, photo, or screen from your application. Then open an issue, send a pull request, or share your results in the [Strands Discord](https://discord.com/invite/strands). What you tell us shapes what we build next.
