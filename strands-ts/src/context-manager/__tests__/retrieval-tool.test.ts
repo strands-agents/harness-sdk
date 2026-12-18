@@ -3,8 +3,9 @@ import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from '../retrieval-tool.js'
 import { Archive } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { ImageBlock } from '../../types/media.js'
-import { JsonBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import type { JSONValue } from '../../types/json.js'
+import type { SearchStrategy } from '../../storage/search/types.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
 
@@ -355,6 +356,19 @@ describe('retrieval tool', () => {
       expect((result.content[0] as TextBlock).text).toContain('cannot search non-text content')
     })
 
+    it('rejects context_lines above its maximum for a query but not for a pattern', async () => {
+      const { archive, refPromise } = makeArchiveWithTextBlock('a connection pool line')
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const query = await streamResult(retrievalTool, { reference: ref, query: 'pool', context_lines: 21 })
+      const pattern = await streamResult(retrievalTool, { reference: ref, pattern: 'pool', context_lines: 21 })
+
+      expect(query.status).toBe('error')
+      expect((query.content[0] as TextBlock).text).toContain('context_lines is at most 20 with query')
+      expect(pattern.status).toBe('success')
+    })
+
     it.each([{}, { pattern: 'A' }])('refuses stored audio a tool result cannot carry (%j)', async (extraInput) => {
       const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
       const ref = await archive.store('msg-1', 1, encodeJSON({ audio: { format: 'mp3', source: { bytes: 'AAAA' } } }))
@@ -378,6 +392,479 @@ describe('retrieval tool', () => {
 
       expect(result.status).toBe('error')
       expect((result.content[0] as TextBlock).text).toContain('must be <= line_range.end')
+    })
+  })
+
+  describe('a query', () => {
+    /** Filler that shares no terms with the queries below, so only the planted answer can rank. */
+    function buriedAnswerLines(): string[] {
+      const lines = Array.from({ length: 80 }, (_, index) => `line ${index + 1}: nothing of note`)
+      lines[61] = 'line 62: the payment database connection pool was exhausted at peak traffic'
+      return lines
+    }
+
+    function makeArchiveWithBuriedAnswer(): { archive: Archive; refPromise: Promise<string> } {
+      return makeArchiveWithTextBlock(buriedAnswerLines().join('\n'))
+    }
+
+    it('returns the sections that answer the query', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'why was the database connection pool exhausted',
+      })) as string
+
+      expect(result).toContain('connection pool was exhausted')
+      expect(result).toMatch(/^\[showing \d+ of \d+ relevant sections? for/)
+    })
+
+    it('writes nothing to the storage to answer a query', async () => {
+      const storage = new InMemoryStorage()
+      const archive = new Archive(storage, 'test-session', 'test-agent')
+      const ref = await archive.store('tool-1', 0, encodeJSON({ text: buriedAnswerLines().join('\n') }))
+      const stored = await storage.list('')
+
+      await invoke(createRetrievalTool(archive), { reference: ref, query: 'connection pool exhausted' })
+
+      expect(await storage.list('')).toEqual(stored)
+      expect(Object.keys(await archive.takeSnapshot())).toEqual([ref])
+    })
+
+    it('ranks on a storage with no search of its own', async () => {
+      const backing = new InMemoryStorage()
+      // A minimal custom backend: the Storage contract without the optional search().
+      const archive = new Archive(
+        {
+          write: (key, data) => backing.write(key, data),
+          read: (key) => backing.read(key),
+          delete: (key) => backing.delete(key),
+          list: (prefix) => backing.list(prefix),
+        },
+        'test-session',
+        'test-agent'
+      )
+      const ref = await archive.store('tool-1', 0, encodeJSON({ text: buriedAnswerLines().join('\n') }))
+
+      const result = (await invoke(createRetrievalTool(archive), {
+        reference: ref,
+        query: 'database connection pool exhausted',
+      })) as string
+
+      expect(result).toContain('connection pool was exhausted')
+      expect(await backing.list('')).toEqual([`context/test-session/scopes/agent/test-agent/${ref}`])
+    })
+
+    it('keeps only the ranked sections a pattern also matches', async () => {
+      const lines = buriedAnswerLines()
+      lines[20] = 'line 21: the payment database connection pool was exhausted on db-replica-07'
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: await refPromise,
+        query: 'why was the database connection pool exhausted',
+        pattern: 'db-replica-\\d+',
+      })) as string
+
+      expect(result).toContain('matching /db-replica-\\d+/')
+      expect(result).toContain('db-replica-07')
+      expect(result).not.toContain('at peak traffic')
+    })
+
+    it('names the pattern as what excluded everything when it leaves no ranked section', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = await invoke(retrievalTool, {
+        reference: await refPromise,
+        query: 'why was the database connection pool exhausted',
+        pattern: 'ECONNREFUSED',
+      })
+
+      expect(result).toBe(
+        "No content answering query 'why was the database connection pool exhausted' also matches " +
+          '/ECONNREFUSED/. Drop the pattern to see what the query alone finds.'
+      )
+    })
+
+    it('keeps the result within max_tokens and reports what was withheld', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'line note exhausted',
+        max_tokens: 200,
+      })) as string
+
+      expect(result.length).toBeLessThanOrEqual(800)
+      expect(result).toContain('withheld by max_tokens')
+    })
+
+    // A budget below one section's worth returns the head of the top-ranked section, cut by line.
+    // The answer surviving the cut is not guaranteed at this budget — the body is ordered by line
+    // number, so a match late in the section is cut — hence the truncation message telling the model
+    // to raise max_tokens rather than conclude the content does not hold the answer.
+    it('cuts the top section to fit when max_tokens leaves no room for a whole one', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'line note exhausted',
+        max_tokens: 100,
+      })) as string
+
+      expect(result.length).toBeLessThanOrEqual(400)
+      expect(result).toContain('output truncated, raise max_tokens')
+      // Lines from the top-ranked section, contiguous and in order, rather than a section boundary.
+      expect(result).toMatch(/ 55\| line 55/)
+      expect(result).not.toContain('---')
+    })
+
+    it('answers a query over text the archive stored as text', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const toolResult = new ToolResultBlock({
+        toolUseId: 'tool-1',
+        status: 'success',
+        content: [
+          new TextBlock(buriedAnswerLines().join('\n')),
+          new JsonBlock({ json: { cause: 'certificate expired' } }),
+        ],
+      })
+      await archive.storeMessage(new Message({ role: 'user', content: [toolResult], trackingId: 'track-1' }))
+
+      const result = (await invoke(createRetrievalTool(archive), {
+        reference: 'tool-1',
+        query: 'connection pool certificate expired',
+      })) as string
+
+      expect(result).toContain('62| line 62: the payment database connection pool was exhausted')
+      expect(result).toContain('"cause": "certificate expired"')
+    })
+
+    it('points at narrowing rather than max_tokens once the size limit is reached', async () => {
+      const lines = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}: checkout failed`)
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive, 1_000)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'checkout failed',
+        max_tokens: 999_999,
+      })) as string
+
+      expect(result).toContain('withheld by the size limit — narrow the query or line_range')
+      expect(result).not.toContain('raise max_tokens')
+    })
+
+    it('shows every section its header counts once ten or more fit', async () => {
+      const lines = Array.from({ length: 1000 }, (_, index) =>
+        index % 7 === 0 ? `row ${index}: timeout` : `filler ${index}`
+      )
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      for (let max_tokens = 100; max_tokens <= 140; max_tokens++) {
+        const result = (await invoke(retrievalTool, {
+          reference: ref,
+          query: 'timeout',
+          context_lines: 0,
+          max_tokens,
+        })) as string
+        const shown = Number(result.match(/^\[showing (\d+) of/)![1])
+
+        expect(result.match(/: timeout/g), `max_tokens=${max_tokens}`).toHaveLength(shown)
+      }
+    })
+
+    it('clamps max_tokens to the configured result budget', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive, 50)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'line note exhausted',
+        max_tokens: 100_000,
+      })) as string
+
+      expect(result.length).toBeLessThanOrEqual(200)
+    })
+
+    it('ranks only within line_range', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'why was the database connection pool exhausted',
+        line_range: { start: 1, end: 40 },
+      })) as string
+
+      expect(result).not.toContain('connection pool was exhausted')
+    })
+
+    it('widens a section with context_lines, the same parameter the pattern path takes', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+      const linesOf = (result: string): number => result.split('\n').filter((line) => /^\s*\d+\|/.test(line)).length
+
+      const narrow = (await invoke(retrievalTool, { reference: ref, query: 'connection pool exhausted' })) as string
+      const wide = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'connection pool exhausted',
+        context_lines: 12,
+      })) as string
+
+      expect(linesOf(narrow)).toBe(11)
+      expect(linesOf(wide)).toBe(25)
+    })
+
+    it('returns the best-scoring section first rather than the earliest', async () => {
+      const lines = Array.from({ length: 80 }, (_, index) => `line ${index + 1}: nothing of note`)
+      lines[19] = 'line 20: the database was briefly slow'
+      lines[61] = 'line 62: the payment database connection pool was exhausted at peak traffic'
+      const { archive, refPromise } = makeArchiveWithTextBlock(lines.join('\n'))
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'database connection pool exhausted',
+        max_tokens: 150,
+      })) as string
+
+      expect(result).toContain('connection pool was exhausted')
+      expect(result).not.toContain('briefly slow')
+    })
+
+    it('reports when nothing in the entry is relevant', async () => {
+      const { archive, refPromise } = makeArchiveWithBuriedAnswer()
+      const ref = await refPromise
+      const retrievalTool = createRetrievalTool(archive)
+
+      const result = (await invoke(retrievalTool, {
+        reference: ref,
+        query: 'kubernetes ingress certificate',
+      })) as string
+      expect(result).toBe("No relevant content found for query 'kubernetes ingress certificate'.")
+    })
+
+    it('rejects a query against an entry with no text to rank', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const ref = await archive.store(
+        'tool-img',
+        0,
+        encodeJSON({ image: { format: 'png', source: { bytes: 'iVBORw0=' } } })
+      )
+      const retrievalTool = createRetrievalTool(archive)
+
+      await expect(invoke(retrievalTool, { reference: ref, query: 'anything' })).rejects.toThrow(
+        'cannot search non-text content'
+      )
+    })
+  })
+
+  describe('a search with no reference', () => {
+    function toolResult(toolUseId: string, text: string): Message {
+      const block = new ToolResultBlock({ toolUseId, status: 'success', content: [new TextBlock(text)] })
+      return new Message({ role: 'user', content: [block], trackingId: toolUseId })
+    }
+
+    async function archiveWith(storage: InMemoryStorage): Promise<Archive> {
+      const archive = new Archive(storage, 'test-session', 'test-agent')
+      const filler = Array.from({ length: 40 }, (_, index) => `row ${index}: nothing of note`)
+      await archive.storeMessage(
+        toolResult('tool-a', [...filler, 'db-replica-04 connection pool exhausted'].join('\n'))
+      )
+      await archive.storeMessage(toolResult('tool-b', 'deploy finished, all checks green'))
+      await archive.storeMessage(
+        toolResult('tool-c', [...filler, 'note: the pool sizes were raised last week'].join('\n'))
+      )
+      return archive
+    }
+
+    it('requires a query or a pattern', async () => {
+      const archive = await archiveWith(new InMemoryStorage())
+      const retrievalTool = createRetrievalTool(archive)
+
+      await expect(invoke(retrievalTool, {})).rejects.toThrow('pass a reference, or a query or pattern')
+      await expect(invoke(retrievalTool, { line_range: { start: 1, end: 2 } })).rejects.toThrow(
+        'line_range needs a reference'
+      )
+      await expect(invoke(retrievalTool, { query: 'pool', line_range: { start: 1, end: 2 } })).rejects.toThrow(
+        'line_range needs a reference'
+      )
+    })
+
+    describe('by query', () => {
+      it('searches every offloaded entry and names the references that match', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+        expect(result).toMatch(/^\[references matching query 'connection pool exhausted', best first/)
+        expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
+        expect(result).toContain('41| db-replica-04 connection pool exhausted')
+        expect(result).not.toContain('tool-b')
+      })
+
+      it('orders the references the way the configured search strategy ranks them', async () => {
+        const keys: string[] = []
+        const strategy: SearchStrategy = {
+          search: async (storage) => {
+            keys.push(...(await storage.list('')))
+            return [
+              { key: 'tool-b_0', score: 0.9 },
+              { key: 'tool-a_0', score: 0.5 },
+            ]
+          },
+        }
+        const archive = await archiveWith(new InMemoryStorage({ searchStrategy: strategy }))
+
+        const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+        // A strategy is handed the archive's own scope, so it both sees and returns archive-relative keys.
+        expect(keys).toStrictEqual(['tool-a_0', 'tool-b_0', 'tool-c_0'])
+        expect(result.indexOf('[ref: tool-b] showing 0 of 0')).toBeLessThan(
+          result.indexOf('[ref: tool-a] showing 1 of 1')
+        )
+        expect(result).not.toContain('tool-c')
+      })
+
+      it('falls back to a keyword scan when the search strategy fails', async () => {
+        const strategy: SearchStrategy = {
+          search: async () => {
+            throw new Error('ThrottlingException')
+          },
+        }
+        const archive = await archiveWith(new InMemoryStorage({ searchStrategy: strategy }))
+
+        const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+        expect(result).toContain('[ref: tool-a]')
+      })
+
+      it('says so when nothing matches', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = await invoke(createRetrievalTool(archive), { query: 'kubernetes certificate' })
+
+        expect(result).toBe("No offloaded content matches query 'kubernetes certificate'.")
+      })
+
+      it('stays within max_tokens across references', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), {
+          query: 'row note pool',
+          max_tokens: 100,
+        })) as string
+
+        expect(result.length).toBeLessThanOrEqual(400)
+      })
+
+      it('drops the references whose ranked sections no pattern match survives', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), {
+          query: 'connection pool exhausted',
+          pattern: 'db-replica-\\d+',
+        })) as string
+
+        expect(
+          result.startsWith(
+            "[references matching query 'connection pool exhausted' matching /db-replica-\\d+/, best first"
+          )
+        ).toBe(true)
+        expect(result).toContain('41| db-replica-04 connection pool exhausted')
+        expect(result).not.toContain('tool-c')
+      })
+
+      it('says so when the pattern excludes every reference the query found', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = await invoke(createRetrievalTool(archive), {
+          query: 'connection pool exhausted',
+          pattern: 'ECONNREFUSED',
+        })
+
+        expect(result).toBe("No offloaded content matches query 'connection pool exhausted' matching /ECONNREFUSED/.")
+      })
+    })
+
+    describe('by pattern', () => {
+      it('greps every offloaded entry and names the references that match', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'pool' })) as string
+
+        expect(result).toMatch(/^\[references matching pattern \/pool\/, most matches first/)
+        expect(result).toContain('41| db-replica-04 connection pool exhausted')
+        expect(result).toContain('41| note: the pool sizes were raised last week')
+        expect(result).not.toContain('tool-b')
+      })
+
+      it('matches a regex, not only a literal', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'db-replica-\\d+' })) as string
+
+        expect(result).toContain('[ref: tool-a]')
+        expect(result).not.toContain('[ref: tool-c]')
+      })
+
+      it('lists the reference with the most matching passages first', async () => {
+        const storage = new InMemoryStorage()
+        const archive = new Archive(storage, 'test-session', 'test-agent')
+        const spaced = Array.from({ length: 30 }, (_, index) => (index % 12 === 0 ? 'timeout here' : `row ${index}`))
+        await archive.storeMessage(toolResult('tool-one', 'a single timeout'))
+        await archive.storeMessage(toolResult('tool-many', spaced.join('\n')))
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timeout' })) as string
+
+        expect(result.indexOf('[ref: tool-many] showing 3 of 3 sections')).toBeLessThan(
+          result.indexOf('[ref: tool-one] showing 1 of 1 section')
+        )
+      })
+
+      it('says so when nothing matches', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = await invoke(createRetrievalTool(archive), { pattern: 'kubernetes' })
+
+        expect(result).toBe('No offloaded content matches pattern /kubernetes/.')
+      })
+
+      it('reports how many references matched when it lists only the first few', async () => {
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        for (let index = 0; index < 8; index++) {
+          await archive.storeMessage(toolResult(`tool-${index}`, 'request timed out'))
+        }
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timed out' })) as string
+
+        expect(result).toContain('(top 5 of 8)')
+        expect(result.match(/\[ref: /g)).toHaveLength(5)
+      })
+
+      it('stays within max_tokens across references', async () => {
+        const archive = await archiveWith(new InMemoryStorage())
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'row|pool', max_tokens: 100 })) as string
+
+        expect(result.length).toBeLessThanOrEqual(400)
+      })
     })
   })
 })

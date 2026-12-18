@@ -60,22 +60,6 @@ export function parseArchiveKey(key: string): ArchiveKey | null {
 }
 
 /**
- * Use a caller-scoped view as the exact archive root when allowed; otherwise namespace per session and agent.
- *
- * Only views from the built-in `namespace()` carry {@link NAMESPACED}, so a custom backend's own
- * `namespace()` view gets the per-agent prefix. Mirrors `strands-py`, where `_NamespacedStorage` is private.
- */
-function resolveArchiveNamespace(
-  storage: Storage,
-  sessionId: string,
-  agentId: string,
-  customArchiveNamespace: boolean
-): Storage {
-  if (customArchiveNamespace && NAMESPACED in storage) return storage
-  return namespaceStorage(storage, `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`)
-}
-
-/**
  * Wraps a Storage backend with key management and content framing for the
  * ContextManager's L1 archive.
  *
@@ -89,10 +73,29 @@ export class Archive {
   /** Name of the base storage constructor, for diagnostic logging. */
   readonly storageTypeName: string
 
+  /**
+   * This agent's archive root as a searchable storage, keying results relative to itself. Separate from
+   * the storage every other method uses — see the constructor for why.
+   */
+  readonly searchStorage: Storage
+
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
+    const prefix = `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
     this._baseStorage = storage
     this._sessionId = sessionId
-    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, options?.customArchiveNamespace ?? false)
+
+    // A caller-scoped view is the exact archive root already. Only the built-in `namespace()` carries
+    // NAMESPACED, so a custom backend's own view still gets the per-agent prefix. Mirrors `strands-py`,
+    // where `_NamespacedStorage` is private.
+    const callerScoped = options?.customArchiveNamespace === true && NAMESPACED in storage
+    this._storage = callerScoped ? storage : namespaceStorage(storage, prefix)
+
+    // Search alone goes through the backend's own `namespace()`, an instance scoped to the prefix, so its
+    // `search` lists and reads only the entries in scope. The built-in view cannot: it delegates to the
+    // backend's unscoped `search` and filters after, so every entry gets read and a strategy that limits
+    // its own results fills them from the whole backend first.
+    this.searchStorage = callerScoped ? storage : (storage.namespace?.(prefix) ?? this._storage)
+
     this.storageTypeName = storage.constructor.name || 'unknown'
   }
 
@@ -313,7 +316,7 @@ export class Archive {
    * `context/...` layout.
    */
   async clearSession(): Promise<void> {
-    // resolveArchiveNamespace returns the view itself only when it is the caller-scoped root.
+    // The root is the storage itself only when the caller's own view was taken as the archive root.
     // Same identity check as `strands-py` (`self._storage is self._base_storage`).
     if (this._storage === this._baseStorage) {
       logger.debug(`session_id=<${this._sessionId}> | skipping archive deletion, archive is caller-scoped`)

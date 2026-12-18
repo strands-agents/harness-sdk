@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
-import { KeywordSearchStrategy, stem, tokenize, tokenOverlapScore } from '../keyword.js'
+import { KeywordSearchStrategy, matchingSections, searchOrScan, stem, tokenize, tokenOverlapScore } from '../keyword.js'
 import { InMemoryStorage } from '../../in-memory-storage.js'
+import { logger } from '../../../logging/logger.js'
+import type { Storage } from '../../storage.js'
+import type { SearchStrategy } from '../types.js'
 
 describe('KeywordSearchStrategy', () => {
   it('returns matching entries scored by token overlap', async () => {
@@ -157,6 +160,51 @@ describe('KeywordSearchStrategy', () => {
   })
 })
 
+describe('searchOrScan', () => {
+  const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
+
+  /** A custom backend implementing only the required members, so it has no `search` of its own. */
+  const withoutSearch = (inner: InMemoryStorage): Storage => ({
+    write: (key, data) => inner.write(key, data),
+    read: (key) => inner.read(key),
+    delete: (key) => inner.delete(key),
+    list: (query) => inner.list(query),
+  })
+
+  it('uses the storage own search when it has one', async () => {
+    const strategy: SearchStrategy<InMemoryStorage> = { search: async () => [{ key: 'ranked.md', score: 1 }] }
+    const storage = new InMemoryStorage({ searchStrategy: strategy })
+    await storage.write('scanned.md', bytes('enable dark mode in settings'))
+
+    expect(await searchOrScan(storage, 'dark mode')).toStrictEqual([{ key: 'ranked.md', score: 1 }])
+  })
+
+  it('scans by keyword when the storage has no search', async () => {
+    const inner = new InMemoryStorage()
+    await inner.write('notes.md', bytes('enable dark mode in settings'))
+
+    const results = await searchOrScan(withoutSearch(inner), 'dark mode')
+
+    expect(results.map(({ key }) => key)).toStrictEqual(['notes.md'])
+  })
+
+  it('scans by keyword when the storage search throws', async () => {
+    using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const failing: SearchStrategy<InMemoryStorage> = {
+      search: async () => {
+        throw new Error('index unavailable')
+      },
+    }
+    const storage = new InMemoryStorage({ searchStrategy: failing })
+    await storage.write('notes.md', bytes('enable dark mode in settings'))
+
+    const results = await searchOrScan(storage, 'dark mode')
+
+    expect(results.map(({ key }) => key)).toStrictEqual(['notes.md'])
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('falling back to a keyword scan'))
+  })
+})
+
 describe('stem', () => {
   it.each([
     ['models', 'model'],
@@ -181,3 +229,81 @@ describe('stem', () => {
     expect(tokenOverlapScore(tokenize('model'), 'model models')).toBe(1)
   })
 })
+
+describe('matchingSections', () => {
+  const lines = (count: number): string[] => Array.from({ length: count }, (_, index) => `line ${index + 1}`)
+
+  it('centres a section on the matching line', () => {
+    const content = lines(20)
+    content[9] = 'the answer'
+
+    const sections = matchingSections(content, (text) => (text.includes('the answer') ? 1 : 0), 2)
+
+    expect(sections).toStrictEqual([{ start: 7, end: 11, score: 1 }])
+  })
+
+  it('clamps a section to the bounds of the content', () => {
+    const content = ['the answer', ...lines(3)]
+
+    const sections = matchingSections(content, (text) => (text.includes('the answer') ? 1 : 0), 10)
+
+    expect(sections).toStrictEqual([{ start: 0, end: 3, score: 1 }])
+  })
+
+  it('reports one section per passage rather than one per matching line', () => {
+    const content = lines(30)
+    content[9] = 'the answer'
+    content[10] = 'the answer again'
+    content[25] = 'the answer elsewhere'
+
+    const sections = matchingSections(content, (text) => (text.includes('the answer') ? 1 : 0), 2)
+
+    expect(sections.map((section) => [section.start, section.end])).toStrictEqual([
+      [7, 11],
+      [23, 27],
+    ])
+  })
+
+  it('keeps a section whose matching line a better overlapping section does not reach', () => {
+    const content = lines(15)
+    content[5] = 'alpha beta'
+    content[9] = 'alpha'
+
+    // Sections 3-7 and 7-11 overlap on line 7, and the better one stops three lines short of line 9.
+    const sections = matchingSections(content, (text) => text.split(' ').filter(isQueryTerm).length, 2)
+
+    expect(sections.map((section) => [section.start, section.end])).toStrictEqual([
+      [3, 7],
+      [7, 11],
+    ])
+  })
+
+  it('ranks sections by the score of the whole section, best-first', () => {
+    const content = ['alpha', 'filler', 'filler', 'filler', 'filler', 'filler', 'alpha beta gamma']
+
+    const sections = matchingSections(
+      content,
+      (text) => text.split(/\s+/).filter((word) => word !== 'filler').length,
+      1
+    )
+
+    expect(sections.map((section) => section.start)).toStrictEqual([5, 0])
+  })
+
+  it('takes any scorer, so a strategy ranking by something other than token overlap can use it', () => {
+    const content = ['short', 'a much longer line of prose', 'short']
+
+    // Scores by length, with no notion of a query at all.
+    const sections = matchingSections(content, (text) => (text.length > 10 ? text.length : 0), 0)
+
+    expect(sections).toStrictEqual([{ start: 1, end: 1, score: 27 }])
+  })
+
+  it('returns nothing when no line matches', () => {
+    expect(matchingSections(lines(5), () => 0, 2)).toStrictEqual([])
+  })
+})
+
+function isQueryTerm(word: string): boolean {
+  return word === 'alpha' || word === 'beta'
+}

@@ -190,6 +190,15 @@ export const STOP_WORDS = new Set([
 /** Entries read concurrently per batch during a keyword scan, to avoid throttling remote backends such as S3. */
 const READ_BATCH_SIZE = 8
 
+/**
+ * The query tokens of `query`: lowercased, with stop words dropped so they cannot match on their own.
+ *
+ * @internal
+ */
+export function queryTokensOf(query: string): Set<string> {
+  return new Set([...tokenize(query)].filter((token) => !STOP_WORDS.has(token)))
+}
+
 /** Strip a key's file extension so it is not scored as a word (e.g. `md` on every `.md` entry). */
 function stripExtension(key: string): string {
   return key.replace(/(?<=[^/])\.[^./]*$/, '')
@@ -216,7 +225,7 @@ function stripExtension(key: string): string {
  */
 export const KeywordSearchStrategy: SearchStrategy = {
   async search(storage: Storage, query: string): Promise<StorageSearchResult[]> {
-    const queryTokens = new Set([...tokenize(query)].filter((token) => !STOP_WORDS.has(token)).map(stem))
+    const queryTokens = new Set([...queryTokensOf(query)].map(stem))
     if (queryTokens.size === 0) return []
 
     const allKeys = await storage.list('')
@@ -247,4 +256,89 @@ async function readOrSkip(storage: Storage, key: string): Promise<Uint8Array | n
     logger.debug(`key=<${key}>, error=<${error}> | skipped unreadable entry`)
     return null
   }
+}
+
+/**
+ * Searches `storage` with its own `search`, falling back to a keyword scan.
+ *
+ * `Storage.search` is optional, and a backend that has one still throws when its configured strategy
+ * fails, so a consumer that must return something ranked cannot rely on either. The scan needs only
+ * `list()` and `read()`, so it works on any backend.
+ *
+ * @param storage - The storage to search over
+ * @param query - Natural-language search query
+ * @returns Matched keys with relevance scores, ranked best-first
+ *
+ * @internal
+ */
+export async function searchOrScan(storage: Storage, query: string): Promise<StorageSearchResult[]> {
+  if (storage.search) {
+    try {
+      return await storage.search(query)
+    } catch (error) {
+      logger.warn(`error=<${error}> | storage search failed, falling back to a keyword scan`)
+    }
+  }
+  return KeywordSearchStrategy.search(storage, query)
+}
+
+/**
+ * A matching section of an entry's text: 0-indexed inclusive line bounds and its relevance score.
+ *
+ * @internal
+ */
+export interface MatchingSection {
+  start: number
+  end: number
+  score: number
+}
+
+/**
+ * Scores how relevant a piece of text is to a query the scorer already holds. Must return 0 when
+ * the text does not match, since that is what rules a line out as the centre of a section.
+ *
+ * @internal
+ */
+export type TextScorer = (text: string) => number
+
+/**
+ * The sections of `lines` that `score` matches, best-first: each matching line with `contextLines`
+ * of context on either side.
+ *
+ * Sections are centred on the match rather than cut on a fixed grid, so a match sits in the middle
+ * of its section instead of wherever a boundary happened to fall. Adjacent matches therefore
+ * produce overlapping sections, and a consumer rendering several should show the union of the lines
+ * they cover rather than concatenate them.
+ *
+ * @param lines - The text to search, split into lines
+ * @param score - Scores a candidate section; 0 means no match
+ * @param contextLines - Lines of context to keep on either side of a matching line
+ * @returns The matching sections, best-first
+ *
+ * @internal
+ */
+export function matchingSections(lines: string[], score: TextScorer, contextLines: number): MatchingSection[] {
+  const candidates: Array<MatchingSection & { match: number }> = []
+  for (const [line, text] of lines.entries()) {
+    if (score(text) === 0) continue
+    const start = Math.max(0, line - contextLines)
+    const end = Math.min(lines.length - 1, line + contextLines)
+    // Scored over the whole section, not the matching line: a passage whose query terms are spread
+    // across neighbouring lines outranks one line repeating a single term.
+    candidates.push({ start, end, score: score(lines.slice(start, end + 1).join('\n')), match: line })
+  }
+  candidates.sort((left, right) => right.score - left.score)
+
+  const sections: MatchingSection[] = []
+  const shown = new Uint8Array(lines.length)
+  for (const candidate of candidates) {
+    // Kept unless a better section already shows the matching line itself, so one passage is
+    // reported once. Overlapping is not on its own enough to drop a candidate: two matches up to
+    // `contextLines` apart have overlapping sections, and the better one need not reach the other's
+    // match, which would then be left out of the results altogether.
+    if (shown[candidate.match]) continue
+    shown.fill(1, candidate.start, candidate.end + 1)
+    sections.push({ start: candidate.start, end: candidate.end, score: candidate.score })
+  }
+  return sections
 }

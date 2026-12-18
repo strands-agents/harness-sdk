@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Archive, formatArchiveKey, parseArchiveKey } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
+import { searchOrScan } from '../../storage/search/keyword.js'
 import { Message, TextBlock, ToolResultBlock, OffloadedBlock } from '../../types/messages.js'
 import { ImageBlock } from '../../types/media.js'
 import { logger } from '../../logging/logger.js'
+import type { SearchStrategy } from '../../storage/search/types.js'
 
 describe('Archive', () => {
   describe('store and retrieve', () => {
@@ -115,6 +117,69 @@ describe('Archive', () => {
       await archive.clearSession()
 
       expect(await storage.list('')).toStrictEqual(['team/tool-1_0'])
+    })
+  })
+
+  describe('searchStorage', () => {
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+
+    /** Records the keys the strategy is given, so a test can assert what a search read. */
+    const recordingStrategy = (scanned: string[]): SearchStrategy<InMemoryStorage> => ({
+      async search(storage) {
+        scanned.push(...(await storage.list('')))
+        return []
+      },
+    })
+
+    it('reads only this agent entries', async () => {
+      const scanned: string[] = []
+      const storage = new InMemoryStorage({ searchStrategy: recordingStrategy(scanned) })
+      const mine = new Archive(storage, 'sess-1', 'agent-a')
+      const theirs = new Archive(storage, 'sess-1', 'agent-b')
+      await mine.store('tool-1', 0, bytes({ text: 'mine' }))
+      await theirs.store('tool-2', 0, bytes({ text: 'theirs' }))
+
+      await searchOrScan(mine.searchStorage, 'anything')
+
+      expect(scanned).toStrictEqual(['tool-1_0'])
+    })
+
+    it('returns keys relative to the archive root', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'sess-1', 'agent-a')
+      await archive.store('tool-1', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
+
+      const results = await searchOrScan(archive.searchStorage, 'connection pool exhausted')
+
+      expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
+    })
+
+    it('searches the caller view when it is the archive root', async () => {
+      const scanned: string[] = []
+      const storage = new InMemoryStorage({ searchStrategy: recordingStrategy(scanned) })
+      const archive = new Archive(storage.namespace('team'), 'sess-1', 'agent-a', { customArchiveNamespace: true })
+      await archive.store('tool-1', 0, bytes({ text: 'shared' }))
+      await storage.write('elsewhere/tool-2_0', bytes({ text: 'outside' }))
+
+      await searchOrScan(archive.searchStorage, 'anything')
+
+      expect(scanned).toStrictEqual(['tool-1_0'])
+    })
+
+    it('falls back to a keyword scan of this agent entries when the strategy fails', async () => {
+      const failing: SearchStrategy<InMemoryStorage> = {
+        search: async () => {
+          throw new Error('index unavailable')
+        },
+      }
+      const storage = new InMemoryStorage({ searchStrategy: failing })
+      const mine = new Archive(storage, 'sess-1', 'agent-a')
+      const theirs = new Archive(storage, 'sess-1', 'agent-b')
+      await mine.store('tool-1', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
+      await theirs.store('tool-2', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
+
+      const results = await searchOrScan(mine.searchStorage, 'connection pool exhausted')
+
+      expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
     })
   })
 
