@@ -1,0 +1,9 @@
+name: agentest
+description: Offline, deterministic checks on recorded Strands agent runs, from agent.messages or OpenTelemetry GenAI traces, with no LLM judge.
+integrationType: integration
+languages:
+  python:
+    package: agentest-ai
+github: https://github.com/srpadmanabhuni/agentest
+docsUrl: https://github.com/srpadmanabhuni/agentest/blob/main/docs/integrations/strands.md
+addedDate: 2026-12-17
