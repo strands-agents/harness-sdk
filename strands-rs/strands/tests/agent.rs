@@ -16,7 +16,9 @@ use common::{MockTool, collect, text_model, tool_use_turn, types};
 use futures::StreamExt;
 use serde_json::json;
 use strands::context_manager::ContextManagerStrategy;
-use strands::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent};
+use strands::hooks::{
+    AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolCallEvent, BeforeToolsEvent, InterruptEvent,
+};
 use strands::models::{BaseModelConfig, BoxStream, CountTokensOptions, ModelRequest};
 use strands::storage::{InMemoryStorage, Storage};
 use strands::testing::{MockModel, MockTurn};
@@ -557,18 +559,22 @@ mod invoke {
 
     #[tokio::test]
     async fn fires_after_tools_event_when_a_mid_stream_hook_throws() {
-        // A model turn that reports tool use without tool use blocks fails inside the batch,
-        // after BeforeToolsEvent, as a throwing per-tool hook does.
-        let model = MockModel::new().with_turn(MockTurn::text("no tools").with_stop_reason(StopReason::ToolUse));
-        let mut agent = agent(model);
+        // Two per-tool hooks raising interrupts with one name fail inside the batch, after
+        // BeforeToolsEvent, as a throwing per-tool hook does.
+        let model = MockModel::new()
+            .with_turn(tool_use_turn("testTool", "tool-1", json!({})))
+            .with_turn("Done");
+        let mut agent = agent_with_tools(model, [ok_tool("testTool", "ok")]);
+        for _ in 0..2 {
+            agent.add_hook(|event: &mut BeforeToolCallEvent| {
+                let _ = event.interrupt("same");
+            });
+        }
         let fired = Arc::new(Mutex::new(0));
         let counter = fired.clone();
         agent.add_hook(move |_: &mut AfterToolsEvent<'_>| *counter.lock().unwrap() += 1);
         let error = agent.invoke("Test").await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Model indicated toolUse but no tool use blocks found in message"
-        );
+        assert_eq!(error.to_string(), "interrupt_names=<same> | duplicate interrupt names");
         assert_eq!(*fired.lock().unwrap(), 1);
     }
 }

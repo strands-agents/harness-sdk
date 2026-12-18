@@ -21,7 +21,7 @@ use super::result::AgentResult;
 use super::stream::Emitter;
 use super::tool_pipeline::{LoopEvent, ToolCallPipeline};
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
-use crate::error::{Error, Result};
+use crate::error::{EmptyToolUseError, Error, Result};
 use crate::hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,
     BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolsEvent, ContentBlockEvent, EndTurn, InterruptEvent,
@@ -974,16 +974,18 @@ impl Agent {
             let routed = self.routed_model().unwrap_or_else(|| model.clone());
             // A failure before the terminal ran (in input middleware) is the routed model's.
             let model = invoked.unwrap_or_else(|| if outcome.is_ok() { model } else { routed.clone() });
-            match outcome {
+            if let Ok(result) = &outcome {
+                self.local
+                    .meter()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .update_cycle(
+                        result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref()),
+                        result.metadata.as_ref().and_then(|metadata| metadata.metrics.as_ref()),
+                    );
+            }
+            match outcome.and_then(reject_empty_tool_use) {
                 Ok(result) => {
-                    self.local
-                        .meter()
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .update_cycle(
-                            result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref()),
-                            result.metadata.as_ref().and_then(|metadata| metadata.metrics.as_ref()),
-                        );
                     let hooks = self.local.hooks().clone();
                     let mut event = ModelMessageEvent::new(
                         &mut self.local,
@@ -1609,6 +1611,14 @@ fn end_turn_content(end_turn: EndTurn) -> Option<Vec<ContentBlock>> {
         EndTurn::Content(content) if !content.is_empty() => Some(content),
         _ => None,
     }
+}
+
+/// Turns a reply that stops for tool use but has no tool use block into an [`EmptyToolUseError`].
+fn reject_empty_tool_use(result: StreamAggregatedResult) -> Flow<StreamAggregatedResult> {
+    if result.stop_reason != StopReason::ToolUse || !tool_use_blocks(&result.message).is_empty() {
+        return Ok(result);
+    }
+    Err(Halt::Error(EmptyToolUseError::new().into()))
 }
 
 pub(crate) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
