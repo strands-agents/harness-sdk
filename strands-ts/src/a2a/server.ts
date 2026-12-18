@@ -9,6 +9,8 @@
  */
 
 import type { AgentCard, AgentSkill } from '@a2a-js/sdk'
+import { A2A_PROTOCOL_VERSION } from '@a2a-js/sdk'
+import { duplicateInterfacesForLegacy } from '@a2a-js/sdk/compat/v0_3'
 import type { TaskStore, A2ARequestHandler } from '@a2a-js/sdk/server'
 import { DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
 import type { InvokableAgent } from '../types/agent.js'
@@ -16,6 +18,10 @@ import { A2AExecutor, type AgentFactory } from './executor.js'
 
 /** Placeholder context id used to build a representative agent for card metadata in factory mode. */
 const AGENT_CARD_CONTEXT_ID = '__agent_card__'
+
+/** A skill to advertise in the agent card; only `id`, `name` and `description` are required. */
+export type A2AServerSkill = Pick<AgentSkill, 'id' | 'name' | 'description'> &
+  Partial<Omit<AgentSkill, 'id' | 'name' | 'description'>>
 
 /**
  * Configuration options for creating an A2AServer.
@@ -47,7 +53,7 @@ export interface A2AServerConfig {
   /** Version string for the agent card (default: '0.0.1') */
   version?: string
   /** Skills to advertise in the agent card */
-  skills?: AgentSkill[]
+  skills?: A2AServerSkill[]
   /** Task store for persisting task state */
   taskStore?: TaskStore
 }
@@ -92,18 +98,32 @@ export class A2AServer {
     // Build a representative agent for card metadata (via the factory in factory mode).
     const cardAgent = config.agent ?? config.agentFactory!(AGENT_CARD_CONTEXT_ID)
 
+    // The JSON-RPC endpoint is advertised for 1.0 and again for 0.3: a 0.3 client reads the 0.3 card
+    // the SDK derives from the second entry. The 0.3 wire itself is served by the compat layer in
+    // `A2AExpressServer`.
     this._agentCard = {
       name: config.name,
       description: config.description ?? cardAgent.description ?? '',
       version: config.version ?? '0.0.1',
-      protocolVersion: '0.2.0',
-      url: httpUrl,
+      supportedInterfaces: duplicateInterfacesForLegacy(
+        [{ url: httpUrl, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: A2A_PROTOCOL_VERSION }],
+        ['JSONRPC']
+      ),
+      provider: undefined,
       defaultInputModes: ['text/plain'],
       defaultOutputModes: ['text/plain'],
-      skills: config.skills ?? [],
-      capabilities: {
-        streaming: true,
-      },
+      skills: (config.skills ?? []).map((skill) => ({
+        tags: [],
+        examples: [],
+        inputModes: [],
+        outputModes: [],
+        securityRequirements: [],
+        ...skill,
+      })),
+      capabilities: { streaming: true, extensions: [] },
+      securitySchemes: {},
+      securityRequirements: [],
+      signatures: [],
     }
 
     const taskStore = config.taskStore ?? new InMemoryTaskStore()
