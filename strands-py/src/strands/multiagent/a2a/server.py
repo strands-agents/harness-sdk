@@ -14,10 +14,10 @@ from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import add_a2a_routes_to_fastapi, create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, PushNotificationConfigStore, PushNotificationSender, TaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
-from a2a.utils.constants import PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
 from fastapi import FastAPI
 from starlette.applications import Starlette
-from starlette.routing import Route
+from starlette.routing import BaseRoute
 
 from ...agent.agent import Agent as SAAgent
 from .executor import AgentFactory, StrandsA2AExecutor
@@ -277,31 +277,29 @@ class A2AServer:
         """
         self._agent_skills = skills
 
-    _V0_3_BUILD_KEYS = frozenset({"routes", "rpc_url", "agent_card_url", "extended_agent_card_url"})
+    def _a2a_routes(self, app_kwargs: dict[str, Any]) -> tuple[list[BaseRoute], list[BaseRoute]]:
+        """Build the agent card and JSON-RPC routes, consuming their path keys from ``app_kwargs``.
 
-    def _validate_app_kwargs(self, app_kwargs: dict[str, Any] | None) -> None:
-        """Reject v0.3 ``build()`` keys that are now managed internally."""
-        if not app_kwargs:
-            return
-        invalid = self._V0_3_BUILD_KEYS & app_kwargs.keys()
-        if invalid:
-            raise ValueError(
-                f"app_kwargs contains keys no longer accepted: {sorted(invalid)}. "
-                f"Use 'http_url' for path mounting (replaces rpc_url), "
-                f"the 'agent_card_url' setter, or add custom routes to the returned app."
-            )
+        ``agent_card_url`` and ``rpc_url`` place the card and the JSON-RPC endpoint, as in the
+        ``build()`` of a2a-sdk 0.3. The card is also served at the path older clients probe when
+        it sits at the well-known path. ``extended_agent_card_url`` is accepted for the same calls
+        and adds no route: this server does not offer an extended card.
 
-    def _agent_card_routes(self) -> list[Route]:
-        """Build the routes that serve the agent card.
-
-        The card is served at the well-known path and at the path older clients probe, which
-        a2a-sdk 0.3 served too and 1.x no longer adds on its own.
+        Returns:
+            The agent card routes and the JSON-RPC routes.
         """
+        agent_card_url = app_kwargs.pop("agent_card_url", AGENT_CARD_WELL_KNOWN_PATH)
+        rpc_url = app_kwargs.pop("rpc_url", "/")
+        app_kwargs.pop("extended_agent_card_url", None)
+
         card = self.public_agent_card
-        return [
-            *create_agent_card_routes(card),
-            *create_agent_card_routes(card, card_url=_LEGACY_AGENT_CARD_PATH),
+        card_routes: list[BaseRoute] = [*create_agent_card_routes(card, card_url=agent_card_url)]
+        if agent_card_url == AGENT_CARD_WELL_KNOWN_PATH:
+            card_routes.extend(create_agent_card_routes(card, card_url=_LEGACY_AGENT_CARD_PATH))
+        jsonrpc_routes: list[BaseRoute] = [
+            *create_jsonrpc_routes(self.request_handler, rpc_url=rpc_url, enable_v0_3_compat=True)
         ]
+        return card_routes, jsonrpc_routes
 
     def to_starlette_app(self, *, app_kwargs: dict[str, Any] | None = None) -> Starlette:
         """Create a Starlette application for serving this agent via HTTP.
@@ -311,22 +309,16 @@ class A2AServer:
 
         Args:
             app_kwargs: Additional keyword arguments to pass to the Starlette constructor.
-                Must not include ``routes`` (managed internally). Keys such as ``rpc_url``
-                or ``agent_card_url`` that were accepted by the v0.3 ``build()`` method are
-                no longer valid here — use the constructor parameters instead.
+                ``agent_card_url`` and ``rpc_url`` set the paths of the agent card and of the
+                JSON-RPC endpoint, and ``routes`` are served next to the A2A routes.
 
         Returns:
             Starlette: A Starlette application configured to serve this agent.
-
-        Raises:
-            ValueError: If ``app_kwargs`` contains keys that were valid in v0.3's ``build()``
-                but are now managed internally (``routes``, ``rpc_url``, ``agent_card_url``,
-                ``extended_agent_card_url``).
         """
-        self._validate_app_kwargs(app_kwargs)
-        routes = self._agent_card_routes()
-        routes.extend(create_jsonrpc_routes(self.request_handler, rpc_url="/", enable_v0_3_compat=True))
-        a2a_app = Starlette(routes=routes, **(app_kwargs or {}))
+        starlette_kwargs = dict(app_kwargs or {})
+        card_routes, jsonrpc_routes = self._a2a_routes(starlette_kwargs)
+        routes = [*(starlette_kwargs.pop("routes", None) or []), *card_routes, *jsonrpc_routes]
+        a2a_app = Starlette(routes=routes, **starlette_kwargs)
 
         if self.mount_path:
             # Create parent app and mount the A2A app at the specified path
@@ -345,25 +337,16 @@ class A2AServer:
 
         Args:
             app_kwargs: Additional keyword arguments to pass to the FastAPI constructor.
-                Must not include ``routes`` (managed internally). Keys such as ``rpc_url``
-                or ``agent_card_url`` that were accepted by the v0.3 ``build()`` method are
-                no longer valid here — use the constructor parameters instead.
+                ``agent_card_url`` and ``rpc_url`` set the paths of the agent card and of the
+                JSON-RPC endpoint, and ``routes`` are served next to the A2A routes.
 
         Returns:
             FastAPI: A FastAPI application configured to serve this agent.
-
-        Raises:
-            ValueError: If ``app_kwargs`` contains keys that were valid in v0.3's ``build()``
-                but are now managed internally (``routes``, ``rpc_url``, ``agent_card_url``,
-                ``extended_agent_card_url``).
         """
-        self._validate_app_kwargs(app_kwargs)
-        a2a_app = FastAPI(**(app_kwargs or {}))
-        add_a2a_routes_to_fastapi(
-            a2a_app,
-            agent_card_routes=self._agent_card_routes(),
-            jsonrpc_routes=create_jsonrpc_routes(self.request_handler, rpc_url="/", enable_v0_3_compat=True),
-        )
+        fastapi_kwargs = dict(app_kwargs or {})
+        card_routes, jsonrpc_routes = self._a2a_routes(fastapi_kwargs)
+        a2a_app = FastAPI(**fastapi_kwargs)
+        add_a2a_routes_to_fastapi(a2a_app, agent_card_routes=card_routes, jsonrpc_routes=jsonrpc_routes)
 
         if self.mount_path:
             # Create parent app and mount the A2A app at the specified path

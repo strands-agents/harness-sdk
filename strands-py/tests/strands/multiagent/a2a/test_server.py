@@ -10,6 +10,8 @@ from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
 
 from strands import Agent, ToolContext, tool
 from strands.agent.a2a_agent import A2AAgent
@@ -975,18 +977,35 @@ def test_app_serves_the_same_card_at_the_legacy_path(build_app, mock_strands_age
 
 
 @pytest.mark.parametrize("build_app", [A2AServer.to_starlette_app, A2AServer.to_fastapi_app])
-def test_to_app_rejects_the_app_kwargs_of_the_v0_3_build(build_app, mock_strands_agent):
-    """The keys that the v0.3 `build()` took are refused by name, so a stale call fails with the way out."""
+def test_to_app_honors_the_route_keys_of_app_kwargs(build_app, mock_strands_agent):
+    """The `rpc_url`, `agent_card_url` and `routes` keys place the routes as they did on a2a-sdk 0.3."""
     mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
     a2a_server = A2AServer(mock_strands_agent, skills=[])
+    health = Route("/health", lambda request: PlainTextResponse("ok"))
+    app_kwargs = {
+        "rpc_url": "/a2a",
+        "agent_card_url": "/card.json",
+        "extended_agent_card_url": "/extended.json",
+        "routes": [health],
+        "debug": True,
+    }
+    client = TestClient(build_app(a2a_server, app_kwargs=app_kwargs))
 
-    exp_message = (
-        r"app_kwargs contains keys no longer accepted: \['agent_card_url', 'rpc_url'\]\. "
-        r"Use 'http_url' for path mounting \(replaces rpc_url\), "
-        r"the 'agent_card_url' setter, or add custom routes to the returned app\."
+    tru_card = client.get("/card.json")
+    tru_rpc = client.post(
+        "/a2a",
+        json={"jsonrpc": "2.0", "id": 1, "method": "GetTask", "params": {"id": "missing"}},
+        headers={"A2A-Version": "1.0"},
     )
-    with pytest.raises(ValueError, match=exp_message):
-        build_app(a2a_server, app_kwargs={"rpc_url": "/a2a", "agent_card_url": "/card.json", "debug": True})
+
+    assert tru_card.status_code == 200
+    assert tru_card.json()["name"] == "Test Agent"
+    assert client.get("/health").text == "ok"
+    assert tru_rpc.json()["error"]["code"] == -32001
+    assert client.get("/.well-known/agent-card.json").status_code == 404
+    assert client.get("/.well-known/agent.json").status_code == 404
+    assert client.get("/extended.json").status_code == 404
+    assert app_kwargs["rpc_url"] == "/a2a"
 
 
 @patch("uvicorn.run")
