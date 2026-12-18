@@ -122,6 +122,7 @@ describe('edit tool', () => {
       // a line-ending-only change is written as given, in both directions
       expect(await editBytes('a\r\nb\r\n', 'a\r\nb\r\n', 'a\nb\n')).toBe('a\nb\n')
       expect(await editBytes('a\nb\n', 'a\nb\n', 'a\r\nb\r\n')).toBe('a\r\nb\r\n')
+      expect(await editBytes('a\r\nb\nc', 'a\r\nb\r\nc', 'a\nb\nc')).toBe('a\nb\nc')
     })
 
     it('leaves line endings outside the match untouched', async () => {

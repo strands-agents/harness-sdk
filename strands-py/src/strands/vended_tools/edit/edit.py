@@ -90,7 +90,7 @@ def make_edit(
             raise ValueError(f"old_str appears {len(matches)} times in {path}; make it unique.")
         match = matches[0]
         replacement = _LINE_BREAK.sub(_line_ending_at(content, match.start()), new_str)
-        if replacement == match.group() and new_str != old_str:
+        if new_str != old_str and _LINE_BREAK.sub("\n", new_str) == _LINE_BREAK.sub("\n", old_str):
             # only line endings differ, so the model meant to change them
             replacement = new_str
         await active.write_text(path, content[: match.start()] + replacement + content[match.end() :])

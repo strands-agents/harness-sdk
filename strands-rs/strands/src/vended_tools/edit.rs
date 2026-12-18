@@ -112,7 +112,7 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
         )));
     }
     let mut replacement = split_lines(new_str).join(line_ending_at(&content, start));
-    if replacement == content[start..end] && new_str != old_str {
+    if new_str != old_str && split_lines(new_str).join("\n") == split_lines(old_str).join("\n") {
         // only line endings differ, so the model meant to change them
         replacement = new_str.to_owned();
     }
@@ -368,6 +368,7 @@ mod tests {
                 // a line-ending-only change is written as given, in both directions
                 assert_eq!(edit_bytes("a\r\nb\r\n", "a\r\nb\r\n", "a\nb\n").await, "a\nb\n");
                 assert_eq!(edit_bytes("a\nb\n", "a\nb\n", "a\r\nb\r\n").await, "a\r\nb\r\n");
+                assert_eq!(edit_bytes("a\r\nb\nc", "a\r\nb\r\nc", "a\nb\nc").await, "a\nb\nc");
             }
 
             #[tokio::test]

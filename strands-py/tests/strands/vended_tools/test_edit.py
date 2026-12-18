@@ -179,6 +179,9 @@ class TestLineEndings:
         assert file_path.read_bytes() == b"a\nb\n"
         await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\nb\n", new_str="a\r\nb\r\n")
         assert file_path.read_bytes() == b"a\r\nb\r\n"
+        file_path.write_bytes(b"a\r\nb\nc")
+        await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\r\nb\r\nc", new_str="a\nb\nc")
+        assert file_path.read_bytes() == b"a\nb\nc"
 
     @pytest.mark.asyncio
     async def test_untouched_bytes_keep_their_line_endings(self, edit_tool, ctx, tmp_path):

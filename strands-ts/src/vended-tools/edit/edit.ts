@@ -111,7 +111,11 @@ export function makeEdit(
       const [start, end] = match
       let replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
       // only line endings differ, so the model meant to change them
-      if (replacement === content.slice(start, end) && input.new_str !== input.old_str) replacement = input.new_str
+      if (
+        input.new_str !== input.old_str &&
+        input.new_str.replace(LINE_BREAK, '\n') === input.old_str.replace(LINE_BREAK, '\n')
+      )
+        replacement = input.new_str
       await sandbox.writeText(input.path, content.slice(0, start) + replacement + content.slice(end))
       return `Edited ${input.path}.`
     },
