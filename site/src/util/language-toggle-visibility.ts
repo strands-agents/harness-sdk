@@ -8,7 +8,6 @@
  * still runs, so the sidebar, menus, and tabs keep following the stored choice.
  */
 import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
-import { getBase } from './links'
 import { isMultiLanguagePage } from './multi-language-pages'
 
 const SDK_TAB = new RegExp(`<Tab\\s+label=["'](?:${SDK_LANGUAGE_LABEL_LIST.join('|')})["']`)
@@ -28,7 +27,7 @@ export interface LanguageToggleFrontmatter {
 }
 
 /**
- * @param pathname Page path without the site base, e.g. `/blog/some-post/`.
+ * @param pathname Page path, with or without the site base, e.g. `/blog/some-post/`.
  * @param frontmatter Page frontmatter, when the page has one.
  */
 export function showLanguageToggle(pathname: string, frontmatter?: LanguageToggleFrontmatter): boolean {
@@ -38,9 +37,6 @@ export function showLanguageToggle(pathname: string, frontmatter?: LanguageToggl
 
 /** `showLanguageToggle` for the page being rendered, from a component's `Astro.url` and `Astro.locals`. */
 export function languageToggleVisible(url: URL, locals: App.Locals): boolean {
-  const base = getBase()
-  const rawPath = url.pathname
-  const pathname = base && rawPath.startsWith(base) ? rawPath.slice(base.length) || '/' : rawPath
   // `starlightRoute` is a getter that throws off non-Starlight pages.
   let frontmatter: LanguageToggleFrontmatter | undefined
   try {
@@ -50,5 +46,5 @@ export function languageToggleVisible(url: URL, locals: App.Locals): boolean {
   }
   // A layout's override (e.g. a blog post with SDK tabs) wins over page frontmatter.
   if (typeof locals.languageToggle === 'boolean') return locals.languageToggle
-  return showLanguageToggle(pathname, frontmatter)
+  return showLanguageToggle(url.pathname, frontmatter)
 }

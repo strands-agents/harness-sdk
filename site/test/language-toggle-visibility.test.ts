@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 
 import { JSDOM } from 'jsdom'
 import { parse } from 'node-html-parser'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
-import { hasSdkLanguageTabs, showLanguageToggle } from '../src/util/language-toggle-visibility'
+import { hasSdkLanguageTabs, languageToggleVisible, showLanguageToggle } from '../src/util/language-toggle-visibility'
 
 const visibleToggles = (page: ReturnType<typeof parse>) => page.querySelectorAll('language-toggle:not([hidden])')
 
@@ -110,10 +110,12 @@ describe('built pages', () => {
     window.eval(script!.textContent)
 
     expect(document.querySelector('language-toggle:not([hidden])')).toBeNull()
+    expect(document.querySelector('language-toggle[hidden]')).not.toBeNull()
     expect(document.querySelector('language-toggle')?.hasAttribute('data-page-language')).toBe(false)
     expect(document.documentElement.dataset.sdkLanguage).toBe((storedLanguage ?? DEFAULT_LANGUAGE_LABEL).toLowerCase())
     expect(document.documentElement.dataset.sdkLanguageAvailability).toBe('available')
     expect(document.querySelector('[data-route-language-support-for]')).toBeNull()
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe(storedLanguage)
     window.close()
   })
 
@@ -137,5 +139,17 @@ describe('built pages', () => {
     expect(page.querySelectorAll('.mobile-menu__control-lang language-toggle')).toHaveLength(1)
     // Astro writes hidden="false" on custom elements, which still hides them.
     expect(page.querySelectorAll('language-toggle[hidden]')).toHaveLength(0)
+  })
+})
+
+describe('languageToggleVisible', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('removes the site base once, even when the base is also a route prefix', () => {
+    vi.stubEnv('BASE_URL', '/docs/')
+    const locals = {} as App.Locals
+    const visible = (path: string) => languageToggleVisible(new URL(`https://example.test${path}`), locals)
+    expect(visible('/docs/docs/user-guide/sdk/quickstart/python/')).toBe(true)
+    expect(visible('/docs/docs/user-guide/box/reference/python/')).toBe(false)
   })
 })
