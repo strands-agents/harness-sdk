@@ -10,6 +10,7 @@ import { TagSchema } from './config/tags'
 import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
 import { DEFAULT_DOC_LANGUAGES, SDK_LANGUAGES, normalizeSdkLanguage, normalizeSdkLanguages } from './config/languages'
 import { sampleWorkshopFamilyMetadataSchema, sampleWorkshopLessonReferenceSchema } from './config/samples'
+import { pageTypeSchema, withFolderMeta } from './util/folder-meta'
 
 export const ALL_SDK_LANGUAGES = SDK_LANGUAGES
 
@@ -551,26 +552,31 @@ export const collections = {
     schema: sampleGuideSchema,
   }),
   docs: defineCollection({
-    loader: glob({
-      base: 'src/content',
-      // We explicitly declare the folders we want to include, as otherwise it includes index.md files
-      // in examples which are not intended to be rendered on the site.
-      // Long-term we'll be moving examples into the sdk-python repository instead, solving this problem.
-      pattern: [
-        '404.mdx',
+    // withFolderMeta fills in frontmatter from each folder's _meta.yml (see util/folder-meta.ts).
+    loader: withFolderMeta(
+      glob({
+        base: 'src/content',
+        // We explicitly declare the folders we want to include, as otherwise it includes index.md files
+        // in examples which are not intended to be rendered on the site.
+        // Long-term we'll be moving examples into the sdk-python repository instead, solving this problem.
+        pattern: [
+          '404.mdx',
 
-        'docs/user-guide/**/*.{md,mdx}',
-        'docs/learning/**/*.mdx',
-        'docs/integrations/**/*.mdx',
-        'docs/contribute/**/*.mdx',
-        'docs/examples/**/[!index]*.mdx',
-        'docs/labs/**/*.{md,mdx}',
-        'docs/api/python/**/*.mdx',
-        'docs/api/typescript/**/*.(md|mdx)',
-        'docs/api/rust/**/*.mdx',
-      ],
-      generateId: generateDocsId,
-    }),
+          'docs/user-guide/**/*.{md,mdx}',
+          'docs/learning/**/*.mdx',
+          'docs/integrations/**/*.mdx',
+          'docs/contribute/**/*.mdx',
+          'docs/examples/**/[!index]*.mdx',
+          'docs/labs/**/*.{md,mdx}',
+          'docs/api/python/**/*.mdx',
+          'docs/api/typescript/**/*.(md|mdx)',
+          'docs/api/rust/**/*.mdx',
+        ],
+        generateId: generateDocsId,
+      }),
+      'src/content',
+      'docs'
+    ),
     schema: docsSchema({
       // We have certain flags/behavior based on the following properties; see CMS-README.md for more info
       extend: z
@@ -580,6 +586,9 @@ export const collections = {
           // Shows (true) or hides (false) the header language toggle on this page,
           // overriding the path rules in util/language-toggle-visibility.ts.
           languageToggle: z.boolean().optional(),
+          // What kind of page this is, usually set for a whole folder in its _meta.yml
+          // (e.g. docs/api/_meta.yml sets pageType: api). Check this instead of the URL.
+          pageType: pageTypeSchema.optional(),
           community: z.boolean().default(false),
           experimental: z.boolean().default(false),
           // Drives the derived "New" sidebar badge for NEW_BADGE_DAYS after this
