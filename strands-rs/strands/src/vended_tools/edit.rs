@@ -60,9 +60,9 @@ pub fn edit() -> FunctionTool {
 /// with `new_str`.
 ///
 /// Line breaks in `old_str` match LF or CRLF, and `new_str` is written with the matched line's
-/// ending. The call fails when `path` is not absolute or has a `..` segment, when `old_str` is
-/// empty, when it appears in the file zero times or more than once, and when `new_str` differs
-/// from it only in line endings.
+/// ending, except when `new_str` differs from `old_str` only in line endings: then `new_str` is
+/// written as given. The call fails when `path` is not absolute or has a `..` segment, when
+/// `old_str` is empty, and when it appears in the file zero times or more than once.
 ///
 /// ```
 /// use strands::vended_tools::edit::{DEFAULT_EDIT_DESCRIPTION, MakeEditOptions, make_edit};
@@ -111,11 +111,10 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
             matches.len()
         )));
     }
-    let replacement = split_lines(new_str).join(line_ending_at(&content, start));
+    let mut replacement = split_lines(new_str).join(line_ending_at(&content, start));
     if replacement == content[start..end] && new_str != old_str {
-        return Err(ToolError::msg(format!(
-            "new_str differs from old_str only in line endings, and edit keeps the file's line endings, so {path} is unchanged. Use write to change line endings."
-        )));
+        // only line endings differ, so the model meant to change them
+        replacement = new_str.to_owned();
     }
     let edited = format!("{}{replacement}{}", &content[..start], &content[end..]);
     sandbox.write_text(path, &edited).await?;
@@ -366,6 +365,9 @@ mod tests {
             #[tokio::test]
             async fn matches_a_crlf_old_str_against_an_lf_file() {
                 assert_eq!(edit_bytes("a\nb\nc\n", "a\r\nb", "x\r\ny").await, "x\ny\nc\n");
+                // a line-ending-only change is written as given, in both directions
+                assert_eq!(edit_bytes("a\r\nb\r\n", "a\r\nb\r\n", "a\nb\n").await, "a\nb\n");
+                assert_eq!(edit_bytes("a\nb\n", "a\nb\n", "a\r\nb\r\n").await, "a\r\nb\r\n");
             }
 
             #[tokio::test]
@@ -420,16 +422,6 @@ mod tests {
                 let path = file(&dir, "alpha\r\nbeta\r\n");
                 let message = error_text(&edit_tool(), input(&path, "zeta", "x"), &agent()).await;
                 assert!(message.contains("did not appear verbatim"));
-                // a line-ending-only change would write nothing, so it fails instead of reporting success
-                let message = error_text(
-                    &edit_tool(),
-                    input(&path, "alpha\r\nbeta\r\n", "alpha\nbeta\n"),
-                    &agent(),
-                )
-                .await;
-                assert!(message.contains("only in line endings"), "{message}");
-                assert!(message.ends_with("is unchanged. Use write to change line endings."));
-                assert_eq!(contents(&path), "alpha\r\nbeta\r\n");
             }
 
             #[tokio::test]

@@ -91,10 +91,8 @@ def make_edit(
         match = matches[0]
         replacement = _LINE_BREAK.sub(_line_ending_at(content, match.start()), new_str)
         if replacement == match.group() and new_str != old_str:
-            raise ValueError(
-                f"new_str differs from old_str only in line endings, and edit keeps the file's line endings, so "
-                f"{path} is unchanged. Use write to change line endings."
-            )
+            # only line endings differ, so the model meant to change them
+            replacement = new_str
         await active.write_text(path, content[: match.start()] + replacement + content[match.end() :])
         return f"Edited {path}."
 

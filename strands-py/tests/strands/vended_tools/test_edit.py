@@ -173,10 +173,11 @@ class TestLineEndings:
         file_path.write_bytes(b"a\nb\nc\n")
         await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\r\nb", new_str="x\r\ny")
         assert file_path.read_bytes() == b"x\ny\nc\n"
-        # a line-ending-only change would write nothing, so it fails instead of reporting success
+        # a line-ending-only change is written as given, in both directions
         file_path.write_bytes(b"a\r\nb\r\n")
-        with pytest.raises(ValueError, match=r"only in line endings, .* is unchanged\. Use write"):
-            await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\r\nb\r\n", new_str="a\nb\n")
+        await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\r\nb\r\n", new_str="a\nb\n")
+        assert file_path.read_bytes() == b"a\nb\n"
+        await edit_tool(path=str(file_path), tool_context=ctx, old_str="a\nb\n", new_str="a\r\nb\r\n")
         assert file_path.read_bytes() == b"a\r\nb\r\n"
 
     @pytest.mark.asyncio

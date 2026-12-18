@@ -2,7 +2,7 @@
 
 Replaces an exact, unique string in a text file. `old_str` must appear in the file exactly once; the tool errors on zero
 or multiple occurrences and leaves the file untouched. Line breaks in `old_str` match LF or CRLF, and `new_str` is
-written with the matched line's ending, so an edit that only changes line endings fails. Paths must be absolute and must not contain `..` segments.
+written with the matched line's ending, unless `new_str` differs from `old_str` only in line endings. Paths must be absolute and must not contain `..` segments.
 
 All I/O routes through a [Sandbox](../../sandbox/base.ts): either one bound at creation (as the Docker/SSH sandboxes do
 in `getTools()`) or the agent's configured sandbox read from `context.agent.sandbox` at call time.
