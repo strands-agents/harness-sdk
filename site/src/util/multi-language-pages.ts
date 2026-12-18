@@ -98,6 +98,10 @@ export function pageLanguageAvailability(
 }
 
 /** Whether a page shows the language support aside for its `languages` / `unsupportedLanguages` frontmatter. */
-export function showLanguageSupportAside(pathname: string, languages?: unknown, unsupportedLanguages?: unknown): boolean {
+export function showLanguageSupportAside(
+  pathname: string,
+  languages?: unknown,
+  unsupportedLanguages?: unknown
+): boolean {
   return Boolean(languages || unsupportedLanguages) && isMultiLanguagePage(pathname) && !sdkLanguageFromPath(pathname)
 }
