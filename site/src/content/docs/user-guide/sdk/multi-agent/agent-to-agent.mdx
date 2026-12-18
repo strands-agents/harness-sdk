@@ -16,7 +16,7 @@ sourceLinks:
   - path: strands-rs/strands/src/a2a/executor.rs
 ---
 
-The [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/latest/specification/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A protocol 1.0 on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol.
+The [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/latest/specification/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol. All three SDKs speak [A2A 1.0](https://a2a-protocol.org/latest/specification/). The Python and TypeScript SDKs also serve and call peers that still speak A2A 0.3; the Rust SDK speaks 1.0 only.
 
 ## What is Agent-to-Agent (A2A)?
 
@@ -324,7 +324,7 @@ configuration does not set them.
 
 ## A2AAgent in Multi-Agent Patterns
 
-The `A2AAgent` class integrates with Strands multi-agent patterns that support it. Currently, you can use remote A2A agents in [Graph](graph.md) workflows (Python only) and as [tools in an orchestrator agent](#as-a-tool).
+The `A2AAgent` class integrates with Strands multi-agent patterns that support it. Currently, you can use remote A2A agents in [Graph](graph.md) workflows (Python and TypeScript) and as [tools in an orchestrator agent](#as-a-tool).
 
 ### As a Tool
 
@@ -544,6 +544,8 @@ In single-agent mode the server reuses one agent across every context, swapping 
 ### Answering Interrupts
 
 When a tool or hook on the served agent raises an [interrupt](../interrupts.md), the task moves to the A2A `TASK_STATE_INPUT_REQUIRED` state (`input-required` in A2A 0.3) and waits. The client answers it, and the task resumes the paused tool exactly where it stopped.
+
+The Python and TypeScript SDKs support this round trip; the Rust SDK does not yet.
 
 Answering an interrupt is the one flow on this page that needs the raw A2A client rather than `A2AAgent`. `A2AAgent` speaks in text: it cannot send an answer, and it drops the data part carrying the interrupt ids when it reads the reply. The examples below build A2A messages directly.
 

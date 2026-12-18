@@ -8,7 +8,7 @@ sourceLinks:
   - path: strands-rs/strands/src/vended_tools/a2a_client.rs
 ---
 
-Lets your agent discover and communicate with remote [A2A (Agent-to-Agent) protocol](https://google.github.io/A2A/) agents.
+Lets your agent discover and communicate with remote [A2A (Agent-to-Agent) protocol](https://a2a-protocol.org/latest/specification/) agents.
 Two operations are available:
 
 - **`discover`** — fetches the agent card from a remote A2A endpoint and returns its capabilities, name, description, and skills.
@@ -51,7 +51,7 @@ card is an A2A 0.3 card.
 :::
 
 :::caution[Endpoint security]
-`allowed_endpoints` / `allowedEndpoints` is required and checked before any network connection is made, but it only gates the agent-card fetch. `send_message` is delivered to the `url` in that card, which may point to a different host, and HTTP redirects are not checked either. For full egress control, enforce it at the network layer.
+`allowed_endpoints` / `allowedEndpoints` is required and checked before any network connection is made, but it only gates the agent-card fetch. `send_message` is delivered to the endpoint URL that card lists, which may point to a different host, and HTTP redirects are not checked either. For full egress control, enforce it at the network layer.
 :::
 
 **Example:**
