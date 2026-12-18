@@ -46,6 +46,8 @@ The wire:
 
 - With 1.x installed, `A2AServer` speaks A2A 1.0 and 0.3. Its agent card lists the JSON-RPC endpoint for both
   protocol versions, and `A2AAgent` calls agents that speak either version.
+  A 1.x client also reaches servers whose pre-1.0 card declares 0.2.x, such as `@strands-agents/sdk` up to 1.29.0, by
+  reading them as 0.3.
 - With 0.3 installed, `A2AServer` speaks A2A 0.3 only and serves a 0.3 agent card, and `A2AAgent` reaches 0.3 agents
   only. A peer that speaks A2A 1.0 only, such as a Strands Rust agent, cannot call it or be called by it.
 - Both lines serve the agent card at `/.well-known/agent-card.json` and at `/.well-known/agent.json`.
