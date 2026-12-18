@@ -51,7 +51,24 @@ To use A2A functionality with Strands, install the package with the A2A dependen
 pip install 'strands-agents[a2a]'
 ```
 
-This installs the core Strands Harness SDK along with the necessary A2A protocol dependencies.
+This installs the core Strands Harness SDK along with [`a2a-sdk`](https://github.com/a2aproject/a2a-python) 1.x (`>=1.1.0,<2.0.0`).
+
+Moving from a release on `a2a-sdk` 0.3: code that serves an agent with `A2AServer`, calls one with `A2AAgent`, or uses the `a2a_client` tool keeps working. Code that touches A2A objects directly changes, because `a2a-sdk` 1.x models them as protobuf messages:
+
+- `A2AAgent.stream_async` yields each protocol event as a `StreamResponse`, not as a `(Task, update)` tuple or a `Message` (see [Streaming Responses](#streaming-responses)).
+- An agent card lists its endpoints in `supported_interfaces`; there is no `url` field to read.
+- Build parts with `Part(text=...)` and `a2a.helpers.new_data_part(...)`, and read them with `part.HasField("data")`. Task states are `TaskState.TASK_STATE_COMPLETED` and so on. `AgentResult.state["a2a_task_state"]` keeps its values, such as `"completed"` and `"input-required"`.
+- `A2AServer(...)` raises `ValueError` for an agent without a name or description when you create it, not when the server starts.
+
+```python
+# Before (a2a-sdk 0.3)
+from a2a.types import Part, TextPart
+part = Part(root=TextPart(text="Hello"))
+
+# After (a2a-sdk 1.x)
+from a2a.types import Part
+part = Part(text="Hello")
+```
 
 </Tab>
 <Tab label="TypeScript">
@@ -294,7 +311,8 @@ async def main():
     card = await a2a_agent.get_agent_card()
     print(f"Agent: {card.name}")
     print(f"Description: {card.description}")
-    print(f"Skills: {card.skills}")
+    print(f"URL: {card.supported_interfaces[0].url}")
+    print(f"Skills: {[skill.name for skill in card.skills]}")
 
 asyncio.run(main())
 ```
