@@ -532,8 +532,10 @@ class BedrockModel(Model):
                 tools in the request). A schema that uses an unsupported feature fails at request time with a
                 ValidationException; the SDK warns first for "prefixItems" or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
-                Turns deferred tool loading off, so ``Offload.defer`` and the ``deferred_tool_loading`` preset send
-                every full spec; a ``model_info`` override of ``deferred_tool_loading`` still wins.
+                Reports ``deferred_tool_loading="unsupported"``, so ``Offload.defer`` and the
+                ``deferred_tool_loading`` preset send every full spec, or under ``search="client"`` only
+                ``search_tools`` and the tools it loaded; a ``model_info`` override of ``deferred_tool_loading``
+                still wins.
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)
             use_native_token_count: Whether to use the native Bedrock CountTokens API.
@@ -1674,6 +1676,10 @@ class BedrockModel(Model):
         Raises:
             TypeError: If the content block type is not supported by Bedrock.
         """
+        # Only the provider that ran a server tool reads it.
+        if "serverTool" in content:
+            return None
+
         # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CachePointBlock.html
         if "cachePoint" in content:
             cache_point = content["cachePoint"]

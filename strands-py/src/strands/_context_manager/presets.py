@@ -21,12 +21,15 @@ between releases.
 - ``'large_tool_offloading'`` — truncate tool results over 2500 tokens to a 1000-token preview
 - ``'overflow_protection'`` — drop the oldest messages when the context window is full
 - ``'stale_tool_cleanup'`` — drop tool results outside the newest 5 tool-result messages
-- ``'deferred_tool_loading'`` — experimental: from 20 tools, the SDK's own included, defer tools' input schemas until
-  the model loads them. Claude 4.5 and later defer natively through ``AnthropicModel``, most other models get each
-  deferred tool as a stub (name and description), and models that can't use stubs
-  (``deferred_tool_loading="unsupported"``) get every spec. The SDK's own tools and tools without parameters are always
-  sent in full and every other tool is deferred, so the model loads even its most used tools first; ``Offload.defer``
-  keeps the ones you name
+- ``'deferred_tool_loading'`` — from 20 tools, the SDK's own included, defer tools' input schemas until the model
+  searches for them: ``Offload.defer("tool_specs", {"search": "auto"}).when(tool_count=20)``. The name is stable;
+  what it does is ``Offload.defer``'s, which is experimental and may change. Claude 4.5 and later through
+  ``AnthropicModel`` and GPT-5.4 and later through ``OpenAIResponsesModel`` on the OpenAI API search with the
+  provider's tool search; models that take stubs get each deferred tool as its name and description and search with
+  ``search_tools``; models that can't (``deferred_tool_loading="unsupported"``) get every tool spec, as without the
+  preset. The SDK's own tools and tools without parameters are always sent in full. Every other tool is deferred, so
+  the model searches even for the tools it uses most; to keep some in full, use
+  ``Offload.defer(["!shell"], {"search": "auto"}).when(tool_count=20)`` in the preset's place
 """
 
 STRATEGY_PRESET_NAMES: tuple[str, ...] = (
@@ -58,7 +61,7 @@ def _resolve_preset(name: str) -> list[ContextStrategy]:
     if name == "stale_tool_cleanup":
         return [Offload.drop("tool_results").when(preserve_recent=5)]
     if name == "deferred_tool_loading":
-        return [Offload.defer("tool_specs").when(tool_count=20)]
+        return [Offload.defer("tool_specs", {"search": "auto"}).when(tool_count=20)]
     raise ValueError(f'Unknown strategy preset: "{name}". Valid presets: {", ".join(STRATEGY_PRESET_NAMES)}')
 
 

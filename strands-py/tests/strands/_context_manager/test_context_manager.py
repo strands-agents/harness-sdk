@@ -87,7 +87,8 @@ class TestContextManagerInit:
 
         assert str(error.value) == (
             "context_manager takes one Offload.defer strategy, and the 'deferred_tool_loading' preset is one; "
-            "to change what the preset defers or when, use Offload.defer(target).when(conditions) in its place"
+            "to change what the preset defers or when, use Offload.defer(target, {'search': 'auto'}).when(conditions) "
+            "in its place"
         )
 
     def test_init_agent_registers_hooks(self, mock_agent):

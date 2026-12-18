@@ -199,7 +199,7 @@ def handle_content_block_start(event: ContentBlockStartEvent) -> dict[str, Any]:
         Dictionary with tool use id and name if tool use request, empty dictionary otherwise.
     """
     start: ContentBlockStart = event["start"]
-    current_tool_use = {}
+    current_tool_use: dict[str, Any] = {}
 
     if "toolUse" in start and start["toolUse"]:
         tool_use_data = start["toolUse"]
@@ -208,6 +208,8 @@ def handle_content_block_start(event: ContentBlockStartEvent) -> dict[str, Any]:
         current_tool_use["input"] = ""
         if "reasoningSignature" in tool_use_data:
             current_tool_use["reasoningSignature"] = tool_use_data["reasoningSignature"]
+        if "providerData" in tool_use_data:
+            current_tool_use["providerData"] = tool_use_data["providerData"]
 
     return current_tool_use
 
@@ -252,6 +254,9 @@ def handle_content_block_delta(
 
         state["citationsContent"].append(delta_content["citation"])
         typed_event = CitationStreamEvent(delta=delta_content, citation=delta_content["citation"])
+
+    elif "serverTool" in delta_content:
+        state["serverTool"] = delta_content["serverTool"]
 
     elif "reasoningContent" in delta_content:
         reasoning_delta = delta_content["reasoningContent"]
@@ -364,8 +369,13 @@ def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
         )
         if "reasoningSignature" in current_tool_use:
             tool_use["reasoningSignature"] = current_tool_use["reasoningSignature"]
+        if "providerData" in current_tool_use:
+            tool_use["providerData"] = current_tool_use["providerData"]
         content.append({"toolUse": tool_use})
         state["current_tool_use"] = {}
+
+    if server_tool := state.pop("serverTool", None):
+        content.append({"serverTool": server_tool})
 
     # Text, reasoning, and redacted blocks accumulate independently of the tool-use branch.
     if text:

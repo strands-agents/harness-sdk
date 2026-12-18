@@ -1011,6 +1011,7 @@ def _make_invoke_model_terminal(
                     structured_output_model=structured_output_model,
                     invocation_context=invocation_context,
                     deferred_tools=ctx._deferred_tools,
+                    tool_search=ctx._tool_search,
                 ):
                     if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
                         streamed_metadata = event.chunk["metadata"]

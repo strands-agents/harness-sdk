@@ -82,6 +82,25 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
     ([#3163](https://github.com/strands-agents/harness-sdk/issues/3163#issuecomment-7783032737))
 - Wire impact: None
 
+### `search_tools` keyword search and MCP server names
+
+- Difference: `KeywordToolSearchStrategy` matches a query against a tool's name and description. strands-ts also
+  matches an MCP tool's server name. Set `search_strategy` in `Offload.defer`'s config to search on more
+- Reason: `MCPClient` does not keep the server name from the MCP handshake
+  ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
+- Wire impact: None
+
+### Token counts of deferred tools
+
+- Difference: When the context manager counts a request that defers tools, `ModelProxy` passes the model's
+  `count_tokens` each deferred tool as its stub or its name and description. strands-ts passes the deferred tools to the
+  provider, so a native count (`AnthropicModel` with `use_native_token_count`) includes `defer_loading` and the
+  provider's tool search, and `OpenAIModel` on Responses counts its stubs on a call that loads by name. A native
+  Python count takes the provider's tool search blocks in history as the tools they loaded, in text
+- Reason: `Model.count_tokens` takes no deferred tools, and adding them changes every provider's signature
+  ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
+- Wire impact: None
+
 ## MCP
 
 ### Tool-list refresh during a direct tool call

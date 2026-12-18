@@ -6,8 +6,9 @@ Mirrors ``tool-references.ts`` in TypeScript.
 import json
 from collections.abc import Callable, Collection
 
-from ..types.content import ContentBlock, Messages
+from ..types.content import ContentBlock, Message, Messages, ServerToolBlock
 from ..types.tools import ToolResult, ToolResultContent, ToolSpec
+from ._model_info import ModelInfo
 
 
 def with_tool_reference_text(
@@ -60,7 +61,7 @@ def has_tool_references(messages: Messages) -> bool:
 
 
 def holds_tool_reference(tool_result: ToolResult) -> bool:
-    """Whether a tool result holds a tool reference, as a ``load_tools`` result does.
+    """Whether a tool result holds a tool reference, as a loader's result does.
 
     Such a result is what keeps a loaded tool's schema in the model's context.
     """
@@ -81,6 +82,57 @@ def reference_text(name: str, spec: ToolSpec | None) -> str:
     if spec is None:
         return f"Loaded tool {name}, which this request doesn't include."
     return f"{name} parameters: {json.dumps(_input_schema(spec), separators=(',', ':'), ensure_ascii=False)}"
+
+
+def owns_server_tool(block: ServerToolBlock, model_info: ModelInfo) -> bool:
+    """Whether a model takes a server tool block back as it is.
+
+    A model that defers tools natively and takes the format of the provider that wrote it does, as with its reasoning.
+    Every other model gets the block's loads as text.
+    """
+    capabilities = model_info.capabilities
+    return (
+        capabilities.deferred_tool_loading == "native"
+        and block["providerData"]["provider"] == capabilities.reasoning_provider
+    )
+
+
+def with_foreign_server_tool_loads(
+    messages: Messages, tool_specs: list[ToolSpec], model_info: ModelInfo | None
+) -> Messages:
+    """Put the tools each server tool block a model doesn't own loaded in its place, as tool reference text.
+
+    The model then gets those loads whichever provider made them. A block that loaded none is left out.
+
+    Args:
+        messages: The messages of a model call; never changed.
+        tool_specs: The tool specs of the call.
+        model_info: The call's model info; None replaces every server tool block.
+
+    Returns:
+        The messages to send.
+    """
+
+    def foreign(block: ContentBlock) -> bool:
+        return "serverTool" in block and (model_info is None or not owns_server_tool(block["serverTool"], model_info))
+
+    if not any(foreign(block) for message in messages for block in message["content"]):
+        return messages
+    specs = {spec["name"]: spec for spec in tool_specs}
+
+    def replaced(message: Message) -> Message:
+        content: list[ContentBlock] = []
+        for block in message["content"]:
+            if not foreign(block):
+                content.append(block)
+            elif loaded := block["serverTool"]["loadedTools"]:
+                content.append({"text": "\n".join(reference_text(name, specs.get(name)) for name in loaded)})
+        # A turn that held only such blocks gets the placeholder an empty assistant turn gets.
+        return {**message, "content": content or [{"text": "[blank text]"}]}
+
+    return [
+        replaced(message) if any(foreign(block) for block in message["content"]) else message for message in messages
+    ]
 
 
 def _input_schema(spec: ToolSpec) -> object:

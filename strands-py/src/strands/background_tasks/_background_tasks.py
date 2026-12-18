@@ -22,6 +22,7 @@ from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._validation import validate_config_keys
 from ..plugins import Plugin
 from ..tools._load_tools import is_load_tools
+from ..tools._search_tools import is_search_tools
 from ..tools.decorator import tool
 from ..tools.executors._executor import _lookup_tool
 from ..types.agent import LocalAgent
@@ -484,6 +485,7 @@ class _BackgroundTasks(Plugin):
             and tool_instance.tool_name not in _FOREGROUND_TOOL_NAMES
             and tool_instance.tool_type != "structured_output"
             and not is_load_tools(tool_instance)
+            and not is_search_tools(tool_instance)
             and not (isinstance(tool_instance, _AgentAsTool) and tool_instance.delegate)
         )
 

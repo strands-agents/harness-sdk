@@ -150,6 +150,9 @@ def _count_content_block_tokens(
     if "injected" in block:
         total += count_text(block["injected"]["text"])
 
+    if "serverTool" in block:
+        total += count_json(block["serverTool"]["providerData"]["data"])
+
     if "toolUse" in block:
         tool_use = block["toolUse"]
         total += count_text(tool_use.get("name", ""))
@@ -574,6 +577,7 @@ class Model(abc.ABC):
             cancel_signal=cancel_signal,
             agent_metadata=agent_metadata,
             deferred_tools=kwargs.get("deferred_tools", frozenset()),
+            tool_search=kwargs.get("tool_search"),
         )
 
     def estimate_utilization(self, input_tokens: int) -> float:

@@ -12,11 +12,13 @@ from strands.agent.conversation_manager import (
     NullConversationManager,
     SlidingWindowConversationManager,
 )
+from strands.models import ModelCapabilities, ModelInfo
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.repository_session_manager import RepositorySessionManager
 from strands.session.snapshot_session_manager import SnapshotSessionManager
 from strands.storage.in_memory_storage import InMemoryStorage
 from tests.fixtures.mock_session_repository import MockedSessionRepository
+from tests.fixtures.mocked_model_provider import ConfiguredModelProvider
 
 
 @pytest.fixture
@@ -163,19 +165,61 @@ class TestContextManagerToolLoading:
         assert loader is not None
         assert agent.context_manager._tools_for(agent) == [retrieval, loader]
 
-    def test_rejects_an_agent_tool_named_load_tools_when_it_defers_tools(self, mock_model):
-        @tool(name="load_tools")
-        def load_tools() -> str:
+    @pytest.mark.parametrize(
+        ("name", "strategy"),
+        [("load_tools", Offload.defer("tool_specs")), ("search_tools", "deferred_tool_loading")],
+        ids=["the loader of Offload.defer without search", "the loader of the deferred_tool_loading preset"],
+    )
+    def test_rejects_an_agent_tool_named_after_the_loader(self, mock_model, name, strategy):
+        @tool(name=name)
+        def agent_tool() -> str:
             """Load data."""
             return "done"
 
         with pytest.raises(ValueError) as error:
-            Agent(model=mock_model, tools=[load_tools], context_manager={"strategies": ["deferred_tool_loading"]})
+            Agent(model=mock_model, tools=[agent_tool], context_manager={"strategies": [strategy]})
 
         assert str(error.value) == (
-            "context_manager adds a tool named 'load_tools' for Offload.defer and the 'deferred_tool_loading' preset, "
+            f"context_manager adds a tool named '{name}' for Offload.defer and the 'deferred_tool_loading' preset, "
             "and the agent already has one; rename the agent's tool"
         )
+
+    @pytest.mark.parametrize(
+        ("name", "search"),
+        [("search_tools", None), ("load_tools", "client")],
+        ids=["search_tools without search", "load_tools with search"],
+    )
+    def test_runs_an_agent_tool_named_after_the_loader_the_strategy_does_not_use(self, name, search):
+        calls = []
+
+        def look_up(key: str) -> str:
+            calls.append(key)
+            return "done"
+
+        agent_tool = tool(name=name, description="Look up data.")(look_up)
+        other = tool(name="other", description="Other.")(look_up)
+        model = ConfiguredModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"name": name, "toolUseId": "call-1", "input": {"key": "a"}}}],
+                },
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ],
+            model_info=ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading="stubs")),
+        )
+        agent = Agent(
+            model=model,
+            tools=[agent_tool, other],
+            context_manager={"strategies": [Offload.defer([f"!{name}"], {"search": search})]},
+            callback_handler=None,
+        )
+
+        agent("Look it up.")
+
+        assert model.calls[0]["deferred_tools"] == frozenset({"other"})
+        assert next(spec for spec in model.calls[0]["tool_specs"] if spec["name"] == name) == agent_tool.tool_spec
+        assert calls == ["a"]
 
 
 class TestDeprecatedStashKey:

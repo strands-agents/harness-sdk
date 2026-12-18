@@ -1,7 +1,10 @@
 import json
 import logging
+import re
+import threading
 import unittest.mock
 import warnings
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -10,6 +13,7 @@ import pytest
 from strands import Agent, tool
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.types import ContextState
+from strands.context_manager import KeywordToolSearchStrategy
 from strands.hooks import BeforeToolCallEvent
 from strands.models import ModelCapabilities, ModelInfo, ModelLimits, ModelRouter
 from strands.models._model_proxy import _count_request_tokens
@@ -488,16 +492,21 @@ async def test_counts_a_loaded_tool_by_its_full_schema_when_the_context_manager_
     assert messages[2]["content"][0]["toolResult"]["content"] == [{"json": shell.tool_spec["inputSchema"]["json"]}]
 
 
-def test_sends_every_spec_without_the_loader_on_a_model_that_can_not_defer_tools():
-    agent, model = make_agent("unsupported", [text("ok")])
-    model.update_config(model_id="never-defers")
+@pytest.mark.parametrize(
+    ("search", "model_id"), [(None, "never-defers"), ("auto", "never-defers-auto")], ids=["", "with search auto"]
+)
+def test_sends_every_spec_without_the_loader_on_a_model_that_can_not_defer_tools(search, model_id):
+    agent, model = make_agent("unsupported", [text("ok")], strategy=Offload.defer("tool_specs", {"search": search}))
+    model.update_config(model_id=model_id)
 
     with pytest.warns(UserWarning) as caught:
         agent("Hi.")
 
+    names = [spec["name"] for spec in sent_tool_specs(model)[0]]
     assert deferred_names(model) == []
-    assert "load_tools" not in [spec["name"] for spec in sent_tool_specs(model)[0]]
-    assert "model_id=<never-defers> | model or its config can not defer tool schemas | sending every tool spec" in [
+    assert "load_tools" not in names
+    assert "search_tools" not in names
+    assert f"model_id=<{model_id}> | model or its config can not defer tool schemas | sending every tool spec" in [
         str(warning.message) for warning in caught
     ]
 
@@ -810,3 +819,558 @@ def test_the_deferred_tool_loading_preset_counting_load_tools_and_retrieve_conte
     agent("Hi.")
 
     assert len(deferred_names(model)) == expected
+
+
+def weather_tool(name: str, description: str) -> Any:
+    def run(city: str) -> str:
+        return "ok"
+
+    return tool(name=name, description=description)(run)
+
+
+WEATHER_TOOLS = [
+    weather_tool("get_weather", "Get the current weather for a city."),
+    weather_tool("get_forecast", "Get the weather forecast for the next days."),
+    weather_tool("create_ticket", "Create a support ticket."),
+    weather_tool("weather", "Look up weather station data."),
+]
+
+SEARCH_RESULT = {
+    "serverTool": {
+        "loadedTools": ["shell"],
+        "providerData": {
+            "provider": "anthropic",
+            "modelId": "claude-haiku-4-5",
+            "data": {"type": "tool_search_tool_result"},
+        },
+    }
+}
+
+
+def searched_shell(calls: list[str]) -> Any:
+    def run(value: str) -> str:
+        calls.append(value)
+        return "ok"
+
+    return tool(name="shell", description="Run shell.")(run)
+
+
+def schema_text(spec: dict) -> str:
+    return f"{spec['name']} parameters: {json.dumps(spec['inputSchema']['json'], separators=(',', ':'))}"
+
+
+class _Strategy:
+    """A search strategy whose ``search`` is the given coroutine function, recording each context."""
+
+    def __init__(self, search: Any) -> None:
+        self._search = search
+        self.contexts: list[Any] = []
+
+    async def search(self, context: Any) -> Any:
+        self.contexts.append(context)
+        return await self._search(context)
+
+
+class TestSearch:
+    @staticmethod
+    def searching(search: str = "client") -> Any:
+        return Offload.defer("tool_specs", {"search": search})
+
+    def search_result(self, tool_input: Any, tools: list | None = None) -> dict:
+        """The result of the model's one search_tools call with this input."""
+        agent, _ = make_agent(
+            "native",
+            [tool_use("search_tools", "search-1", tool_input), text("done")],
+            tools=tools or WEATHER_TOOLS,
+            strategy=self.searching(),
+        )
+        agent("Find the tools.")
+        return tool_result(agent, 2)
+
+    def searched_by(self, search_strategy: Any, tool_input: Any) -> dict:
+        """The model's one search_tools call with this input, searched by this search strategy."""
+        strategy = Offload.defer("tool_specs", {"search": "client", "search_strategy": search_strategy}).when(
+            tool_count=1
+        )
+        agent, _ = make_agent(
+            "native",
+            [tool_use("search_tools", "search-1", tool_input), text("done")],
+            tools=WEATHER_TOOLS,
+            strategy=strategy,
+        )
+        agent("Find the tools.")
+        return tool_result(agent, 2)
+
+    @pytest.mark.parametrize(
+        ("search", "loader", "other"),
+        [(None, "load_tools", "search_tools"), ("client", "search_tools", "load_tools")],
+        ids=["load_tools without search", "search_tools with search"],
+    )
+    def test_registers(self, search, loader, other):
+        agent, model = make_agent("native", [text("ok")], strategy=Offload.defer("tool_specs", {"search": search}))
+
+        agent("Hi.")
+
+        names = [spec["name"] for spec in sent_tool_specs(model)[0]]
+        assert loader in names
+        assert other not in names
+
+    @pytest.mark.parametrize(
+        ("tool_input", "expected"),
+        [
+            ({"query": "weather"}, ["weather", "get_weather", "get_forecast"]),
+            ({"query": "weather", "limit": 2}, ["weather", "get_weather"]),
+            ({"query": "support tickets"}, ["create_ticket"]),
+            ({"names": ["create_ticket"], "query": "forecast"}, ["create_ticket", "get_forecast"]),
+        ],
+    )
+    def test_loads_an_exact_name_first_then_the_best_keyword_matches(self, tool_input, expected):
+        assert self.search_result(tool_input)["content"] == [{"toolReference": {"name": name}} for name in expected]
+
+    def test_rejects_a_query_asking_for_more_than_20_tools(self):
+        result = self.search_result({"query": "weather", "limit": 21})
+
+        assert result["status"] == "error"
+        assert "limit" in json.dumps(result["content"])
+
+    def test_search_strategy_loads_what_it_picks_without_tools_it_may_not_return_or_repeats_and_at_most_the_limit(
+        self,
+    ):
+        lookalike = make_tool("get_forecast")
+
+        async def pick(context: Any) -> list:
+            named = {candidate.tool_name: candidate for candidate in context.tools}
+            return [lookalike, named["get_forecast"], named["get_forecast"], named["get_weather"], named["weather"]]
+
+        strategy = _Strategy(pick)
+        with pytest.warns(UserWarning, match="search strategy returned tools it was not given or repeated a tool"):
+            result = self.searched_by(strategy, {"query": "rain", "limit": 2})
+
+        assert result["content"] == [
+            {"toolReference": {"name": "get_forecast"}},
+            {"toolReference": {"name": "get_weather"}},
+        ]
+        context = strategy.contexts[0]
+        assert (context.query, context.limit) == ("rain", 2)
+        assert [candidate.tool_name for candidate in context.tools] == [
+            "get_weather",
+            "get_forecast",
+            "create_ticket",
+            "weather",
+        ]
+        assert isinstance(context.cancel_signal, threading.Event)
+
+    def test_search_strategy_searches_only_the_tools_the_call_does_not_name(self):
+        async def pick(context: Any) -> list:
+            return [candidate for candidate in context.tools if candidate.tool_name == "get_forecast"]
+
+        strategy = _Strategy(pick)
+        result = self.searched_by(strategy, {"names": ["create_ticket"], "query": "rain"})
+
+        assert result["content"] == [
+            {"toolReference": {"name": "create_ticket"}},
+            {"toolReference": {"name": "get_forecast"}},
+        ]
+        assert "create_ticket" not in [candidate.tool_name for candidate in strategy.contexts[0].tools]
+
+    def test_search_strategy_leaves_the_search_to_the_keywords_when_it_declines(self):
+        async def decline(context: Any) -> None:
+            return None
+
+        result = self.searched_by(_Strategy(decline), {"query": "weather"})
+
+        assert result["content"] == [
+            {"toolReference": {"name": name}} for name in ["weather", "get_weather", "get_forecast"]
+        ]
+
+    def test_search_strategy_answers_the_call_with_its_error_when_it_throws(self):
+        async def fail(context: Any) -> None:
+            raise RuntimeError("index offline")
+
+        result = self.searched_by(_Strategy(fail), {"query": "rain"})
+
+        assert result["status"] == "error"
+        assert result["content"] == [{"text": "Error: RuntimeError - index offline"}]
+
+    @pytest.mark.parametrize(
+        ("config", "message"),
+        [
+            (
+                {"search_strategy": _Strategy(None)},
+                "search_strategy never runs with no search, where the model loads by name",
+            ),
+            (
+                {"search": "server", "search_strategy": _Strategy(None)},
+                "search_strategy never runs with search 'server'",
+            ),
+            (
+                {"search": "client", "search_strategy": object()},
+                "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
+            ),
+            (
+                {"search": "client", "search_strategy": SimpleNamespace(search=lambda context: [])},
+                "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
+            ),
+        ],
+        ids=["without search", "with search server", "without a search method", "with a sync search method"],
+    )
+    def test_search_strategy_rejects(self, config, message):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            Offload.defer("tool_specs", config)
+
+    @pytest.mark.parametrize(
+        ("tool_input", "reason"),
+        [
+            ({"query": "pizza"}, 'no tool matches "pizza". Search with other words, or name the tools.'),
+            ({"query": "  "}, "name the tools to load, or search for them with a query."),
+            ({}, "name the tools to load, or search for them with a query."),
+        ],
+    )
+    def test_loads_nothing_and_says_why(self, tool_input, reason):
+        assert self.search_result(tool_input)["content"] == [{"text": f"Error: Nothing loaded: {reason}"}]
+
+    @pytest.mark.parametrize(
+        ("search", "delivery"),
+        [("auto", "native"), ("server", "native"), ("client", "native"), ("auto", "stubs"), ("client", "stubs")],
+    )
+    def test_passes_search_on_as_the_calls_tool_search(self, search, delivery):
+        agent, model = make_agent(delivery, [text("ok")], strategy=self.searching(search))
+
+        agent("Hi.")
+
+        assert model.calls[0]["tool_search"] == search
+        assert deferred_names(model) == ["shell", "read", "write"]
+
+    def test_points_each_stub_at_search_tools(self):
+        agent, model = make_agent("stubs", [text("ok")], strategy=self.searching("auto"))
+
+        agent("Hi.")
+
+        shell_stub = next(spec for spec in sent_tool_specs(model)[0] if spec["name"] == "shell")
+        assert shell_stub["description"] == "Run shell.\nCall search_tools with this name for its parameters first."
+
+    @pytest.mark.parametrize("delivery", ["stubs", "unsupported"])
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    def test_throws_with_search_server_on_a_model_which_has_no_provider_tool_search(self, delivery):
+        agent, model = make_agent(delivery, [text("ok")], strategy=self.searching("server"))
+        model.update_config(model_id="test-model")
+
+        with pytest.raises(ValueError) as error:
+            agent("Hi.")
+
+        assert str(error.value) == (
+            "Offload.defer search 'server' needs the provider's tool search, which model test-model doesn't have: "
+            "set search to 'auto' or 'client'"
+        )
+
+    def test_sends_a_model_that_can_not_take_stubs_only_the_tools_it_searched_for_under_client_in_full_in_load_order(
+        self,
+    ):
+        agent, model = make_agent(
+            "unsupported",
+            [
+                tool_use("search_tools", "search-1", {"names": ["write"]}),
+                tool_use("search_tools", "search-2", {"names": ["shell"]}),
+                tool_use("shell", "shell-1", {"value": "ls"}),
+                text("done"),
+            ],
+            strategy=self.searching("client"),
+        )
+
+        agent("List the files.")
+
+        sent = sent_tool_specs(model)
+        assert [[spec["name"] for spec in specs] for specs in sent] == [
+            ["retrieve_context", "search_tools"],
+            ["retrieve_context", "search_tools", "write"],
+            ["retrieve_context", "search_tools", "write", "shell"],
+            ["retrieve_context", "search_tools", "write", "shell"],
+        ]
+        registered = {spec["name"]: spec for spec in agent.tool_registry.get_all_tool_specs()}
+        assert sent[2][-1] == registered["shell"]
+        listings = [
+            next(spec for spec in specs if spec["name"] == "search_tools")["description"].split(
+                "Tools you can load:\n"
+            )[1]
+            for specs in sent[:3]
+        ]
+        assert listings == [
+            "- shell: Run shell.\n- read: Run read.\n- write: Run write.",
+            "- shell: Run shell.\n- read: Run read.",
+            "- read: Run read.",
+        ]
+        assert [call.get("deferred_tools", frozenset()) for call in model.calls] == [frozenset()] * 4
+        assert tool_result(agent, 6)["toolUseId"] == "shell-1"
+        assert tool_result(agent, 6)["status"] == "success"
+
+    def test_answers_a_call_to_a_tool_a_model_that_can_not_take_stubs_has_not_searched_for_and_loads_it(self):
+        agent, model = make_agent(
+            "unsupported",
+            [tool_use("shell", "early", {"value": "ls"}), text("done")],
+            strategy=self.searching("client"),
+        )
+
+        agent("List the files.")
+
+        assert tool_result(agent, 2)["content"] == [{"text": NOT_RUN}, {"toolReference": {"name": "shell"}}]
+        assert [spec["name"] for spec in sent_tool_specs(model)[1]] == ["retrieve_context", "search_tools", "shell"]
+
+    @pytest.mark.parametrize("search", [None, "auto"], ids=["the model loads by name", "search is auto"])
+    @pytest.mark.filterwarnings("ignore:model_id=<None> | model or its config can not defer")
+    def test_sends_every_full_spec_without_a_loader_to_a_model_that_can_not_take_stubs(self, search):
+        agent, model = make_agent(
+            "unsupported",
+            [tool_use("shell", "shell-1", {"value": "ls"}), text("done")],
+            strategy=Offload.defer("tool_specs", {"search": search}),
+        )
+
+        agent("List the files.")
+
+        registered = {spec["name"]: spec for spec in agent.tool_registry.get_all_tool_specs()}
+        assert sent_tool_specs(model)[0][:3] == [registered[name] for name in ["shell", "read", "write"]]
+        assert [spec["name"] for spec in sent_tool_specs(model)[0]] == ["shell", "read", "write", "retrieve_context"]
+        assert tool_result(agent, 2)["status"] == "success"
+
+    def test_runs_a_call_to_a_tool_the_providers_own_search_loaded(self):
+        calls: list[str] = []
+        agent, _ = make_agent(
+            "native",
+            [
+                {
+                    "role": "assistant",
+                    "content": [SEARCH_RESULT, tool_use("shell", "shell-1", {"value": "ls"})["content"][0]],
+                },
+                text("done"),
+            ],
+            tools=[searched_shell(calls), read, write],
+            strategy=self.searching("auto"),
+        )
+
+        agent("List the files.")
+
+        assert calls == ["ls"]
+
+    def test_runs_an_approved_call_on_a_restored_agent_to_a_tool_the_providers_search_loaded_in_the_same_response(
+        self,
+    ):
+        calls: list[str] = []
+        response = {
+            "role": "assistant",
+            "content": [SEARCH_RESULT, tool_use("shell", "shell-1", {"value": "ls"})["content"][0]],
+        }
+
+        def build(responses: list) -> Agent:
+            agent, _ = make_agent(
+                "native", responses, tools=[searched_shell(calls), read, write], strategy=self.searching("auto")
+            )
+            agent.hooks.add_callback(BeforeToolCallEvent, approve)
+            return agent
+
+        def approve(event: BeforeToolCallEvent) -> None:
+            if event.interrupt("approve", reason="Run this tool?") != "yes":
+                event.cancel_tool = "no"
+
+        agent = build([response])
+        first = agent("List the files.")
+        snapshot = Snapshot.from_dict(json.loads(json.dumps(agent.take_snapshot(preset="session").to_dict())))
+        restored = build([text("done")])
+        restored.load_snapshot(snapshot)
+
+        restored([{"interruptResponse": {"interruptId": first.interrupts[0].id, "response": "yes"}}])
+
+        assert calls == ["ls"]
+
+    @pytest.mark.parametrize(
+        ("other_capabilities", "runs"),
+        [
+            ({"deferred_tool_loading": "stubs"}, 1),
+            ({"deferred_tool_loading": "native", "reasoning_provider": "openai_responses"}, 0),
+        ],
+        ids=[
+            "runs the call of a model that takes stubs, which gets the load as text",
+            "answers the call of another provider's native model with the schema, since it never loaded the tool",
+        ],
+    )
+    def test_after_claudes_search_loaded_a_tool(self, other_capabilities, runs):
+        calls: list[str] = []
+        searched = searched_shell(calls)
+        claude = ConfiguredModelProvider(
+            [{"role": "assistant", "content": [SEARCH_RESULT, {"text": "Which directory?"}]}],
+            model_info=capabilities("native", reasoning_provider="anthropic"),
+        )
+        other = ConfiguredModelProvider(
+            [tool_use("shell", "shell-1", {"value": "ls"}), text("done")],
+            model_info=ModelInfo(capabilities=ModelCapabilities(**other_capabilities)),
+        )
+
+        class _FirstThenSecond:
+            picked = 0
+
+            async def select(self, context: Any, **kwargs: Any) -> Any:
+                self.picked += 1
+                return context.candidates[0 if self.picked == 1 else 1]
+
+        agent = Agent(
+            model=ModelRouter([claude, other], strategy=_FirstThenSecond()),
+            tools=[searched, read, write],
+            context_manager={"strategies": [self.searching("auto")]},
+            callback_handler=None,
+        )
+
+        agent("List the files.")
+        agent("The current one.")
+
+        registered = {spec["name"]: spec for spec in agent.tool_registry.get_all_tool_specs()}
+        assert other.calls[0]["messages"][1]["content"] == [
+            {"text": schema_text(registered["shell"])},
+            {"text": "Which directory?"},
+        ]
+        assert len(calls) == runs
+
+    @pytest.mark.parametrize(
+        ("delivery", "search", "warned"),
+        [("native", "auto", 1), ("stubs", "auto", 0), ("native", "client", 0)],
+        ids=[
+            "warns once that the search strategy won't run on a model with its own tool search",
+            "does not warn on a model that takes stubs, where the search strategy runs",
+            "does not warn under client, where the search strategy runs on every model",
+        ],
+    )
+    def test_warns_about_an_unused_search_strategy(self, delivery, search, warned):
+        async def decline(context: Any) -> None:
+            return None
+
+        strategy = Offload.defer("tool_specs", {"search": search, "search_strategy": _Strategy(decline)})
+        agent, model = make_agent(delivery, [text("one"), text("two")], strategy=strategy)
+        # The warning is once per process and model, so each case has a model id no other test uses.
+        model_id = f"unused-search-strategy-{delivery}-{search}"
+        model.update_config(model_id=model_id)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("default")
+            agent("First.")
+            agent("Second.")
+
+        assert [
+            str(warning.message) for warning in caught if "search_strategy does not run" in str(warning.message)
+        ] == [
+            f"model_id=<{model_id}> | search_strategy does not run under search 'auto' on a model with its own tool "
+            "search | use search='client' to run it on every model"
+        ] * warned
+
+    def test_keeps_the_config_when_when_sets_conditions(self):
+        agent, model = make_agent(
+            "native", [text("ok")], strategy=Offload.defer("tool_specs", {"search": "client"}).when(tool_count=1)
+        )
+
+        agent("Hi.")
+
+        assert "search_tools" in [spec["name"] for spec in sent_tool_specs(model)[0]]
+
+    def test_rejects_a_search_it_does_not_know(self):
+        with pytest.raises(ValueError) as error:
+            Offload.defer("tool_specs", {"search": "hosted"})  # type: ignore[typeddict-item]
+
+        assert str(error.value) == "search=\"hosted\" is invalid: expected 'auto', 'client' or 'server'"
+
+    def test_rejects_a_search_that_is_not_json(self):
+        strategy = KeywordToolSearchStrategy()
+
+        with pytest.raises(ValueError) as error:
+            Offload.defer("tool_specs", {"search": strategy})  # type: ignore[typeddict-item]
+
+        assert (
+            str(error.value) == f"search={json.dumps(repr(strategy))} is invalid: expected 'auto', 'client' or 'server'"
+        )
+
+    def test_rejects_an_unknown_config_key(self):
+        with pytest.raises(ValueError, match='unknown config "searchStrategy": expected search or search_strategy'):
+            Offload.defer("tool_specs", {"searchStrategy": _Strategy(None)})  # type: ignore[typeddict-unknown-key]
+
+
+def test_runs_an_approved_call_on_a_restored_agent_behind_a_router_whose_default_takes_stubs_when_the_providers_search_loaded_the_tool_in_the_same_response():  # noqa: E501
+    calls: list[str] = []
+    response = {
+        "role": "assistant",
+        "content": [SEARCH_RESULT, tool_use("shell", "shell-1", {"value": "ls"})["content"][0]],
+    }
+
+    def approve(event: BeforeToolCallEvent) -> None:
+        if event.interrupt("approve", reason="Run this tool?") != "yes":
+            event.cancel_tool = "no"
+
+    def build(responses: list) -> Agent:
+        agent, _ = make_agent("native", responses, tools=[searched_shell(calls), read, write], router_default="stubs")
+        agent.hooks.add_callback(BeforeToolCallEvent, approve)
+        return agent
+
+    agent = build([response])
+    first = agent("List the files.")
+    snapshot = Snapshot.from_dict(json.loads(json.dumps(agent.take_snapshot(preset="session").to_dict())))
+    restored = build([text("done")])
+    restored.load_snapshot(snapshot)
+
+    restored([{"interruptResponse": {"interruptId": first.interrupts[0].id, "response": "yes"}}])
+
+    assert calls == ["ls"]
+
+
+@pytest.mark.parametrize(
+    ("deferred_tool_loading", "reasoning_provider", "counted"),
+    [
+        ("native", "anthropic", lambda spec: spec),
+        (
+            "native",
+            "openai_responses",
+            lambda spec: {"name": "shell", "description": "Run shell.", "inputSchema": {"json": {"type": "object"}}},
+        ),
+        (
+            "stubs",
+            "anthropic",
+            lambda spec: {
+                "name": "shell",
+                "description": f"Run shell.{STUB_HINT}",
+                "inputSchema": {"json": {"type": "object"}},
+            },
+        ),
+    ],
+    ids=[
+        "in full on a native model of the provider that searched",
+        "as still deferred on another provider's native model",
+        "as its stub on a model that only got the stub",
+    ],
+)
+@pytest.mark.asyncio
+async def test_counts_a_tool_the_providers_search_loaded_when_the_context_manager_measures_the_next_request(
+    deferred_tool_loading, reasoning_provider, counted
+):
+    agent, model = make_agent(
+        deferred_tool_loading, [{"role": "assistant", "content": [SEARCH_RESULT, {"text": "Which directory?"}]}]
+    )
+    model.update_config(model_info=capabilities(deferred_tool_loading, reasoning_provider=reasoning_provider))
+    await agent.invoke_async("List the files.")
+
+    with unittest.mock.patch.object(model, "count_tokens", wraps=model.count_tokens) as count_tokens:
+        await _count_request_tokens(agent, agent.messages)
+
+    registered = {spec["name"]: spec for spec in agent.tool_registry.get_all_tool_specs()}
+    shell_spec = next(spec for spec in count_tokens.call_args.kwargs["tool_specs"] if spec["name"] == "shell")
+    assert shell_spec == counted(registered["shell"])
+
+
+def test_exports_the_search_types_from_strands_context_manager():
+    from strands.context_manager import (
+        DeferConfig,
+        KeywordToolSearchStrategy,
+        ToolSearchContext,
+        ToolSearchMode,
+        ToolSearchStrategy,
+    )
+
+    config: DeferConfig = {"search": "client", "search_strategy": KeywordToolSearchStrategy()}
+    mode: ToolSearchMode = config["search"]
+
+    assert Offload.defer("tool_specs", config).loader().tool_name == "search_tools"
+    assert mode == "client"
+    assert ToolSearchContext.__dataclass_fields__.keys() >= {"query", "tools", "limit", "agent"}
+    assert "search" in dir(ToolSearchStrategy)

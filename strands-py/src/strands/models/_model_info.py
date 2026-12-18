@@ -68,11 +68,16 @@ class ModelCapabilities:
             ``shared/README.md``). Tool results can take fewer.
         deferred_tool_loading: How the model and provider defer tool schemas; see :data:`DeferredToolLoading`. In the
             shared data, ``"native"`` is the path on the model vendor's own API and ``"unsupported"`` marks a model
-            that can't fill in a stub's parameters. :attr:`strands.models.Model.model_info` reports ``"stubs"`` for
-            every other model, ``"native"`` only where the provider sends the deferral flag (``AnthropicModel``), and
-            ``"unsupported"`` where the provider needs each tool's full input schema (``BedrockModel`` with
-            ``strict_tools``). An override that sets ``"unsupported"`` sends every full spec to a model that handles
-            stubs badly.
+            that can't fill in a stub's parameters, such as one that constrains its tool calls to the stub's open
+            schema. :attr:`strands.models.Model.model_info` reports ``"stubs"`` for every other model, ``"native"``
+            only where the provider sends the deferral flag (``AnthropicModel``, and ``OpenAIResponsesModel`` on the
+            OpenAI API, which sends stubs on a call that loads by name), and ``"unsupported"`` where the provider needs
+            each tool's full input schema (``BedrockModel`` with ``strict_tools``). An override that sets
+            ``"unsupported"`` sends every full spec to a model that handles stubs badly. On a provider without the
+            flag, an override that sets ``"native"`` sends every full spec and only changes a loader's result:
+            ``BedrockModel`` names each loaded tool and other providers leave it out. Such an override also makes the
+            model own the provider's tool search blocks its ``reasoning_provider`` names, which the provider doesn't
+            send, so a tool such a search loaded counts as loaded without reaching the model.
     """
 
     stateful: bool | None = None
