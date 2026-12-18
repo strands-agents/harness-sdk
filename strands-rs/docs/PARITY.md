@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 309 (244 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4612 (4564 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
+| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
+| Ported cases | 4617 (4569 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5580 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -1283,7 +1283,7 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/vended-tools/web-fetch/__tests__/web-fetch.test.ts`
 
 - Rust tests: `strands/src/vended_tools/web_fetch/tests.rs`
-- Ported / total: 29 / 33
+- Ported / total: 34 / 38
 - Won't port: the two non-finite limit cases (`usize`), "aborts mid-body-read when the stream reader throws an
   AbortError" (no injectable reader) and "requires a model when no context agent" (no Rust path)
 
