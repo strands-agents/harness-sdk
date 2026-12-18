@@ -76,6 +76,14 @@ describe.skipIf(process.platform === 'win32')('write tool', () => {
     const filePath = join(tmpPath, 'tail.txt')
     const result = await writeTool.invoke({ path: filePath, content: 'a\nb\n' }, ctx)
     expect(result).toBe(`Wrote 2 lines to ${filePath}.`)
+    for (const [content, expected] of [
+      ['\n', '1 line'],
+      ['a\n\n', '2 lines'],
+      ['a\r\nb\r\n', '2 lines'],
+    ]) {
+      expect(await writeTool.invoke({ path: filePath, content }, ctx)).toBe(`Wrote ${expected} to ${filePath}.`)
+      expect(readFileSync(filePath, 'utf-8')).toBe(content)
+    }
   })
 
   it('creates parent directories', async () => {

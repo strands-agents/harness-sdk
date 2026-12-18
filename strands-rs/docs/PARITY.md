@@ -508,7 +508,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     pauses on later interrupts", "keeps a completed tool result whose toolUseId is a built-in property name".
   - The "restored interrupt state" session is stored through `InMemoryStorage` instead of `MockSnapshotStorage`.
   - Private `pendingToolExecution` checks are asserted through behaviour (re-runs, model calls, history).
-  - Rust adds an unknown-id resume and the per-tool `InterruptEvent` fan-out.
+  - Rust adds an unknown-id resume, a stale-response resume from an `AfterInvocationEvent` hook and the per-tool
+    `InterruptEvent` fan-out.
   - Not ported yet (Rust's `BeforeModelCallEvent` has no `interrupt`): "keeps waiting for the approval when invalid
     resume limits reject the invocation", "clears obsolete interrupts after resume: %s", "preserves a streamed
     interrupt through resume and model retries", "clears preemptive approvals after a request (model fails: %s)",
