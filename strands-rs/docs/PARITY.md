@@ -6,11 +6,11 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | | Count |
 |---|---|
 | TS spec files | 309 (244 unit, 65 integ) |
-| In-scope spec files | 218 |
-| Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4612 (4564 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
+| In-scope spec files | 228 |
+| Out-of-scope spec files | 81 |
+| TS cases in in-scope rows | 5731 (5443 unit, 288 integ) |
+| Ported cases | 4687 (4634 unit, 53 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5704 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -2394,8 +2394,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/adapters.test.ts`
 
 - Rust tests: `strands/src/a2a/adapters.rs`
-- Ported / total: 12 / 12
+- Ported / total: 12 / 24
 - Gaps:
+  - Not ported in this PR: the 12 `extractInterruptResponses` cases of the interrupt round trip
+    ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)), which landed in TS after the Rust A2A port; Rust
+    ports it once A2A 1.0 lands in both SDKs, so it follows the migrated TS wire.
   - The `application/octet-stream` row of the file-with-bytes table asserts the part is skipped: the document format
     enum has no `octet-stream` (DIVERGENCES.md).
   - Rust also ports the four audio cases TS added after the pin (MIME parameters, unsupported audio, `audio/x-m4a` and
@@ -2419,8 +2422,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/executor.test.ts`
 
 - Rust tests: `strands/src/a2a/executor/tests.rs`
-- Ported / total: 12 / 16
+- Ported / total: 12 / 40
 - Gaps:
+  - Not ported in this PR: the 24 `interrupts` cases of the interrupt round trip
+    ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)), including `behind the A2A request handler`,
+    which landed in TS after the Rust A2A port; Rust ports it once A2A 1.0 lands in both SDKs, so it follows the
+    migrated TS wire.
   - Not ported, deprecated API
     ([RFC: no deprecated or Rust-only APIs](../../team/designs/0022-rust-sdk.md#decision-no-deprecated-or-rust-only-apis)):
     the single-`agent` option is left out, so "throws when neither agent nor agentFactory is provided" and "throws when
