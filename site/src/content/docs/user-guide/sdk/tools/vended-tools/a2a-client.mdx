@@ -44,7 +44,8 @@ cargo add strands --features a2a
 ```
 
 Each allowed endpoint is a URL or an `A2AAgentConfig`, whose `headers` authenticate
-that endpoint.
+that endpoint. The tool speaks A2A 1.0 only: `discover` fails on an endpoint whose agent
+card is an A2A 0.3 card.
 </Tab>
 </Tabs>
 :::
