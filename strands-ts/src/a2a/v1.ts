@@ -125,7 +125,7 @@ function readPre03AsV03(base: AgentCardResolver): AgentCardResolver & { readonly
 /**
  * Creates a client from the card at `url` with the factory's own options, so its transports, interceptors
  * and card resolver (and the fetch they carry) stay in force, plus {@link readPre03AsV03}.
- * shortcut: a factory without public `options` (a duck-typed stand-in) is used as is, without the 0.2 fix.
+ * A factory without public `options` (a duck-typed stand-in) is used as is, without the 0.2 fix.
  */
 function createClient(factory: ClientFactory, url: string, cardPath?: string): Promise<Client> {
   const { options } = factory
