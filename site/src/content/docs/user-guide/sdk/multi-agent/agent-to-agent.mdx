@@ -77,9 +77,12 @@ part = Part(text="Hello")
 npm install @strands-agents/sdk @a2a-js/sdk express
 ```
 
-`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands speaks A2A 1.0 through `@a2a-js/sdk` 1.x (Node.js 20 or later). Peers that still speak A2A 0.3 keep working: the server answers them on the same routes, and `A2AAgent` calls them.
+`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands works with `@a2a-js/sdk` 0.3 (`^0.3.10`) and 1.x (`^1.0.0`), and a fresh install gets 1.x. To stay on 0.3, install `"@a2a-js/sdk@^0.3.10"`. Code that only uses the Strands A2A API needs no change on either.
 
-In browsers, raw file parts (images, audio, video and documents sent as bytes) need a `Buffer` polyfill with `@a2a-js/sdk` 1.x, because the SDK encodes bytes with the global `Buffer`. Without one, Strands throws an error that names the missing `Buffer`.
+- With 1.x (Node.js 20 or later), Strands speaks A2A 1.0, and peers that still speak A2A 0.3 keep working: the server answers them on the same routes, and `A2AAgent` calls them.
+- With 0.3, Strands speaks A2A 0.3 only, so it cannot reach a peer that speaks A2A 1.0 only, such as a Rust agent.
+
+The raw A2A objects that pass through the Strands API, such as stream events and the agent card, are those of the installed major. In browsers, raw file parts (images, audio, video and documents sent as bytes) need a `Buffer` polyfill with `@a2a-js/sdk` 1.x, because that SDK encodes bytes with the global `Buffer`. Without one, Strands throws an error that names the missing `Buffer`. The [A2A versions guide](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/docs/A2A_VERSIONS.md) lists every difference.
 
 </Tab>
 <Tab label="Rust">
@@ -277,7 +280,7 @@ asyncio.run(main())
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:streaming"
 ```
 
-`A2AAgent.stream()` uses `sendMessageStream` from the A2A SDK. It yields `A2AStreamUpdateEvent` for each protocol event (messages, task status updates, artifact updates) followed by an `AgentResultEvent` with the final result. The `event` property of an `A2AStreamUpdateEvent` is the SDK's `StreamResponse`: read `event.payload?.$case` (`'message'`, `'task'`, `'statusUpdate'` or `'artifactUpdate'`) and `event.payload.value`.
+`A2AAgent.stream()` uses `sendMessageStream` from the A2A SDK. It yields `A2AStreamUpdateEvent` for each protocol event (messages, task status updates, artifact updates) followed by an `AgentResultEvent` with the final result. The `event` property of an `A2AStreamUpdateEvent` is the raw event of the installed `@a2a-js/sdk`. On 1.x it is a `StreamResponse`: read `event.payload?.$case` (`'message'`, `'task'`, `'statusUpdate'` or `'artifactUpdate'`) and `event.payload.value`. On 0.3 read `event.kind` (`'message'`, `'task'`, `'status-update'` or `'artifact-update'`).
 
 </Tab>
 <Tab label="Rust">
@@ -324,7 +327,7 @@ asyncio.run(main())
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:agent_card"
 ```
 
-`getAgentCard()` connects on its first call, as `invoke()` and `stream()` do, and caches the card. It returns the A2A 1.0 card from `@a2a-js/sdk`: the endpoint is in `supportedInterfaces`, and there is no top-level `url`. For a 0.3 agent, the card is converted to this shape.
+`getAgentCard()` connects on its first call, as `invoke()` and `stream()` do, and caches the card. With `@a2a-js/sdk` 1.x it returns the A2A 1.0 card: the endpoint is in `supportedInterfaces`, and there is no top-level `url`. For a 0.3 agent, the card is converted to this shape. With `@a2a-js/sdk` 0.3 it returns the 0.3 card, with the endpoint in `url`.
 
 </Tab>
 <Tab label="Rust">
@@ -466,7 +469,7 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:basic_server"
 ```
 
-The agent card lists the JSON-RPC endpoint for protocol 1.0 and for 0.3. A request without an `A2A-Version` header is read as 0.3, as the A2A specification says, so A2A 0.3 clients get the 0.3 card and the 0.3 wire format on the same routes.
+With `@a2a-js/sdk` 1.x, the agent card lists the JSON-RPC endpoint for protocol 1.0 and for 0.3. A request without an `A2A-Version` header is read as 0.3, as the A2A specification says, so A2A 0.3 clients get the 0.3 card and the 0.3 wire format on the same routes. With `@a2a-js/sdk` 0.3, the server speaks A2A 0.3 only.
 
 </Tab>
 <Tab label="Rust">

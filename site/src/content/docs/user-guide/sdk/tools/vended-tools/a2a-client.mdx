@@ -30,7 +30,7 @@ pip install 'strands-agents[a2a]'
 ```
 </Tab>
 <Tab label="TypeScript">
-Requires the optional `@a2a-js/sdk` peer dependency, version 1.x. In browsers, raw file parts (bytes) need a `Buffer` polyfill with this version:
+Requires the optional `@a2a-js/sdk` peer dependency, 0.3 or 1.x; a fresh install gets 1.x. In browsers, raw file parts (bytes) need a `Buffer` polyfill with 1.x:
 
 ```bash
 npm install @a2a-js/sdk
@@ -65,7 +65,7 @@ card is an A2A 0.3 card.
 --8<-- "user-guide/sdk/tools/vended-tools/a2a-client.ts:a2a_client_example"
 ```
 
-The `discover` operation returns the A2A 1.0 agent card as JSON, with the endpoints under `supportedInterfaces`. The `ClientFactory` in this example turns on `legacyCompat` so the tool also reaches A2A 0.3 agents; the default factory has it on already.
+With `@a2a-js/sdk` 1.x, the `discover` operation returns the A2A 1.0 agent card as JSON, with the endpoints under `supportedInterfaces`, and the `ClientFactory` in this example turns on `legacyCompat` so the tool also reaches A2A 0.3 agents; the default factory has it on already. With `@a2a-js/sdk` 0.3, `discover` returns the 0.3 card, the tool reaches A2A 0.3 agents only, and the factory options take no `legacyCompat`.
 
 </Tab>
 <Tab label="Python">
