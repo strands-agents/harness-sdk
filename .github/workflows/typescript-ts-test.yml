@@ -84,10 +84,12 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      # The lockfile pins 0.3 under the alias `@a2a-js/sdk-v0`; it replaces the 1.x copy in place.
+      # The lockfile pins 0.3 under the alias `@a2a-js/sdk-v0`; it replaces the 1.x copy in place. The
+      # package is built first, on 1.x, the way it is published.
       - name: Install dependencies with @a2a-js/sdk 0.3
         run: |
           npm ci
+          npm run build
           rm -rf node_modules/@a2a-js/sdk
           cp -R node_modules/@a2a-js/sdk-v0 node_modules/@a2a-js/sdk
           node -e "const v = JSON.parse(require('fs').readFileSync('node_modules/@a2a-js/sdk/package.json', 'utf8')).version; if (!v.startsWith('0.3.')) throw new Error('expected @a2a-js/sdk 0.3, got ' + v); console.log('@a2a-js/sdk', v)"
@@ -98,3 +100,8 @@ jobs:
         env:
           STRANDS_TEST_A2A_V0: '1'
         run: npx vitest run --project unit-node src/a2a src/vended-tools/a2a-client
+
+      # A project on 0.3 that type-checks its libraries reads the published A2A declarations.
+      - name: Type-check the A2A declarations from a 0.3 project
+        working-directory: strands-ts
+        run: npx tsc -p test/packages/a2a-types/tsconfig.json
