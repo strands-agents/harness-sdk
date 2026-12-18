@@ -627,15 +627,11 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
   private readonly _toolProviders: ToolProvider[]
-  private _consumerIdValue: string | undefined
+  /** Empty for an agent without tool providers, so it draws no UUID it never uses. */
+  private readonly _consumerId: string
   private readonly _consumedProviders = new Set<ToolProvider>()
   /** The providers released if this agent is garbage-collected without shutdown; shared with the finalizer. */
   private _releaseOnCollect: WeakRef<ToolProvider>[] | undefined
-
-  /** Created on first use, so an agent without tool providers draws no UUID. */
-  private get _consumerId(): string {
-    return (this._consumerIdValue ??= globalThis.crypto.randomUUID())
-  }
 
   private _applyMcpRefreshes: () => void = () => {}
   private _initialized: boolean
@@ -720,6 +716,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     this._toolRegistry = new ToolRegistry(tools, { sortToolSpecs: config?.sortTools ?? false })
     this._mcpClients = mcpClients
     this._toolProviders = toolProviders
+    this._consumerId = mcpClients.length + toolProviders.length > 0 ? globalThis.crypto.randomUUID() : ''
 
     // Initialize hooks registry
     this._hooksRegistry = new HookRegistryImplementation()
