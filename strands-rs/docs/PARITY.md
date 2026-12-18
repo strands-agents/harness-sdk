@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4612 (4564 unit, 48 integ) |
+| Ported cases | 4609 (4561 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -411,14 +411,14 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `src/agent/__tests__/agent.execute-tool-call.test.ts`
 
-- Rust tests: `strands/src/agent/tool_agent.rs`, `strands/tests/agent_interventions.rs`
-- Ported / total: 2 / 12
-- Not ported yet: "runs hooks and tool middleware around the tool and returns its result", "refuses the call even when
-  the hook swallows the interrupt error", "hands the interrupt response to the hook and runs the tool", "does not carry
-  a refused tool interrupt into a retry", "rejects with a hook error and does not run the tool", "rejects with a hook
-  error raised after another hook swallowed an interrupt", "wraps the interrupt response for tool middleware", "keeps
-  the stream events of the tool away from hooks", "leaves nothing on the agent when a child agent pauses", "retries
-  when an afterToolCall hook asks for it"
+- Rust tests: `strands/src/agent/tool_agent.rs`
+- Ported / total: 1 / 12
+- Not ported yet: "runs hooks and tool middleware around the tool and returns its result", "refuses the call with the
+  interrupt error when a hook interrupts", "refuses the call even when the hook swallows the interrupt error", "hands
+  the interrupt response to the hook and runs the tool", "does not carry a refused tool interrupt into a retry",
+  "rejects with a hook error and does not run the tool", "rejects with a hook error raised after another hook swallowed
+  an interrupt", "wraps the interrupt response for tool middleware", "keeps the stream events of the tool away from
+  hooks", "leaves nothing on the agent when a child agent pauses", "retries when an afterToolCall hook asks for it"
 
 ### `src/agent/__tests__/snapshot.test.ts`
 
@@ -952,10 +952,11 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/storage/__tests__/local-file-storage.test.node.ts`
 
 - Rust tests: `strands/src/storage/local_file_storage.rs`
-- Ported / total: 31 / 44
+- Ported / total: 29 / 44
 - Not ported yet:
   - "marks QmdSearchStrategy as requiring host filesystem access" (comes later: `QmdSearchStrategy` is in a later v0.x
     release)
+  - "stores a key with a leading slash under the base directory"
   - Storage root: "writes when the directory above the storage root cannot be created, as on a Windows drive root",
     "creates the storage root, its directories and its files accessible to the owner only", "creates the storage root
     accessible to the owner only when %s", "leaves the mode of an existing storage root unchanged"
@@ -963,6 +964,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
     write through a symbolic link planted at the scratch path", "%s, refuses to read and logs it once", "%s, refuses to
     write", "refuses a namespace whose directory is the link", "refuses to delete through a linked directory", "follows
     a storage root that is itself a symbolic link", "refuses to read a named pipe without blocking"
+- Won't port: "rejects a host filesystem strategy passed with a sandbox" (Rust has no positional constructor; the "in
+  config" case covers the check)
 
 ### `src/storage/__tests__/local-file-storage.test-d.ts`
 

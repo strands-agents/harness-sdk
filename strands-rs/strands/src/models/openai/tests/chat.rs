@@ -637,7 +637,7 @@ mod tool_calling {
     /// Leading text, then each parallel call complete in its own chunk, keeps the text and every
     /// call ([#6803](https://github.com/strands-agents/harness-sdk/issues/6803)).
     #[tokio::test]
-    async fn keeps_text_and_every_complete_parallel_tool_call() {
+    async fn keeps_text_streamed_before_tool_calls() {
         let mut chunks = vec![role("assistant"), content("Checking the weather.")];
         for (index, city) in ["Seattle", "Paris", "Tokyo"].into_iter().enumerate() {
             chunks.push(tool_call(json!({
@@ -1364,7 +1364,7 @@ mod media_blocks {
     }
 
     #[tokio::test]
-    async fn joins_json_tool_results_and_converts_reasoning_to_text() {
+    async fn serializes_json_tool_result_content_into_the_tool_message() {
         let (logs, _guard) = record_logs();
         let result = ToolResultBlock::success(
             "tool-1",

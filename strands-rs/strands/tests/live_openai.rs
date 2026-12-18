@@ -384,7 +384,7 @@ fn weather_function_tool() -> FunctionTool {
 
 #[tokio::test]
 #[ignore = "calls the OpenAI API"]
-async fn live_agent_round_trip_with_a_function_tool() {
+async fn live_handles_tool_invocation() {
     if !has_key() {
         return;
     }

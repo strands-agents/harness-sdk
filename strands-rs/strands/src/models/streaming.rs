@@ -778,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_delta_encodes_redacted_content_as_base64() {
+    fn encodes_uint8_array_redacted_content_in_reasoning_content_delta_as_base64_without_mutating_the_event() {
         let event = ModelContentBlockDeltaEvent::new(ReasoningContentDelta::new().with_redacted_content(vec![1, 2, 3]));
         assert_eq!(
             serde_json::to_value(ModelStreamEvent::from(event)).unwrap(),

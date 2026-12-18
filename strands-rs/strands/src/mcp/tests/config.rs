@@ -107,7 +107,7 @@ async fn creates_stdio_client_transport_when_command_is_present() {
 }
 
 #[tokio::test]
-async fn passes_startup_timeout_from_config_to_the_client_options() {
+async fn passes_startup_timeout_from_config_through_to_the_client_options() {
     let servers = resolve(json_source(
         json!({"server": {"url": "https://example.com/mcp", "startupTimeout": 5000}}),
     ))

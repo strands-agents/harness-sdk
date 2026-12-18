@@ -485,7 +485,7 @@ fn weather_function_tool() -> FunctionTool {
 
 #[tokio::test]
 #[ignore = "calls Amazon Bedrock"]
-async fn live_agent_tool_round_trip() {
+async fn live_handles_tool_invocation() {
     require_credentials!();
     let mut agent = Agent::builder()
         .model(model(NOVA_LITE, 512))
@@ -543,7 +543,7 @@ async fn live_agent_sliding_window_conversation_manager() {
 
 #[tokio::test]
 #[ignore = "calls Amazon Bedrock"]
-async fn live_agent_thinking_with_tool_use() {
+async fn live_handles_tool_use_with_thinking_model() {
     require_credentials!();
     let test_tool = FunctionTool::builder("testTool", "Test description")
         .input_schema(json!({"type": "object"}))
