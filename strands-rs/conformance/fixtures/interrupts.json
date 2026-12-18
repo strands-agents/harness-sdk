@@ -43,7 +43,7 @@
     },
     {
       "name": "interrupt_state_activated",
-      "json": "{\"interrupts\":{\"tool:tooluse-delete-1:confirm_delete\":{\"id\":\"tool:tooluse-delete-1:confirm_delete\",\"name\":\"confirm_delete\",\"reason\":{\"message\":\"Delete these files?\",\"path\":\"/tmp/x\"},\"source\":\"tool\"}},\"activated\":true,\"pendingToolExecution\":{\"assistantMessageData\":{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"name\":\"get_weather\",\"toolUseId\":\"tooluse-weather-2\",\"input\":{\"city\":\"Paris\"}}},{\"toolUse\":{\"name\":\"delete_files\",\"toolUseId\":\"tooluse-delete-1\",\"input\":{\"path\":\"/tmp/x\"}}}],\"trackingId\":\"00000000-0000-4000-8000-000000000063\"},\"completedToolResults\":{\"tooluse-weather-2\":{\"toolResult\":{\"toolUseId\":\"tooluse-weather-2\",\"status\":\"success\",\"content\":[{\"json\":{\"city\":\"Paris\",\"forecast\":\"sunny\",\"high\":22}}]}}}}}"
+      "json": "{\"interrupts\":{\"tool:tooluse-delete-1:confirm_delete\":{\"id\":\"tool:tooluse-delete-1:confirm_delete\",\"name\":\"confirm_delete\",\"reason\":{\"message\":\"Delete these files?\",\"path\":\"/tmp/x\"},\"source\":\"tool\"}},\"activated\":true,\"pendingToolExecution\":{\"assistantMessageData\":{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"name\":\"get_weather\",\"toolUseId\":\"tooluse-weather-2\",\"input\":{\"city\":\"Paris\"}}},{\"toolUse\":{\"name\":\"delete_files\",\"toolUseId\":\"tooluse-delete-1\",\"input\":{\"path\":\"/tmp/x\"}}}],\"trackingId\":\"00000000-0000-4000-8000-000000000059\"},\"completedToolResults\":{\"tooluse-weather-2\":{\"toolResult\":{\"toolUseId\":\"tooluse-weather-2\",\"status\":\"success\",\"content\":[{\"json\":{\"city\":\"Paris\",\"forecast\":\"sunny\",\"high\":22}}]}}}}}"
     },
     {
       "name": "interrupt_state_after_resume",
@@ -51,19 +51,19 @@
     },
     {
       "name": "interrupt_state_hook",
-      "json": "{\"interrupts\":{\"hook:beforeToolCall:tooluse-weather-1:approve_tool\":{\"id\":\"hook:beforeToolCall:tooluse-weather-1:approve_tool\",\"name\":\"approve_tool\",\"reason\":\"Approve get_weather?\",\"source\":\"hook\"}},\"activated\":true,\"pendingToolExecution\":{\"assistantMessageData\":{\"role\":\"assistant\",\"content\":[{\"text\":\"Let me check.\"},{\"toolUse\":{\"name\":\"get_weather\",\"toolUseId\":\"tooluse-weather-1\",\"input\":{\"city\":\"Seattle\"}}}],\"trackingId\":\"00000000-0000-4000-8000-000000000072\",\"metadata\":{\"usage\":{\"inputTokens\":20,\"outputTokens\":10,\"totalTokens\":30}}},\"completedToolResults\":{}}}"
+      "json": "{\"interrupts\":{\"hook:beforeToolCall:tooluse-weather-1:approve_tool\":{\"id\":\"hook:beforeToolCall:tooluse-weather-1:approve_tool\",\"name\":\"approve_tool\",\"reason\":\"Approve get_weather?\",\"source\":\"hook\"}},\"activated\":true,\"pendingToolExecution\":{\"assistantMessageData\":{\"role\":\"assistant\",\"content\":[{\"text\":\"Let me check.\"},{\"toolUse\":{\"name\":\"get_weather\",\"toolUseId\":\"tooluse-weather-1\",\"input\":{\"city\":\"Seattle\"}}}],\"trackingId\":\"00000000-0000-4000-8000-000000000067\",\"metadata\":{\"usage\":{\"inputTokens\":20,\"outputTokens\":10,\"totalTokens\":30}}},\"completedToolResults\":{}}}"
     },
     {
       "name": "snapshot_interrupted",
-      "json": "{\"scope\":\"agent\",\"schemaVersion\":\"1.0\",\"createdAt\":\"2026-11-11T12:00:00.000Z\",\"data\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"Clean up /tmp/x\"}],\"trackingId\":\"00000000-0000-4000-8000-000000000060\"}],\"state\":{},\"systemPrompt\":null,\"modelState\":{},\"interrupts\":{\"interrupts\":{\"tool:tooluse-delete-1:confirm_delete\":{\"id\":\"tool:tooluse-delete-1:confirm_delete\",\"name\":\"confirm_delete\",\"reason\":{\"message\":\"Delete these files?\",\"path\":\"/tmp/x\"},\"source\":\"tool\"}},\"activated\":true,\"pendingToolExecution\":{\"assistantMessageData\":{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"name\":\"get_weather\",\"toolUseId\":\"tooluse-weather-2\",\"input\":{\"city\":\"Paris\"}}},{\"toolUse\":{\"name\":\"delete_files\",\"toolUseId\":\"tooluse-delete-1\",\"input\":{\"path\":\"/tmp/x\"}}}],\"trackingId\":\"00000000-0000-4000-8000-000000000063\"},\"completedToolResults\":{\"tooluse-weather-2\":{\"toolResult\":{\"toolUseId\":\"tooluse-weather-2\",\"status\":\"success\",\"content\":[{\"json\":{\"city\":\"Paris\",\"forecast\":\"sunny\",\"high\":22}}]}}}}}},\"appData\":{}}"
+      "json": "{\"scope\":\"agent\",\"schemaVersion\":\"1.0\",\"createdAt\":\"2026-11-11T12:00:00.000Z\",\"data\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"Clean up /tmp/x\"}],\"trackingId\":\"00000000-0000-4000-8000-000000000056\"}],\"state\":{},\"systemPrompt\":null,\"modelState\":{},\"interrupts\":{\"interrupts\":{\"tool:tooluse-delete-1:confirm_delete\":{\"id\":\"tool:tooluse-delete-1:confirm_delete\",\"name\":\"confirm_delete\",\"reason\":{\"message\":\"Delete these files?\",\"path\":\"/tmp/x\"},\"source\":\"tool\"}},\"activated\":true,\"pendingToolExecution\":{\"assistantMessageData\":{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"name\":\"get_weather\",\"toolUseId\":\"tooluse-weather-2\",\"input\":{\"city\":\"Paris\"}}},{\"toolUse\":{\"name\":\"delete_files\",\"toolUseId\":\"tooluse-delete-1\",\"input\":{\"path\":\"/tmp/x\"}}}],\"trackingId\":\"00000000-0000-4000-8000-000000000059\"},\"completedToolResults\":{\"tooluse-weather-2\":{\"toolResult\":{\"toolUseId\":\"tooluse-weather-2\",\"status\":\"success\",\"content\":[{\"json\":{\"city\":\"Paris\",\"forecast\":\"sunny\",\"high\":22}}]}}}}}},\"appData\":{}}"
     },
     {
       "name": "agent_result_interrupted",
-      "json": "{\"type\":\"agentResult\",\"stopReason\":\"interrupt\",\"lastMessage\":{\"role\":\"user\",\"content\":[{\"text\":\"Clean up /tmp/x\"}],\"trackingId\":\"00000000-0000-4000-8000-000000000060\"}}"
+      "json": "{\"type\":\"agentResult\",\"stopReason\":\"interrupt\",\"lastMessage\":{\"role\":\"user\",\"content\":[{\"text\":\"Clean up /tmp/x\"}],\"trackingId\":\"00000000-0000-4000-8000-000000000056\"}}"
     },
     {
       "name": "agent_result_resumed",
-      "json": "{\"type\":\"agentResult\",\"stopReason\":\"endTurn\",\"lastMessage\":{\"role\":\"assistant\",\"content\":[{\"text\":\"Deleted.\"}],\"trackingId\":\"00000000-0000-4000-8000-00000000006c\"}}"
+      "json": "{\"type\":\"agentResult\",\"stopReason\":\"endTurn\",\"lastMessage\":{\"role\":\"assistant\",\"content\":[{\"text\":\"Deleted.\"}],\"trackingId\":\"00000000-0000-4000-8000-000000000062\"}}"
     }
   ]
 }

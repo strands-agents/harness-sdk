@@ -35,7 +35,7 @@
     },
     {
       "name": "snapshot_archive_inline",
-      "json": "{\"location\":\"inline\",\"entries\":{\"00000000-0000-4000-8000-000000000075_0\":{\"text\":\"What is the weather in Seattle?\"},\"00000000-0000-4000-8000-000000000079_0\":{\"text\":\"Let me check.\"},\"00000000-0000-4000-8000-000000000081_0\":{\"text\":\"It is sunny in Seattle.\"},\"tooluse-weather-1_0\":{\"json\":{\"city\":\"Seattle\",\"forecast\":\"sunny\",\"high\":22}}}}"
+      "json": "{\"location\":\"inline\",\"entries\":{\"00000000-0000-4000-8000-000000000069_0\":{\"text\":\"What is the weather in Seattle?\"},\"00000000-0000-4000-8000-00000000006d_0\":{\"text\":\"Let me check.\"},\"00000000-0000-4000-8000-000000000075_0\":{\"text\":\"It is sunny in Seattle.\"},\"tooluse-weather-1_0\":{\"json\":{\"city\":\"Seattle\",\"forecast\":\"sunny\",\"high\":22}}}}"
     },
     {
       "name": "snapshot_archive_external",

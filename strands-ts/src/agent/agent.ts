@@ -627,10 +627,16 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
   private readonly _toolProviders: ToolProvider[]
-  private readonly _consumerId = globalThis.crypto.randomUUID()
+  private _consumerIdValue: string | undefined
   private readonly _consumedProviders = new Set<ToolProvider>()
   /** The providers released if this agent is garbage-collected without shutdown; shared with the finalizer. */
   private _releaseOnCollect: WeakRef<ToolProvider>[] | undefined
+
+  /** Created on first use, so an agent without tool providers draws no UUID. */
+  private get _consumerId(): string {
+    return (this._consumerIdValue ??= globalThis.crypto.randomUUID())
+  }
+
   private _applyMcpRefreshes: () => void = () => {}
   private _initialized: boolean
   private _isInvoking: boolean = false
