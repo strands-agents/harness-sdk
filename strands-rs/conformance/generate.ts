@@ -1197,10 +1197,6 @@ const harnessPrompt = await import('../../harness-ts/src/prompt.js')
 
 function harnessToolCases(): Case[] {
   const tools: [string, { toolSpec: unknown }][] = [
-    ['read', harnessTools.read],
-    ['read_media_off', harnessTools.makeRead({ media: false })],
-    ['write', harnessTools.write],
-    ['edit', harnessTools.edit],
     ['web_fetch', harnessTools.makeWebFetch({ model: {} as never })],
     ['web_search', harnessWebSearch.exaWebSearch],
     ['programmatic_tool_caller', harnessTools.programmaticToolCaller],

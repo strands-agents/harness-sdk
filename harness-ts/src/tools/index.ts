@@ -5,7 +5,6 @@
  * into the core SDK later; keep them minimal and SDK-idiomatic.
  */
 
-export { edit, makeRead, read, write } from './file-tools.js'
 export {
   DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION,
   makeProgrammaticToolCaller,
@@ -18,5 +17,8 @@ export { exaWebSearch, makeAgentCoreWebSearch, makeExaWebSearch } from './web-se
 export type { MakeAgentCoreWebSearchOptions } from './web-search.js'
 export { AgentSpec, Choice, Fixed, Inherit, Open, Option, Preset } from '@strands-agents/sdk/multiagent'
 export type { AgentBuilder, PresetOptions } from '@strands-agents/sdk/multiagent'
+export { edit } from '@strands-agents/sdk/vended-tools/edit'
+export { makeRead, read } from '@strands-agents/sdk/vended-tools/read'
 export { makeSubagent } from '@strands-agents/sdk/vended-tools/subagent'
+export { write } from '@strands-agents/sdk/vended-tools/write'
 export type { MakeSubagentOptions } from '@strands-agents/sdk/vended-tools/subagent'
