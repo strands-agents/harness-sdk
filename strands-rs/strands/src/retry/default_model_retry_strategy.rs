@@ -49,7 +49,9 @@ pub struct DefaultModelRetryStrategyOptions {
     #[builder(into)]
     pub is_retryable: Option<IsRetryable>,
     /// Replaces the check of whether a retry waits for the backoff. Default
-    /// [`Error::should_backoff`], which skips the wait only for an `EmptyToolUseError`.
+    /// [`Error::should_backoff`], which skips the wait only for an `EmptyToolUseError`. Call
+    /// `error.should_backoff()` inside it to extend the default, so an `EmptyToolUseError` still
+    /// retries without waiting.
     #[builder(into)]
     pub should_backoff: Option<ShouldBackoff>,
 }

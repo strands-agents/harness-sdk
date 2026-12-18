@@ -142,11 +142,12 @@ describe('Agent retryStrategy wiring', () => {
     expect(result.metrics?.accumulatedUsage).toEqual({ inputTokens: 20, outputTokens: 10, totalTokens: 30 })
   })
 
-  it('gives up once maxAttempts is exceeded', async () => {
-    const model = new MockMessageModel()
-      .addTurn(new ModelThrottledError('throttled 1'))
-      .addTurn(new ModelThrottledError('throttled 2'))
-      .addTurn(new ModelThrottledError('throttled 3'))
+  it.each([
+    { name: 'ModelThrottledError', turn: new ModelThrottledError('throttled'), stopReason: undefined },
+    { name: 'EmptyToolUseError', turn: emptyToolUse, stopReason: 'toolUse' as const },
+  ])('gives up on $name once maxAttempts is exceeded', async ({ name, turn, stopReason }) => {
+    const model = new MockMessageModel().addTurn(turn, stopReason && { stopReason })
+    const stream = vi.spyOn(model, 'stream')
 
     const agent = new Agent({
       model,
@@ -157,9 +158,11 @@ describe('Agent retryStrategy wiring', () => {
     })
 
     const invokePromise = agent.invoke('hi')
-    const assertion = expect(invokePromise).rejects.toThrow(ModelThrottledError)
+    const assertion = expect(invokePromise).rejects.toHaveProperty('name', name)
     await vi.runAllTimersAsync()
     await assertion
+    expect(stream).toHaveBeenCalledTimes(2)
+    expect(agent.messages.map((message) => message.role)).toEqual(['user'])
   })
 
   it('fails without retry when a hook strips the tool use from a reply', async () => {

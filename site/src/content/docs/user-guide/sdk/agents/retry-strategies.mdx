@@ -114,7 +114,7 @@ cargo add tokio --features time
 | `max_attempts`   | `u32`                      | `6`                                           | Total attempts, including the initial call.                           |
 | `backoff`        | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter               | Computes delay.                                                       |
 | `is_retryable`   | `IsRetryable`              | Throttling, network and empty tool use errors | Replaces the default error classifier; call the default to extend it. |
-| `should_backoff` | `ShouldBackoff`            | `Error::should_backoff`                       | Replaces the check of whether a retry waits for the backoff.          |
+| `should_backoff` | `ShouldBackoff`            | `Error::should_backoff`                       | Replaces the backoff check; call `error.should_backoff()` to extend it. |
 
 </Tab>
 </Tabs>
@@ -265,7 +265,7 @@ field on each instance. Other errors propagate immediately unless you expand the
 The default strategy retries `ModelThrottledError`, `ModelNetworkError`, and `EmptyToolUseError`, which the
 agent returns when a reply stops for tool use but contains no tool use block. `EmptyToolUseError` is retried
 at once, because `Error::should_backoff()` is `false` for it. Set the `should_backoff` option to change which
-errors skip the wait. Other errors propagate immediately unless you expand the retryable set.
+errors skip the wait; call `error.should_backoff()` inside it to keep `EmptyToolUseError` retrying at once. Other errors propagate immediately unless you expand the retryable set.
 
 </Tab>
 </Tabs>

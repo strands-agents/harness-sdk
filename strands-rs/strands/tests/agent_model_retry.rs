@@ -151,15 +151,22 @@ async fn retries_an_empty_tool_use_reply_at_once_and_discards_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn gives_up_once_max_attempts_is_exceeded() {
-    let model = MockModel::new()
-        .with_turn(throttled("throttled 1"))
-        .with_turn(throttled("throttled 2"))
-        .with_turn(throttled("throttled 3"));
-    let mut agent = agent(model.clone(), Some(vec![strategy(2, Duration::from_millis(1))]));
-    let error = agent.invoke("hi").await.unwrap_err();
-    assert!(matches!(error, Error::ModelThrottled(_)), "{error:?}");
-    assert_eq!(model.call_count(), 2);
+async fn gives_up_on_name_once_max_attempts_is_exceeded() {
+    for (name, turn) in [
+        ("ModelThrottledError", throttled as fn(&'static str) -> MockTurn),
+        ("EmptyToolUseError", |text| empty_tool_use(text)),
+    ] {
+        let model = MockModel::new()
+            .with_turn(turn("attempt 1"))
+            .with_turn(turn("attempt 2"))
+            .with_turn("unreachable");
+        let mut agent = agent(model.clone(), Some(vec![strategy(2, Duration::from_millis(1))]));
+        let error = agent.invoke("hi").await.unwrap_err();
+        assert_eq!(error.name(), name);
+        assert_eq!(model.call_count(), 2, "{name}");
+        let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+        assert_eq!(roles, [Role::User], "{name}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
