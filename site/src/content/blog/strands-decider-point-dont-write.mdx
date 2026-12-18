@@ -21,9 +21,9 @@ When you ask a generative model for the payment terms in a contract, it writes t
 
 [Strands Decider v2](/blog/introducing-strands-decider-v2/) is a decision model. Instead of writing text, it chooses among options that you supply and returns a probability for each one. For extraction, the options can come straight from the source, such as the lines of a contract, the OCR lines of a scanned page, or a grid of positions over a photo. A text answer is then always an exact substring of the document, and a page box is always a box the OCR engine found. We found that the released v2 models can do this without additional training.
 
-Without modifications Strands Decider v2 matches specialized text extraction models. On 1,100 questions from six public datasets, the 26B-A4B model (26B parameters, 4B active) reaches a mean token F1 of 81.4. Drex Max Locate, a commercial model trained for extraction, publishes 81.5 on the same datasets. On photos, the same model finds 80.2% of the RefCOCO targets at IoU 0.5. Because the same model also answers the other choice and yes-or-no questions in your agent, one open model on your own hardware can handle extraction, grounding, and the agent's other decisions.
+Without modifications Strands Decider v2 matches specialized text extraction models. On 1,100 questions from six public datasets, the 26B-A4B model (26B parameters, 4B active) reaches a mean token F1 of 81.9. Drex Max Locate, a commercial model trained for extraction, publishes 81.5 on the same datasets. On photos, the same model finds 80.2% of the RefCOCO targets at IoU 0.5. Because the same model also answers the other choice and yes-or-no questions in your agent, one open model on your own hardware can handle extraction, grounding, and the agent's other decisions.
 
-The [Strands Decider repository](https://github.com/strands-labs/strands-decider) has one example for each recipe: text spans, page boxes, and photo boxes. Each example is a short Python script that sends ordinary [`choice` and `noul` questions](/docs/labs/strands-decider/introduction/#question-types) to the Decider server. The scripts are also a reference for how to adapt the recipes to your own use case. To try it without installing anything, open the [Strands Decider v2 playground](https://huggingface.co/spaces/StrandsAgents/strands-decider-v2-playground) on Hugging Face. Paste in a contract or upload a photo, and the playground highlights the words or draws the box that the 26B-A4B model chose, with the probability of each option.
+The recipes are in the [Strands Decider repository](https://github.com/strands-labs/strands-decider) today, with one example for each: text spans, page boxes, and photo boxes. Each example is a short Python script that sends ordinary [`choice` and `noul` questions](/docs/labs/strands-decider/introduction/#question-types) to the Decider server. The scripts are also a reference for how to adapt the recipes to your own use case. To try it without installing anything, open the [Strands Decider v2 playground](https://huggingface.co/spaces/StrandsAgents/strands-decider-v2-playground) on Hugging Face. Paste in a contract or upload a photo, and the playground highlights the words or draws the box that the 26B-A4B model chose, with the probability of each option.
 
 ## How does it work?
 
@@ -108,15 +108,15 @@ For context, we put these numbers next to the published results of three other m
 
 | Model                             | Mean token F1 | Seconds per question |
 | --------------------------------- | ------------: | -------------------: |
-| Decider v2 E2B                    |          67.2 |                 0.29 |
-| Decider v2 E4B                    |          69.7 |                 0.44 |
-| Decider v2 12B                    |          77.7 |                 0.73 |
-| Decider v2 26B-A4B                |          81.4 |                 0.79 |
-| Decider v2 31B                    |          79.4 |                 1.55 |
-| Drex Max Locate, published        |      **81.5** |            not known |
+| Decider v2 E2B                    |          66.8 |                 0.29 |
+| Decider v2 E4B                    |          69.5 |                 0.44 |
+| Decider v2 12B                    |          77.8 |                 0.73 |
+| Decider v2 26B-A4B                |      **81.9** |                 0.79 |
+| Decider v2 31B                    |          79.8 |                 1.55 |
+| Drex Max Locate, published        |          81.5 |            not known |
 | Perplexity Decider 1.3, published |          73.9 |            not known |
 
-The 26B-A4B model is level with Drex Max Locate, and the 12B model already passes Perplexity Decider 1.3, so for text a smaller model works too. We timed the examples with a server that keeps the encoded document between the three requests. The released 0.4.0 server encodes the document again for each request, and its mean F1 over the five sizes is the same (75.2 against 75.1).
+The 26B-A4B model is level with Drex Max Locate, and the 12B model already passes Perplexity Decider 1.3, so for text a smaller model works too. We timed the examples with a server that keeps the encoded document between the three requests. The released 0.4.0 server encodes the document again for each request, and its mean F1 over the five sizes is the same.
 
 **Page boxes.** Percent of fields answered right, meaning a box at IoU 0.5 for a filled field and no box for a blank one. We computed each score from the 150 filled and 50 blank fields of the run.
 
@@ -201,7 +201,7 @@ Each example shows the exact requests, the raw model answers, and the final span
 
 These are zero-shot results, and we see four directions for the next release.
 
-**Fewer requests for text.** The presence question could go into the line request, or a single request could ask over every candidate span of a document. Either change saves a round trip, but the example keeps three requests until a shorter design is as accurate.
+**Fewer requests for text.** A single request could ask over every candidate span of a document and save two round trips. Putting the presence question into the line request did not help: accuracy was about the same, but it was not faster, because a field that is not in the document then also pays for the line question. With three requests, such a field stops after the first and cheapest request.
 
 **Clicks on screenshots.** The same ruler can choose where to click on a screen. A screen element covers only a few image tokens, so the recipe looks at the whole screen first and then at a closer crop. We will publish it as an example with its own evaluation.
 
