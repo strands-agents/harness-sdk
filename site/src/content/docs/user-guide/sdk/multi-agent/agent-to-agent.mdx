@@ -75,7 +75,8 @@ The `a2a` feature adds `A2AAgent`, `A2AServer`, `A2AExecutor` and the `a2a_clien
 vended tool. It speaks A2A 1.0 over JSON-RPC through the official Rust SDK,
 [a2a-rs](https://github.com/a2aproject/a2a-rs), and `strands::a2a::types` re-exports its
 protocol types, so you need no other dependency. a2a-rs speaks A2A 1.0 only: a Rust
-client or server cannot talk to a peer that speaks only A2A 0.3.
+client or server cannot talk to a peer that speaks only A2A 0.3. A2A is new in the Rust
+SDK with this release, so there is no earlier Rust A2A code to migrate.
 
 </Tab>
 </Tabs>
@@ -260,8 +261,9 @@ asyncio.run(main())
 <Tab label="Rust">
 
 `stream` returns a stream of `A2AStreamEvent` items: an `A2AStreamUpdate` for each
-protocol event (a message, a task, a task status update or an artifact update), then
-one `A2AResult` carrying the final `AgentResult`. Reading the stream uses `StreamExt`
+protocol event, then one `A2AResult` carrying the final `AgentResult`. The update's
+`event` is an `A2AEventData`, the A2A 1.0 `StreamResponse`: match its `Task`, `Message`,
+`StatusUpdate` and `ArtifactUpdate` variants. Reading the stream uses `StreamExt`
 from the `futures` crate (`cargo add futures`).
 
 ```rust
