@@ -300,6 +300,7 @@ async fn lets_the_retryable_classifier_expand_the_retryable_set() {
             .max_attempts(3)
             .backoff(Arc::new(ConstantBackoff::new(ConstantBackoffOptions { delay: ms(10) })))
             .is_retryable(classify)
+            .should_backoff(ShouldBackoff::new(|error: &Error| error.to_string() != "custom"))
             .build(),
     )
     .unwrap();
@@ -308,6 +309,8 @@ async fn lets_the_retryable_classifier_expand_the_retryable_set() {
     assert!(run(&strategy, failed(&error, 1), &sleeper).await);
     let throttle = throttled("x");
     assert!(run(&strategy, failed(&throttle, 1), &sleeper).await);
+    // The should_backoff option lets the custom error skip the wait.
+    assert_eq!(sleeper.calls(), [Duration::ZERO, ms(10)]);
 }
 
 struct PickyStrategy(DefaultModelRetryStrategy);

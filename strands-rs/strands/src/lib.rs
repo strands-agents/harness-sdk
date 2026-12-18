@@ -268,6 +268,7 @@ pub use retry::{
     BackoffContext, BackoffStrategy, ConstantBackoff, ConstantBackoffOptions, DefaultModelRetryStrategy,
     DefaultModelRetryStrategyOptions, ExponentialBackoff, ExponentialBackoffOptions, IsRetryable, JitterKind,
     LinearBackoff, LinearBackoffOptions, ModelRetryContext, ModelRetryStrategy, RetryDecision, RetryStrategy,
+    ShouldBackoff,
 };
 pub use sandbox::{
     ExecuteOptions, ExecutionResult, ExecutionStream, ExecutionStreamItem, FileInfo, OutputFile, PosixShellSandbox,

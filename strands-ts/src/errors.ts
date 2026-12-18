@@ -122,6 +122,11 @@ export class ConcurrentInvocationError extends Error {
  */
 export class RetryableModelError extends ModelError {
   /**
+   * Whether a retry waits for the backoff delay first.
+   */
+  readonly shouldBackoff: boolean = true
+
+  /**
    * Creates a new RetryableModelError.
    *
    * @param message - Error message describing the model error
@@ -130,13 +135,6 @@ export class RetryableModelError extends ModelError {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'RetryableModelError'
-  }
-
-  /**
-   * Whether a retry waits for the backoff delay first.
-   */
-  get shouldBackoff(): boolean {
-    return true
   }
 }
 
@@ -187,6 +185,8 @@ export class ModelNetworkError extends RetryableModelError {
  * strategy retries it at once, without waiting for the backoff.
  */
 export class EmptyToolUseError extends RetryableModelError {
+  override readonly shouldBackoff = false
+
   /**
    * Creates a new EmptyToolUseError.
    *
@@ -200,10 +200,6 @@ export class EmptyToolUseError extends RetryableModelError {
   ) {
     super(message, options)
     this.name = 'EmptyToolUseError'
-  }
-
-  override get shouldBackoff(): boolean {
-    return false
   }
 }
 

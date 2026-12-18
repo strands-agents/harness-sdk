@@ -30,6 +30,11 @@ crate::callback::callback! {
     pub struct IsRetryable(Fn(&Error) -> bool);
 }
 
+crate::callback::callback! {
+    /// Decides whether a [`DefaultModelRetryStrategy`] retry waits for the backoff first.
+    pub struct ShouldBackoff(Fn(&Error) -> bool);
+}
+
 /// Options for [`DefaultModelRetryStrategy`] (`DefaultModelRetryStrategyOptions`).
 #[derive(Clone, bon::Builder)]
 pub struct DefaultModelRetryStrategyOptions {
@@ -43,6 +48,10 @@ pub struct DefaultModelRetryStrategyOptions {
     /// [`DefaultModelRetryStrategy::is_default_retryable`] inside it to extend the default set.
     #[builder(into)]
     pub is_retryable: Option<IsRetryable>,
+    /// Replaces the check of whether a retry waits for the backoff. Default
+    /// [`Error::should_backoff`], which skips the wait only for an `EmptyToolUseError`.
+    #[builder(into)]
+    pub should_backoff: Option<ShouldBackoff>,
 }
 
 impl Default for DefaultModelRetryStrategyOptions {
@@ -57,6 +66,7 @@ impl fmt::Debug for DefaultModelRetryStrategyOptions {
             .field("max_attempts", &self.max_attempts)
             .field("backoff", &self.backoff.as_ref().map(|_| "BackoffStrategy"))
             .field("is_retryable", &self.is_retryable.as_ref().map(|_| "Fn"))
+            .field("should_backoff", &self.should_backoff.as_ref().map(|_| "Fn"))
             .finish()
     }
 }
@@ -75,7 +85,8 @@ struct BudgetState {
 /// [`ModelNetworkError`](crate::ModelNetworkError) and
 /// [`EmptyToolUseError`](crate::EmptyToolUseError) are retryable; set
 /// [`DefaultModelRetryStrategyOptions::is_retryable`] to change the set. An `EmptyToolUseError` is
-/// retried at once, without the backoff, and counts toward `max_attempts`. Backoff state belongs to
+/// retried at once, without the backoff, and counts toward `max_attempts`; set
+/// [`DefaultModelRetryStrategyOptions::should_backoff`] to change which errors skip the wait. Backoff state belongs to
 /// a retry budget and resets on each budget's first attempt. One instance tracks its own state, so
 /// give each agent its own instance.
 ///
@@ -92,6 +103,7 @@ pub struct DefaultModelRetryStrategy {
     max_attempts: u32,
     backoff: Arc<dyn BackoffStrategy>,
     is_retryable: Option<IsRetryable>,
+    should_backoff: Option<ShouldBackoff>,
     state: Mutex<BudgetState>,
 }
 
@@ -115,6 +127,7 @@ impl DefaultModelRetryStrategy {
             max_attempts: options.max_attempts,
             backoff: options.backoff.unwrap_or_else(default_backoff),
             is_retryable: options.is_retryable,
+            should_backoff: options.should_backoff,
             state: Mutex::default(),
         })
     }
@@ -164,6 +177,7 @@ impl Default for DefaultModelRetryStrategy {
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             backoff: default_backoff(),
             is_retryable: None,
+            should_backoff: None,
             state: Mutex::default(),
         }
     }
@@ -195,7 +209,11 @@ impl ModelRetryStrategy for DefaultModelRetryStrategy {
             );
             return Ok(RetryDecision::NoRetry);
         }
-        let wait = if context.error.should_backoff() {
+        let should_backoff = self
+            .should_backoff
+            .as_ref()
+            .map_or_else(|| context.error.should_backoff(), |check| check(context.error));
+        let wait = if should_backoff {
             let wait = self.backoff.next_delay(&self.backoff_context());
             self.lock().last_delay = Some(wait);
             wait

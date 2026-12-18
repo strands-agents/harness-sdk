@@ -7,7 +7,7 @@ import { ModelRetryStrategy } from '../model-retry-strategy.js'
 import type { RetryDecision } from '../retry-strategy.js'
 import { ConstantBackoff, type BackoffStrategy } from '../backoff-strategy.js'
 import { AfterModelCallEvent } from '../../hooks/events.js'
-import { ModelThrottledError, ModelNetworkError, EmptyToolUseError } from '../../errors.js'
+import { ModelThrottledError, ModelNetworkError, EmptyToolUseError, RetryableModelError } from '../../errors.js'
 import { createMockAgent, invokeTrackedHook, type MockAgent } from '../../__fixtures__/agent-helpers.js'
 
 function makeErrorEvent(agent: MockAgent, error: Error, attemptCount: number): AfterModelCallEvent {
@@ -302,11 +302,19 @@ describe('DefaultModelRetryStrategy', () => {
       }
     }
     const nextDelay = vi.fn<BackoffStrategy['nextDelay']>().mockReturnValueOnce(5).mockReturnValueOnce(7)
-    const strategy = new RecordingStrategy({ maxAttempts: 4, backoff: { nextDelay } })
+    const strategy = new RecordingStrategy({ maxAttempts: 5, backoff: { nextDelay } })
     const agent = createMockAgent()
     strategy.initAgent(agent)
+    class FastError extends RetryableModelError {
+      override readonly shouldBackoff = false
+    }
 
-    const errors = [new ModelThrottledError('x'), new EmptyToolUseError(), new ModelThrottledError('x')]
+    const errors = [
+      new ModelThrottledError('x'),
+      new EmptyToolUseError(),
+      new FastError('x'),
+      new ModelThrottledError('x'),
+    ]
     const events = [...errors, new EmptyToolUseError()].map((error, i) => makeErrorEvent(agent, error, i + 1))
     for (const event of events) {
       const pending = invokeTrackedHook(agent, event)
@@ -314,8 +322,8 @@ describe('DefaultModelRetryStrategy', () => {
       await pending
     }
 
-    expect(events.map((event) => event.retry)).toEqual([true, true, true, undefined])
-    expect(waits).toEqual([5, 0, 7])
+    expect(events.map((event) => event.retry)).toEqual([true, true, true, true, undefined])
+    expect(waits).toEqual([5, 0, 0, 7])
     // The immediate retry keeps the previous backoff delay for decorrelated jitter.
     expect(nextDelay.mock.calls.map(([context]) => context)).toEqual([
       { attempt: 1, elapsedMs: expect.any(Number) },
