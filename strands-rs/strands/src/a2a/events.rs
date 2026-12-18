@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::types::A2AEventData;
+use super::A2AEventData;
 use crate::agent::AgentResult;
 
 /// A raw A2A protocol event received from the remote agent (`A2AStreamUpdateEvent`).
@@ -76,7 +76,7 @@ mod tests {
 
     fn update() -> A2AStreamUpdateEvent {
         let event = serde_json::from_value(json!({
-            "kind": "status-update", "taskId": "task-1", "contextId": "ctx-1", "status": {"state": "working"}, "final": false
+            "statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}
         }))
         .unwrap();
         A2AStreamUpdateEvent::new(event)
@@ -93,7 +93,7 @@ mod tests {
         let A2AStreamEvent::A2AStreamUpdate(update) = event else {
             unreachable!()
         };
-        assert_eq!(update.event.kind(), "status-update");
+        assert!(matches!(update.event, A2AEventData::StatusUpdate(_)));
 
         let event = A2AStreamEvent::A2AResult(A2AResultEvent::new(result()));
         assert_eq!(event.event_type(), "a2aResultEvent");
@@ -105,7 +105,7 @@ mod tests {
             serde_json::to_value(A2AStreamEvent::A2AStreamUpdate(Box::new(update()))).unwrap(),
             json!({
                 "type": "a2aStreamUpdateEvent",
-                "event": {"kind": "status-update", "taskId": "task-1", "contextId": "ctx-1", "status": {"state": "working"}, "final": false}
+                "event": {"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}}
             })
         );
     }

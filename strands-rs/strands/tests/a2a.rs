@@ -56,7 +56,12 @@ async fn an_a2a_agent_invokes_and_streams_a_strands_server() {
     let kinds: Vec<_> = events
         .iter()
         .map(|event| match event {
-            A2AStreamEvent::A2AStreamUpdate(update) => update.event.kind(),
+            A2AStreamEvent::A2AStreamUpdate(update) => match update.event {
+                A2AEventData::Task(_) => "task",
+                A2AEventData::Message(_) => "message",
+                A2AEventData::StatusUpdate(_) => "statusUpdate",
+                A2AEventData::ArtifactUpdate(_) => "artifactUpdate",
+            },
             A2AStreamEvent::A2AResult(_) => "result",
             _ => "other",
         })
@@ -65,10 +70,11 @@ async fn an_a2a_agent_invokes_and_streams_a_strands_server() {
         kinds,
         [
             "task",
-            "artifact-update",
-            "artifact-update",
-            "artifact-update",
-            "status-update",
+            "statusUpdate",
+            "artifactUpdate",
+            "artifactUpdate",
+            "artifactUpdate",
+            "statusUpdate",
             "result"
         ]
     );
@@ -92,9 +98,8 @@ async fn the_server_stores_the_streamed_task() {
 
     let response: serde_json::Value = reqwest::Client::new()
         .post(&http.url)
-        .json(
-            &json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": {"id": task.id, "historyLength": 10}}),
-        )
+        .header("A2A-Version", "1.0")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "GetTask", "params": {"id": task.id, "historyLength": 10}}))
         .send()
         .await
         .unwrap()

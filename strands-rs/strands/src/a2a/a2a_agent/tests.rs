@@ -20,12 +20,12 @@ impl Remote {
             let base = url.get().cloned().unwrap_or_default();
             if request.method == "GET" {
                 let mut card = card.clone();
-                card["url"] = json!(format!("{base}/"));
+                card["supportedInterfaces"][0]["url"] = json!(format!("{base}/"));
                 return Reply::ok("application/json", card.to_string());
             }
             let body: JsonValue = serde_json::from_slice(&request.body).unwrap();
             let id = body["id"].clone();
-            if body["method"] == "message/stream" {
+            if body["method"] == "SendStreamingMessage" {
                 let frames: String = events
                     .iter()
                     .map(|event| format!("data: {}\n\n", json!({"jsonrpc": "2.0", "id": id, "result": event})))
@@ -75,8 +75,7 @@ fn streaming_card() -> JsonValue {
         "name": "Remote Agent",
         "description": "A remote agent for testing",
         "version": "1.0.0",
-        "protocolVersion": "0.2.0",
-        "url": "",
+        "supportedInterfaces": [{"url": "", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
         "skills": [],
@@ -85,17 +84,49 @@ fn streaming_card() -> JsonValue {
 }
 
 fn task_response() -> JsonValue {
-    json!({
-        "kind": "task",
+    json!({"task": {
         "id": "task-1",
         "contextId": "ctx-1",
-        "status": {"state": "completed"},
-        "artifacts": [{"artifactId": "art-1", "parts": [{"kind": "text", "text": "Agent response"}]}]
-    })
+        "status": {"state": "TASK_STATE_COMPLETED"},
+        "artifacts": [{"artifactId": "art-1", "parts": [{"text": "Agent response"}]}]
+    }})
+}
+
+/// A task event with these fields besides its id and context.
+fn task(fields: JsonValue) -> JsonValue {
+    let mut task = json!({"id": "task-1", "contextId": "ctx-1"});
+    let JsonValue::Object(fields) = fields else {
+        panic!("{fields}")
+    };
+    for (key, value) in fields {
+        task[key] = value;
+    }
+    json!({"task": task})
+}
+
+fn agent_message_body(text: &str) -> JsonValue {
+    json!({"messageId": "msg-1", "role": "ROLE_AGENT", "parts": [{"text": text}]})
 }
 
 fn agent_message(text: &str) -> JsonValue {
-    json!({"kind": "message", "messageId": "msg-1", "role": "agent", "parts": [{"kind": "text", "text": text}]})
+    json!({"message": agent_message_body(text)})
+}
+
+fn artifact_update(id: &str, text: &str, append: bool, last_chunk: bool) -> JsonValue {
+    let mut update = json!({"taskId": "task-1", "contextId": "ctx-1",
+        "artifact": {"artifactId": id, "parts": [{"text": text}]}, "append": append});
+    if last_chunk {
+        update["lastChunk"] = json!(true);
+    }
+    json!({"artifactUpdate": update})
+}
+
+fn status_update(state: &str, message: Option<JsonValue>) -> JsonValue {
+    let mut status = json!({"state": state});
+    if let Some(message) = message {
+        status["message"] = message;
+    }
+    json!({"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": status}})
 }
 
 async fn collect(agent: &A2AAgent, args: impl Into<InvokeArgs>) -> Vec<A2AStreamEvent> {
@@ -231,13 +262,9 @@ async fn sends_correct_parts_for_each_input() {
         let remote = Remote::streaming(vec![task_response()]).await;
         remote.agent().invoke(args).await.unwrap();
         let request = &remote.rpc_requests()[0];
-        assert_eq!(request["method"], "message/stream");
-        assert_eq!(
-            request["params"]["message"]["parts"],
-            json!([{"kind": "text", "text": expected}])
-        );
-        assert_eq!(request["params"]["message"]["role"], "user");
-        assert_eq!(request["params"]["message"]["kind"], "message");
+        assert_eq!(request["method"], "SendStreamingMessage");
+        assert_eq!(request["params"]["message"]["parts"], json!([{"text": expected}]));
+        assert_eq!(request["params"]["message"]["role"], "ROLE_USER");
     }
 }
 
@@ -287,12 +314,9 @@ async fn yields_a2a_stream_update_event_for_each_a2a_event_and_a2a_result_event_
 #[tokio::test]
 async fn yields_multiple_a2a_stream_update_events_for_streamed_artifact_chunks() {
     let remote = Remote::streaming(vec![
-        json!({"kind": "artifact-update", "taskId": "task-1", "contextId": "ctx-1",
-               "artifact": {"artifactId": "art-1", "parts": [{"kind": "text", "text": "Hello "}]}, "append": false}),
-        json!({"kind": "artifact-update", "taskId": "task-1", "contextId": "ctx-1",
-               "artifact": {"artifactId": "art-1", "parts": [{"kind": "text", "text": "World"}]}, "append": true, "lastChunk": true}),
-        json!({"kind": "status-update", "taskId": "task-1", "contextId": "ctx-1", "final": true,
-               "status": {"state": "completed", "message": agent_message("Final answer")}}),
+        artifact_update("art-1", "Hello ", false, false),
+        artifact_update("art-1", "World", true, true),
+        status_update("TASK_STATE_COMPLETED", Some(agent_message_body("Final answer"))),
     ])
     .await;
     let events = collect(&remote.agent(), "Hello").await;
@@ -317,16 +341,16 @@ async fn yields_a2a_stream_update_event_for_message_response() {
     let A2AStreamEvent::A2AStreamUpdate(update) = &events[0] else {
         panic!("{events:?}")
     };
-    assert_eq!(update.event.kind(), "message");
+    assert!(matches!(update.event, A2AEventData::Message(_)));
     assert_eq!(result_text(&events[1]), "Direct response");
 }
 
 #[tokio::test]
 async fn builds_result_from_status_update_with_completed_state() {
-    let remote = Remote::streaming(vec![json!({
-        "kind": "status-update", "taskId": "task-1", "contextId": "ctx-1", "final": true,
-        "status": {"state": "completed", "message": agent_message("Status text")}
-    })])
+    let remote = Remote::streaming(vec![status_update(
+        "TASK_STATE_COMPLETED",
+        Some(agent_message_body("Status text")),
+    )])
     .await;
     let events = collect(&remote.agent(), "Hello").await;
     assert_eq!(result_text(&events[1]), "Status text");
@@ -361,54 +385,50 @@ async fn extracts_text_from_message_response() {
 
 #[tokio::test]
 async fn joins_multiple_text_parts_from_task_artifacts() {
-    let task = json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "completed"},
-        "artifacts": [{"artifactId": "art-1", "parts": [{"kind": "text", "text": "Part 1"}, {"kind": "text", "text": "Part 2"}]}]});
+    let task = task(json!({"status": {"state": "TASK_STATE_COMPLETED"},
+        "artifacts": [{"artifactId": "art-1", "parts": [{"text": "Part 1"}, {"text": "Part 2"}]}]}));
     assert_eq!(invoke_text(vec![task]).await, "Part 1\nPart 2");
 }
 
 #[tokio::test]
 async fn joins_text_from_multiple_task_artifacts() {
-    let task = json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "completed"},
+    let task = task(json!({"status": {"state": "TASK_STATE_COMPLETED"},
     "artifacts": [
-        {"artifactId": "art-1", "parts": [{"kind": "text", "text": "First"}]},
-        {"artifactId": "art-2", "parts": [{"kind": "text", "text": "Second"}]}
-    ]});
+        {"artifactId": "art-1", "parts": [{"text": "First"}]},
+        {"artifactId": "art-2", "parts": [{"text": "Second"}]}
+    ]}));
     assert_eq!(invoke_text(vec![task]).await, "First\nSecond");
 }
 
 #[tokio::test]
 async fn falls_back_to_task_status_message_when_no_artifacts() {
-    let task = json!({"kind": "task", "id": "task-1", "contextId": "ctx-1",
-        "status": {"state": "completed", "message": agent_message("Status text")}});
+    let task = task(json!({"status": {"state": "TASK_STATE_COMPLETED", "message": agent_message_body("Status text")}}));
     assert_eq!(invoke_text(vec![task]).await, "Status text");
 }
 
 #[tokio::test]
 async fn returns_empty_text_for_task_with_no_text_content() {
-    let task = json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "completed"}});
+    let task = task(json!({"status": {"state": "TASK_STATE_COMPLETED"}}));
     assert_eq!(invoke_text(vec![task]).await, "");
 }
 
 #[tokio::test]
 async fn extracts_text_from_message_parts_ignoring_non_text_parts() {
-    let message = json!({"kind": "message", "messageId": "msg-1", "role": "agent", "parts": [
-        {"kind": "text", "text": "Hello"},
-        {"kind": "file", "file": {"uri": "file://test.txt"}},
-        {"kind": "text", "text": "World"}
-    ]});
+    let message = json!({"message": {"messageId": "msg-1", "role": "ROLE_AGENT", "parts": [
+        {"text": "Hello"},
+        {"url": "file://test.txt"},
+        {"text": "World"}
+    ]}});
     assert_eq!(invoke_text(vec![message]).await, "Hello\nWorld");
 }
 
 #[tokio::test]
 async fn accumulates_streamed_artifact_text_when_no_complete_event_has_text() {
     let remote = Remote::streaming(vec![
-        json!({"kind": "artifact-update", "taskId": "t", "contextId": "c",
-               "artifact": {"artifactId": "a", "parts": [{"kind": "text", "text": "Hel"}]}, "append": false}),
-        json!({"kind": "artifact-update", "taskId": "t", "contextId": "c",
-               "artifact": {"artifactId": "a", "parts": [{"kind": "text", "text": "lo"}]}, "append": true}),
-        json!({"kind": "artifact-update", "taskId": "t", "contextId": "c",
-               "artifact": {"artifactId": "a", "parts": [{"kind": "text", "text": ""}]}, "append": true, "lastChunk": true}),
-        json!({"kind": "status-update", "taskId": "t", "contextId": "c", "status": {"state": "completed"}, "final": true}),
+        artifact_update("a", "Hel", false, false),
+        artifact_update("a", "lo", true, false),
+        artifact_update("a", "", true, true),
+        status_update("TASK_STATE_COMPLETED", None),
     ])
     .await;
     assert_eq!(
@@ -426,18 +446,29 @@ async fn sends_message_send_when_the_card_does_not_advertise_streaming() {
     assert_eq!(events.len(), 2);
     assert_eq!(result_text(&events[1]), "Agent response");
     let requests = remote.rpc_requests();
-    assert_eq!(requests[0]["method"], "message/send");
-    assert_eq!(requests[0]["params"]["configuration"], json!({"blocking": true}));
+    assert_eq!(requests[0]["method"], "SendMessage");
 }
 
 #[tokio::test]
-async fn fails_when_the_card_offers_no_json_rpc_url() {
-    let server =
-        TestServer::start(|_| Reply::ok("application/json", json!({"name": "x", "url": ""}).to_string())).await;
+async fn fails_when_the_card_offers_no_a2a_1_0_interface() {
+    let card = json!({"name": "x", "version": "1", "capabilities": {},
+        "supportedInterfaces": [{"url": "http://x/", "protocolBinding": "GRPC", "protocolVersion": "1.0"}]});
+    let server = TestServer::start(move |_| Reply::ok("application/json", card.to_string())).await;
     let error = A2AAgent::new(server.url.as_str()).invoke("Hi").await.unwrap_err();
     assert_eq!(
         error.to_string(),
-        "No compatible transport found, available transports: JSONRPC"
+        "no compatible transport found for agent card interfaces"
+    );
+}
+
+#[tokio::test]
+async fn fails_on_an_a2a_0_3_agent_card() {
+    let card = json!({"name": "x", "url": "http://x/", "protocolVersion": "0.3.0", "capabilities": {}});
+    let server = TestServer::start(move |_| Reply::ok("application/json", card.to_string())).await;
+    let error = A2AAgent::new(server.url.as_str()).invoke("Hi").await.unwrap_err();
+    assert!(
+        error.to_string().starts_with("Failed to parse Agent Card from "),
+        "{error}"
     );
 }
 
@@ -447,12 +478,15 @@ async fn returns_a_json_rpc_error_streamed_by_the_server() {
     let url = base.clone();
     let server = TestServer::start(move |request| {
         if request.method == "GET" {
-            let card = json!({"name": "x", "url": format!("{}/", url.get().cloned().unwrap_or_default()), "capabilities": {"streaming": true}});
+            let base = url.get().cloned().unwrap_or_default();
+            let card = json!({"name": "x", "version": "1", "capabilities": {"streaming": true},
+                "supportedInterfaces": [{"url": format!("{base}/"), "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}]});
             return Reply::ok("application/json", card.to_string());
         }
+        let body: JsonValue = serde_json::from_slice(&request.body).unwrap();
         Reply::ok(
             "application/json",
-            json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "bad params"}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32602, "message": "bad params"}}).to_string(),
         )
     })
     .await;

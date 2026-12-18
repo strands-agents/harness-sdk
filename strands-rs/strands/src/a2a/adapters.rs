@@ -3,9 +3,8 @@
 
 use serde::de::DeserializeOwned;
 
-use super::types::{FileContent, FileWithBytes, FileWithUri, Part};
+use super::types::{Part, PartContent};
 use crate::mime::{to_audio_media_format, to_audio_mime_type, to_media_format, to_mime_type, wire_name};
-use crate::types::media::base64_bytes;
 use crate::types::{
     AudioBlock, AudioSource, ContentBlock, DocumentBlock, DocumentSource, ImageBlock, ImageSource, JsonValue,
     VideoBlock, VideoSource,
@@ -13,25 +12,28 @@ use crate::types::{
 
 /// Converts A2A parts to content blocks (`partsToContentBlocks`).
 ///
-/// Text parts become text blocks, files with bytes become audio, image, video or document blocks
-/// by MIME type, files by URI and data parts become descriptive text. A part that cannot be
-/// converted is skipped with a warning.
-#[must_use]
-pub fn parts_to_content_blocks(parts: &[Part]) -> Vec<ContentBlock> {
+/// Text parts become text blocks, raw parts become audio, image, video or document blocks by
+/// media type, URL parts and data parts become descriptive text. A part that cannot be converted
+/// is skipped with a warning.
+pub(crate) fn parts_to_content_blocks(parts: &[Part]) -> Vec<ContentBlock> {
     parts
         .iter()
         .filter_map(|part| {
-            let block = match part {
-                Part::Text { text, .. } => Some(ContentBlock::text(text.clone())),
-                Part::File { file, .. } => convert_file_part(file),
-                Part::Data { data, .. } => serde_json::to_string_pretty(data)
+            let block = match &part.content {
+                PartContent::Text(text) => Some(ContentBlock::text(text.clone())),
+                PartContent::Raw(bytes) => convert_raw_part(part, bytes),
+                PartContent::Url(url) => {
+                    let name = part.filename.as_deref().unwrap_or("file");
+                    Some(ContentBlock::text(format!("[File: {name} ({url})]")))
+                }
+                PartContent::Data(data) => serde_json::to_string_pretty(data)
                     .ok()
                     .map(|json| ContentBlock::text(format!("[Structured Data]\n{json}"))),
             };
             if block.is_none() {
                 tracing::warn!(
                     "part_kind=<{}> | failed to convert A2A part to content block",
-                    part.kind()
+                    part_kind(part)
                 );
             }
             block
@@ -41,21 +43,29 @@ pub fn parts_to_content_blocks(parts: &[Part]) -> Vec<ContentBlock> {
 
 /// Converts content blocks to A2A parts (`contentBlocksToParts`).
 ///
-/// Text and media blocks convert; media with bytes become base64 file parts, image URLs become
-/// URI file parts and text documents become text parts. Other blocks are skipped.
-#[must_use]
-pub fn content_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<Part> {
+/// Text and media blocks convert; media with bytes become raw parts, image URLs become URL parts
+/// and text documents become text parts. Other blocks are skipped.
+pub(crate) fn content_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<Part> {
     blocks
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text(text) => Some(Part::text(text.text.clone())),
-            ContentBlock::Image(image) => image_block_to_file_part(image),
-            ContentBlock::Video(video) => video_block_to_file_part(video),
-            ContentBlock::Audio(audio) => audio_block_to_file_part(audio),
-            ContentBlock::Document(document) => document_block_to_file_part(document),
+            ContentBlock::Image(image) => image_block_to_part(image),
+            ContentBlock::Video(video) => video_block_to_part(video),
+            ContentBlock::Audio(audio) => audio_block_to_part(audio),
+            ContentBlock::Document(document) => document_block_to_part(document),
             _ => None,
         })
         .collect()
+}
+
+fn part_kind(part: &Part) -> &'static str {
+    match part.content {
+        PartContent::Text(_) => "text",
+        PartContent::Raw(_) => "raw",
+        PartContent::Url(_) => "url",
+        PartContent::Data(_) => "data",
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,16 +77,9 @@ enum FileType {
     Unknown,
 }
 
-fn convert_file_part(file: &FileContent) -> Option<ContentBlock> {
-    let file = match file {
-        FileContent::Uri(file) => {
-            let name = file.name.as_deref().unwrap_or("file");
-            return Some(ContentBlock::text(format!("[File: {name} ({})]", file.uri)));
-        }
-        FileContent::Bytes(file) => file,
-    };
-    let bytes = base64_bytes::decode(&file.bytes).ok()?;
-    let mime_type = file.mime_type.as_deref();
+fn convert_raw_part(part: &Part, bytes: &[u8]) -> Option<ContentBlock> {
+    let bytes = bytes.to_vec();
+    let mime_type = part.media_type.as_deref();
     let file_type = file_type(mime_type);
     let format = format(mime_type, file_type);
     let block = match file_type {
@@ -84,7 +87,7 @@ fn convert_file_part(file: &FileContent) -> Option<ContentBlock> {
         FileType::Video => ContentBlock::Video(VideoBlock::new(parse_format(&format)?, VideoSource::Bytes(bytes))),
         FileType::Audio => ContentBlock::Audio(AudioBlock::new(parse_format(&format)?, AudioSource::Bytes(bytes))),
         FileType::Document | FileType::Unknown => ContentBlock::Document(DocumentBlock::new(
-            file.name.as_deref().unwrap_or("document"),
+            part.filename.as_deref().unwrap_or("document"),
             parse_format(&format)?,
             DocumentSource::Bytes(bytes),
         )),
@@ -155,43 +158,39 @@ fn normalize_mime_type(mime_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn bytes_part(bytes: &[u8], mime_type: &str) -> Part {
-    Part::file(FileWithBytes::new(base64_bytes::encode(bytes)).with_mime_type(mime_type))
+fn raw_part(bytes: &[u8], mime_type: &str) -> Part {
+    Part::raw(bytes.to_vec()).with_media_type(mime_type)
 }
 
-fn image_block_to_file_part(block: &ImageBlock) -> Option<Part> {
+fn image_block_to_part(block: &ImageBlock) -> Option<Part> {
     let mime_type = to_mime_type(&wire_name(block.format))?;
     match &block.source {
-        ImageSource::Bytes(bytes) => Some(bytes_part(bytes, mime_type)),
-        ImageSource::Url(url) => Some(Part::file(FileWithUri::new(url).with_mime_type(mime_type))),
+        ImageSource::Bytes(bytes) => Some(raw_part(bytes, mime_type)),
+        ImageSource::Url(url) => Some(Part::url(url).with_media_type(mime_type)),
         _ => None,
     }
 }
 
-fn video_block_to_file_part(block: &VideoBlock) -> Option<Part> {
+fn video_block_to_part(block: &VideoBlock) -> Option<Part> {
     let mime_type = to_mime_type(&wire_name(block.format))?;
     match &block.source {
-        VideoSource::Bytes(bytes) => Some(bytes_part(bytes, mime_type)),
+        VideoSource::Bytes(bytes) => Some(raw_part(bytes, mime_type)),
         _ => None,
     }
 }
 
-fn audio_block_to_file_part(block: &AudioBlock) -> Option<Part> {
+fn audio_block_to_part(block: &AudioBlock) -> Option<Part> {
     let AudioSource::Bytes(bytes) = &block.source else {
         tracing::warn!("source_type=<audioSourceS3Location> | unsupported audio source, skipping A2A conversion");
         return None;
     };
-    Some(bytes_part(bytes, to_audio_mime_type(&wire_name(block.format))?))
+    Some(raw_part(bytes, to_audio_mime_type(&wire_name(block.format))?))
 }
 
-fn document_block_to_file_part(block: &DocumentBlock) -> Option<Part> {
+fn document_block_to_part(block: &DocumentBlock) -> Option<Part> {
     let mime_type = to_mime_type(&wire_name(block.format))?;
     match &block.source {
-        DocumentSource::Bytes(bytes) => Some(Part::file(
-            FileWithBytes::new(base64_bytes::encode(bytes))
-                .with_mime_type(mime_type)
-                .with_name(&block.name),
-        )),
+        DocumentSource::Bytes(bytes) => Some(raw_part(bytes, mime_type).with_filename(&block.name)),
         DocumentSource::Text(text) => Some(Part::text(text.clone())),
         _ => None,
     }
@@ -203,6 +202,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::types::media::base64_bytes;
     use crate::types::{
         AudioFormat, DocumentFormat, ImageFormat, ReasoningBlock, TextBlock, ToolUseBlock, VideoFormat,
     };
@@ -233,9 +233,7 @@ mod tests {
 
     #[test]
     fn converts_text_parts_to_text_blocks() {
-        let blocks = parts_to_content_blocks(&parts(
-            json!([{"kind": "text", "text": "Hello"}, {"kind": "text", "text": "World"}]),
-        ));
+        let blocks = parts_to_content_blocks(&parts(json!([{"text": "Hello"}, {"text": "World"}])));
         assert_eq!(blocks, vec![ContentBlock::text("Hello"), ContentBlock::text("World")]);
     }
 
@@ -254,7 +252,7 @@ mod tests {
         ];
         for (mime_type, kind, format) in cases {
             let blocks = parts_to_content_blocks(&parts(
-                json!([{"kind": "file", "file": {"bytes": fake_data(), "mimeType": mime_type, "name": "test"}}]),
+                json!([{"raw": fake_data(), "mediaType": mime_type, "filename": "test"}]),
             ));
             assert_eq!(blocks.len(), 1, "{mime_type}");
             assert_eq!(kind_and_format(&blocks[0]), (kind, format.to_owned()), "{mime_type}");
@@ -266,7 +264,7 @@ mod tests {
         // TS keeps `application/octet-stream` as a document of format `octet-stream`; the Rust
         // document format enum has no such value (DIVERGENCES.md).
         let blocks = parts_to_content_blocks(&parts(
-            json!([{"kind": "file", "file": {"bytes": fake_data(), "mimeType": "application/octet-stream"}}]),
+            json!([{"raw": fake_data(), "mediaType": "application/octet-stream"}]),
         ));
         assert_eq!(blocks, Vec::new());
     }
@@ -279,9 +277,7 @@ mod tests {
             ("audio/mpeg; charset=binary", "audio", "mp3"),
         ];
         for (mime_type, kind, format) in cases {
-            let blocks = parts_to_content_blocks(&parts(
-                json!([{"kind": "file", "file": {"bytes": fake_data(), "mimeType": mime_type}}]),
-            ));
+            let blocks = parts_to_content_blocks(&parts(json!([{"raw": fake_data(), "mediaType": mime_type}])));
             assert_eq!(kind_and_format(&blocks[0]), (kind, format.to_owned()), "{mime_type}");
         }
     }
@@ -291,7 +287,7 @@ mod tests {
         // TS reads `audio/aiff` as a document of format `aiff`; the Rust document format enum has
         // no such value, so the part is skipped (DIVERGENCES.md). Either way it is not audio.
         let blocks = parts_to_content_blocks(&parts(
-            json!([{"kind": "file", "file": {"bytes": base64_bytes::encode(b"audio"), "mimeType": "audio/aiff"}}]),
+            json!([{"raw": base64_bytes::encode(b"audio"), "mediaType": "audio/aiff"}]),
         ));
         assert_eq!(blocks, Vec::new());
     }
@@ -299,13 +295,11 @@ mod tests {
     #[test]
     fn round_trips_audio_x_m4a_as_audio_block_with_audio_mp4() {
         let data = base64_bytes::encode(b"audio");
-        let blocks = parts_to_content_blocks(&parts(
-            json!([{"kind": "file", "file": {"bytes": data, "mimeType": "audio/x-m4a"}}]),
-        ));
+        let blocks = parts_to_content_blocks(&parts(json!([{"raw": data, "mediaType": "audio/x-m4a"}])));
         assert_eq!(kind_and_format(&blocks[0]), ("audio", "m4a".to_owned()));
         assert_eq!(
             to_json(&content_blocks_to_parts(&blocks)),
-            json!([{"kind": "file", "file": {"bytes": data, "mimeType": "audio/mp4"}}])
+            json!([{"raw": data, "mediaType": "audio/mp4"}])
         );
     }
 
@@ -313,12 +307,10 @@ mod tests {
     fn canonicalizes_to_audio_wav_on_round_trip() {
         let data = base64_bytes::encode(b"audio");
         for mime_type in ["audio/x-wav", "audio/wave"] {
-            let blocks = parts_to_content_blocks(&parts(
-                json!([{"kind": "file", "file": {"bytes": data, "mimeType": mime_type}}]),
-            ));
+            let blocks = parts_to_content_blocks(&parts(json!([{"raw": data, "mediaType": mime_type}])));
             assert_eq!(
                 to_json(&content_blocks_to_parts(&blocks)),
-                json!([{"kind": "file", "file": {"bytes": data, "mimeType": "audio/wav"}}]),
+                json!([{"raw": data, "mediaType": "audio/wav"}]),
                 "{mime_type}"
             );
         }
@@ -328,23 +320,23 @@ mod tests {
     fn converts_file_with_uri_to_text_block() {
         let cases = [
             (
-                json!({"uri": "https://example.com/file.txt", "name": "readme.txt"}),
+                json!({"url": "https://example.com/file.txt", "filename": "readme.txt"}),
                 "[File: readme.txt (https://example.com/file.txt)]",
             ),
             (
-                json!({"uri": "https://example.com/file.txt"}),
+                json!({"url": "https://example.com/file.txt"}),
                 "[File: file (https://example.com/file.txt)]",
             ),
         ];
         for (file, expected) in cases {
-            let blocks = parts_to_content_blocks(&parts(json!([{"kind": "file", "file": file}])));
+            let blocks = parts_to_content_blocks(&parts(json!([file])));
             assert_eq!(blocks, vec![ContentBlock::text(expected)]);
         }
     }
 
     #[test]
     fn converts_data_parts_to_text_block_with_json() {
-        let blocks = parts_to_content_blocks(&parts(json!([{"kind": "data", "data": {"key": "value", "count": 42}}])));
+        let blocks = parts_to_content_blocks(&parts(json!([{"data": {"key": "value", "count": 42}}])));
         assert_eq!(blocks.len(), 1);
         let text = blocks[0].as_text().unwrap();
         assert!(text.contains("[Structured Data]"), "{text}");
@@ -354,9 +346,9 @@ mod tests {
     #[test]
     fn handles_mixed_part_types() {
         let blocks = parts_to_content_blocks(&parts(json!([
-            {"kind": "text", "text": "Hello"},
-            {"kind": "file", "file": {"uri": "file://test.txt"}},
-            {"kind": "data", "data": {"foo": "bar"}}
+            {"text": "Hello"},
+            {"url": "file://test.txt"},
+            {"data": {"foo": "bar"}}
         ])));
         assert_eq!(blocks.len(), 3);
         assert!(blocks.iter().all(|block| matches!(block, ContentBlock::Text(_))));
@@ -372,7 +364,7 @@ mod tests {
         let blocks = [ContentBlock::text("Hello"), ContentBlock::text("World")];
         assert_eq!(
             to_json(&content_blocks_to_parts(&blocks)),
-            json!([{"kind": "text", "text": "Hello"}, {"kind": "text", "text": "World"}])
+            json!([{"text": "Hello"}, {"text": "World"}])
         );
     }
 
@@ -385,7 +377,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             to_json(&content_blocks_to_parts(&[block])),
-            json!([{"kind": "text", "text": "[Dropped] [ref: tu-1]"}])
+            json!([{"text": "[Dropped] [ref: tu-1]"}])
         );
     }
 
@@ -397,22 +389,22 @@ mod tests {
                     ImageFormat::Png,
                     ImageSource::Bytes(vec![137, 80, 78, 71]),
                 )),
-                json!({"kind": "file", "file": {"bytes": base64_bytes::encode(&[137, 80, 78, 71]), "mimeType": "image/png"}}),
+                json!({"raw": base64_bytes::encode(&[137, 80, 78, 71]), "mediaType": "image/png"}),
             ),
             (
                 ContentBlock::Image(ImageBlock::new(
                     ImageFormat::Jpeg,
                     ImageSource::Url("https://example.com/img.jpg".into()),
                 )),
-                json!({"kind": "file", "file": {"uri": "https://example.com/img.jpg", "mimeType": "image/jpeg"}}),
+                json!({"url": "https://example.com/img.jpg", "mediaType": "image/jpeg"}),
             ),
             (
                 ContentBlock::Video(VideoBlock::new(VideoFormat::Mp4, VideoSource::Bytes(vec![0, 0, 0]))),
-                json!({"kind": "file", "file": {"bytes": base64_bytes::encode(&[0, 0, 0]), "mimeType": "video/mp4"}}),
+                json!({"raw": base64_bytes::encode(&[0, 0, 0]), "mediaType": "video/mp4"}),
             ),
             (
                 ContentBlock::Audio(AudioBlock::new(AudioFormat::Mp3, AudioSource::Bytes(vec![0, 0, 0]))),
-                json!({"kind": "file", "file": {"bytes": base64_bytes::encode(&[0, 0, 0]), "mimeType": "audio/mpeg"}}),
+                json!({"raw": base64_bytes::encode(&[0, 0, 0]), "mediaType": "audio/mpeg"}),
             ),
             (
                 ContentBlock::Document(DocumentBlock::new(
@@ -420,7 +412,7 @@ mod tests {
                     DocumentFormat::Pdf,
                     DocumentSource::Bytes(vec![37, 80]),
                 )),
-                json!({"kind": "file", "file": {"bytes": base64_bytes::encode(&[37, 80]), "mimeType": "application/pdf", "name": "doc.pdf"}}),
+                json!({"raw": base64_bytes::encode(&[37, 80]), "filename": "doc.pdf", "mediaType": "application/pdf"}),
             ),
             (
                 ContentBlock::Document(DocumentBlock::new(
@@ -428,7 +420,7 @@ mod tests {
                     DocumentFormat::Txt,
                     DocumentSource::Text("Hello doc".into()),
                 )),
-                json!({"kind": "text", "text": "Hello doc"}),
+                json!({"text": "Hello doc"}),
             ),
         ];
         for (block, expected) in cases {
@@ -446,9 +438,9 @@ mod tests {
         assert_eq!(
             to_json(&content_blocks_to_parts(&blocks)),
             json!([
-                {"kind": "text", "text": "Caption"},
-                {"kind": "file", "file": {"bytes": base64_bytes::encode(&[1, 2]), "mimeType": "image/png"}},
-                {"kind": "text", "text": "End"}
+                {"text": "Caption"},
+                {"raw": base64_bytes::encode(&[1, 2]), "mediaType": "image/png"},
+                {"text": "End"}
             ])
         );
     }
@@ -460,10 +452,7 @@ mod tests {
             ContentBlock::ToolUse(ToolUseBlock::new("test", "id-1", json!({}))),
             ContentBlock::Reasoning(ReasoningBlock::new().with_text("thinking")),
         ];
-        assert_eq!(
-            to_json(&content_blocks_to_parts(&blocks)),
-            json!([{"kind": "text", "text": "Hello"}])
-        );
+        assert_eq!(to_json(&content_blocks_to_parts(&blocks)), json!([{"text": "Hello"}]));
     }
 
     #[test]

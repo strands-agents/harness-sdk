@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 
 use serde_json::json;
 
 use super::*;
-use crate::a2a::types::{FileContent, FileWithBytes, FileWithUri, Role as A2ARole};
+use crate::a2a::types::{Role as A2ARole, error_code};
 use crate::hooks::{BeforeInvocationEvent, ContentBlockEventData, ModelStreamUpdateEventData};
 use crate::models::BoxStream;
 use crate::models::streaming::{
@@ -14,33 +15,26 @@ use crate::models::{BaseModelConfig, Model, ModelRequest};
 use crate::testing::{MockModel, MockTurn};
 use crate::types::{ImageBlock, ImageFormat, ImageSource, JsonValue, Role, StopReason};
 
-/// Records every published event.
+/// The events and the error of one execution.
 #[derive(Default)]
-struct RecordingBus(StdMutex<Vec<A2AEventData>>);
-
-impl ExecutionEventBus for RecordingBus {
-    fn publish(&self, event: A2AEventData) {
-        self.0.lock().unwrap().push(event);
-    }
+struct Run {
+    events: Vec<A2AEventData>,
+    error: Option<A2AError>,
 }
 
-impl RecordingBus {
-    fn events(&self) -> Vec<A2AEventData> {
-        self.0.lock().unwrap().clone()
-    }
-
+impl Run {
     fn json(&self) -> Vec<JsonValue> {
-        self.events()
+        self.events
             .iter()
             .map(|event| serde_json::to_value(event).unwrap())
             .collect()
     }
 
     fn artifacts(&self) -> Vec<TaskArtifactUpdateEvent> {
-        self.events()
-            .into_iter()
+        self.events
+            .iter()
             .filter_map(|event| match event {
-                A2AEventData::ArtifactUpdate(update) => Some(update),
+                A2AEventData::ArtifactUpdate(update) => Some(update.clone()),
                 _ => None,
             })
             .collect()
@@ -55,19 +49,59 @@ impl RecordingBus {
                     .parts
                     .iter()
                     .filter_map(|part| part.as_text().map(str::to_owned))
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
+
+    fn unwrap(self) -> Self {
+        if let Some(error) = &self.error {
+            panic!("execution failed: {error}");
+        }
+        self
+    }
 }
 
-fn request_context(text: &str, task_id: &str) -> RequestContext {
-    let message = Message::new("msg-1", A2ARole::User, vec![Part::text(text)]);
-    RequestContext::new(task_id, "ctx-1", message)
+async fn collect(mut events: BoxStream<'static, std::result::Result<A2AEventData, A2AError>>) -> Run {
+    let mut run = Run::default();
+    while let Some(event) = events.next().await {
+        match event {
+            Ok(event) => run.events.push(event),
+            Err(error) => {
+                run.error = Some(error);
+                break;
+            }
+        }
+    }
+    run
 }
 
-fn ctx_request(context_id: &str, task_id: &str, text: &str) -> RequestContext {
-    let message = Message::new(format!("msg-{task_id}"), A2ARole::User, vec![Part::text(text)]);
-    RequestContext::new(task_id, context_id, message)
+fn executor_context(context_id: &str, task_id: &str, parts: Vec<Part>) -> ExecutorContext {
+    ExecutorContext {
+        message: Some(Message {
+            message_id: format!("msg-{task_id}"),
+            ..Message::new(A2ARole::User, parts)
+        }),
+        task_id: task_id.to_owned(),
+        stored_task: None,
+        context_id: context_id.to_owned(),
+        metadata: None,
+        user: None,
+        service_params: HashMap::new(),
+        tenant: None,
+    }
+}
+
+fn ctx_request(context_id: &str, task_id: &str, text: &str) -> ExecutorContext {
+    executor_context(context_id, task_id, vec![Part::text(text)])
+}
+
+fn request_context(text: &str, task_id: &str) -> ExecutorContext {
+    ctx_request("ctx-1", task_id, text)
+}
+
+async fn run(executor: &A2AExecutor, context: ExecutorContext) -> Run {
+    collect(executor.execute(context)).await
 }
 
 fn agent(model: MockModel) -> Agent {
@@ -125,26 +159,22 @@ fn echo_agent() -> Result<Agent> {
 #[tokio::test]
 async fn streams_text_deltas_as_artifact_chunks_and_publishes_completed_status() {
     let executor = executor(MockModel::from_turns(["Agent response"]));
-    let bus = RecordingBus::default();
-    executor
-        .execute(&request_context("Hello agent", "task-1"), &bus)
-        .await
-        .unwrap();
+    let run = run(&executor, request_context("Hello agent", "task-1")).await.unwrap();
 
-    let events = bus.json();
+    let events = run.json();
     assert_eq!(
         events[0],
-        json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "working"}})
+        json!({"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}})
     );
-    let artifacts = bus.artifacts();
+    let artifacts = run.artifacts();
     assert!(artifacts.len() >= 2);
     let first = serde_json::to_value(&artifacts[0]).unwrap();
     let artifact_id = artifacts[0].artifact.artifact_id.clone();
     assert_eq!(
         first,
         json!({
-            "kind": "artifact-update", "taskId": "task-1", "contextId": "ctx-1",
-            "artifact": {"artifactId": artifact_id, "parts": [{"kind": "text", "text": "Agent response"}]},
+            "taskId": "task-1", "contextId": "ctx-1",
+            "artifact": {"artifactId": artifact_id, "parts": [{"text": "Agent response"}]},
             "append": false
         })
     );
@@ -155,12 +185,9 @@ async fn streams_text_deltas_as_artifact_chunks_and_publishes_completed_status()
             .iter()
             .all(|update| update.artifact.artifact_id == artifact_id)
     );
-    let statuses: Vec<_> = events.iter().filter(|event| event["kind"] == "status-update").collect();
     assert_eq!(
-        statuses,
-        [
-            &json!({"kind": "status-update", "taskId": "task-1", "contextId": "ctx-1", "status": {"state": "completed"}, "final": true})
-        ]
+        events.last().unwrap(),
+        &json!({"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_COMPLETED"}}})
     );
 }
 
@@ -168,13 +195,10 @@ async fn streams_text_deltas_as_artifact_chunks_and_publishes_completed_status()
 async fn sets_append_to_true_for_subsequent_chunks_after_the_first() {
     let turn = MockTurn::content([ContentBlock::text("First"), ContentBlock::text("Second")]);
     let executor = executor(MockModel::from_turns([turn]));
-    let bus = RecordingBus::default();
-    executor
-        .execute(&request_context("Hello", "task-1"), &bus)
+    let artifacts = run(&executor, request_context("Hello", "task-1"))
         .await
-        .unwrap();
-
-    let artifacts = bus.artifacts();
+        .unwrap()
+        .artifacts();
     assert_eq!(artifacts.len(), 3);
     let appends: Vec<_> = artifacts.iter().map(|update| update.append).collect();
     assert_eq!(appends, [Some(false), Some(true), Some(true)]);
@@ -185,20 +209,8 @@ async fn sets_append_to_true_for_subsequent_chunks_after_the_first() {
 async fn converts_a2a_parts_to_content_blocks_and_passes_to_stream() {
     let model = MockModel::from_turns(["Response"]);
     let executor = executor(model.clone());
-    let message = Message::new(
-        "msg-1",
-        A2ARole::User,
-        vec![
-            Part::text("Line 1"),
-            Part::file(FileWithUri::new("file://test.txt")),
-            Part::text("Line 2"),
-        ],
-    );
-    executor
-        .execute(
-            &RequestContext::new("task-1", "ctx-1", message),
-            &RecordingBus::default(),
-        )
+    let parts = vec![Part::text("Line 1"), Part::url("file://test.txt"), Part::text("Line 2")];
+    run(&executor, executor_context("ctx-1", "task-1", parts))
         .await
         .unwrap();
 
@@ -231,23 +243,29 @@ async fn forwards_the_a2a_request_context_to_the_agent_via_invocation_state() {
     )
     .unwrap();
     let context = request_context("hello", "task-42");
-    executor.execute(&context, &RecordingBus::default()).await.unwrap();
-    assert_eq!(seen.lock().unwrap().as_ref(), Some(&context));
+    let expected = RequestContext {
+        task_id: "task-42".to_owned(),
+        context_id: "ctx-1".to_owned(),
+        user_message: context.message.clone().unwrap(),
+        task: None,
+    };
+    run(&executor, context).await.unwrap();
+    assert_eq!(seen.lock().unwrap().as_ref(), Some(&expected));
 }
 
 #[tokio::test]
 async fn re_throws_when_agent_throws_publishing_only_the_initial_task_event() {
     let turn = MockTurn::error(|| Error::other("Agent failed"));
     let executor = executor(MockModel::from_turns([turn]));
-    let bus = RecordingBus::default();
-    let error = executor
-        .execute(&request_context("Hello", "task-1"), &bus)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("Agent failed"), "{error}");
+    let run = run(&executor, request_context("Hello", "task-1")).await;
+    let error = run.error.as_ref().unwrap();
+    assert_eq!(error.code, error_code::INTERNAL_ERROR);
+    assert!(error.message.contains("Agent failed"), "{error}");
     assert_eq!(
-        bus.json(),
-        [json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "working"}})]
+        run.json(),
+        [
+            json!({"statusUpdate": {"taskId": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}})
+        ]
     );
 }
 
@@ -256,27 +274,35 @@ fn publishes_image_content_blocks_as_separate_file_artifacts() {
     // Rust providers stream text, not images, so the events come straight to the publisher, as
     // the TS test streams them from a stub agent.
     let image_bytes = vec![137, 80, 78, 71];
-    let bus = RecordingBus::default();
-    let mut publisher = ArtifactPublisher::new("task-1", "ctx-1");
+    let request = RequestContext {
+        task_id: "task-1".to_owned(),
+        context_id: "ctx-1".to_owned(),
+        user_message: Message::new(A2ARole::User, vec![Part::text("Hi")]),
+        task: None,
+    };
+    let mut publisher = ArtifactPublisher::new(&request);
+    let mut events = Vec::new();
     let delta = ModelStreamEvent::from(ModelContentBlockDeltaEvent::new(ContentBlockDelta::from(
         TextDelta::new("Here is the image:"),
     )));
-    publisher.publish(
-        &AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(delta)),
-        &bus,
+    events.extend(
+        publisher.publish(&AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(
+            delta,
+        ))),
     );
     let image = ContentBlock::Image(ImageBlock::new(
         ImageFormat::Png,
         ImageSource::Bytes(image_bytes.clone()),
     ));
-    publisher.publish(&AgentStreamEvent::ContentBlock(ContentBlockEventData::new(image)), &bus);
-    publisher.publish(
-        &AgentStreamEvent::ContentBlock(ContentBlockEventData::new(ContentBlock::text("Here is the image:"))),
-        &bus,
+    events.extend(publisher.publish(&AgentStreamEvent::ContentBlock(ContentBlockEventData::new(image))));
+    events.extend(
+        publisher.publish(&AgentStreamEvent::ContentBlock(ContentBlockEventData::new(
+            ContentBlock::text("Here is the image:"),
+        ))),
     );
-    publisher.finish(None, &bus);
+    events.extend(publisher.finish(None));
 
-    let artifacts = bus.artifacts();
+    let artifacts = Run { events, error: None }.artifacts();
     assert_eq!(artifacts.len(), 3);
     assert_eq!(artifacts[0].artifact.parts, vec![Part::text("Here is the image:")]);
     assert_ne!(artifacts[1].artifact.artifact_id, artifacts[0].artifact.artifact_id);
@@ -286,9 +312,7 @@ fn publishes_image_content_blocks_as_separate_file_artifacts() {
     );
     assert_eq!(
         artifacts[1].artifact.parts,
-        vec![Part::file(FileContent::Bytes(
-            FileWithBytes::new(crate::types::media::base64_bytes::encode(&image_bytes)).with_mime_type("image/png")
-        ))]
+        vec![Part::raw(image_bytes).with_media_type("image/png")]
     );
     assert_eq!(artifacts[2].last_chunk, Some(true));
 }
@@ -296,25 +320,21 @@ fn publishes_image_content_blocks_as_separate_file_artifacts() {
 #[tokio::test]
 async fn throws_invalid_request_when_parts_produce_no_content_blocks() {
     let executor = executor(MockModel::from_turns(["Response"]));
-    let bus = RecordingBus::default();
-    let context = RequestContext::new("task-1", "ctx-1", Message::new("msg-1", A2ARole::User, Vec::new()));
-    let error = executor.execute(&context, &bus).await.unwrap_err();
+    let run = run(&executor, executor_context("ctx-1", "task-1", Vec::new())).await;
+    let error = run.error.unwrap();
     assert_eq!(error.to_string(), "No content blocks available");
-    let Error::A2A(error) = error else { panic!("{error:?}") };
-    assert_eq!(error.code, crate::a2a::INVALID_REQUEST);
-    assert!(bus.events().is_empty());
+    assert_eq!(error.code, error_code::INVALID_REQUEST);
+    assert!(run.events.is_empty());
 }
 
 #[tokio::test]
 async fn cancel_task_throws_unsupported_operation() {
     let executor = executor(MockModel::from_turns([""]));
-    let bus = RecordingBus::default();
-    let error = executor.cancel_task("task-1", &bus).await.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Unsupported operation: Task cancellation is not supported"
-    );
-    assert!(bus.events().is_empty());
+    let run = collect(executor.cancel(request_context("Hi", "task-1"))).await;
+    let error = run.error.unwrap();
+    assert_eq!(error.code, error_code::UNSUPPORTED_OPERATION);
+    assert_eq!(error.to_string(), "Task cancellation is not supported");
+    assert!(run.events.is_empty());
 }
 
 #[test]
@@ -341,42 +361,27 @@ async fn builds_one_agent_per_context_and_reuses_it_within_a_context() {
     )
     .unwrap();
     for (context, task) in [("ctx-A", "a-1"), ("ctx-A", "a-2"), ("ctx-B", "b-1")] {
-        executor
-            .execute(&ctx_request(context, task, "hi"), &RecordingBus::default())
-            .await
-            .unwrap();
+        run(&executor, ctx_request(context, task, "hi")).await.unwrap();
     }
     assert_eq!(*built.lock().unwrap(), ["ctx-A", "ctx-B"]);
 }
 
 async fn assert_isolates_contexts(executor: &A2AExecutor) {
-    let bus = RecordingBus::default();
-    executor
-        .execute(&ctx_request("ctx-A", "a-1", "SECRET-AAAA"), &bus)
-        .await
-        .unwrap();
+    let bus = run(executor, ctx_request("ctx-A", "a-1", "SECRET-AAAA")).await.unwrap();
     assert!(
         bus.artifact_texts()
             .iter()
             .any(|text| text.contains("ECHO[1]:") && text.contains("SECRET-AAAA"))
     );
 
-    let bus = RecordingBus::default();
-    executor
-        .execute(&ctx_request("ctx-A", "a-2", "again"), &bus)
-        .await
-        .unwrap();
+    let bus = run(executor, ctx_request("ctx-A", "a-2", "again")).await.unwrap();
     assert!(
         bus.artifact_texts().iter().any(|text| text.contains("ECHO[3]:")),
         "{:?}",
         bus.artifact_texts()
     );
 
-    let bus = RecordingBus::default();
-    executor
-        .execute(&ctx_request("ctx-B", "b-1", "hello"), &bus)
-        .await
-        .unwrap();
+    let bus = run(executor, ctx_request("ctx-B", "b-1", "hello")).await.unwrap();
     let texts = bus.artifact_texts();
     assert!(texts.iter().any(|text| text.contains("ECHO[1]:")), "{texts:?}");
     assert!(!texts.iter().any(|text| text.contains("SECRET-AAAA")), "{texts:?}");
@@ -409,10 +414,7 @@ async fn evicts_the_least_recently_used_context_beyond_max_contexts() {
         ("ctx-C", "c-1"),
         ("ctx-B", "b-2"),
     ] {
-        executor
-            .execute(&ctx_request(context, task, "hi"), &RecordingBus::default())
-            .await
-            .unwrap();
+        run(&executor, ctx_request(context, task, "hi")).await.unwrap();
     }
     assert_eq!(*built.lock().unwrap(), ["ctx-A", "ctx-B", "ctx-C", "ctx-B"]);
 }
@@ -430,12 +432,11 @@ async fn serializes_requests_within_one_context() {
             .build(),
     )
     .unwrap();
-    let (first, second) = (RecordingBus::default(), RecordingBus::default());
     let (one, two) = (
         ctx_request("ctx-A", "a-1", "first"),
         ctx_request("ctx-A", "a-2", "second"),
     );
-    let (a, b) = tokio::join!(executor.execute(&one, &first), executor.execute(&two, &second));
+    let (a, b) = tokio::join!(run(&executor, one), run(&executor, two));
     a.unwrap();
     b.unwrap();
     // The second model call saw the whole first turn: the requests ran one after the other.

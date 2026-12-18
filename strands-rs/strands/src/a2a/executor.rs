@@ -1,16 +1,18 @@
-//! [`A2AExecutor`]: runs a Strands [`Agent`] for A2A requests and publishes its output as A2A
+//! [`A2AExecutor`]: runs a Strands [`Agent`] for A2A requests and streams its output as A2A
 //! events.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ::a2a_server::{AgentExecutor, ExecutorContext};
 use futures::StreamExt;
+use futures::stream::BoxStream;
 use indexmap::IndexMap;
 
+use super::A2AEventData;
 use super::adapters::{content_blocks_to_parts, parts_to_content_blocks};
-use super::error::A2AError;
 use super::types::{
-    A2AEventData, Artifact, Message, Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus, TaskStatusUpdateEvent,
+    A2AError, Artifact, Message, Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus, TaskStatusUpdateEvent,
 };
 use crate::agent::{Agent, AgentResult, InvocationState, InvokeOptions};
 use crate::error::{Error, Result};
@@ -23,19 +25,6 @@ pub const DEFAULT_MAX_CONTEXTS: usize = 1000;
 /// Builds a fresh agent for an A2A `contextId`; called once per context (`AgentFactory`).
 pub type AgentFactory = Arc<dyn Fn(&str) -> Result<Agent> + Send + Sync>;
 
-/// Receives the A2A events an execution publishes (`ExecutionEventBus`).
-pub trait ExecutionEventBus: Send + Sync {
-    /// Publishes one event.
-    fn publish(&self, event: A2AEventData);
-}
-
-impl ExecutionEventBus for futures::channel::mpsc::UnboundedSender<A2AEventData> {
-    fn publish(&self, event: A2AEventData) {
-        // A closed receiver means nobody reads the events any more.
-        let _ = self.unbounded_send(event);
-    }
-}
-
 /// The A2A request an execution serves (`RequestContext`).
 ///
 /// [`A2AExecutor`] puts it in the agent's [`InvocationState`], so hooks and tools can read it
@@ -47,25 +36,10 @@ pub struct RequestContext {
     pub task_id: String,
     /// The conversation the request belongs to. Client-supplied; not an authentication boundary.
     pub context_id: String,
-    /// The user's message, with `taskId` and `contextId` set.
+    /// The user's message.
     pub user_message: Message,
     /// The existing task the message continues, if any.
     pub task: Option<Task>,
-    /// The tasks the message refers to that the store holds.
-    pub reference_tasks: Option<Vec<Task>>,
-}
-
-impl RequestContext {
-    /// A context for a new task.
-    pub fn new(task_id: impl Into<String>, context_id: impl Into<String>, user_message: Message) -> Self {
-        Self {
-            task_id: task_id.into(),
-            context_id: context_id.into(),
-            user_message,
-            task: None,
-            reference_tasks: None,
-        }
-    }
 }
 
 /// Options for [`A2AExecutor::new`] (`A2AExecutorOptions`).
@@ -102,11 +76,12 @@ impl fmt::Debug for A2AExecutorOptions {
 
 type SharedAgent = Arc<tokio::sync::Mutex<Agent>>;
 
-/// Serves a Strands [`Agent`] over A2A (`A2AExecutor`).
+/// Serves a Strands [`Agent`] over A2A (`A2AExecutor`): the a2a-rs `AgentExecutor` behind
+/// [`A2AServer`](super::A2AServer).
 ///
-/// It converts the A2A message parts to content blocks, streams the agent and publishes its text
-/// deltas as chunks of one text artifact, non-text content blocks as their own artifacts, and a
-/// final `completed` status.
+/// It converts the A2A message parts to content blocks, streams the agent and emits a `working`
+/// status, its text deltas as chunks of one text artifact, non-text content blocks as their own
+/// artifacts, and a final `completed` status.
 ///
 /// Conversation state is kept per A2A `contextId`: the agent factory builds a dedicated agent for
 /// each context, under its own lock, so contexts run concurrently while one context's requests
@@ -128,7 +103,12 @@ type SharedAgent = Arc<tokio::sync::Mutex<Agent>>;
 /// # let _ = executor;
 /// # Ok::<(), strands::Error>(())
 /// ```
+#[derive(Clone)]
 pub struct A2AExecutor {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     factory: AgentFactory,
     contexts: Mutex<IndexMap<String, SharedAgent>>,
     max_contexts: usize,
@@ -148,46 +128,87 @@ impl A2AExecutor {
             )));
         }
         Ok(Self {
-            factory: options.agent_factory,
-            contexts: Mutex::default(),
-            max_contexts,
+            inner: Arc::new(Inner {
+                factory: options.agent_factory,
+                contexts: Mutex::default(),
+                max_contexts,
+            }),
+        })
+    }
+}
+
+impl AgentExecutor for A2AExecutor {
+    /// Runs the agent for an A2A request and streams its events (`execute`). A message without
+    /// convertible parts fails with an invalid-request [`A2AError`] before anything is emitted.
+    fn execute(&self, context: ExecutorContext) -> BoxStream<'static, std::result::Result<A2AEventData, A2AError>> {
+        let inner = self.inner.clone();
+        Box::pin(async_stream::stream! {
+            let Some(user_message) = context.message else {
+                yield Err(A2AError::invalid_request("No message provided"));
+                return;
+            };
+            let blocks = parts_to_content_blocks(&user_message.parts);
+            if blocks.is_empty() {
+                yield Err(A2AError::invalid_request("No content blocks available"));
+                return;
+            }
+            let request = RequestContext {
+                task_id: context.task_id,
+                context_id: context.context_id,
+                user_message,
+                task: context.stored_task,
+            };
+            yield Ok(status_update(&request, TaskState::Working));
+            let agent = match inner.context_agent(&request.context_id) {
+                Ok(agent) => agent,
+                Err(error) => {
+                    yield Err(to_a2a_error(error));
+                    return;
+                }
+            };
+            let mut agent = agent.lock_owned().await;
+            let invocation_state = InvocationState::new();
+            invocation_state.insert(request.clone());
+            let options = InvokeOptions {
+                invocation_state: Some(invocation_state),
+                ..InvokeOptions::default()
+            };
+            let mut publisher = ArtifactPublisher::new(&request);
+            let mut stream = agent.stream_with(blocks, options);
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(event) => {
+                        if let Some(update) = publisher.publish(&event) {
+                            yield Ok(update);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            "task_id=<{}>, error=<{error}> | error in streaming execution",
+                            request.task_id
+                        );
+                        yield Err(to_a2a_error(error));
+                        return;
+                    }
+                }
+            }
+            let result = stream.into_result();
+            for event in publisher.finish(result.as_ref()) {
+                yield Ok(event);
+            }
         })
     }
 
-    /// Runs the agent for an A2A request, publishing its events to `event_bus` (`execute`).
-    ///
-    /// # Errors
-    ///
-    /// The message has no convertible parts (an invalid-request [`A2AError`], published nothing),
-    /// the agent factory or the agent fails.
-    pub async fn execute(&self, context: &RequestContext, event_bus: &dyn ExecutionEventBus) -> Result<()> {
-        let blocks = parts_to_content_blocks(&context.user_message.parts);
-        if blocks.is_empty() {
-            return Err(A2AError::invalid_request("No content blocks available").into());
-        }
-        // The first event registers the task with the request handler's result manager.
-        event_bus.publish(
-            Task::new(
-                &context.task_id,
-                &context.context_id,
-                TaskStatus::new(TaskState::Working),
-            )
-            .into(),
-        );
-        let agent = self.context_agent(&context.context_id)?;
-        let mut agent = agent.lock().await;
-        stream_agent(&mut agent, context, blocks, event_bus).await
+    /// Cancels a running task. Not supported (`cancelTask`): the stream fails with an
+    /// unsupported-operation [`A2AError`].
+    fn cancel(&self, _context: ExecutorContext) -> BoxStream<'static, std::result::Result<A2AEventData, A2AError>> {
+        Box::pin(futures::stream::once(async {
+            Err(A2AError::unsupported_operation("Task cancellation is not supported"))
+        }))
     }
+}
 
-    /// Cancels a running task. Not supported (`cancelTask`).
-    ///
-    /// # Errors
-    ///
-    /// Always: an unsupported-operation [`A2AError`].
-    pub async fn cancel_task(&self, _task_id: &str, _event_bus: &dyn ExecutionEventBus) -> Result<()> {
-        Err(A2AError::unsupported_operation("Task cancellation is not supported").into())
-    }
-
+impl Inner {
     /// The context's agent, built on first use and moved to the most recently used end.
     fn context_agent(&self, context_id: &str) -> Result<SharedAgent> {
         if let Some(agent) = touch(&mut lock(&self.contexts), context_id) {
@@ -211,8 +232,8 @@ impl A2AExecutor {
 impl fmt::Debug for A2AExecutor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("A2AExecutor")
-            .field("contexts", &lock(&self.contexts).len())
-            .field("max_contexts", &self.max_contexts)
+            .field("contexts", &lock(&self.inner.contexts).len())
+            .field("max_contexts", &self.inner.max_contexts)
             .finish_non_exhaustive()
     }
 }
@@ -227,100 +248,99 @@ fn touch(contexts: &mut IndexMap<String, SharedAgent>, context_id: &str) -> Opti
     Some(agent)
 }
 
-/// Streams one invocation and publishes its output as artifact updates and a final status.
-async fn stream_agent(
-    agent: &mut Agent,
-    context: &RequestContext,
-    blocks: Vec<ContentBlock>,
-    event_bus: &dyn ExecutionEventBus,
-) -> Result<()> {
-    let invocation_state = InvocationState::new();
-    invocation_state.insert(context.clone());
-    let options = InvokeOptions {
-        invocation_state: Some(invocation_state),
-        ..InvokeOptions::default()
-    };
-    let mut publisher = ArtifactPublisher::new(&context.task_id, &context.context_id);
-    let mut stream = agent.stream_with(blocks, options);
-    while let Some(event) = stream.next().await {
-        let event = event.inspect_err(|error| {
-            tracing::error!(
-                "task_id=<{}>, error=<{error}> | error in streaming execution",
-                context.task_id
-            );
-        })?;
-        publisher.publish(&event, event_bus);
+/// A Strands error as the A2A error the request fails with.
+fn to_a2a_error(error: Error) -> A2AError {
+    match error {
+        Error::A2A(error) => error,
+        error => A2AError::internal(error.to_string()),
     }
-    publisher.finish(stream.into_result().as_ref(), event_bus);
-    Ok(())
+}
+
+fn status_update(request: &RequestContext, state: TaskState) -> A2AEventData {
+    A2AEventData::StatusUpdate(TaskStatusUpdateEvent {
+        task_id: request.task_id.clone(),
+        context_id: request.context_id.clone(),
+        status: TaskStatus {
+            state,
+            message: None,
+            timestamp: None,
+        },
+        metadata: None,
+    })
+}
+
+fn artifact(artifact_id: String, parts: Vec<Part>) -> Artifact {
+    Artifact {
+        artifact_id,
+        name: None,
+        description: None,
+        parts,
+        metadata: None,
+        extensions: None,
+    }
 }
 
 /// Turns agent stream events into A2A artifact updates: text deltas stream into one text
 /// artifact, other content blocks become artifacts of their own.
 struct ArtifactPublisher<'a> {
-    task_id: &'a str,
-    context_id: &'a str,
+    request: &'a RequestContext,
     artifact_id: String,
     is_first_chunk: bool,
 }
 
 impl<'a> ArtifactPublisher<'a> {
-    fn new(task_id: &'a str, context_id: &'a str) -> Self {
+    fn new(request: &'a RequestContext) -> Self {
         Self {
-            task_id,
-            context_id,
+            request,
             artifact_id: uuid::Uuid::new_v4().to_string(),
             is_first_chunk: true,
         }
     }
 
-    fn update(&self, artifact: Artifact) -> TaskArtifactUpdateEvent {
-        TaskArtifactUpdateEvent::new(self.task_id, self.context_id, artifact)
+    fn update(&self, artifact: Artifact, append: bool, last_chunk: Option<bool>) -> A2AEventData {
+        A2AEventData::ArtifactUpdate(TaskArtifactUpdateEvent {
+            task_id: self.request.task_id.clone(),
+            context_id: self.request.context_id.clone(),
+            artifact,
+            append: Some(append),
+            last_chunk,
+            metadata: None,
+        })
     }
 
-    fn publish(&mut self, event: &AgentStreamEvent, event_bus: &dyn ExecutionEventBus) {
+    fn publish(&mut self, event: &AgentStreamEvent) -> Option<A2AEventData> {
         match event {
             AgentStreamEvent::ModelStreamUpdate(update) => {
-                let Some(text) = update.text_delta() else { return };
-                let artifact = Artifact::new(&self.artifact_id, vec![Part::text(text)]);
-                event_bus.publish(self.update(artifact).with_append(!self.is_first_chunk).into());
+                let text = update.text_delta()?;
+                let artifact = artifact(self.artifact_id.clone(), vec![Part::text(text)]);
+                let update = self.update(artifact, !self.is_first_chunk, None);
                 self.is_first_chunk = false;
+                Some(update)
             }
             AgentStreamEvent::ContentBlock(block) if !matches!(block.content_block, ContentBlock::Text(_)) => {
                 let parts = content_blocks_to_parts(std::slice::from_ref(&block.content_block));
                 if parts.is_empty() {
-                    return;
+                    return None;
                 }
-                let artifact = Artifact::new(uuid::Uuid::new_v4().to_string(), parts);
-                event_bus.publish(self.update(artifact).with_append(false).with_last_chunk(true).into());
+                let artifact = artifact(uuid::Uuid::new_v4().to_string(), parts);
+                Some(self.update(artifact, false, Some(true)))
             }
-            _ => {}
+            _ => None,
         }
     }
 
-    /// Closes the text artifact and publishes the final `completed` status. Without streamed
-    /// deltas the closing chunk carries the whole answer.
-    fn finish(self, result: Option<&AgentResult>, event_bus: &dyn ExecutionEventBus) {
+    /// Closes the text artifact and emits the final `completed` status. Without streamed deltas
+    /// the closing chunk carries the whole answer.
+    fn finish(self, result: Option<&AgentResult>) -> [A2AEventData; 2] {
         let text = match result {
             Some(result) if self.is_first_chunk => result.to_string(),
             _ => String::new(),
         };
-        let artifact = Artifact::new(&self.artifact_id, vec![Part::text(text)]);
-        event_bus.publish(
-            self.update(artifact)
-                .with_append(!self.is_first_chunk)
-                .with_last_chunk(true)
-                .into(),
-        );
-        event_bus.publish(
-            TaskStatusUpdateEvent::new(
-                self.task_id,
-                self.context_id,
-                TaskStatus::new(TaskState::Completed),
-                true,
-            )
-            .into(),
-        );
+        let artifact = artifact(self.artifact_id.clone(), vec![Part::text(text)]);
+        [
+            self.update(artifact, !self.is_first_chunk, Some(true)),
+            status_update(self.request, TaskState::Completed),
+        ]
     }
 }
 

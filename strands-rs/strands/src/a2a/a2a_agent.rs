@@ -3,20 +3,29 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use std::sync::Arc;
+
+use ::a2a_client::jsonrpc::JsonRpcTransportFactory;
+use ::a2a_client::rest::RestTransportFactory;
+use ::a2a_client::{A2AClient, A2AClientFactory, Transport};
 use futures::StreamExt;
 use indexmap::IndexMap;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::json;
 use tokio::sync::OnceCell;
 
-use super::client::A2AClient;
 use super::events::{A2AResultEvent, A2AStreamEvent, A2AStreamUpdateEvent};
-use super::log_experimental_warning;
-use super::types::{A2AEventData, AgentCard, Message as A2AMessage, Part, Role as A2ARole, TaskState};
+use super::types::{
+    AgentCard, Message as A2AMessage, Part, Role as A2ARole, SendMessageRequest, SendMessageResponse,
+    TRANSPORT_PROTOCOL_JSONRPC, TaskState,
+};
+use super::{A2AEventData, log_experimental_warning, text_from_parts};
 use crate::agent::{AgentResult, InvocationState, InvokeArgs, InvokeOptions};
 use crate::error::{Error, Result};
 use crate::models::BoxStream;
 use crate::types::{ContentBlock, Message, Role, StopReason};
+
+/// Where an agent card lives relative to the agent's base URL (`AGENT_CARD_PATH`).
+const DEFAULT_AGENT_CARD_PATH: &str = ".well-known/agent-card.json";
 
 /// Configuration of an [`A2AAgent`] (`A2AAgentConfig`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
@@ -59,8 +68,9 @@ impl From<String> for A2AAgentConfig {
 /// A remote A2A agent called like a local agent (`A2AAgent`).
 ///
 /// It connects on first use: it fetches the agent card, then sends each invocation as
-/// `message/stream` (or `message/send` when the card does not advertise streaming) and returns the
-/// answer as an [`AgentResult`] with the text of the last complete event.
+/// `SendStreamingMessage` (or `SendMessage` when the card does not advertise streaming) over the
+/// card's JSON-RPC or HTTP+JSON interface, and returns the answer as an [`AgentResult`] with the
+/// text of the last complete event.
 ///
 /// ```no_run
 /// use strands::a2a::A2AAgent;
@@ -75,7 +85,13 @@ impl From<String> for A2AAgentConfig {
 pub struct A2AAgent {
     config: A2AAgentConfig,
     id: String,
-    client: OnceCell<A2AClient>,
+    client: OnceCell<Connection>,
+}
+
+/// A connected agent: its card and the a2a-rs client for the interface it negotiated.
+struct Connection {
+    card: AgentCard,
+    client: A2AClient<Box<dyn Transport>>,
 }
 
 impl A2AAgent {
@@ -102,7 +118,7 @@ impl A2AAgent {
         self.config.name.as_deref().or_else(|| {
             self.client
                 .get()
-                .map(|client| client.card().name.as_str())
+                .map(|connection| connection.card.name.as_str())
                 .filter(|name| !name.is_empty())
         })
     }
@@ -113,7 +129,7 @@ impl A2AAgent {
         self.config.description.as_deref().or_else(|| {
             self.client
                 .get()
-                .map(|client| client.card().description.as_str())
+                .map(|connection| connection.card.description.as_str())
                 .filter(|description| !description.is_empty())
         })
     }
@@ -122,9 +138,10 @@ impl A2AAgent {
     ///
     /// # Errors
     ///
-    /// The card cannot be fetched or parsed, or it offers no JSON-RPC transport.
+    /// The card cannot be fetched or parsed, or it offers no A2A 1.0 JSON-RPC or HTTP+JSON
+    /// interface.
     pub async fn get_agent_card(&self) -> Result<&AgentCard> {
-        Ok(self.client().await?.card())
+        Ok(&self.connection().await?.card)
     }
 
     /// Invokes the remote agent and returns the result, consuming [`stream`](Self::stream).
@@ -169,16 +186,26 @@ impl A2AAgent {
         let text = extract_text_from_args(&args.into());
         let invocation_state = options.invocation_state.unwrap_or_default();
         Box::pin(async_stream::stream! {
-            let client = match self.client().await {
-                Ok(client) => client,
+            let connection = match self.connection().await {
+                Ok(connection) => connection,
                 Err(error) => {
                     yield Err(error);
                     return;
                 }
             };
-            let message = A2AMessage::new(uuid::Uuid::new_v4().to_string(), A2ARole::User, vec![Part::text(text)]);
-            let params = json!({"message": message, "configuration": {"blocking": true}});
-            let mut events = client.send_message_stream(params);
+            let request = SendMessageRequest {
+                message: A2AMessage::new(A2ARole::User, vec![Part::text(text)]),
+                configuration: None,
+                metadata: None,
+                tenant: None,
+            };
+            let mut events = match connection.send(&request).await {
+                Ok(events) => events,
+                Err(error) => {
+                    yield Err(error);
+                    return;
+                }
+            };
             let mut accumulator = Accumulator::default();
             while let Some(event) = events.next().await {
                 match event {
@@ -187,7 +214,7 @@ impl A2AAgent {
                         yield Ok(A2AStreamEvent::A2AStreamUpdate(Box::new(A2AStreamUpdateEvent::new(event))));
                     }
                     Err(error) => {
-                        yield Err(error);
+                        yield Err(error.into());
                         return;
                     }
                 }
@@ -197,14 +224,68 @@ impl A2AAgent {
         })
     }
 
-    async fn client(&self) -> Result<&A2AClient> {
+    async fn connection(&self) -> Result<&Connection> {
         self.client
             .get_or_try_init(|| async {
                 log_experimental_warning();
                 let headers = header_map(self.config.headers.as_ref())?;
-                A2AClient::connect(&self.config.url, self.config.agent_card_path.as_deref(), headers).await
+                Connection::connect(&self.config.url, self.config.agent_card_path.as_deref(), headers).await
             })
             .await
+    }
+}
+
+impl Connection {
+    /// Fetches the card at `path` resolved against `base_url` and connects to its preferred
+    /// interface, JSON-RPC first. Every request carries `headers`.
+    async fn connect(base_url: &str, path: Option<&str>, headers: HeaderMap) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .map_err(|error| Error::other(format!("failed to create the HTTP client: {error}")))?;
+        let card_url = reqwest::Url::parse(base_url)
+            .and_then(|base| base.join(path.unwrap_or(DEFAULT_AGENT_CARD_PATH)))
+            .map_err(|error| Error::other(format!("Invalid agent URL '{base_url}': {error}")))?;
+        let response = http
+            .get(card_url.clone())
+            .send()
+            .await
+            .map_err(|error| Error::other(format!("Failed to fetch Agent Card from {card_url}: {error}")))?;
+        if !response.status().is_success() {
+            return Err(Error::other(format!(
+                "Failed to fetch Agent Card from {card_url}: {}",
+                response.status().as_u16()
+            )));
+        }
+        let card: AgentCard = response
+            .json()
+            .await
+            .map_err(|error| Error::other(format!("Failed to parse Agent Card from {card_url}: {error}")))?;
+        let client = A2AClientFactory::builder()
+            .no_defaults()
+            .register(Arc::new(JsonRpcTransportFactory::new(Some(http.clone()))))
+            .register(Arc::new(RestTransportFactory::new(Some(http))))
+            .preferred_bindings(vec![TRANSPORT_PROTOCOL_JSONRPC.to_owned()])
+            .build()
+            .create_from_card(&card)
+            .await?;
+        Ok(Self { card, client })
+    }
+
+    /// `SendStreamingMessage`, or one `SendMessage` when the card does not advertise streaming,
+    /// as `@a2a-js/sdk` falls back.
+    async fn send(
+        &self,
+        request: &SendMessageRequest,
+    ) -> Result<BoxStream<'static, std::result::Result<A2AEventData, super::A2AError>>> {
+        if self.card.capabilities.streaming == Some(true) {
+            return Ok(self.client.send_streaming_message(request).await?);
+        }
+        let event = match self.client.send_message(request).await? {
+            SendMessageResponse::Task(task) => A2AEventData::Task(task),
+            SendMessageResponse::Message(message) => A2AEventData::Message(message),
+        };
+        Ok(Box::pin(futures::stream::once(async { Ok(event) })))
     }
 }
 
@@ -344,11 +425,6 @@ fn extract_text_from_event(event: Option<&A2AEventData>) -> String {
             .map(|message| text_from_parts(&message.parts))
             .unwrap_or_default(),
     }
-}
-
-/// The text parts joined by newlines.
-fn text_from_parts(parts: &[Part]) -> String {
-    parts.iter().filter_map(Part::as_text).collect::<Vec<_>>().join("\n")
 }
 
 /// Ports `strands-ts/src/a2a/__tests__/a2a-agent.test.ts`, against a scripted A2A server on

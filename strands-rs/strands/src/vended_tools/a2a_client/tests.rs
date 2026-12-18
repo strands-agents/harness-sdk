@@ -7,7 +7,7 @@ use crate::tools::Tool;
 use crate::types::ToolResultStatus;
 use crate::vended_tools::test_support::{Reply, TestServer, agent, ok_json, run, text};
 
-/// A scripted A2A server answering `message/stream` with `events` over SSE.
+/// A scripted A2A server answering `SendStreamingMessage` with `events` over SSE.
 async fn remote(events: Vec<JsonValue>) -> TestServer {
     let base = Arc::new(OnceLock::<String>::new());
     let url = base.clone();
@@ -40,18 +40,17 @@ fn card(url: &str) -> JsonValue {
         "name": "Test Agent",
         "description": "A test agent",
         "version": "1.0.0",
-        "protocolVersion": "0.2.0",
-        "url": url,
+        "supportedInterfaces": [{"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
+        "capabilities": {"streaming": true},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
-        "skills": [],
-        "capabilities": {"streaming": true}
+        "skills": []
     })
 }
 
 fn completed(text: &str) -> JsonValue {
-    json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "completed"},
-           "artifacts": [{"artifactId": "art-1", "parts": [{"kind": "text", "text": text}]}]})
+    json!({"task": {"id": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_COMPLETED"},
+           "artifacts": [{"artifactId": "art-1", "parts": [{"text": text}]}]}})
 }
 
 fn tool_for(endpoints: Vec<A2AAgentConfig>) -> FunctionTool {
@@ -214,11 +213,17 @@ async fn wraps_send_errors() {
 
 #[tokio::test]
 async fn throws_when_remote_task_state_is_not_completed() {
-    for state in ["failed", "rejected", "canceled", "input-required", "auth-required"] {
-        let server = remote(vec![json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {
+    for state in [
+        "TASK_STATE_FAILED",
+        "TASK_STATE_REJECTED",
+        "TASK_STATE_CANCELED",
+        "TASK_STATE_INPUT_REQUIRED",
+        "TASK_STATE_AUTH_REQUIRED",
+    ] {
+        let server = remote(vec![json!({"task": {"id": "task-1", "contextId": "ctx-1", "status": {
             "state": state,
-            "message": {"kind": "message", "messageId": "msg-1", "role": "agent", "parts": [{"kind": "text", "text": "something went wrong"}]}
-        }})])
+            "message": {"messageId": "msg-1", "role": "ROLE_AGENT", "parts": [{"text": "something went wrong"}]}
+        }}})])
         .await;
         let text = error_text(
             &tool(&server.url),
@@ -237,7 +242,7 @@ async fn throws_when_remote_task_state_is_not_completed() {
 #[tokio::test]
 async fn throws_for_a_failed_task_with_no_status_message() {
     let server = remote(vec![
-        json!({"kind": "task", "id": "task-1", "contextId": "ctx-1", "status": {"state": "failed"}}),
+        json!({"task": {"id": "task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_FAILED"}}}),
     ])
     .await;
     let text = error_text(
@@ -248,7 +253,7 @@ async fn throws_for_a_failed_task_with_no_status_message() {
     assert_eq!(
         text,
         format!(
-            "Error: Remote agent at '{}' did not complete: task state is 'failed'.",
+            "Error: Remote agent at '{}' did not complete: task state is 'TASK_STATE_FAILED'.",
             server.url
         )
     );

@@ -11,7 +11,7 @@ use futures::StreamExt;
 use serde_json::json;
 
 use super::input::InputReader;
-use crate::a2a::types::Part;
+use crate::a2a::types::{Part, TaskState};
 use crate::a2a::{A2AAgent, A2AAgentConfig, A2AEventData, A2AStreamEvent};
 use crate::error::Result;
 use crate::tools::{FunctionTool, ToolError};
@@ -171,7 +171,7 @@ async fn send_message(agent: &A2AAgent, message: &str) -> std::result::Result<Js
                     A2AEventData::StatusUpdate(update) => &update.status,
                     _ => continue,
                 };
-                task_state = Some(status.state);
+                task_state = Some(status.state.clone());
                 status_text = status
                     .message
                     .as_ref()
@@ -189,17 +189,25 @@ async fn send_message(agent: &A2AAgent, message: &str) -> std::result::Result<Js
         }
     }
     let result = result.ok_or_else(|| failed(crate::Error::other("A2A stream ended without a result")))?;
-    if let Some(state) = task_state.filter(|state| state.as_str() != "completed") {
+    if let Some(state) = task_state.filter(|state| *state != TaskState::Completed) {
         return Err(ToolError::msg(
             format!(
                 "Remote agent at '{}' did not complete: task state is '{}'. {status_text}",
                 agent.id(),
-                state.as_str()
+                state_name(&state)
             )
             .trim_end(),
         ));
     }
     Ok(json!({"message": {"role": "assistant", "content": result.last_message().content}}))
+}
+
+/// The wire name of a task state, such as `TASK_STATE_INPUT_REQUIRED`.
+fn state_name(state: &TaskState) -> String {
+    serde_json::to_value(state)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// Ports `strands-ts/src/vended-tools/a2a-client/__tests__/a2a-client.test.ts`, against a scripted

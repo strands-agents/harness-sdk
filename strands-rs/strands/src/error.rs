@@ -135,7 +135,7 @@ impl Error {
             #[cfg(feature = "mcp")]
             Self::Mcp(error) => error.name(),
             #[cfg(feature = "a2a")]
-            Self::A2A(_) => crate::a2a::A2AError::NAME,
+            Self::A2A(_) => "A2AError",
             Self::Interrupt(_) => "InterruptError",
             Self::Other(_) => "Error",
         }
