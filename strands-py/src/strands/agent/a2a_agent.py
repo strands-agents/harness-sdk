@@ -222,7 +222,8 @@ class A2AAgent(AgentBase):
         Yields:
             Configured A2A client instance.
         """
-        agent_card = await self.get_agent_card()
+        # A 0.2.x card speaks the 0.3 JSON-RPC methods, so the client reads it as 0.3; the cached card stays as served.
+        agent_card = _compat.client_card(await self.get_agent_card())
 
         # Each client is closed after its message, and an ``httpx_client`` that came in through a
         # ``ClientConfig`` stays open; ``client_session`` resolves how each a2a-sdk line closes.

@@ -33,6 +33,7 @@ __all__ = [
     "StreamItem",
     "agent_text_message",
     "card_to_dict",
+    "client_card",
     "client_session",
     "data_part",
     "file_part",
@@ -87,6 +88,7 @@ class StreamItem:
 if A2A_V1:
     from a2a.helpers import new_data_part, new_task_from_user_message, new_text_message, new_text_part
     from a2a.types import StreamResponse
+    from a2a.utils.constants import PROTOCOL_VERSION_0_3
     from a2a.utils.errors import A2AError, InternalError, InvalidParamsError, UnsupportedOperationError
     from google.protobuf.json_format import MessageToDict
 
@@ -198,6 +200,31 @@ if A2A_V1:
     def card_to_dict(card: a2a.types.AgentCard) -> dict[str, Any]:
         """Render an agent card as the JSON object its peers read."""
         result: dict[str, Any] = MessageToDict(card)
+        return result
+
+    def _below_0_3(version: str) -> bool:
+        """Return whether a protocol version such as ``"0.2.5"`` is older than 0.3; an unparsable one is not."""
+        try:
+            major, minor = (int(number) for number in version.split(".")[:2])
+        except ValueError:
+            return False
+        return (major, minor) < (0, 3)
+
+    def client_card(card: a2a.types.AgentCard) -> a2a.types.AgentCard:
+        """Return the card to build a client from: a copy that reads each interface older than 0.3 as 0.3.
+
+        The resolver maps a pre-1.0 card's top-level ``url`` to an interface that keeps the card's
+        ``protocolVersion`` and defaults ``preferredTransport`` to JSONRPC. `ClientFactory` only picks its 0.3
+        transport from 0.3 up and finds no transport for a 0.2.x card, so a 0.2.x interface is relabeled 0.3. The
+        caller's card is left as it is.
+        """
+        if not any(_below_0_3(interface.protocol_version) for interface in card.supported_interfaces):
+            return card
+        result = a2a.types.AgentCard()
+        result.CopyFrom(card)
+        for interface in result.supported_interfaces:
+            if _below_0_3(interface.protocol_version):
+                interface.protocol_version = PROTOCOL_VERSION_0_3
         return result
 
     async def send_message(client: Any, message: Message) -> AsyncIterator[A2AResponse]:
@@ -326,6 +353,10 @@ else:
         """Render an agent card as the JSON object its peers read."""
         result: dict[str, Any] = card.model_dump(mode="json", exclude_none=True)
         return result
+
+    def client_card(card: a2a.types.AgentCard) -> a2a.types.AgentCard:
+        """Return the card to build a client from; a 0.3 client reads a 0.2.x card as it is."""
+        return card
 
     async def send_message(client: Any, message: Message) -> AsyncIterator[A2AResponse]:
         """Send a message through an A2A client and yield its responses."""

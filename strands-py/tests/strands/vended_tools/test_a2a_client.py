@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from typing import Any
 
+import httpx
 import pytest
 from a2a.client import ClientConfig
 from a2a.types import AgentCard
@@ -209,3 +211,31 @@ def test_import_without_protobuf_names_the_a2a_extra(monkeypatch):
 
     with pytest.raises(ImportError, match="requires the 'a2a' extra"):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+@pytest.mark.asyncio
+async def test_send_message_reaches_a_server_whose_card_declares_0_2():
+    """The tool calls an agent whose card declares 0.2.0, as a released @strands-agents/sdk agent serves it."""
+    card = {
+        **_FAKE_CARD,
+        "protocolVersion": "0.2.0",
+        "url": _ENDPOINT,
+        "skills": [],
+        "capabilities": {"streaming": False},
+    }
+    seen_methods: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=card)
+        body = json.loads(request.content)
+        seen_methods.append(body["method"])
+        reply = {"kind": "message", "messageId": "r1", "role": "agent", "parts": [{"kind": "text", "text": "Hi"}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": reply})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as httpx_client:
+        tool = make_a2a_client(allowed_endpoints=[(_ENDPOINT, ClientConfig(httpx_client=httpx_client))])
+        tru_result = await tool(operation="send_message", endpoint=_ENDPOINT, message="Hello")
+
+    assert seen_methods == ["message/send"]
+    assert tru_result["message"]["content"] == [{"text": "Hi"}]

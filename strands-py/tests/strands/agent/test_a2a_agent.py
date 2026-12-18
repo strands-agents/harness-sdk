@@ -1,10 +1,12 @@
 """Tests for A2AAgent class."""
 
+import json
 import warnings
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from a2a.client import ClientConfig
 from a2a.types import (
@@ -25,6 +27,7 @@ from a2a.types import Message as A2AMessage
 
 from strands.agent.a2a_agent import A2AAgent
 from strands.agent.agent_result import AgentResult
+from strands.multiagent.a2a import _compat
 
 
 @pytest.fixture
@@ -480,12 +483,11 @@ async def test_send_message_creates_per_call_client(a2a_agent, mock_agent_card):
 
 
 @pytest.mark.asyncio
-async def test_get_a2a_client_no_config_creates_managed_httpx():
+async def test_get_a2a_client_no_config_creates_managed_httpx(mock_agent_card):
     """Test that _get_a2a_client creates a managed httpx client when no config provided."""
-    mock_card = MagicMock(spec=AgentCard)
     agent = A2AAgent(endpoint="http://localhost:8000", timeout=600)
 
-    with patch.object(agent, "get_agent_card", return_value=mock_card):
+    with patch.object(agent, "get_agent_card", return_value=mock_agent_card):
         with patch("strands.agent.a2a_agent.httpx.AsyncClient") as mock_httpx_class:
             mock_httpx = AsyncMock()
             mock_httpx.__aenter__.return_value = mock_httpx
@@ -748,3 +750,75 @@ async def test_chunked_artifact_stream_reads_reply_once(a2a_agent, mock_agent_ca
     assert "".join(block["text"] for block in tru_result.message["content"]) == (
         "I'm Claude, an AI assistant made by Anthropic."
     )
+
+
+# === Pre-0.3 agent cards ===
+
+
+def _v0_2_server(streaming: bool, seen_methods: list[str]) -> httpx.MockTransport:
+    """Serve the 0.2.0 card a released @strands-agents/sdk agent serves, and answer its 0.3 JSON-RPC methods."""
+    card = {
+        "name": "Released TypeScript Agent",
+        "description": "Speaks 0.3 JSON-RPC behind a 0.2.0 card",
+        "version": "0.0.1",
+        "protocolVersion": "0.2.0",
+        "url": "http://a2a.test",
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [],
+        "capabilities": {"streaming": streaming},
+    }
+    reply = {
+        "kind": "message",
+        "messageId": "r1",
+        "role": "agent",
+        "parts": [{"kind": "text", "text": "Hello, witcher"}],
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=card)
+        body = json.loads(request.content)
+        seen_methods.append(body["method"])
+        result = {"jsonrpc": "2.0", "id": body["id"], "result": reply}
+        if body["method"] == "message/stream":
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=f"data: {json.dumps(result)}\n\n"
+            )
+        return httpx.Response(200, json=result)
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("streaming", "exp_method"), [(True, "message/stream"), (False, "message/send")])
+async def test_a2a_agent_reaches_a_server_whose_card_declares_0_2(streaming, exp_method):
+    """A 0.2.0 card with a top-level url and no preferredTransport is read as 0.3 and called over 0.3 JSON-RPC."""
+    seen_methods: list[str] = []
+    async with httpx.AsyncClient(transport=_v0_2_server(streaming, seen_methods)) as httpx_client:
+        agent = A2AAgent(endpoint="http://a2a.test", client_config=ClientConfig(httpx_client=httpx_client))
+        tru_result = await agent.invoke_async("Who are you?")
+        tru_card = await agent.get_agent_card()
+
+    assert seen_methods == [exp_method]
+    assert tru_result.message["content"] == [{"text": "Hello, witcher"}]
+    assert [interface.protocol_version for interface in tru_card.supported_interfaces] == ["0.2.0"]
+
+
+@pytest.mark.parametrize("version", ["1.0", "0.3", "0.3.0", "", "next"])
+def test_client_card_keeps_cards_from_0_3_up(mock_agent_card, version):
+    """A card whose interfaces are 0.3 or newer, unversioned or unparsable is used as it is."""
+    mock_agent_card.supported_interfaces[0].protocol_version = version
+
+    assert _compat.client_card(mock_agent_card) is mock_agent_card
+
+
+def test_client_card_reads_0_2_as_0_3_without_touching_the_callers_card(mock_agent_card):
+    """Each interface older than 0.3 is relabeled 0.3 on a copy."""
+    mock_agent_card.supported_interfaces[0].protocol_version = "0.2.5"
+    mock_agent_card.supported_interfaces.add(protocol_binding="JSONRPC", url="http://x", protocol_version="1.0")
+
+    tru_card = _compat.client_card(mock_agent_card)
+
+    assert [interface.protocol_version for interface in tru_card.supported_interfaces] == ["0.3", "1.0"]
+    assert mock_agent_card.supported_interfaces[0].protocol_version == "0.2.5"
