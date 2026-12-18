@@ -44,9 +44,13 @@ import type { Swarm } from '../multiagent/swarm.js'
  *   (most durable, highest I/O)
  * - `'trigger'`: only when a `snapshotTrigger` fires (or manually via `saveSnapshot`)
  *
- * Under `'invocation'` and `'message'`, guardrail redactions are persisted immediately so
- * pre-redaction content never sits at rest. Under `'trigger'`, the caller's `snapshotTrigger`
- * stays in control; redactions are only flushed if the trigger fires or `saveSnapshot` is called.
+ * Under `'invocation'` and `'message'`, a guardrail redaction is saved to `snapshot_latest`
+ * immediately. Under `'trigger'`, the caller's `snapshotTrigger` stays in control; redactions are
+ * only flushed if the trigger fires or `saveSnapshot` is called.
+ *
+ * Of the snapshots, a redaction rewrites `snapshot_latest` only. An immutable snapshot keeps what
+ * it held when it was written, so one saved before the redaction still holds the original
+ * content, and restoring it returns that content.
  */
 export type SaveLatestStrategy = 'message' | 'invocation' | 'trigger'
 
