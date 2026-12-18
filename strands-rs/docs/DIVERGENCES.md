@@ -501,20 +501,32 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ## A2A
 
+### A2A protocol version
+
+- Difference: Rust speaks A2A 1.0 only, through the official Rust SDK (a2a-rs: `a2a-lf`, `a2a-client-lf`,
+  `a2a-server-lf`). `A2AAgent` reads only a 1.0 agent card (`supportedInterfaces`) and sends `A2A-Version: 1.0`;
+  `A2AServer` refuses a request without that header (`-32009`, version not supported). TS and Python keep A2A 0.3 peers
+  working through their SDKs' 0.3 compatibility layers
+- Reason: a2a-rs has no A2A 0.3 compatibility layer, and Rust A2A was never released on 0.3
+- Wire impact: Yes: a Rust client or server cannot talk to a peer that speaks only A2A 0.3. Between 1.0 peers the card,
+  method names, parts, task states and error codes are the 1.0 ones
+
 ### A2A client configuration
 
 - Difference: `A2AAgentConfig::headers` (and the same field on an `a2a_client` endpoint) sets headers sent with every
-  request; TS takes an `@a2a-js/sdk` `ClientFactory`
-- Reason: Rust has no `@a2a-js/sdk`; headers cover bearer and API-key authentication
+  request, the card fetch included; TS takes an `@a2a-js/sdk` `ClientFactory`
+- Reason: Rust has no `@a2a-js/sdk`; headers cover bearer and API-key authentication without a dependency on a2a-rs
 - Wire impact: None
 
 ### A2A server transport
 
-- Difference: `A2AServer` exposes the agent card and `handle_json_rpc` for any HTTP server; there is no
-  `A2AExpressServer` with `serve` or `createMiddleware`, so the card's `url` is whatever `http_url` says (empty by
-  default, as the TS base `A2AServer`)
-- Reason: Library code takes no HTTP server dependency
-- Wire impact: None: the card and JSON-RPC bodies are the TS ones
+- Difference: `A2AServer::serve(listener)` serves the card at `/.well-known/agent-card.json` and JSON-RPC on `/` with
+  the a2a-rs axum routers, on a listener the caller binds; without `http_url` the card advertises the listener address,
+  as `A2AExpressServer` advertises its host and port. There is no `createMiddleware` to mount the routes in your own
+  app
+- Reason: The a2a-rs routers are `axum::Router`s, and returning one needs `axum` as a direct dependency, which is not
+  approved yet
+- Wire impact: None
 
 ### A2A executor agents
 
@@ -524,19 +536,24 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ### A2A request handling
 
-- Difference: The handler ports `@a2a-js/sdk`'s `DefaultRequestHandler` with these differences:
-  `configuration.blocking: false` runs as blocking; `tasks/resubscribe` streams the stored task and ends; a failed
-  `message/send` without an existing task reports the failed task under the request's task id (`@a2a-js/sdk` picks a
-  new id); dropping a `message/stream` response (the client disconnects) cancels the agent's invocation, where
-  `@a2a-js/sdk` lets it run on
-- Reason: Executions are driven by the response stream, not spawned, so there is no registry of live executions
-- Wire impact: None: every event has the A2A 0.3 shape
+- Difference: The a2a-rs `DefaultRequestHandler` runs each request. A failed execution reaches the caller as a JSON-RPC
+  error with the agent's message, and the stored task turns `TASK_STATE_FAILED` with the status message
+  `Internal error`; `@a2a-js/sdk` reports a failed task whose status message names the error
+- Reason: a2a-rs keeps server error details out of stored tasks
+- Wire impact: Only the text of a failed task's status message
+
+### A2A task store
+
+- Difference: A custom store implements the a2a-rs `TaskStore` trait (`create`, `update`, `get`, `list`,
+  `begin_cancel`), re-exported as `strands::a2a::TaskStore`; the `@a2a-js/sdk` store has `save` and `load`
+- Reason: The a2a-rs request handler lists tasks and cancels them atomically through the store
+- Wire impact: None
 
 ### A2A file parts
 
-- Difference: A file part whose MIME type maps to a format the Rust media enums cannot hold
+- Difference: A raw part whose media type maps to a format the Rust media enums cannot hold
   (`application/octet-stream`, `audio/aiff`, `image/tiff`) is skipped with
-  `part_kind=<file> \| failed to convert A2A part to content block`; TS builds a block with the raw MIME subtype as its
+  `part_kind=<raw> \| failed to convert A2A part to content block`; TS builds a block with the raw MIME subtype as its
   format
 - Reason: The format enums hold only the formats the providers accept
 - Wire impact: None
@@ -544,8 +561,9 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 ### `a2a_client` error text
 
 - Difference: Failures read `Failed to send message to '<url>': <error>`; TS writes `String(error)`, which prefixes the
-  JS class (`Error: ..`), and keeps the error as `cause`
-- Reason: A tool error carries its message
+  JS class (`Error: ..`), and keeps the error as `cause`. An unfinished task names its state by its A2A 1.0 wire name
+  (`task state is 'TASK_STATE_INPUT_REQUIRED'`)
+- Reason: A tool error carries its message; a2a-rs names states by their wire names
 - Wire impact: None: model-facing text only
 
 ## Context

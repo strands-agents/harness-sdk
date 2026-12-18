@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 228 |
 | Out-of-scope spec files | 81 |
 | TS cases in in-scope rows | 5731 (5443 unit, 288 integ) |
-| Ported cases | 4687 (4634 unit, 53 integ) |
+| Ported cases | 4691 (4638 unit, 53 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5704 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -2385,11 +2385,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests: `strands/src/a2a/a2a_agent/tests.rs`
 - Ported / total: 22 / 22
 - Gaps:
-  - The client talks to a scripted A2A server on localhost instead of a mocked `@a2a-js/sdk` client.
+  - The client talks to a scripted A2A 1.0 server on localhost instead of a mocked `@a2a-js/sdk` client.
   - "uses custom clientFactory when provided" checks the configured `headers` reach every request (no `ClientFactory`
     in Rust, DIVERGENCES.md).
-  - Rust adds the `message/send` fallback for a card without streaming, accumulated artifact text, a streamed JSON-RPC
-    error as `A2AError` and a card without a JSON-RPC URL
+  - Rust adds the `SendMessage` fallback for a card without streaming, accumulated artifact text, a streamed JSON-RPC
+    error as `A2AError`, a card without an A2A 1.0 interface and an A2A 0.3 card
 
 ### `src/a2a/__tests__/adapters.test.ts`
 
@@ -2399,8 +2399,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported in this PR: the 12 `extractInterruptResponses` cases of the interrupt round trip
     ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)), which landed in TS after the Rust A2A port; Rust
     ports it once A2A 1.0 lands in both SDKs, so it follows the migrated TS wire.
-  - The `application/octet-stream` row of the file-with-bytes table asserts the part is skipped: the document format
-    enum has no `octet-stream` (DIVERGENCES.md).
+  - The file parts are A2A 1.0 `raw` and `url` parts. The `application/octet-stream` row of the file-with-bytes table
+    asserts the part is skipped: the document format enum has no `octet-stream` (DIVERGENCES.md).
   - Rust also ports the four audio cases TS added after the pin (MIME parameters, unsupported audio, `audio/x-m4a` and
     `audio/wav` round trips)
 
@@ -2434,7 +2434,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     both .. are provided" (`agent_factory` is a required field), "isolates history across contexts via snapshot
     swapping" and "throws when a single agent has a sessionManager" have no counterpart.
   - The cases TS runs on a single `agent` (streaming, parts, invocation state, errors, `cancelTask`) run on an agent
-    factory.
+    factory, and read the event stream the a2a-rs `AgentExecutor` returns instead of an event bus.
   - "publishes image content blocks as separate file artifacts" feeds the stream events to the executor's artifact
     publisher, as TS streams them from a stub agent (Rust providers stream no image blocks).
   - Rust adds one context serializing concurrent requests
@@ -2448,18 +2448,23 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     ([RFC: no deprecated or Rust-only APIs](../../team/designs/0022-rust-sdk.md#decision-no-deprecated-or-rust-only-apis)):
     "throws when neither agent nor agentFactory is provided" and "throws when both agent and agentFactory are provided"
     (the single-`agent` option is left out and `agent_factory` is a required field).
-  - The card cases run on an agent factory. "accepts custom taskStore" also checks the server saves tasks to it.
-  - Rust adds the JSON-RPC handling `@a2a-js/sdk` provides in TS: `message/send`, `message/stream`, `tasks/get` with
-    `historyLength`, `tasks/cancel`, `tasks/resubscribe`, failures as failed tasks and statuses, and the JSON-RPC error
-    codes
+  - The card cases run on an agent factory and check the A2A 1.0 card (`supportedInterfaces`). "accepts custom
+    taskStore" also checks the server saves tasks to it.
+  - Rust adds requests to a served `A2AServer`: `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask` on a
+    finished task, an agent failure, a message without content and a request without `A2A-Version: 1.0`, which the
+    a2a-rs request handler refuses
 
 ### `src/a2a/__tests__/server.test.node.ts`
 
-- Rust tests: none
-- Ported / total: 0 / 6
-- Gaps: `A2AExpressServer` is Express-specific. Rust has no HTTP server dependency: `A2AServer::handle_json_rpc` and
-  `agent_card` plug into any server, and `strands/tests/support/a2a_server.rs` serves them over hyper for
-  `tests/a2a.rs`, `tests/live_a2a.rs` and the `a2a` example
+- Rust tests: `strands/src/a2a/server/tests.rs`
+- Ported / total: 4 / 6
+- Gaps:
+  - `A2AExpressServer` is `A2AServer::serve` in Rust: "builds agent card with default values" is
+    `serves_the_card_with_the_listener_address_when_http_url_is_unset`, "uses custom config values" and "uses httpUrl
+    override when provided" are `builds_agent_card_with_provided_values` (the caller binds the host and port), and
+    "accepts custom taskStore" is `accepts_custom_task_store`.
+  - Not ported: "is an instance of A2AServer" (one type in Rust) and "createMiddleware" (no router to mount yet,
+    DIVERGENCES.md)
 
 ### `src/multiagent/__tests__/{events,graph,graph.invocation-context,graph.invocation-state,graph.tracer,interrupts,nodes,plugins,snapshot,state,swarm,swarm.invocation-context,swarm.invocation-state,swarm.tracer}.test.ts`
 
@@ -2474,7 +2479,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/vended_tools/a2a_client/tests.rs`
 - Ported / total: 16 / 16
-- Gaps: Against a scripted A2A server on localhost. The three `'message'` validation cases are one test. The "wraps ..
+- Gaps: Against a scripted A2A 1.0 server on localhost; task states read as their 1.0 wire names
+  (`TASK_STATE_FAILED`). The three `'message'` validation cases are one test. The "wraps ..
   errors with cause" cases check the message: a tool error keeps the text, not the cause. Rust adds input validation
 
 ### `src/vended-tools/graph/__tests__/graph.test.ts`, `src/vended-tools/swarm/__tests__/swarm.test.ts`
@@ -2694,8 +2700,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     (`live_a2a_agent_invokes_a_rust_server`, which also covers "serves agent card at well-known endpoint"), stream
     (`live_a2a_agent_streams_a_rust_server`, covering both stream cases) and an image file part
     (`live_a2a_server_reads_an_image_sent_as_a_file_part`).
-  - Not ported: the `createMiddleware` invoke case (Express-specific; the invoke case runs on the same handler).
-  - Rust adds a raw `message/send` and the `a2a_client` tool driven by a Bedrock agent
+  - Not ported: the `createMiddleware` invoke case (no router to mount yet; the invoke case runs on the same handler).
+  - Rust adds a raw A2A 1.0 `SendMessage` and the `a2a_client` tool driven by a Bedrock agent
 
 ### `test/integ/multiagent/{graph,swarm}.test.ts`, `test/integ/multiagent/{interrupt-hook,interrupt-node,interrupt-session,session-manager}.test.node.ts`
 
