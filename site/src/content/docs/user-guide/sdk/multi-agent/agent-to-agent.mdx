@@ -51,9 +51,13 @@ To use A2A functionality with Strands, install the package with the A2A dependen
 pip install 'strands-agents[a2a]'
 ```
 
-This installs the core Strands Harness SDK along with [`a2a-sdk`](https://github.com/a2aproject/a2a-python) 1.x (`>=1.1.0,<2.0.0`).
+This installs the core Strands Harness SDK along with [`a2a-sdk`](https://github.com/a2aproject/a2a-python) 1.x. The `a2a` extra accepts `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`, so a project can stay on `a2a-sdk` 0.3 by pinning it:
 
-Moving from a release on `a2a-sdk` 0.3: code that serves an agent with `A2AServer`, calls one with `A2AAgent`, or uses the `a2a_client` tool keeps working. Code that touches A2A objects directly changes, because `a2a-sdk` 1.x models them as protobuf messages:
+```bash
+pip install 'strands-agents[a2a]' 'a2a-sdk<1'
+```
+
+The Strands API is the same on both: code that serves an agent with `A2AServer`, calls one with `A2AAgent`, or uses the `a2a_client` tool works unchanged. With `a2a-sdk` 0.3 installed, the server and `A2AAgent` speak A2A 0.3 only. The raw A2A objects that pass through follow the installed `a2a-sdk`, and `a2a-sdk` 1.x models them as protobuf messages, so code that touches them directly changes when it moves to 1.x:
 
 - `A2AAgent.stream_async` yields each protocol event as a `StreamResponse`, not as a `(Task, update)` tuple or a `Message` (see [Streaming Responses](#streaming-responses)).
 - An agent card lists its endpoints in `supported_interfaces`; there is no `url` field to read.
@@ -69,6 +73,8 @@ part = Part(root=TextPart(text="Hello"))
 from a2a.types import Part
 part = Part(text="Hello")
 ```
+
+[A2A_VERSIONS.md](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/docs/A2A_VERSIONS.md) lists everything that differs between the two `a2a-sdk` lines.
 
 </Tab>
 <Tab label="TypeScript">
@@ -252,7 +258,7 @@ it.
 <Tabs>
 <Tab label="Python">
 
-For real-time streaming of responses, use `stream_async`. It yields each A2A protocol event as `{"type": "a2a_stream", "event": StreamResponse}`, then `{"result": AgentResult}`. The reply text arrives in artifact updates:
+For real-time streaming of responses, use `stream_async`. It yields each A2A protocol event as `{"type": "a2a_stream", "event": ...}`, then `{"result": AgentResult}`. The event is a `StreamResponse` with `a2a-sdk` 1.x, and a `(Task, update)` tuple or a `Message` with 0.3. The reply text arrives in artifact updates; this example reads them with `a2a-sdk` 1.x:
 
 ```python
 import asyncio
@@ -303,7 +309,7 @@ from the `futures` crate (`cargo add futures`).
 <Tabs>
 <Tab label="Python">
 
-You can retrieve the remote agent's metadata using `get_agent_card`:
+You can retrieve the remote agent's metadata using `get_agent_card`. It returns the installed `a2a-sdk`'s `AgentCard`; this example reads a 1.x card, and a 0.3 card has its endpoint in `card.url`:
 
 ```python
 import asyncio
@@ -499,7 +505,7 @@ cargo add tokio --features macros,rt-multi-thread
 
 The server serves the agent card at `/.well-known/agent-card.json` and handles JSON-RPC requests at the root path. Streaming is supported by default.
 
-In Python, the agent card lists the JSON-RPC endpoint for A2A 1.0 and for A2A 0.3, and is also served at `/.well-known/agent.json`, so a client that still speaks 0.3 calls the server without changes. `A2AAgent` likewise calls a server that speaks either version.
+In Python with `a2a-sdk` 1.x, the agent card lists the JSON-RPC endpoint for A2A 1.0 and for A2A 0.3, so a client that still speaks 0.3 calls the server without changes, and `A2AAgent` likewise calls a server that speaks either version. With `a2a-sdk` 0.3, the server and `A2AAgent` speak A2A 0.3 only. On both, the card is also served at `/.well-known/agent.json`.
 
 ### Conversation Isolation
 
@@ -573,7 +579,7 @@ Answering an interrupt is the one flow on this page that needs the raw A2A clien
 <Tabs>
 <Tab label="Python">
 
-Use the [`a2a-sdk`](https://github.com/a2aproject/a2a-python) client. `A2AAgent` raises `ValueError` if you pass it interrupt responses. It reports a parked task as `stop_reason="interrupt"`, with the text but no interrupt ids.
+Use the [`a2a-sdk`](https://github.com/a2aproject/a2a-python) client. `A2AAgent` raises `ValueError` if you pass it interrupt responses. It reports a parked task as `stop_reason="interrupt"`, with the text but no interrupt ids. The Python examples below use `a2a-sdk` 1.x; with 0.3, build a data part as `Part(root=DataPart(data=...))` and read it from `part.root.data`.
 
 </Tab>
 <Tab label="TypeScript">
@@ -626,10 +632,10 @@ To answer, send a new message with the task's `taskId` and `contextId`, containi
 
 The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses. `false` and `0` are fine. Answer several interrupts in one message by sending one data part for each.
 
-A2A data parts carry numbers as protobuf `Value`, which has no integer type: every number is a
-double on the wire. The server turns a whole number back into an `int` before it reaches
-`response`, so a peer's `3` arrives as `3`. A peer's `3.0` also arrives as `3`; a number such as
-`1.5` stays a `float`.
+In Python with `a2a-sdk` 1.x, data parts carry numbers as protobuf `Value`, which has no integer
+type: every number is a double on the wire. The server turns a whole number back into an `int`
+before it reaches `response`, so a peer's `3` arrives as `3`. A peer's `3.0` also arrives as `3`;
+a number such as `1.5` stays a `float`. With `a2a-sdk` 0.3, a number arrives as the JSON gave it.
 
 Reading the ids off the status message and answering them:
 
@@ -684,7 +690,7 @@ The server rejects an answer it cannot bind, before the agent runs, so a refused
 <Tabs>
 <Tab label="Python">
 
-The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required` with its status message, so `GetTask` still returns the interrupts it waits on. The `a2a-sdk` client raises it as `InvalidParamsError` from `a2a.utils.errors`.
+The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required`. With `a2a-sdk` 1.x, the task keeps its status message, so `GetTask` still returns the interrupts it waits on, and the client raises the refusal as `InvalidParamsError` from `a2a.utils.errors`. With 0.3, the client raises `A2AClientJSONRPCError`, and the refused message moves the status message into the task's `history`, so keep the interrupt ids from the reply that parked the task.
 
 </Tab>
 <Tab label="TypeScript">
