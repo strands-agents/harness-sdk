@@ -26,6 +26,11 @@ export const HARNESS_LANDINGS = {
     headline: 'Start with a complete agent',
     description: 'Run with benchmarked defaults. Tune tools, context, and memory.',
     quickstart: `${harnessDocs}quickstart/`,
+    packages: [
+      { label: 'PyPI', href: 'https://pypi.org/project/strands-harness/' },
+      { label: 'npm', href: 'https://www.npmjs.com/package/@strands-agents/harness' },
+      { label: 'crates.io', href: 'https://crates.io/crates/strands-harness' },
+    ],
     exampleTitle: 'Run your first agent',
     exampleDescription:
       'Create a working agent with one import. The harness has a system prompt, shell and file tools, and web access already configured.',
@@ -78,6 +83,11 @@ agent("Summarize what this repository does.")`,
     description:
       'Start with the agent loop. Choose the model, tools, memory, and context management your application needs.',
     quickstart: `${sdkDocs}quickstart/overview/`,
+    packages: [
+      { label: 'PyPI', href: 'https://pypi.org/project/strands-agents/' },
+      { label: 'npm', href: 'https://www.npmjs.com/package/@strands-agents/sdk' },
+      { label: 'crates.io', href: 'https://crates.io/crates/strands' },
+    ],
     exampleTitle: 'Start with the agent loop',
     exampleDescription:
       'Choose a model and register a custom tool. The agent can call it to convert Celsius to Fahrenheit.',
@@ -126,7 +136,7 @@ agent("Convert 20 degrees Celsius using the tool.")`,
       },
     ],
     nextSteps: [
-      { label: 'Run the quickstart', href: `${sdkDocs}quickstart/overview/` },
+      { label: 'Read the API reference', href: '/docs/api/typescript/' },
       { label: 'Deploy to production', href: `${sdkDocs}deploy/operating-agents-in-production/` },
       { label: 'Explore Strands harness', href: '/harness/' },
     ],
