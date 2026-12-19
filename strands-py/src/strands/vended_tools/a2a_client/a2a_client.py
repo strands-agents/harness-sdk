@@ -18,6 +18,7 @@ try:
     from a2a.client import ClientConfig
 
     from ...agent.a2a_agent import A2AAgent
+    from ...multiagent.a2a._compat import card_to_dict
 except ImportError as error:
     raise ImportError("a2a_client requires the 'a2a' extra. Install with: pip install 'strands-agents[a2a]'") from error
 from ...tools.decorator import tool
@@ -145,7 +146,7 @@ async def _handle_discover(agent: A2AAgent) -> _A2AClientOutput:
     except Exception as error:
         raise A2AClientError(f"Failed to discover agent card at {agent.endpoint!r}: {error}") from error
 
-    return agent_card.model_dump(mode="json", exclude_none=True)
+    return card_to_dict(agent_card)
 
 
 async def _handle_send_message(agent: A2AAgent, message_text: str) -> _A2AClientOutput:

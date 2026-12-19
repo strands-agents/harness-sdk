@@ -7,15 +7,15 @@
  * may require breaking changes in this module.
  */
 
-import type { AgentCard, Part } from '@a2a-js/sdk'
-import type { Client as A2AClientSdk, ClientFactory as ClientFactoryType } from '@a2a-js/sdk/client'
-import { ClientFactory } from '@a2a-js/sdk/client'
+import type { AgentCard } from '@a2a-js/sdk'
+import type { Client as A2AClientSdk, ClientFactory } from '@a2a-js/sdk/client'
 import type { InvocationState, InvokableAgent, InvokeArgs, InvokeOptions } from '../types/agent.js'
 import { AgentResult } from '../types/agent.js'
 import { Message, TextBlock, type ContentBlock, type ContentBlockData, type MessageData } from '../types/messages.js'
 import { A2AStreamUpdateEvent, A2AResultEvent, type A2AEventData, type A2AStreamEvent } from './events.js'
 import { logger } from '../logging/logger.js'
 import { logExperimentalWarning } from './logging.js'
+import { loadProtocol, protocol } from './compat.js'
 
 /**
  * Configuration options for creating an A2AAgent.
@@ -31,8 +31,12 @@ export interface A2AAgentConfig {
   name?: string
   /** Optional description. If not provided, populated from the agent card after connection. */
   description?: string
-  /** Optional custom A2A ClientFactory for authenticating requests (e.g. SigV4, bearer token). */
-  clientFactory?: ClientFactoryType
+  /**
+   * Optional custom A2A ClientFactory for authenticating requests (e.g. SigV4, bearer token).
+   * The default factory also talks to A2A 0.3 peers; a custom one does so only when its card
+   * resolver and transport factories are created with `legacyCompat: { enabled: true }`.
+   */
+  clientFactory?: ClientFactory
 }
 
 /**
@@ -106,8 +110,8 @@ export class A2AAgent implements InvokableAgent {
   /**
    * Streams the remote agent execution, yielding A2A events as they arrive.
    *
-   * Yields `A2AStreamUpdateEvent` for each raw A2A protocol event (Message, Task,
-   * TaskStatusUpdateEvent, TaskArtifactUpdateEvent), followed by an `A2AResultEvent`
+   * Yields `A2AStreamUpdateEvent` for each raw A2A protocol event (a `StreamResponse` holding a
+   * Message, Task, TaskStatusUpdateEvent or TaskArtifactUpdateEvent), followed by an `A2AResultEvent`
    * containing the final result built from the last complete event.
    *
    * @param args - Arguments for invoking the agent
@@ -119,6 +123,7 @@ export class A2AAgent implements InvokableAgent {
    */
   async *stream(args: InvokeArgs, options?: InvokeOptions): AsyncGenerator<A2AStreamEvent, AgentResult, undefined> {
     const client = await this._getClient()
+    const { eventView, textRequest } = protocol()
     const text = this._extractTextFromArgs(args)
     const invocationState = options?.invocationState ?? {}
 
@@ -126,27 +131,20 @@ export class A2AAgent implements InvokableAgent {
     let lastCompleteEvent: A2AEventData | undefined
     const artifactTexts = new Map<string, string[]>()
 
-    const eventStream = client.sendMessageStream({
-      message: {
-        kind: 'message',
-        messageId: globalThis.crypto.randomUUID(),
-        role: 'user',
-        parts: [{ kind: 'text', text }],
-      },
-    })
+    const eventStream = client.sendMessageStream(textRequest(text) as Parameters<A2AClientSdk['sendMessageStream']>[0])
 
     for await (const event of eventStream) {
+      const view = eventView(event)
       lastEvent = event
-      if (this._isCompleteEvent(event)) {
+      if (view.complete) {
         lastCompleteEvent = event
       }
-      if (event.kind === 'artifact-update') {
-        const id = event.artifact.artifactId
-        if (!event.append) {
+      if (view.artifact !== undefined) {
+        const { id, append, text: chunkText } = view.artifact
+        if (!append) {
           artifactTexts.set(id, [])
         }
         const chunks = artifactTexts.get(id) ?? []
-        const chunkText = this._textFromParts(event.artifact.parts)
         if (chunkText) {
           chunks.push(chunkText)
           artifactTexts.set(id, chunks)
@@ -186,8 +184,13 @@ export class A2AAgent implements InvokableAgent {
 
     logExperimentalWarning()
 
-    const factory = this._config.clientFactory ?? new ClientFactory()
-    const client = await factory.createFromUrl(this._config.url, this._config.agentCardPath)
+    await loadProtocol()
+    const factory = this._config.clientFactory ?? ((await protocol().createDefaultClientFactory()) as ClientFactory)
+    const client = (await protocol().createClient(
+      factory,
+      this._config.url,
+      this._config.agentCardPath
+    )) as A2AClientSdk
     this._agentCard = await client.getAgentCard()
     if (this.name === undefined && this._agentCard?.name) {
       ;(this as { name?: string }).name = this._agentCard.name
@@ -236,20 +239,6 @@ export class A2AAgent implements InvokableAgent {
   }
 
   /**
-   * Checks whether an A2A streaming event represents a complete response.
-   *
-   * @param event - The A2A streaming event
-   * @returns True if the event is a terminal/complete event
-   */
-  private _isCompleteEvent(event: A2AEventData): boolean {
-    if (event.kind === 'message') return true
-    if (event.kind === 'task') return true
-    if (event.kind === 'artifact-update') return event.lastChunk === true
-    if (event.kind === 'status-update') return event.status.state === 'completed'
-    return false
-  }
-
-  /**
    * Builds an AgentResult from the final A2A streaming event.
    *
    * @param event - The final A2A event, or undefined if no events were received
@@ -277,33 +266,6 @@ export class A2AAgent implements InvokableAgent {
    * @returns Extracted text content
    */
   private _extractTextFromEvent(event: A2AEventData | undefined): string {
-    if (!event) return ''
-    if (event.kind === 'message') {
-      return this._textFromParts(event.parts)
-    }
-    if (event.kind === 'task') {
-      const parts = event.artifacts?.flatMap((a) => a.parts) ?? []
-      return this._textFromParts(parts) || this._textFromParts(event.status?.message?.parts ?? [])
-    }
-    if (event.kind === 'artifact-update') {
-      return this._textFromParts(event.artifact.parts)
-    }
-    if (event.kind === 'status-update' && event.status.message) {
-      return this._textFromParts(event.status.message.parts)
-    }
-    return ''
-  }
-
-  /**
-   * Joins text from A2A parts, filtering out non-text parts.
-   *
-   * @param parts - Array of A2A parts
-   * @returns Joined text content
-   */
-  private _textFromParts(parts: Part[]): string {
-    return parts
-      .filter((p): p is Part & { kind: 'text'; text: string } => p.kind === 'text')
-      .map((p) => p.text)
-      .join('\n')
+    return event === undefined ? '' : protocol().eventView(event).text
   }
 }

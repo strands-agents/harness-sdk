@@ -52,16 +52,18 @@ describe('A2AExpressServer', () => {
     it('builds agent card with default values', () => {
       const server = new A2AExpressServer(createTestConfig())
 
-      expect(server.agentCard).toStrictEqual({
+      expect(server.agentCard.supportedInterfaces).toStrictEqual([
+        { url: 'http://127.0.0.1:9000', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+        { url: 'http://127.0.0.1:9000', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+      ])
+      expect(server.agentCard).toMatchObject({
         name: 'Test Agent',
         description: '',
         version: '0.0.1',
-        protocolVersion: '0.2.0',
-        url: 'http://127.0.0.1:9000',
         defaultInputModes: ['text/plain'],
         defaultOutputModes: ['text/plain'],
         skills: [],
-        capabilities: { streaming: true },
+        capabilities: { streaming: true, extensions: [] },
       })
     })
 
@@ -76,27 +78,29 @@ describe('A2AExpressServer', () => {
         })
       )
 
-      expect(server.agentCard).toStrictEqual({
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual([
+        'http://0.0.0.0:8080',
+        'http://0.0.0.0:8080',
+      ])
+      expect(server.agentCard).toMatchObject({
         name: 'Test Agent',
         description: 'A helpful agent',
         version: '1.0.0',
-        protocolVersion: '0.2.0',
-        url: 'http://0.0.0.0:8080',
-        defaultInputModes: ['text/plain'],
-        defaultOutputModes: ['text/plain'],
         skills: [{ id: 'skill-1', name: 'Skill 1', description: 'A skill', tags: [] }],
-        capabilities: { streaming: true },
       })
     })
 
     it('uses httpUrl override when provided', () => {
       const server = new A2AExpressServer(createTestConfig({ httpUrl: 'https://my-agent.example.com' }))
 
-      expect(server.agentCard.url).toBe('https://my-agent.example.com')
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual([
+        'https://my-agent.example.com',
+        'https://my-agent.example.com',
+      ])
     })
 
     it('accepts custom taskStore', () => {
-      const taskStore = { save: vi.fn(), load: vi.fn() }
+      const taskStore = { save: vi.fn(), load: vi.fn(), list: vi.fn() }
       const server = new A2AExpressServer(createTestConfig({ taskStore }))
       expect(server.agentCard).toBeDefined()
     })
@@ -116,12 +120,15 @@ describe('A2AExpressServer', () => {
       expect(router.use).toHaveBeenCalledTimes(2)
       expect(router.use).toHaveBeenCalledWith('/.well-known/agent-card.json', 'agent-card-handler')
       expect(router.use).toHaveBeenCalledWith('/', 'json-rpc-handler')
+      // The compat layer lets 0.3 peers use the same routes.
       expect(mockAgentCardHandler).toHaveBeenCalledWith({
-        agentCardProvider: expect.objectContaining({ getAgentCard: expect.any(Function) }),
+        agentCardProvider: expect.any(Function),
+        legacyCompat: { enabled: true },
       })
       expect(mockJsonRpcHandler).toHaveBeenCalledWith({
         requestHandler: expect.anything(),
         userBuilder: expect.anything(),
+        legacyCompat: { enabled: true },
       })
     })
   })

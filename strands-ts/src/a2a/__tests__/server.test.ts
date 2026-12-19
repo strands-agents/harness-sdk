@@ -19,12 +19,19 @@ describe('A2AServer', () => {
         name: 'Base Agent',
         description: 'A base agent',
         version: '2.0.0',
-        protocolVersion: '0.2.0',
-        url: 'http://example.com',
+        // The JSON-RPC endpoint is advertised for 1.0 and again for 0.3 peers.
+        supportedInterfaces: [
+          { url: 'http://example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+          { url: 'http://example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+        ],
+        provider: undefined,
         defaultInputModes: ['text/plain'],
         defaultOutputModes: ['text/plain'],
         skills: [],
-        capabilities: { streaming: true },
+        capabilities: { streaming: true, extensions: [] },
+        securitySchemes: {},
+        securityRequirements: [],
+        signatures: [],
       })
     })
 
@@ -37,19 +44,40 @@ describe('A2AServer', () => {
 
       expect(server.agentCard.description).toBe('')
       expect(server.agentCard.version).toBe('0.0.1')
-      expect(server.agentCard.url).toBe('')
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual(['', ''])
       expect(server.agentCard.skills).toStrictEqual([])
     })
 
     it('accepts custom taskStore', () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
-      const taskStore = { save: vi.fn(), load: vi.fn() }
+      const taskStore = { save: vi.fn(), load: vi.fn(), list: vi.fn() }
       const server = new A2AServer({
         agent: new Agent({ model, printer: false }),
         name: 'Agent',
         taskStore,
       })
       expect(server.agentCard).toBeDefined()
+    })
+
+    it('fills the fields of a skill that the caller leaves out', () => {
+      const server = new A2AServer({
+        agent: new Agent({ model: new MockMessageModel(), printer: false }),
+        name: 'Skilled Agent',
+        skills: [{ id: 'skill-1', name: 'Skill 1', description: 'A skill', tags: ['demo'] }],
+      })
+
+      expect(server.agentCard.skills).toStrictEqual([
+        {
+          id: 'skill-1',
+          name: 'Skill 1',
+          description: 'A skill',
+          tags: ['demo'],
+          examples: [],
+          inputModes: [],
+          outputModes: [],
+          securityRequirements: [],
+        },
+      ])
     })
 
     it('builds an agent card from a factory-built representative agent', () => {

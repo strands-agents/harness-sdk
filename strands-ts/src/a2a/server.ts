@@ -13,9 +13,14 @@ import type { TaskStore, A2ARequestHandler } from '@a2a-js/sdk/server'
 import { DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
 import type { InvokableAgent } from '../types/agent.js'
 import { A2AExecutor, type AgentFactory } from './executor.js'
+import { loadProtocol } from './compat.js'
 
 /** Placeholder context id used to build a representative agent for card metadata in factory mode. */
 const AGENT_CARD_CONTEXT_ID = '__agent_card__'
+
+/** A skill to advertise in the agent card; only `id`, `name` and `description` are required. */
+export type A2AServerSkill = Pick<AgentSkill, 'id' | 'name' | 'description'> &
+  Partial<Omit<AgentSkill, 'id' | 'name' | 'description'>>
 
 /**
  * Configuration options for creating an A2AServer.
@@ -47,7 +52,7 @@ export interface A2AServerConfig {
   /** Version string for the agent card (default: '0.0.1') */
   version?: string
   /** Skills to advertise in the agent card */
-  skills?: AgentSkill[]
+  skills?: A2AServerSkill[]
   /** Task store for persisting task state */
   taskStore?: TaskStore
 }
@@ -76,6 +81,7 @@ export interface A2AServerConfig {
 export class A2AServer {
   protected _agentCard: AgentCard
   protected _requestHandler: A2ARequestHandler
+  private _cardReady: Promise<void> | undefined
 
   /**
    * Creates a new A2AServer.
@@ -92,18 +98,33 @@ export class A2AServer {
     // Build a representative agent for card metadata (via the factory in factory mode).
     const cardAgent = config.agent ?? config.agentFactory!(AGENT_CARD_CONTEXT_ID)
 
+    // The card has the 1.x shape. The JSON-RPC endpoint is advertised for 1.0 and again for 0.3: with
+    // `@a2a-js/sdk` 1.x a 0.3 client reads the 0.3 card the SDK derives from the second entry, and the
+    // 0.3 wire is served by its compat layer in `A2AExpressServer`. With 0.3 installed, `_ensureCard`
+    // adds the fields a 0.3 client reads.
     this._agentCard = {
       name: config.name,
       description: config.description ?? cardAgent.description ?? '',
       version: config.version ?? '0.0.1',
-      protocolVersion: '0.2.0',
-      url: httpUrl,
+      supportedInterfaces: [
+        { url: httpUrl, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+        { url: httpUrl, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+      ],
+      provider: undefined,
       defaultInputModes: ['text/plain'],
       defaultOutputModes: ['text/plain'],
-      skills: config.skills ?? [],
-      capabilities: {
-        streaming: true,
-      },
+      skills: (config.skills ?? []).map((skill) => ({
+        tags: [],
+        examples: [],
+        inputModes: [],
+        outputModes: [],
+        securityRequirements: [],
+        ...skill,
+      })),
+      capabilities: { streaming: true, extensions: [] },
+      securitySchemes: {},
+      securityRequirements: [],
+      signatures: [],
     }
 
     const taskStore = config.taskStore ?? new InMemoryTaskStore()
@@ -113,6 +134,16 @@ export class A2AServer {
       ...(config.maxContexts !== undefined && { maxContexts: config.maxContexts }),
     })
     this._requestHandler = new DefaultRequestHandler(this._agentCard, taskStore, executor)
+  }
+
+  /**
+   * Adapts the card to the installed `@a2a-js/sdk` major once, before it is served.
+   *
+   * @returns A promise that resolves when the card is ready
+   */
+  protected _ensureCard(): Promise<void> {
+    this._cardReady ??= loadProtocol().then((protocol) => protocol.adaptCard(this._agentCard))
+    return this._cardReady
   }
 
   /**

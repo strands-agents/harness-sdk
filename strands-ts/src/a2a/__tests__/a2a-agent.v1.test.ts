@@ -1,31 +1,43 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { A2AAgent } from '../a2a-agent.js'
 import { A2AStreamUpdateEvent, A2AResultEvent } from '../events.js'
-import type {
-  AgentCard,
-  Task,
-  Message as A2AMessage,
-  TaskArtifactUpdateEvent,
-  TaskStatusUpdateEvent,
-} from '@a2a-js/sdk'
+import { Role, TaskState } from '@a2a-js/sdk'
+import type { AgentCard, Part, StreamResponse } from '@a2a-js/sdk'
 import { TextBlock, Message } from '../../types/messages.js'
 import type { InvokeArgs } from '../../types/agent.js'
+import { dataPart, newMessage, newTask, textPart, urlPart } from '../__fixtures__/protocol-v1.js'
 
 // Mock the A2A SDK client
 const mockSendMessageStream = vi.fn()
 const mockGetAgentCard = vi.fn()
+const mockCreateFromUrl = vi.fn()
 
 vi.mock('@a2a-js/sdk/client', () => ({
   ClientFactory: class MockClientFactory {
-    async createFromUrl(): Promise<{
+    constructor(readonly options?: unknown) {}
+    async createFromUrl(...args: unknown[]): Promise<{
       sendMessageStream: typeof mockSendMessageStream
       getAgentCard: typeof mockGetAgentCard
     }> {
+      mockCreateFromUrl(this.options, ...args)
       return {
         sendMessageStream: mockSendMessageStream,
         getAgentCard: mockGetAgentCard,
       }
     }
+  },
+  ClientFactoryOptions: {
+    default: { transports: [] },
+    createFrom: (original: object, overrides: object) => ({ ...original, ...overrides }),
+  },
+  DefaultAgentCardResolver: class {
+    constructor(readonly options: unknown) {}
+  },
+  JsonRpcTransportFactory: class {
+    constructor(readonly options: unknown) {}
+  },
+  RestTransportFactory: class {
+    constructor(readonly options: unknown) {}
   },
 }))
 
@@ -33,27 +45,87 @@ const mockAgentCard: AgentCard = {
   name: 'Remote Agent',
   description: 'A remote agent for testing',
   version: '1.0.0',
-  protocolVersion: '0.2.0',
-  url: 'http://localhost:9000',
+  supportedInterfaces: [
+    { url: 'http://localhost:9000', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+  ],
+  provider: undefined,
   defaultInputModes: ['text/plain'],
   defaultOutputModes: ['text/plain'],
   skills: [],
-  capabilities: {},
+  capabilities: { extensions: [] },
+  securitySchemes: {},
+  securityRequirements: [],
+  signatures: [],
 }
 
-function createMockTaskResponse(): Task {
+function agentMessage(parts: Part[]): StreamResponse {
+  return { payload: { $case: 'message', value: newMessage('msg-1', parts, { role: Role.ROLE_AGENT }) } }
+}
+
+function taskEvent(state: TaskState, texts: string[][] = [], statusText?: string): StreamResponse {
+  const task = newTask(
+    'task-1',
+    'ctx-1',
+    state,
+    statusText === undefined ? undefined : newMessage('msg-2', [textPart(statusText)], { role: Role.ROLE_AGENT })
+  )
+  task.artifacts = texts.map((parts, index) => ({
+    artifactId: `art-${index + 1}`,
+    name: '',
+    description: '',
+    parts: parts.map((text) => textPart(text)),
+    metadata: undefined,
+    extensions: [],
+  }))
+  return { payload: { $case: 'task', value: task } }
+}
+
+function artifactEvent(text: string, append: boolean, lastChunk: boolean): StreamResponse {
   return {
-    kind: 'task',
-    id: 'task-1',
-    contextId: 'ctx-1',
-    status: { state: 'completed' },
-    artifacts: [
-      {
-        artifactId: 'art-1',
-        parts: [{ kind: 'text', text: 'Agent response' }],
+    payload: {
+      $case: 'artifactUpdate',
+      value: {
+        taskId: 'task-1',
+        contextId: 'ctx-1',
+        artifact: {
+          artifactId: 'art-1',
+          name: '',
+          description: '',
+          parts: [textPart(text)],
+          metadata: undefined,
+          extensions: [],
+        },
+        append,
+        lastChunk,
+        metadata: undefined,
       },
-    ],
+    },
   }
+}
+
+function statusEvent(state: TaskState, statusText?: string): StreamResponse {
+  return {
+    payload: {
+      $case: 'statusUpdate',
+      value: {
+        taskId: 'task-1',
+        contextId: 'ctx-1',
+        status: {
+          state,
+          message:
+            statusText === undefined
+              ? undefined
+              : newMessage('msg-1', [textPart(statusText)], { role: Role.ROLE_AGENT }),
+          timestamp: undefined,
+        },
+        metadata: undefined,
+      },
+    },
+  }
+}
+
+function createMockTaskResponse(): StreamResponse {
+  return taskEvent(TaskState.TASK_STATE_COMPLETED, [['Agent response']])
 }
 
 async function* mockStream(...events: unknown[]): AsyncGenerator<unknown, void, undefined> {
@@ -179,7 +251,7 @@ describe('A2AAgent', () => {
       expect(mockSendMessageStream).toHaveBeenCalledWith(
         expect.objectContaining({
           message: expect.objectContaining({
-            parts: [{ kind: 'text', text: expectedText }],
+            parts: [textPart(expectedText)],
           }),
         })
       )
@@ -208,6 +280,7 @@ describe('A2AAgent', () => {
       await agent.invoke('Hello')
 
       expect(customCreateFromUrl).toHaveBeenCalledWith('http://localhost:9000', undefined)
+      expect(mockCreateFromUrl).not.toHaveBeenCalled()
       expect(customGetAgentCard).toHaveBeenCalledOnce()
       expect(customSendMessageStream).toHaveBeenCalledOnce()
       // Default mock should not have been called
@@ -231,38 +304,13 @@ describe('A2AAgent', () => {
     })
 
     it('yields multiple A2AStreamUpdateEvents for streamed artifact chunks', async () => {
-      const artifactUpdate1: TaskArtifactUpdateEvent = {
-        kind: 'artifact-update',
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        artifact: { artifactId: 'art-1', parts: [{ kind: 'text', text: 'Hello ' }] },
-        append: false,
-      }
-      const artifactUpdate2: TaskArtifactUpdateEvent = {
-        kind: 'artifact-update',
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        artifact: { artifactId: 'art-1', parts: [{ kind: 'text', text: 'World' }] },
-        append: true,
-        lastChunk: true,
-      }
-      const statusUpdate: TaskStatusUpdateEvent = {
-        kind: 'status-update',
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        status: {
-          state: 'completed',
-          message: {
-            kind: 'message',
-            messageId: 'msg-1',
-            role: 'agent',
-            parts: [{ kind: 'text', text: 'Final answer' }],
-          },
-        },
-        final: true,
-      }
-
-      mockSendMessageStream.mockReturnValue(mockStream(artifactUpdate1, artifactUpdate2, statusUpdate))
+      mockSendMessageStream.mockReturnValue(
+        mockStream(
+          artifactEvent('Hello ', false, false),
+          artifactEvent('World', true, true),
+          statusEvent(TaskState.TASK_STATE_COMPLETED, 'Final answer')
+        )
+      )
       const agent = new A2AAgent({ url: 'http://localhost:9000' })
       const { events } = await collectStream(agent.stream('Hello'))
 
@@ -273,48 +321,42 @@ describe('A2AAgent', () => {
       expect(events[2]).toBeInstanceOf(A2AStreamUpdateEvent)
       expect(events[3]).toBeInstanceOf(A2AResultEvent)
 
-      // Final result built from last complete event (status-update with completed state)
+      // Final result built from last complete event (status update with completed state)
       const resultEvent = events[3] as A2AResultEvent
       expect((resultEvent.result.lastMessage.content[0] as TextBlock).text).toBe('Final answer')
     })
 
+    it('falls back to the accumulated artifact text when the last event carries none', async () => {
+      mockSendMessageStream.mockReturnValue(
+        mockStream(
+          artifactEvent('Hello ', false, false),
+          artifactEvent('World', true, false),
+          statusEvent(TaskState.TASK_STATE_WORKING)
+        )
+      )
+      const agent = new A2AAgent({ url: 'http://localhost:9000' })
+
+      const result = await agent.invoke('Hello')
+
+      expect((result.lastMessage.content[0] as TextBlock).text).toBe('Hello World')
+    })
+
     it('yields A2AStreamUpdateEvent for Message response', async () => {
-      const message: A2AMessage = {
-        kind: 'message',
-        messageId: 'msg-1',
-        role: 'agent',
-        parts: [{ kind: 'text', text: 'Direct response' }],
-      }
-      mockSendMessageStream.mockReturnValue(mockStream(message))
+      mockSendMessageStream.mockReturnValue(mockStream(agentMessage([textPart('Direct response')])))
 
       const agent = new A2AAgent({ url: 'http://localhost:9000' })
       const { events } = await collectStream(agent.stream('Hello'))
 
       expect(events).toHaveLength(2)
       expect(events[0]).toBeInstanceOf(A2AStreamUpdateEvent)
-      expect((events[0] as A2AStreamUpdateEvent).event.kind).toBe('message')
+      expect((events[0] as A2AStreamUpdateEvent).event.payload?.$case).toBe('message')
 
       const resultEvent = events[1] as A2AResultEvent
       expect((resultEvent.result.lastMessage.content[0] as TextBlock).text).toBe('Direct response')
     })
 
-    it('builds result from status-update with completed state', async () => {
-      const statusUpdate: TaskStatusUpdateEvent = {
-        kind: 'status-update',
-        taskId: 'task-1',
-        contextId: 'ctx-1',
-        status: {
-          state: 'completed',
-          message: {
-            kind: 'message',
-            messageId: 'msg-1',
-            role: 'agent',
-            parts: [{ kind: 'text', text: 'Status text' }],
-          },
-        },
-        final: true,
-      }
-      mockSendMessageStream.mockReturnValue(mockStream(statusUpdate))
+    it('builds result from a status update with completed state', async () => {
+      mockSendMessageStream.mockReturnValue(mockStream(statusEvent(TaskState.TASK_STATE_COMPLETED, 'Status text')))
 
       const agent = new A2AAgent({ url: 'http://localhost:9000' })
       const { events } = await collectStream(agent.stream('Hello'))
@@ -344,14 +386,7 @@ describe('A2AAgent', () => {
     })
 
     it('extracts text from Message response', async () => {
-      mockSendMessageStream.mockReturnValue(
-        mockStream({
-          kind: 'message',
-          messageId: 'msg-1',
-          role: 'agent',
-          parts: [{ kind: 'text', text: 'Direct response' }],
-        })
-      )
+      mockSendMessageStream.mockReturnValue(mockStream(agentMessage([textPart('Direct response')])))
       const agent = new A2AAgent({ url: 'http://localhost:9000' })
       const result = await agent.invoke('Hello')
       expect((result.lastMessage.content[0] as TextBlock).text).toBe('Direct response')
@@ -365,98 +400,77 @@ describe('response text extraction via invoke', () => {
     mockGetAgentCard.mockResolvedValue(mockAgentCard)
   })
 
+  async function textOfInvoke(event: StreamResponse): Promise<string> {
+    mockSendMessageStream.mockReturnValue(mockStream(event))
+    const result = await new A2AAgent({ url: 'http://localhost:9000' }).invoke('Hello')
+    return (result.lastMessage.content[0] as TextBlock).text
+  }
+
   it('joins multiple text parts from Task artifacts', async () => {
-    mockSendMessageStream.mockReturnValue(
-      mockStream({
-        kind: 'task',
-        id: 'task-1',
-        contextId: 'ctx-1',
-        status: { state: 'completed' },
-        artifacts: [
-          {
-            artifactId: 'art-1',
-            parts: [
-              { kind: 'text', text: 'Part 1' },
-              { kind: 'text', text: 'Part 2' },
-            ],
-          },
-        ],
-      } as Task)
-    )
-    const agent = new A2AAgent({ url: 'http://localhost:9000' })
-    const result = await agent.invoke('Hello')
-    expect((result.lastMessage.content[0] as TextBlock).text).toBe('Part 1\nPart 2')
+    expect(await textOfInvoke(taskEvent(TaskState.TASK_STATE_COMPLETED, [['Part 1', 'Part 2']]))).toBe('Part 1\nPart 2')
   })
 
   it('joins text from multiple Task artifacts', async () => {
-    mockSendMessageStream.mockReturnValue(
-      mockStream({
-        kind: 'task',
-        id: 'task-1',
-        contextId: 'ctx-1',
-        status: { state: 'completed' },
-        artifacts: [
-          { artifactId: 'art-1', parts: [{ kind: 'text', text: 'First' }] },
-          { artifactId: 'art-2', parts: [{ kind: 'text', text: 'Second' }] },
-        ],
-      } as Task)
-    )
-    const agent = new A2AAgent({ url: 'http://localhost:9000' })
-    const result = await agent.invoke('Hello')
-    expect((result.lastMessage.content[0] as TextBlock).text).toBe('First\nSecond')
+    expect(await textOfInvoke(taskEvent(TaskState.TASK_STATE_COMPLETED, [['First'], ['Second']]))).toBe('First\nSecond')
   })
 
   it('falls back to Task status message when no artifacts', async () => {
-    mockSendMessageStream.mockReturnValue(
-      mockStream({
-        kind: 'task',
-        id: 'task-1',
-        contextId: 'ctx-1',
-        status: {
-          state: 'completed',
-          message: {
-            kind: 'message',
-            messageId: 'msg-1',
-            role: 'agent',
-            parts: [{ kind: 'text', text: 'Status text' }],
-          },
-        },
-      } as Task)
-    )
-    const agent = new A2AAgent({ url: 'http://localhost:9000' })
-    const result = await agent.invoke('Hello')
-    expect((result.lastMessage.content[0] as TextBlock).text).toBe('Status text')
+    expect(await textOfInvoke(taskEvent(TaskState.TASK_STATE_COMPLETED, [], 'Status text'))).toBe('Status text')
+  })
+
+  it('keeps the status message of a task that stopped for input, after its artifacts', async () => {
+    const event = taskEvent(TaskState.TASK_STATE_INPUT_REQUIRED, [['Draft']], 'Agent requires input: approve')
+
+    expect(await textOfInvoke(event)).toBe('Draft\nAgent requires input: approve')
   })
 
   it('returns empty text for Task with no text content', async () => {
-    mockSendMessageStream.mockReturnValue(
-      mockStream({
-        kind: 'task',
-        id: 'task-1',
-        contextId: 'ctx-1',
-        status: { state: 'completed' },
-      } as Task)
-    )
-    const agent = new A2AAgent({ url: 'http://localhost:9000' })
-    const result = await agent.invoke('Hello')
-    expect((result.lastMessage.content[0] as TextBlock).text).toBe('')
+    expect(await textOfInvoke(taskEvent(TaskState.TASK_STATE_COMPLETED))).toBe('')
   })
 
   it('extracts text from Message parts, ignoring non-text parts', async () => {
-    mockSendMessageStream.mockReturnValue(
-      mockStream({
-        kind: 'message',
-        messageId: 'msg-1',
-        role: 'agent',
-        parts: [
-          { kind: 'text', text: 'Hello' },
-          { kind: 'file', file: { uri: 'file://test.txt' } },
-          { kind: 'text', text: 'World' },
-        ],
-      } as A2AMessage)
-    )
-    const agent = new A2AAgent({ url: 'http://localhost:9000' })
-    const result = await agent.invoke('Hello')
-    expect((result.lastMessage.content[0] as TextBlock).text).toBe('Hello\nWorld')
+    const parts = [textPart('Hello'), urlPart('file://test.txt'), dataPart({ a: 1 }), textPart('World')]
+
+    expect(await textOfInvoke(agentMessage(parts))).toBe('Hello\nWorld')
+  })
+})
+
+describe('default client factory', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetAgentCard.mockResolvedValue(mockAgentCard)
+    mockSendMessageStream.mockReturnValue(mockStream(createMockTaskResponse()))
+  })
+
+  it('enables the 0.3 compat layer on the card resolver and both transports', async () => {
+    await new A2AAgent({ url: 'http://localhost:9000' }).invoke('Hello')
+
+    const options = mockCreateFromUrl.mock.calls[0]![0] as {
+      cardResolver: { base: { options: unknown } }
+      transports: { options: unknown }[]
+    }
+    const compat = { legacyCompat: { enabled: true } }
+    expect(options.cardResolver.base.options).toStrictEqual(compat)
+    expect(options.transports.map((transport) => transport.options)).toStrictEqual([compat, compat])
+  })
+
+  it('sends a 1.0 user message with the text part', async () => {
+    await new A2AAgent({ url: 'http://localhost:9000' }).invoke('Hello')
+
+    expect(mockSendMessageStream).toHaveBeenCalledWith({
+      tenant: '',
+      message: {
+        messageId: expect.any(String),
+        contextId: '',
+        taskId: '',
+        role: Role.ROLE_USER,
+        parts: [textPart('Hello')],
+        metadata: undefined,
+        extensions: [],
+        referenceTaskIds: [],
+      },
+      configuration: undefined,
+      metadata: undefined,
+    })
   })
 })

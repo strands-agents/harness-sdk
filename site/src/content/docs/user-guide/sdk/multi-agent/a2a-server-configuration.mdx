@@ -3,13 +3,14 @@ title: A2A Server Configuration
 description: 'Reference for configuring a Strands A2A server: constructor options, custom task stores and request-handler components, and path-based mounting for load-balanced deployments.'
 sidebar:
   label: 'A2A server configuration'
-unsupportedLanguages: Rust
 tags: [multi-agent]
 sourceLinks:
   - path: strands-py/src/strands/multiagent/a2a/server.py
   - path: strands-py/src/strands/multiagent/a2a/executor.py
   - path: strands-ts/src/a2a/server.ts
   - path: strands-ts/src/a2a/express-server.ts
+  - path: strands-rs/strands/src/a2a/server.rs
+  - path: strands-rs/strands/src/a2a/executor.rs
 ---
 
 Once you have an A2A server running (see [Agent-to-Agent (A2A) Protocol](agent-to-agent.md#creating-an-a2a-server)), this page is the reference for tuning it: every constructor option, the custom task stores and request-handler components you can plug in, and path-based mounting for deployments behind a load balancer.
@@ -27,7 +28,7 @@ The `A2AServer` constructor accepts several configuration options:
 - `host`: Hostname or IP address to bind to (default: "127.0.0.1")
 - `port`: Port to bind to (default: 9000)
 - `version`: Version of the agent (default: "0.0.1")
-- `skills`: Custom list of agent skills (default: auto-generated from tools)
+- `skills`: Custom list of `a2a.types.AgentSkill` (default: auto-generated from tools). A2A 1.0 requires at least one tag on each skill. A tool's tags, set with `@tool(tags=[...])`, become its skill's tags; a tool without tags is tagged with its name, and an agent without tools is advertised as one skill named after the agent.
 - `http_url`: Public HTTP URL where this agent will be accessible (optional, enables path-based mounting)
 - `serve_at_root`: Forces server to serve at root path regardless of http_url path (default: False)
 - `task_store`: Custom task storage implementation (defaults to InMemoryTaskStore)
@@ -57,7 +58,7 @@ The `A2AExpressServer` constructor accepts a config object:
 - `port`: Port to listen on (default: `9000`)
 - `version`: Version string for the agent card (default: `'0.0.1'`)
 - `httpUrl`: Public URL override for the agent card
-- `skills`: Skills to advertise in the agent card
+- `skills`: Skills to advertise in the agent card, typed `A2AServerSkill` (exported from `@strands-agents/sdk/a2a`). Each entry needs `id`, `name` and `description`; `tags`, `examples`, `inputModes`, `outputModes` and `securityRequirements` are optional and default to empty lists
 - `taskStore`: Task store for persisting task state (defaults to InMemoryTaskStore)
 - `userBuilder`: User builder for authentication (default: no authentication)
 
@@ -65,6 +66,40 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
 
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.ts:server_config"
+```
+
+The server's `agentCard` property is an A2A 1.0 agent card. The endpoint is in `supportedInterfaces`, which lists the JSON-RPC endpoint twice, for protocol `1.0` and for `0.3`. `serve()` rewrites the interface URLs to the address it bound, which matters when `port` is `0`. With `@a2a-js/sdk` 1.x, `createMiddleware()` and `serve()` also answer A2A 0.3 clients on the same routes, through the SDK's compat layer (`legacyCompat`), so there is no option to set. With `@a2a-js/sdk` 0.3, the server speaks A2A 0.3 only, and the card it serves also carries the top-level `url`, `protocolVersion` and `preferredTransport` that a 0.3 client reads.
+
+</Tab>
+<Tab label="Rust">
+
+`A2AServer::new` takes an `A2AServerConfig`, built with `A2AServerConfig::builder()`:
+
+- `agent_factory` (required): Callable that takes a context id and returns a fresh
+  agent per context. It is also called once at construction to read the card's
+  description.
+- `name` (required): Human-readable name for the agent
+- `max_contexts`: Maximum number of per context agents to retain concurrently (default:
+  1000, must be at least 1)
+- `description`: Description for the agent card (default: the factory agent's
+  description, else empty)
+- `host`: Host `serve` binds (default: `"127.0.0.1"`)
+- `port`: Port `serve` binds, 0 for any free port (default: `9000`)
+- `http_url`: The URL that takes JSON-RPC requests, written to the agent card (default:
+  `http://<host>:<port>`)
+- `version`: Version string for the agent card (default: `"0.0.1"`)
+- `skills`: Skills to advertise in the agent card, as `A2AServerSkill` values: `id`,
+  `name` and `description` are required, and `tags`, `examples`, `input_modes`,
+  `output_modes` and `security_requirements` are optional (default: none)
+- `task_store`: Task store for persisting task state, an `Arc<dyn TaskStore>` (default:
+  `InMemoryTaskStore`)
+
+There is no single-agent option and no `user_builder`: add authentication as axum
+middleware around `router()`. The card lists one JSON-RPC interface with
+`protocolVersion` `1.0` in `supportedInterfaces`, and the streaming capability.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:server_config"
 ```
 
 </Tab>
@@ -75,10 +110,12 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
 <Tabs>
 <Tab label="Python">
 
-The `A2AServer` provides access to the underlying FastAPI or Starlette application objects allowing you to further customize server behavior.
+The `A2AServer` provides access to the underlying FastAPI or Starlette application objects allowing you to further customize server behavior. `app_kwargs` goes to the application constructor, except three keys that place routes: `rpc_url` (JSON-RPC path, default `/`), `agent_card_url` (agent card path, default `/.well-known/agent-card.json`) and `routes` (your own routes, served next to the A2A ones).
 
 ```python
 from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from strands import Agent
 from strands.multiagent.a2a import A2AServer
 import uvicorn
@@ -100,10 +137,10 @@ async def lifespan(app: FastAPI):
 # Allows passing keyword arguments to FastAPI constructor for further customization
 fastapi_app = a2a_server.to_fastapi_app(app_kwargs={"lifespan": lifespan})
 # Add custom middleware, routes, or configuration
-fastapi_app.add_middleware(...)
+fastapi_app.add_middleware(GZipMiddleware)
 
 # Or access the Starlette app
-# Allows passing keyword arguments to FastAPI constructor for further customization
+# Allows passing keyword arguments to the Starlette constructor for further customization
 starlette_app = a2a_server.to_starlette_app(app_kwargs={"lifespan": lifespan})
 # Customize as needed
 
@@ -125,6 +162,33 @@ You can also use an `AbortSignal` for graceful shutdown:
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.ts:abort_signal"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+`A2AServer::router` returns the A2A routes as an axum `Router`, the counterpart of
+`createMiddleware`: `GET /.well-known/agent-card.json` serves the card and `POST /` takes
+every JSON-RPC method. Merge it with your own routes and middleware, and serve it with
+`axum::serve`. `A2AServer` is cheap to clone, and clones share the executor, the task
+store and the card.
+
+This app adds a health route beside the A2A routes (`cargo add axum` and
+`cargo add tokio --features macros,net,rt-multi-thread`):
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:axum_router"
+```
+
+The request handler comes from a2a-rs:
+
+- It refuses a request without the `A2A-Version: 1.0` header, which is how A2A 0.3
+  clients call, with the version-not-supported error.
+- A failed run reaches the caller as an error, and the stored task turns
+  `TASK_STATE_FAILED` with the status message `Internal error`.
+- `CancelTask` on a running task answers with an unsupported-operation error, as the
+  executor cannot cancel a run.
+- A file part whose media type maps to a media format the SDK cannot represent, such as
+  `application/octet-stream`, is skipped with a warning.
 
 </Tab>
 </Tabs>
@@ -186,8 +250,21 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 const server = new A2AExpressServer({
   agentFactory: (contextId) => new Agent({ systemPrompt: 'You are a helpful agent.' }),
   name: 'My Agent',
-  taskStore: myCustomTaskStore, // Must implement TaskStore from @a2a-js/sdk/server
+  taskStore: myCustomTaskStore, // Must implement TaskStore (save, load and list) from @a2a-js/sdk/server
 })
+```
+
+</Tab>
+<Tab label="Rust">
+
+Implement the `TaskStore` trait (the a2a-rs trait, re-exported as
+`strands::a2a::TaskStore`) to keep tasks somewhere other than memory, and pass it as
+`task_store`. Its async methods create, update, get and list tasks, and `begin_cancel`
+moves a task to `TASK_STATE_CANCELED` atomically. The default `InMemoryTaskStore` never
+evicts tasks.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:task_store"
 ```
 
 </Tab>
@@ -246,6 +323,17 @@ const express = (await import('express')).default
 const app = express()
 app.use('/calculator', server.createMiddleware())
 app.listen(9000)
+```
+
+</Tab>
+<Tab label="Rust">
+
+Set `http_url` to the public URL of the agent, path included and without a trailing
+`/`, and nest `router()` under that path. When a load balancer strips the prefix, mount
+the router at the root and keep the public path in `http_url`:
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:path_mounting"
 ```
 
 </Tab>

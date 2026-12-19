@@ -3,16 +3,20 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { Task } from '@a2a-js/sdk'
 import express from 'express'
 import { ClientFactory } from '@a2a-js/sdk/client'
+import type { Client } from '@a2a-js/sdk/client'
 import { Agent } from '@strands-agents/sdk'
 import { A2AAgent, A2AStreamUpdateEvent, A2AResultEvent } from '$/sdk/a2a/index.js'
+import { textPart } from '$/sdk/a2a/adapters.js'
+import { loadProtocol, protocol } from '$/sdk/a2a/compat.js'
 import { A2AExpressServer } from '$/sdk/a2a/express-server.js'
 import { TextBlock } from '$/sdk/types/messages.js'
-import { encodeBase64 } from '$/sdk/types/media.js'
 import { collectGenerator } from '$/sdk/__fixtures__/model-test-helpers.js'
 import { bedrock } from '../__fixtures__/model-providers.js'
+
+// Runs on the installed `@a2a-js/sdk` major: the requests and events are built and read through the compat layer.
+await loadProtocol()
 
 describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
   describe('serve', () => {
@@ -58,29 +62,19 @@ describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
       const factory = new ClientFactory()
       const rawClient = await factory.createFromUrl(`http://127.0.0.1:${a2aServer.port}`)
 
-      const result = (await rawClient.sendMessage({
-        message: {
-          kind: 'message',
-          messageId: globalThis.crypto.randomUUID(),
-          role: 'user',
-          parts: [
-            {
-              kind: 'file',
-              file: { bytes: encodeBase64(imageBytes), mimeType: 'image/png' },
-            },
-            { kind: 'text', text: 'What color is this image? Reply with just the color name.' },
-          ],
-        },
-      })) as Task
+      const request = protocol().textRequest('') as { message: { parts: unknown[] } }
+      request.message.parts = [
+        protocol().filePart({ bytes: imageBytes, mimeType: 'image/png' }),
+        textPart('What color is this image? Reply with just the color name.'),
+      ]
+      const result = await rawClient.sendMessage(request as Parameters<Client['sendMessage']>[0])
 
-      expect(result.kind).toBe('task')
-      expect(result.status.state).toBe('completed')
-
-      const texts = result
-        .artifacts!.flatMap((a) => a.parts)
-        .filter((p) => p.kind === 'text')
-        .map((p) => (p as { kind: 'text'; text: string }).text)
-        .join('')
+      // A blocking send returns the task itself; read it the way a stream carries it.
+      const view = protocol().eventView(
+        protocol().major === 'v1' ? { payload: { $case: 'task', value: result } } : result
+      )
+      expect(view.state).toBe('completed')
+      const texts = view.text
 
       expect(texts.toLowerCase()).toContain('yellow')
     })
@@ -159,14 +153,45 @@ describe.skipIf(bedrock.skip)('A2AExpressServer', () => {
       expect(resultEvents).toHaveLength(1)
 
       for (const update of streamUpdates) {
-        expect(['message', 'task', 'status-update', 'artifact-update']).toContain(
-          (update as A2AStreamUpdateEvent).event.kind
+        expect(['message', 'task', 'statusUpdate', 'artifactUpdate']).toContain(
+          protocol().eventView((update as A2AStreamUpdateEvent).event).kind
         )
       }
 
       expect(result.stopReason).toBe('endTurn')
       expect(result.lastMessage.role).toBe('assistant')
       expect((result.lastMessage.content[0] as TextBlock).text.toLowerCase()).toContain('pong')
+    })
+
+    it('answers a 0.3 peer with a live model', async () => {
+      const agent = new Agent({
+        model: bedrock.createModel({ maxTokens: 256 }),
+        printer: false,
+        systemPrompt: 'Respond with exactly one word: "pong".',
+      })
+      const { url } = await startServer(agent)
+
+      // No A2A-Version header and 0.3 method and part names: what an A2A 0.3 client sends.
+      const response = await globalThis.fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'message/send',
+          params: {
+            message: { kind: 'message', messageId: 'live-0-3', role: 'user', parts: [{ kind: 'text', text: 'ping' }] },
+          },
+        }),
+      })
+      const body = (await response.json()) as {
+        result: { kind: string; status: { state: string }; artifacts: { parts: { text: string }[] }[] }
+      }
+
+      expect(body.result.kind).toBe('task')
+      expect(body.result.status.state).toBe('completed')
+      const text = body.result.artifacts.flatMap((artifact) => artifact.parts.map((part) => part.text)).join('')
+      expect(text.toLowerCase()).toContain('pong')
     })
   })
 })

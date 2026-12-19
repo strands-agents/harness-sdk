@@ -79,13 +79,24 @@ export class A2AExpressServer extends A2AServer {
 
     const router = express.Router()
 
-    router.use('/.well-known/agent-card.json', agentCardHandler({ agentCardProvider: this._requestHandler }))
+    // With `@a2a-js/sdk` 1.x the compat layer answers 0.3 peers on the same routes: a request without an
+    // `A2A-Version` header is read as 0.3, as the A2A specification says. With 0.3 installed the SDK
+    // ignores the option and the server speaks 0.3 only.
+    const legacyCompat = { enabled: true }
+
+    // The card is adapted to the installed `@a2a-js/sdk` major before its first request.
+    const agentCardProvider = async (): Promise<typeof this._agentCard> => {
+      await this._ensureCard()
+      return this._agentCard
+    }
+    router.use('/.well-known/agent-card.json', agentCardHandler({ agentCardProvider, legacyCompat }))
 
     router.use(
       '/',
       jsonRpcHandler({
         requestHandler: this._requestHandler,
         userBuilder: this._userBuilder ?? UserBuilder.noAuthentication,
+        legacyCompat,
       })
     )
 
@@ -98,6 +109,7 @@ export class A2AExpressServer extends A2AServer {
    * @param options - Optional server options
    */
   async serve(options?: { signal?: AbortSignal }): Promise<void> {
+    await this._ensureCard()
     const app = express()
     app.use(this.createMiddleware())
 
@@ -106,7 +118,12 @@ export class A2AExpressServer extends A2AServer {
         const addr = server.address()
         if (addr && typeof addr === 'object') {
           this._port = addr.port
-          this._agentCard.url = `http://${this._host}:${this._port}`
+          const url = `http://${this._host}:${this._port}`
+          for (const supportedInterface of this._agentCard.supportedInterfaces) {
+            supportedInterface.url = url
+          }
+          // Present when the card was adapted for `@a2a-js/sdk` 0.3.
+          if ('url' in this._agentCard) this._agentCard.url = url
         }
         logger.info(`a2a server listening on http://${this._host}:${this._port}`)
         resolve()

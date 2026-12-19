@@ -681,6 +681,10 @@ impl RouterAttachment {
     ///
     /// Every pass either switches or uses up a slot of the round, so a round is bounded by the
     /// candidate count.
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+    )]
     async fn advance(&self, event: &AfterModelCallEvent<'_>) -> bool {
         let strategy = self.router.strategy_name();
         loop {
