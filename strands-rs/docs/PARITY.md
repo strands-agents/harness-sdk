@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 232 |
 | Out-of-scope spec files | 86 |
 | TS cases in in-scope rows | 5753 (5463 unit, 290 integ) |
-| Ported cases | 4707 (4653 unit, 54 integ) |
+| Ported cases | 4713 (4659 unit, 54 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5801 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -224,7 +224,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/bedrock/tests/` (`config`, `format`, `stream`, `cache`, `guardrail`, `count_tokens`,
   `transport`), `strands/src/models/thinking_binding.rs`
-- Ported / total: 318 / 357
+- Ported / total: 320 / 357
 - Gaps:
   - The TS suite mocks `client.send`; Rust swaps in a crate-internal `BedrockTransport` that records the Converse JSON
     and replays Converse JSON chunks (bytes as base64), and checks the real AWS SDK path against a local HTTP responder
@@ -266,10 +266,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     kept on a content filter error, the content filter exception frame through the real SDK transport
     (`bedrock/tests/transport.rs`), non-object json sent as text for Nova instead of wrapped, and `additional_args`
     overriding `request_metadata` and the option set through the model builder (`bedrock/tests/config.rs`).
-  - Not ported yet: "merges an additionalArgs inferenceConfig over the default maxTokens" and "lets additionalArgs
-    inferenceConfig keys win over the typed options" ([#5759](https://github.com/strands-agents/harness-sdk/pull/5759)),
-    "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with their own
-    signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
+  - Not ported yet: "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with
+    their own signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
     ModelThrottledError or ModelNetworkError", "places no fallback cache point after one dropped behind a leading
     document".
@@ -552,16 +550,18 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.invocation-context.test.ts`
 
 - Rust tests: `strands/tests/agent_invocation.rs`
-- Ported / total: 13 / 20
+- Ported / total: 17 / 20
 - Gaps:
   - Not ported: the frozen bag (JS-only), "rejects an invocation context the SDK did not create" (no public
     constructor), "folds an auxiliary call into the request total" (crate-internal `auxiliary`, covered in
     `agent/invocation_context.rs`).
   - Contexts come from earlier calls, so one turn count includes the setup call.
-  - Not ported yet: "records the usage streamed before a failure retried by %s, matching the streamed metadata",
-    "counts the usage streamed before a retried failure toward the token limits", "meters a finished call whose wrap
-    middleware throws, as the request does", "counts the usage of a call cancelled on its %s, in the request and the
-    metrics"
+  - The usage-on-failure cases of [#5881](https://github.com/strands-agents/harness-sdk/pull/5881) are ported; the
+    two `it.each` tables loop in one test each.
+  - Rust adds usage counted when the agent stream is dropped after the metadata or while a wrap middleware awaits
+    after `Done`, and when a wrap middleware drops the model stream after the metadata. TS loses the first and last of
+    these, a TS bug ([#7220](https://github.com/strands-agents/harness-sdk/issues/7220)).
+  - Rust adds tests for the model terminal's cancel and stream-ends-without-a-result branches
 
 ### `src/agent/__tests__/agent.model-retry.test.ts`
 
@@ -1062,8 +1062,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported: "sends and counts well-formed text and leaves the messages it was given unchanged" (lone surrogates, see
     DIVERGENCES).
   - Rust adds client-side `summarize` rendering through the proxy.
-  - Not ported yet: "closes the model stream when the consumer stops early"
-    ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)) and the three server tool block cases of
+  - Not ported: "closes the model stream when the consumer stops early"
+    ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)). Rust records usage in the agent's model
+    terminal, and dropping a Rust stream closes it.
+  - Not ported yet: the three server tool block cases of
     [#6404](https://github.com/strands-agents/harness-sdk/pull/6404) (Rust has no `ServerToolBlock`): "sends a block to
     a natively deferring model of the provider that wrote it", "sends the tools a block loaded as text to %s", "keeps a
     turn that held only a block that loaded nothing as blank text"
