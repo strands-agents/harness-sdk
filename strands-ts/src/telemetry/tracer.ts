@@ -312,6 +312,16 @@ export class Tracer {
    */
   private readonly _useLatestInvocationTokens: boolean
 
+  /**
+   * Span kind used for model invocation (`chat`) spans.
+   *
+   * Set via `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_chat_span_kind=client`. By default the chat
+   * span is `INTERNAL`; opting in makes it `CLIENT` so GenAI tooling that selects model calls
+   * by `span.kind == CLIENT` picks Strands model invocations up. An invalid value logs a
+   * warning and falls back to `INTERNAL`.
+   */
+  private readonly _chatSpanKind: SpanKind
+
   /** In-memory execution trace state, collected independently of OTEL. */
   private readonly _traceState: AgentTraceState = { traces: [] }
 
@@ -340,6 +350,7 @@ export class Tracer {
     if (this._usageOnModelSpansOnly && this._useLatestInvocationTokens) {
       logger.warn('gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set')
     }
+    this._chatSpanKind = Tracer._parseChatSpanKind(optInValues)
 
     this._tracer = getOtelTracer()
   }
@@ -478,7 +489,7 @@ export class Tracer {
       const span = this._startSpan({
         name: 'chat',
         attributes: { ...attributes, ...this._traceAttributes },
-        spanKind: SpanKind.INTERNAL,
+        spanKind: this._chatSpanKind,
         ...(this._loopSpan && { parentSpan: this._loopSpan }),
       })
       this._addSystemPromptEvent(span, systemPrompt)
@@ -1358,6 +1369,25 @@ export class Tracer {
         .map((value) => value.trim())
         .filter((value) => value.length > 0)
     )
+  }
+
+  /**
+   * Resolve the span kind for model invocation (`chat`) spans from the
+   * `gen_ai_chat_span_kind=<value>` opt-in token. Absent token keeps the default
+   * `INTERNAL`; `client` opts into `CLIENT`; any other value logs a warning and
+   * falls back to `INTERNAL`.
+   */
+  private static _parseChatSpanKind(optInValues: Set<string>): SpanKind {
+    const token = [...optInValues].find((value) => value.startsWith('gen_ai_chat_span_kind='))
+    if (token === undefined) return SpanKind.INTERNAL
+
+    const value = token.slice('gen_ai_chat_span_kind='.length).trim().toLowerCase()
+    if (value === 'client') return SpanKind.CLIENT
+
+    logger.warn(
+      `value=<${value}> | invalid gen_ai_chat_span_kind value, expected 'client', falling back to INTERNAL span kind for chat spans`
+    )
+    return SpanKind.INTERNAL
   }
 
   /**
