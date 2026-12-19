@@ -1,5 +1,6 @@
 """Tests for _AgentAsTool - the agent-as-tool adapter."""
 
+import asyncio
 from unittest.mock import MagicMock
 from urllib.parse import quote
 
@@ -729,6 +730,45 @@ async def test_stream_rejects_concurrent_call(tool, mock_agent, tool_use, agent_
         mock_agent.stream_async.assert_not_called()
     finally:
         tool._lock.release()
+
+
+@pytest.mark.asyncio
+async def test_stream_overlapping_calls_return_busy(tool, mock_agent, agent_result, alist):
+    """A second call that overlaps an in-flight invocation gets the busy error."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(*args, **kwargs):
+        started.set()
+        await release.wait()
+        yield {"result": agent_result}
+
+    mock_agent.stream_async.side_effect = lambda *args, **kwargs: hold()
+
+    first_use = {"toolUseId": "first", "name": "test_agent", "input": {"input": "a"}}
+    second_use = {"toolUseId": "second", "name": "test_agent", "input": {"input": "b"}}
+
+    first_task = asyncio.create_task(alist(tool.stream(first_use, {})))
+    await started.wait()
+
+    tru_second = await alist(tool.stream(second_use, {}))
+    exp_second = [
+        ToolResultEvent(
+            {
+                "toolUseId": "second",
+                "status": "error",
+                "content": [{"text": "Agent 'test_agent' is already processing a request"}],
+            }
+        )
+    ]
+    assert tru_second == exp_second
+    mock_agent.stream_async.assert_called_once()
+
+    release.set()
+    tru_first = [event for event in await first_task if isinstance(event, ToolResultEvent)]
+    assert len(tru_first) == 1
+    assert tru_first[0]["tool_result"]["status"] == "success"
+    assert not tool._lock.locked()
 
 
 @pytest.mark.asyncio
