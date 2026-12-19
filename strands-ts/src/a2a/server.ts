@@ -8,12 +8,13 @@
  * may require breaking changes in this module.
  */
 
+import * as sdk from '@a2a-js/sdk'
 import type { AgentCard, AgentSkill } from '@a2a-js/sdk'
 import type { TaskStore, A2ARequestHandler } from '@a2a-js/sdk/server'
 import { DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
 import type { InvokableAgent } from '../types/agent.js'
 import { A2AExecutor, type AgentFactory } from './executor.js'
-import { loadProtocol } from './compat.js'
+import { adaptCardForV03, loadProtocol } from './compat.js'
 
 /** Placeholder context id used to build a representative agent for card metadata in factory mode. */
 const AGENT_CARD_CONTEXT_ID = '__agent_card__'
@@ -100,7 +101,7 @@ export class A2AServer {
 
     // The card has the 1.x shape. The JSON-RPC endpoint is advertised for 1.0 and again for 0.3: with
     // `@a2a-js/sdk` 1.x a 0.3 client reads the 0.3 card the SDK derives from the second entry, and the
-    // 0.3 wire is served by its compat layer in `A2AExpressServer`. With 0.3 installed, `_ensureCard`
+    // 0.3 wire is served by its compat layer in `A2AExpressServer`. With 0.3 installed, the constructor
     // adds the fields a 0.3 client reads.
     this._agentCard = {
       name: config.name,
@@ -126,6 +127,10 @@ export class A2AServer {
       securityRequirements: [],
       signatures: [],
     }
+
+    // The card is read straight from `agentCard` by a subclass that mounts the handlers itself, so a 0.3
+    // card is complete here and not only after `_ensureCard`. The major is the one `compat.ts` detects.
+    if (!('TaskState' in sdk)) adaptCardForV03(this._agentCard)
 
     const taskStore = config.taskStore ?? new InMemoryTaskStore()
     const executor = new A2AExecutor({

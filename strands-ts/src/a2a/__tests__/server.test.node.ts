@@ -3,6 +3,7 @@ import { A2AExpressServer, type A2AExpressServerConfig } from '../express-server
 import { A2AServer } from '../server.js'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { major } from '../__fixtures__/protocol.js'
 
 // Mock express
 vi.mock('express', () => {
@@ -52,10 +53,17 @@ describe('A2AExpressServer', () => {
     it('builds agent card with default values', () => {
       const server = new A2AExpressServer(createTestConfig())
 
-      expect(server.agentCard.supportedInterfaces).toStrictEqual([
-        { url: 'http://127.0.0.1:9000', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
-        { url: 'http://127.0.0.1:9000', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
-      ])
+      const v1Interface = {
+        url: 'http://127.0.0.1:9000',
+        protocolBinding: 'JSONRPC',
+        tenant: '',
+        protocolVersion: '1.0',
+      }
+      expect(server.agentCard.supportedInterfaces).toStrictEqual(
+        major === 'v1'
+          ? [v1Interface, { ...v1Interface, protocolVersion: '0.3' }]
+          : [{ ...v1Interface, protocolVersion: '0.3' }]
+      )
       expect(server.agentCard).toMatchObject({
         name: 'Test Agent',
         description: '',
@@ -78,10 +86,9 @@ describe('A2AExpressServer', () => {
         })
       )
 
-      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual([
-        'http://0.0.0.0:8080',
-        'http://0.0.0.0:8080',
-      ])
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual(
+        major === 'v1' ? ['http://0.0.0.0:8080', 'http://0.0.0.0:8080'] : ['http://0.0.0.0:8080']
+      )
       expect(server.agentCard).toMatchObject({
         name: 'Test Agent',
         description: 'A helpful agent',
@@ -93,10 +100,11 @@ describe('A2AExpressServer', () => {
     it('uses httpUrl override when provided', () => {
       const server = new A2AExpressServer(createTestConfig({ httpUrl: 'https://my-agent.example.com' }))
 
-      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual([
-        'https://my-agent.example.com',
-        'https://my-agent.example.com',
-      ])
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual(
+        major === 'v1'
+          ? ['https://my-agent.example.com', 'https://my-agent.example.com']
+          : ['https://my-agent.example.com']
+      )
     })
 
     it('accepts custom taskStore', () => {

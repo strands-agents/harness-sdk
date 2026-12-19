@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { A2AServer } from '../server.js'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { major } from '../__fixtures__/protocol.js'
 
 describe('A2AServer', () => {
   describe('constructor', () => {
@@ -15,15 +16,22 @@ describe('A2AServer', () => {
         version: '2.0.0',
       })
 
+      const v1Interface = { url: 'http://example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' }
+      const v03Interface = { ...v1Interface, protocolVersion: '0.3' }
       expect(server.agentCard).toStrictEqual({
         name: 'Base Agent',
         description: 'A base agent',
         version: '2.0.0',
-        // The JSON-RPC endpoint is advertised for 1.0 and again for 0.3 peers.
-        supportedInterfaces: [
-          { url: 'http://example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
-          { url: 'http://example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
-        ],
+        // The JSON-RPC endpoint is advertised for 1.0 and again for 0.3 peers. With 0.3 installed the card
+        // keeps the 0.3 entry and carries the top-level fields a 0.3 client reads, from construction.
+        ...(major === 'v1'
+          ? { supportedInterfaces: [v1Interface, v03Interface] }
+          : {
+              supportedInterfaces: [v03Interface],
+              url: 'http://example.com',
+              protocolVersion: '0.3.0',
+              preferredTransport: 'JSONRPC',
+            }),
         provider: undefined,
         defaultInputModes: ['text/plain'],
         defaultOutputModes: ['text/plain'],
@@ -44,7 +52,9 @@ describe('A2AServer', () => {
 
       expect(server.agentCard.description).toBe('')
       expect(server.agentCard.version).toBe('0.0.1')
-      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual(['', ''])
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual(
+        major === 'v1' ? ['', ''] : ['']
+      )
       expect(server.agentCard.skills).toStrictEqual([])
     })
 

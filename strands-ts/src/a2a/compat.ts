@@ -123,6 +123,24 @@ export interface A2AProtocol {
   cardToJSON(card: unknown): JSONValue
 }
 
+/**
+ * Adds the top-level fields a 0.3 client reads (`url`, `protocolVersion`, `preferredTransport`) to a card
+ * built in the 1.x shape. The interface list keeps its 0.3 entry only: a 1.x client prefers that list,
+ * and a 0.3 server does not speak 1.0. Safe to call again. It reads no SDK code, so {@link A2AServer} can
+ * call it in its constructor, before the protocol is loaded.
+ *
+ * @param card - The card to adapt in place
+ */
+export function adaptCardForV03(card: object): void {
+  const typed = card as { supportedInterfaces: { url: string; protocolVersion: string }[] }
+  typed.supportedInterfaces = typed.supportedInterfaces.filter((entry) => entry.protocolVersion === '0.3')
+  Object.assign(card, {
+    url: typed.supportedInterfaces[0]?.url ?? '',
+    protocolVersion: '0.3.0',
+    preferredTransport: 'JSONRPC',
+  })
+}
+
 let loading: Promise<A2AProtocol> | undefined
 let loaded: A2AProtocol | undefined
 
