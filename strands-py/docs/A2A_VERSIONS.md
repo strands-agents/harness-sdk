@@ -75,6 +75,13 @@ Behavior:
 - A refused interrupt answer comes back as a JSON-RPC error with code `-32602` on both lines, and the task stays
   `input-required`. On 1.x the task keeps its status message; on 0.3 the refused message moves that status message
   into the task's `history`, so keep the interrupt ids from the reply that parked the task.
+- Push notifications on 1.x: the webhook receives the A2A 1.0 `StreamResponse` JSON that the `a2a-sdk` 1.x push
+  sender posts, with `task`, `statusUpdate` or `artifactUpdate` at the top, and not the 0.3 `Task` JSON, so a 0.3
+  receiver that parses the body with `Task.model_validate` fails. The 0.3 server posts the 0.3 `Task`.
+- Push notification configs on 1.x: the request handler keeps the agent card it got when `A2AServer` was created,
+  and that card turns push notifications off. Turning them on later through `server.capabilities` changes the served
+  card only, so the `tasks/pushNotificationConfig/*` methods and their 1.0 counterparts answer `-32003`
+  (`Push notifications are not supported by the agent`). On 0.3 those methods reach the `push_config_store`.
 - `app_kwargs`: the `rpc_url`, `agent_card_url` and `routes` keys place the routes on both lines. On 0.3 they are
   passed to the SDK's own `build()`, which also serves `extended_agent_card_url` when the card supports an extended
   card; 1.x accepts that key and adds no route.
