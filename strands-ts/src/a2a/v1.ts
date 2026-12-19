@@ -7,24 +7,24 @@
  * @internal
  */
 
-import { AgentCard, Role, TaskState, taskStateToJSON } from '@a2a-js/sdk'
-import type { Artifact, Message, Part, SendMessageRequest, StreamResponse, Task, TaskStatus } from '@a2a-js/sdk'
-import type { AgentCardResolver, Client } from '@a2a-js/sdk/client'
-import {
-  ClientFactory,
-  ClientFactoryOptions,
-  DefaultAgentCardResolver,
-  JsonRpcTransportFactory,
-  RestTransportFactory,
-} from '@a2a-js/sdk/client'
-import {
-  A2AError,
-  A2A_ERROR_CODE,
-  JsonRpcRequestMalformedError,
-  RequestMalformedError,
-  UnsupportedOperationError,
-} from '@a2a-js/sdk/errors'
-import { AgentEvent } from '@a2a-js/sdk/server'
+// Namespace imports, read by property, because a bundler that follows this file for an app on 0.3 fails
+// on a missing named import and only warns on a missing member of a namespace. `@a2a-js/sdk/errors` has
+// no 0.3 counterpart, so it is imported inside `createV1Protocol`.
+import * as sdk from '@a2a-js/sdk'
+import type {
+  AgentCard,
+  Artifact,
+  Message,
+  Part,
+  SendMessageRequest,
+  StreamResponse,
+  Task,
+  TaskStatus,
+} from '@a2a-js/sdk'
+import type { TaskState } from '@a2a-js/sdk'
+import * as clientSdk from '@a2a-js/sdk/client'
+import type { AgentCardResolver, Client, ClientFactory } from '@a2a-js/sdk/client'
+import * as serverSdk from '@a2a-js/sdk/server'
 import type { ExecutionEventBus } from '@a2a-js/sdk/server'
 import type { JSONValue } from '../types/json.js'
 import type {
@@ -75,7 +75,7 @@ function newAgentMessage(parts: Part[], ids: EventIds): Message {
     messageId: globalThis.crypto.randomUUID(),
     contextId: ids.contextId,
     taskId: ids.taskId,
-    role: Role.ROLE_AGENT,
+    role: sdk.Role.ROLE_AGENT,
     parts,
     metadata: undefined,
     extensions: [],
@@ -96,7 +96,7 @@ function newTask(ids: EventIds, status: TaskStatus, history: Message[] = []): Ta
 /** The state's name as Strands reports it: `TASK_STATE_INPUT_REQUIRED` as `input-required`. */
 function stateName(state: TaskState | undefined): A2AStateName | undefined {
   if (state === undefined) return undefined
-  return taskStateToJSON(state).replace('TASK_STATE_', '').toLowerCase().replaceAll('_', '-') as A2AStateName
+  return sdk.taskStateToJSON(state).replace('TASK_STATE_', '').toLowerCase().replaceAll('_', '-') as A2AStateName
 }
 
 function bus(sink: EventSink): ExecutionEventBus {
@@ -130,8 +130,22 @@ function readPre03AsV03(base: AgentCardResolver): AgentCardResolver & { readonly
 function createClient(factory: ClientFactory, url: string, cardPath?: string): Promise<Client> {
   const { options } = factory
   if (options === undefined) return factory.createFromUrl(url, cardPath)
-  const cardResolver = readPre03AsV03(options.cardResolver ?? new DefaultAgentCardResolver())
-  return new ClientFactory(ClientFactoryOptions.createFrom(options, { cardResolver })).createFromUrl(url, cardPath)
+  const cardResolver = readPre03AsV03(options.cardResolver ?? new clientSdk.DefaultAgentCardResolver())
+  return new clientSdk.ClientFactory(
+    clientSdk.ClientFactoryOptions.createFrom(options, { cardResolver })
+  ).createFromUrl(url, cardPath)
+}
+
+/**
+ * Loads `@a2a-js/sdk/errors`, a path 0.3 does not export. The `try` makes esbuild report the path as a
+ * warning, not an error, when an app on 0.3 bundles this file without ever running it.
+ */
+async function loadErrors(): Promise<typeof import('@a2a-js/sdk/errors')> {
+  try {
+    return await import('@a2a-js/sdk/errors')
+  } catch (cause) {
+    throw new Error('the A2A module could not load @a2a-js/sdk/errors', { cause })
+  }
 }
 
 /**
@@ -139,7 +153,8 @@ function createClient(factory: ClientFactory, url: string, cardPath?: string): P
  *
  * @returns The protocol
  */
-export function createV1Protocol(): A2AProtocol {
+export async function createV1Protocol(): Promise<A2AProtocol> {
+  const errors = await loadErrors()
   return {
     major: 'v1',
 
@@ -171,12 +186,12 @@ export function createV1Protocol(): A2AProtocol {
       }
     },
 
-    invalidParams: (message) => new RequestMalformedError(message),
+    invalidParams: (message) => new errors.RequestMalformedError(message),
     // A RequestMalformedError is -32602 on the wire; the JSON-RPC subclass lets the envelope code stay -32600, as on 0.3.
     invalidRequest: (message) =>
-      new JsonRpcRequestMalformedError({ message, envelopeCode: A2A_ERROR_CODE.INVALID_REQUEST }),
-    unsupportedOperation: (message) => new UnsupportedOperationError(message),
-    isA2AError: (error): error is Error => error instanceof A2AError,
+      new errors.JsonRpcRequestMalformedError({ message, envelopeCode: errors.A2A_ERROR_CODE.INVALID_REQUEST }),
+    unsupportedOperation: (message) => new errors.UnsupportedOperationError(message),
+    isA2AError: (error): error is Error => error instanceof errors.A2AError,
 
     taskView: (raw): TaskView => {
       const task = raw as Task
@@ -191,11 +206,11 @@ export function createV1Protocol(): A2AProtocol {
       // A stream must open with a `task` event, also for a stored task, which the handler merges. A
       // new task carries the user message in its history so a client told it started sees the request.
       const history = start.existing ? [] : [start.userMessage as Message]
-      bus(sink).publish(AgentEvent.task(newTask(ids, newStatus(TaskState.TASK_STATE_WORKING), history)))
+      bus(sink).publish(serverSdk.AgentEvent.task(newTask(ids, newStatus(sdk.TaskState.TASK_STATE_WORKING), history)))
     },
     publishArtifact: (sink, ids, artifact): void => {
       bus(sink).publish(
-        AgentEvent.artifactUpdate({
+        serverSdk.AgentEvent.artifactUpdate({
           ...ids,
           artifact: newArtifact(artifact.artifactId, artifact.parts as Part[]),
           append: artifact.append,
@@ -206,24 +221,28 @@ export function createV1Protocol(): A2AProtocol {
     },
     publishCompleted: (sink, ids): void => {
       bus(sink).publish(
-        AgentEvent.statusUpdate({ ...ids, status: newStatus(TaskState.TASK_STATE_COMPLETED), metadata: undefined })
+        serverSdk.AgentEvent.statusUpdate({
+          ...ids,
+          status: newStatus(sdk.TaskState.TASK_STATE_COMPLETED),
+          metadata: undefined,
+        })
       )
     },
     publishInputRequired: (sink, ids, parts): void => {
       const message = newAgentMessage(parts as Part[], ids)
       bus(sink).publish(
-        AgentEvent.statusUpdate({
+        serverSdk.AgentEvent.statusUpdate({
           ...ids,
-          status: newStatus(TaskState.TASK_STATE_INPUT_REQUIRED, message),
+          status: newStatus(sdk.TaskState.TASK_STATE_INPUT_REQUIRED, message),
           metadata: undefined,
         })
       )
     },
     publishMessage: (sink, ids, parts): void => {
-      bus(sink).publish(AgentEvent.message(newAgentMessage(parts as Part[], ids)))
+      bus(sink).publish(serverSdk.AgentEvent.message(newAgentMessage(parts as Part[], ids)))
     },
     publishStoredTask: (sink, task): void => {
-      bus(sink).publish(AgentEvent.task(task as Task))
+      bus(sink).publish(serverSdk.AgentEvent.task(task as Task))
     },
     adaptCard: (): void => {
       // The card is built in the 1.x shape, which is what this major serves.
@@ -232,10 +251,13 @@ export function createV1Protocol(): A2AProtocol {
     createDefaultClientFactory: (): Promise<unknown> => {
       const legacyCompat = { enabled: true }
       return Promise.resolve(
-        new ClientFactory(
-          ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
-            cardResolver: new DefaultAgentCardResolver({ legacyCompat }),
-            transports: [new JsonRpcTransportFactory({ legacyCompat }), new RestTransportFactory({ legacyCompat })],
+        new clientSdk.ClientFactory(
+          clientSdk.ClientFactoryOptions.createFrom(clientSdk.ClientFactoryOptions.default, {
+            cardResolver: new clientSdk.DefaultAgentCardResolver({ legacyCompat }),
+            transports: [
+              new clientSdk.JsonRpcTransportFactory({ legacyCompat }),
+              new clientSdk.RestTransportFactory({ legacyCompat }),
+            ],
           })
         )
       )
@@ -247,7 +269,7 @@ export function createV1Protocol(): A2AProtocol {
         messageId: globalThis.crypto.randomUUID(),
         contextId: '',
         taskId: '',
-        role: Role.ROLE_USER,
+        role: sdk.Role.ROLE_USER,
         parts: [newPart({ $case: 'text', value: text })],
         metadata: undefined,
         extensions: [],
@@ -290,7 +312,7 @@ export function createV1Protocol(): A2AProtocol {
           const state = stateName(status?.state)
           return {
             kind: 'statusUpdate',
-            complete: status?.state === TaskState.TASK_STATE_COMPLETED,
+            complete: status?.state === sdk.TaskState.TASK_STATE_COMPLETED,
             text: statusText,
             statusText,
             ...(state !== undefined && { state }),
@@ -300,6 +322,6 @@ export function createV1Protocol(): A2AProtocol {
           return { kind: 'statusUpdate', complete: false, text: '', statusText: '' }
       }
     },
-    cardToJSON: (card) => AgentCard.toJSON(card as AgentCard) as JSONValue,
+    cardToJSON: (card) => sdk.AgentCard.toJSON(card as AgentCard) as JSONValue,
   }
 }

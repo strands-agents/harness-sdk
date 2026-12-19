@@ -84,12 +84,21 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      # The lockfile pins 0.3 under the alias `@a2a-js/sdk-v0`; it replaces the 1.x copy in place. The
-      # package is built first, on 1.x, the way it is published.
-      - name: Install dependencies with @a2a-js/sdk 0.3
+      - name: Install dependencies and build
         run: |
           npm ci
           npm run build
+
+      # An app that bundles Strands with esbuild must build and run on either major, so the same small
+      # app runs once on 1.x here and once on 0.3 below.
+      - name: Bundle and run an A2A app on @a2a-js/sdk 1.x
+        working-directory: strands-ts
+        run: node test/packages/a2a-bundle/check.mjs
+
+      # The lockfile pins 0.3 under the alias `@a2a-js/sdk-v0`; it replaces the 1.x copy in place. The
+      # package was built on 1.x, the way it is published.
+      - name: Switch to @a2a-js/sdk 0.3
+        run: |
           rm -rf node_modules/@a2a-js/sdk
           cp -R node_modules/@a2a-js/sdk-v0 node_modules/@a2a-js/sdk
           node -e "const v = JSON.parse(require('fs').readFileSync('node_modules/@a2a-js/sdk/package.json', 'utf8')).version; if (!v.startsWith('0.3.')) throw new Error('expected @a2a-js/sdk 0.3, got ' + v); console.log('@a2a-js/sdk', v)"
@@ -100,6 +109,10 @@ jobs:
         env:
           STRANDS_TEST_A2A_V0: '1'
         run: npx vitest run --project unit-node src/a2a src/vended-tools/a2a-client
+
+      - name: Bundle and run an A2A app on @a2a-js/sdk 0.3
+        working-directory: strands-ts
+        run: node test/packages/a2a-bundle/check.mjs
 
       # A project on 0.3 that type-checks its libraries reads the published A2A declarations.
       - name: Type-check the A2A declarations from a 0.3 project
