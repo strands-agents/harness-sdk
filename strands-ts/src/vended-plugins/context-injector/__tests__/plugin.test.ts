@@ -246,6 +246,22 @@ describe('ContextInjector', () => {
       expect(agent.messages[0]!.content).toStrictEqual([new TextBlock('first'), injected(text)])
     })
 
+    it('writes when contextManager is agentic and keeps context-status last', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      const { agent, requests } = setup(model, { renderContent: async () => '<now>T1</now>' }, [], {
+        contextManager: 'agentic',
+      })
+
+      await agent.invoke('hello')
+
+      expect(agent.messages[0]!.content).toStrictEqual([new TextBlock('hello'), injected('<now>T1</now>')])
+      expect(requests[0]![0]!.content).toStrictEqual([
+        { text: 'hello' },
+        { text: '\n\n<now>T1</now>' },
+        { text: expect.stringContaining('<context-status>') },
+      ])
+    })
+
     it('writes into a message once, so a retry resends the same request even when the text changes', async () => {
       let renders = 0
       const model = new MockMessageModel().addTurn(new Error('throttled')).addTurn({ type: 'textBlock', text: 'ok' })
