@@ -136,6 +136,56 @@ def test_served_agent_card_keeps_the_fields_a_v0_3_client_reads(mock_strands_age
     ]
 
 
+def _greeting_server(http_url: str | None = None) -> A2AServer:
+    """A server whose agents answer every message with one fixed text."""
+    return A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="Greeter",
+            description="Says hello",
+            model=MockedModelProvider([{"role": "assistant", "content": [{"text": "Hello from 1.x"}]}]),
+            callback_handler=None,
+        ),
+        http_url=http_url,
+        skills=[],
+        enable_a2a_compliant_streaming=True,
+    )
+
+
+def _v0_3_message_send(message_id: str) -> dict:
+    """A JSON-RPC request in the A2A 0.3 shape, without the `A2A-Version` header a 1.0 client sends."""
+    message = {"kind": "message", "messageId": message_id, "role": "user", "parts": [{"kind": "text", "text": "Hi"}]}
+    return {"jsonrpc": "2.0", "id": message_id, "method": "message/send", "params": {"message": message}}
+
+
+def test_server_answers_a_v0_3_message_send():
+    """A 1.x server answers the 0.3 `message/send` method with a 0.3 task, so released 0.3 clients keep working."""
+    client = TestClient(_greeting_server().to_starlette_app())
+
+    response = client.post("/", json=_v0_3_message_send("m1"))
+
+    tru_result = response.json()["result"]
+    assert tru_result["kind"] == "task"
+    assert tru_result["status"]["state"] == "completed"
+    tru_parts = [part for artifact in tru_result["artifacts"] for part in artifact["parts"]]
+    assert {part["kind"] for part in tru_parts} == {"text"}
+    assert "".join(part["text"] for part in tru_parts) == "Hello from 1.x"
+
+
+def test_v0_3_client_reaches_the_endpoint_its_card_names():
+    """A 0.3 client reads `url`, `preferredTransport` and `protocolVersion` from the card and sends there."""
+    client = TestClient(_greeting_server(http_url="http://a2a.test/agent").to_starlette_app())
+
+    card = client.get("/agent/.well-known/agent-card.json").json()
+    assert (card["url"], card["preferredTransport"], card["protocolVersion"]) == (
+        "http://a2a.test/agent/",
+        "JSONRPC",
+        "0.3",
+    )
+    response = client.post(card["url"], json=_v0_3_message_send("m2"))
+
+    assert response.json()["result"]["status"]["state"] == "completed"
+
+
 def test_public_agent_card(mock_strands_agent):
     """Test that public_agent_card returns a valid AgentCard."""
     # Mock empty tool registry for this test
