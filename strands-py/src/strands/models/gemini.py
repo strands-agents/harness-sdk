@@ -889,6 +889,8 @@ class GeminiModel(Model):
                                     "data": part,
                                 },
                             )
+                            yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+                            data_type = None
 
                 if data_type is not None:
                     yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
