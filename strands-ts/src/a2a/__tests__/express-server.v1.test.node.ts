@@ -11,10 +11,6 @@ import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 // the order in which that handler parses the body, calls the user builder and reads the body, and on how it settles
 // the event bus of a parked task. A mocked handler would keep passing if the SDK changed either.
 
-// Ports 9601-9610 are the ones this work may use.
-const ANSWER_PORT = 9605
-const PARKING_PORT = 9606
-
 /** An agent that stops on an interrupt, which parks the task on `input-required`. */
 const interruptingAgent: InvokableAgent = {
   id: 'parking-agent',
@@ -51,24 +47,32 @@ const userMessage = (messageId: string, text: string): Record<string, unknown> =
 describe('A2AExpressServer behind the real 1.x JSON-RPC handler', () => {
   const abort = new AbortController()
 
+  // The ports the OS bound, read after each server is serving.
+  let answerPort = 0
+  let parkingPort = 0
+
   beforeAll(async () => {
-    await new A2AExpressServer({
+    const answering = new A2AExpressServer({
       agentFactory: () =>
         new Agent({ model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'pong' }), printer: false }),
       name: 'Answer Agent',
-      port: ANSWER_PORT,
-    }).serve({ signal: abort.signal })
-    await new A2AExpressServer({
+      port: 0,
+    })
+    await answering.serve({ signal: abort.signal })
+    answerPort = answering.port
+    const parking = new A2AExpressServer({
       agentFactory: () => interruptingAgent,
       name: 'Parking Agent',
-      port: PARKING_PORT,
-    }).serve({ signal: abort.signal })
+      port: 0,
+    })
+    await parking.serve({ signal: abort.signal })
+    parkingPort = parking.port
   })
 
   afterAll(() => abort.abort())
 
   it('answers a 0.3 message/send whose configuration has no blocking', async () => {
-    const response = await rpc(ANSWER_PORT, 'message/send', {
+    const response = await rpc(answerPort, 'message/send', {
       message: userMessage('m-1', 'ping'),
       configuration: { acceptedOutputModes: ['text/plain'] },
     })
@@ -81,7 +85,7 @@ describe('A2AExpressServer behind the real 1.x JSON-RPC handler', () => {
   })
 
   it('keeps a 0.3 message/send that asks for blocking: false non-blocking', async () => {
-    const response = await rpc(ANSWER_PORT, 'message/send', {
+    const response = await rpc(answerPort, 'message/send', {
       message: userMessage('m-2', 'ping'),
       configuration: { blocking: false },
     })
@@ -91,7 +95,7 @@ describe('A2AExpressServer behind the real 1.x JSON-RPC handler', () => {
   })
 
   it('ends a 0.3 tasks/resubscribe on a parked task', async () => {
-    const sent = await rpc(PARKING_PORT, 'message/send', {
+    const sent = await rpc(parkingPort, 'message/send', {
       message: userMessage('m-3', 'launch'),
       configuration: { blocking: true },
     })
@@ -100,7 +104,7 @@ describe('A2AExpressServer behind the real 1.x JSON-RPC handler', () => {
 
     // The SDK keeps the bus of an interrupted task open by default, so this body would never end and the
     // request would abort at the timeout.
-    const response = await rpc(PARKING_PORT, 'tasks/resubscribe', { id: result.id })
+    const response = await rpc(parkingPort, 'tasks/resubscribe', { id: result.id })
     expect(response.headers.get('content-type')).toContain('text/event-stream')
     expect(await response.text()).toContain('"state":"input-required"')
   })
