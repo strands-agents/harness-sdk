@@ -32,6 +32,7 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
+from strands import AgentBase
 
 from strands_harness import defaults
 from strands_harness.types.agent import BuiltinPluginName, BuiltinToolName, Effort, WebFetchTransport
@@ -499,7 +500,9 @@ def _load_many(references: list[dict[str, Any]], root: Path, *, invoke: bool = F
     values: list[Any] = []
     for reference in references:
         value = _load_reference(reference, root)
-        if invoke and callable(value):
+        # ``AgentBase`` instances implement ``__call__`` to run a prompt; as a method-only runtime-checkable
+        # protocol it also matches agent classes, which still need instantiating.
+        if invoke and callable(value) and (isinstance(value, type) or not isinstance(value, AgentBase)):
             value = value()
         values.extend(value if isinstance(value, list) else [value])
     return values
