@@ -339,6 +339,8 @@ function requestPart(block: ContentBlock): string | undefined {
       return '[Image]'
     case 'documentBlock':
       return '[Document]'
+    case 'searchResultBlock':
+      return '[Search result]'
     case 'videoBlock':
       return '[Video]'
     case 'toolUseBlock':

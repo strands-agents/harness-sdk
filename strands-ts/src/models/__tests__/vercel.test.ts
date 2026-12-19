@@ -26,6 +26,7 @@ import {
 import { DocumentBlock, ImageBlock, VideoBlock } from '../../types/media.js'
 import type { ToolSpec } from '../../tools/types.js'
 import type { ContentBlock } from '../../types/messages.js'
+import { SearchResultBlock } from '../../types/citations.js'
 
 vi.mock('../../logging/warn-once.js', () => ({
   warnOnce: vi.fn(),
@@ -975,6 +976,51 @@ describe('VercelModel', () => {
         expect(prompt).toHaveLength(1)
         expect((prompt[0] as any).role).toBe('assistant')
       })
+    })
+
+    it('skips a search result in a user message and a tool result with a warning', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { collect, callArgs } = setupCaptureTest()
+      const searchResult = new SearchResultBlock({
+        source: 'https://example.com/kb/returns',
+        title: 'Return policy',
+        content: [{ text: 'Opened items can be returned within 14 days.' }],
+      })
+
+      await collect([
+        new Message({ role: 'assistant', content: [new ToolUseBlock({ name: 'tool', toolUseId: 'tu1', input: {} })] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tu1',
+              status: 'success',
+              content: [new TextBlock('done'), searchResult],
+            }),
+            new TextBlock('hello'),
+            searchResult,
+          ],
+        }),
+      ])
+
+      expect(callArgs().prompt.slice(1)).toEqual([
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tu1',
+              toolName: 'tool',
+              output: { type: 'content', value: [{ type: 'text', text: 'done' }] },
+            },
+          ],
+        },
+        { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      ])
+      expect(warnSpy.mock.calls).toEqual([
+        ['block_type=<searchResultBlock> | unsupported content type in vercel tool result, skipping'],
+        ['block_type=<searchResultBlock> | unsupported content type in vercel user message, skipping'],
+      ])
     })
 
     it('skips unknown blocks in user and assistant messages and tool results, without a warning', async () => {

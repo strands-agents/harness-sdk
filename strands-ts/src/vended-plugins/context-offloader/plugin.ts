@@ -190,7 +190,8 @@ export interface ContextOffloaderConfig {
  *
  * When a tool result exceeds the configured token threshold, this plugin stores
  * each content block to a storage backend and replaces the in-context result with
- * a truncated text preview plus per-block storage references.
+ * a truncated text preview plus per-block storage references. A tool result that holds search results is left in
+ * context, so the model can cite it.
  *
  * ## Eviction behavior
  *
@@ -489,6 +490,10 @@ export class ContextOffloader implements Plugin {
 
     const content = event.result.content
     const toolUseId = event.result.toolUseId
+
+    // Bedrock rejects a tool result that mixes search results with the preview's text block,
+    // and the model can only cite search results it sees.
+    if (content.some((block) => block.type === 'searchResultBlock')) return
 
     const tokenCount = await event.agent.model.countTokens([new Message({ role: 'user', content: [event.result] })])
 

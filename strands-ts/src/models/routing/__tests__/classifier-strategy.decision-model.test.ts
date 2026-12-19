@@ -7,6 +7,7 @@ import { DecisionModel } from '../../../decisions/decision-model.js'
 import { Uncertain } from '../../../decisions/types.js'
 import { logger } from '../../../logging/logger.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../../../types/media.js'
+import { SearchResultBlock } from '../../../types/citations.js'
 import { CachePointBlock, GuardContentBlock, Message, TextBlock } from '../../../types/messages.js'
 import {
   candidateKey,
@@ -236,6 +237,11 @@ describe('ClassifierStrategy with a DecisionModel', () => {
         expected: '[Document]',
       },
       { name: 'video', block: new VideoBlock({ format: 'mp4', source: { bytes } }), expected: '[Video]' },
+      {
+        name: 'search result',
+        block: new SearchResultBlock({ source: 'kb', title: 'secret', content: [{ text: 'secret' }] }),
+        expected: '[Search result]',
+      },
       {
         name: 'guarded image',
         block: new GuardContentBlock({ image: { format: 'png', source: { bytes } } }),

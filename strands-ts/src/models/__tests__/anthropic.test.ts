@@ -28,7 +28,7 @@ import { ImageBlock, DocumentBlock, VideoBlock } from '../../types/media.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
 import { createEmptyUsage } from '../streaming.js'
-import { CitationsBlock } from '../../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../../types/citations.js'
 import { z } from 'zod'
 import { clearStructuredOutputSupport, toNativeOutputSchema } from '../native-output.js'
 import { zodSchemaToJsonSchema } from '../../tools/zod-utils.js'
@@ -1825,6 +1825,40 @@ describe('AnthropicModel', () => {
         expect(content.type).toBe('tool_result')
         // Single text item collapses to string
         expect(content.content).toBe('{"key":"val"}')
+      })
+
+      it('skips a search result in a user message and a tool result with a warning', async () => {
+        using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        const { captured, mockClient } = setupCapture()
+        const provider = new AnthropicModel({ client: mockClient })
+        const searchResult = new SearchResultBlock({
+          source: 'https://example.com/kb/returns',
+          title: 'Return policy',
+          content: [{ text: 'Opened items can be returned within 14 days.' }],
+        })
+        const messages = [
+          new Message({
+            role: 'user',
+            content: [
+              new ToolResultBlock({
+                toolUseId: 't1',
+                status: 'success',
+                content: [new TextBlock('result'), searchResult],
+              }),
+              new TextBlock('hello'),
+              searchResult,
+            ],
+          }),
+        ]
+
+        await collectIterator(provider.stream(messages))
+
+        expect(captured.request.messages[0].content).toEqual([
+          { type: 'tool_result', tool_use_id: 't1', content: 'result', is_error: false },
+          { type: 'text', text: 'hello' },
+        ])
+        const warning = 'block_type=<searchResultBlock> | search results not supported by anthropic, skipping'
+        expect(warnSpy.mock.calls).toEqual([[warning], [warning]])
       })
 
       it('skips video block inside tool result with warning', async () => {

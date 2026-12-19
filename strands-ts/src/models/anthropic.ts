@@ -1653,6 +1653,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         logger.warn('block_type=<videoBlock> | video blocks not supported by anthropic, skipping')
         return undefined
 
+      case 'searchResultBlock':
+        logger.warn('block_type=<searchResultBlock> | search results not supported by anthropic, skipping')
+        return undefined
+
       case 'toolResultBlock': {
         const innerContent = block.content
           .map((content) => this._formatToolResultContent(content))
