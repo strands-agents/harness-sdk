@@ -53,12 +53,15 @@ tests again. Locally, `STRANDS_TEST_A2A_V0=1` selects the 0.3 test files once 0.
   0.3 event (read `event.kind`, `'status-update'` and so on). The `A2AEventData` type is derived from the installed
   SDK's client, so it names the shape of that major.
 - `A2AAgent.getAgentCard()` and `server.agentCard`: the card of the installed major. On 1.x the endpoints are in
-  `supportedInterfaces`. On 0.3, once the server serves it, its card also carries the top-level `url`, `protocolVersion`
+  `supportedInterfaces`. On 0.3, its card also carries the top-level `url`, `protocolVersion`
   and `preferredTransport` that a 0.3 client reads.
 - The `a2a-client` tool's `discover` operation returns that card as JSON.
 - A custom `clientFactory`, `taskStore` or `userBuilder` comes from the installed `@a2a-js/sdk`. On 1.x, a custom
   `clientFactory` reaches 0.3 agents only when its card resolver and transport factories are created with
   `legacyCompat: { enabled: true }`; the default factory has it on.
+- Stored tasks do not carry over when you switch majors. A custom JSON `taskStore` written on 0.3 holds task states as
+  strings and parts with a `kind` field, which 1.x cannot read (it uses enum states and `content` parts), so start the
+  new major with an empty store.
 
 **Raw file parts in browsers.** `@a2a-js/sdk` 1.x encodes bytes with the global `Buffer`, so a browser needs a `Buffer`
 polyfill to send or receive images, audio, video or documents as bytes. Strands throws an error that names the missing
