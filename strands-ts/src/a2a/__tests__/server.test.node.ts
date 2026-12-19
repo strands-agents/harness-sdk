@@ -139,5 +139,49 @@ describe('A2AExpressServer', () => {
         legacyCompat: { enabled: true },
       })
     })
+
+    describe('a 0.3 message/send without blocking', () => {
+      const sent = (configuration: Record<string, unknown> | undefined, method = 'message/send') => ({
+        method,
+        params: { message: {}, ...(configuration !== undefined && { configuration }) },
+      })
+
+      /** Runs a body through the user builder the server gives the SDK, and returns the body afterwards. */
+      async function throughUserBuilder(body: unknown, userBuilder?: A2AExpressServerConfig['userBuilder']) {
+        mockJsonRpcHandler.mockClear()
+        new A2AExpressServer(createTestConfig({ ...(userBuilder !== undefined && { userBuilder }) })).createMiddleware()
+        const options = (mockJsonRpcHandler.mock.calls as unknown[][])[0]![0] as {
+          userBuilder: (req: unknown) => Promise<unknown>
+        }
+        const user = await options.userBuilder({ body })
+        return { body, user }
+      }
+
+      it.skipIf(major !== 'v1')('waits for the answer, as 0.3 servers did', async () => {
+        const { body } = await throughUserBuilder(sent({ acceptedOutputModes: ['text/plain'] }))
+        expect(body).toStrictEqual(sent({ acceptedOutputModes: ['text/plain'], blocking: true }))
+      })
+
+      it.each([
+        ['an explicit blocking: false', sent({ blocking: false })],
+        ['an explicit blocking: true', sent({ blocking: true })],
+        ['no configuration', sent(undefined)],
+        ['another method', sent({}, 'tasks/get')],
+        ['a 1.0 method', sent({}, 'SendMessage')],
+        ['a body that is not an object', 'not json'],
+        ['a configuration that is not an object', { method: 'message/send', params: { configuration: 'x' } }],
+      ])('leaves %s as it is', async (_name, input) => {
+        const before: unknown = JSON.parse(JSON.stringify(input))
+        const { body } = await throughUserBuilder(input)
+        expect(body).toStrictEqual(before)
+      })
+
+      it('hands the request to the configured user builder', async () => {
+        const configured = vi.fn(async () => ({ isAuthenticated: true, userName: 'ada' }))
+        const { user } = await throughUserBuilder(sent({}), configured as never)
+        expect(configured).toHaveBeenCalledTimes(1)
+        expect(user).toStrictEqual({ isAuthenticated: true, userName: 'ada' })
+      })
+    })
   })
 })

@@ -13,6 +13,22 @@ import { agentCardHandler, jsonRpcHandler, UserBuilder } from '@a2a-js/sdk/serve
 import { A2AServer, type A2AServerConfig } from './server.js'
 import { logExperimentalWarning } from './logging.js'
 import { logger } from '../logging/logger.js'
+import { loadProtocol } from './compat.js'
+
+/**
+ * Makes a 0.3 `message/send` that sends a `configuration` without `blocking` wait for the answer. The
+ * 1.x SDK reads the missing flag as `blocking: false`, so the client would get a `working` task and no
+ * reply; 0.3 clients such as the a2a-samples CLI send this shape, and a 0.3 server answered them.
+ */
+function defaultBlocking(body: unknown): void {
+  if (typeof body !== 'object' || body === null || !('method' in body) || body.method !== 'message/send') return
+  const params: unknown = 'params' in body ? body.params : undefined
+  if (typeof params !== 'object' || params === null || !('configuration' in params)) return
+  const configuration = params.configuration
+  if (typeof configuration === 'object' && configuration !== null && !('blocking' in configuration)) {
+    Object.assign(configuration, { blocking: true })
+  }
+}
 
 /**
  * Configuration options for creating an A2AExpressServer.
@@ -91,11 +107,17 @@ export class A2AExpressServer extends A2AServer {
     }
     router.use('/.well-known/agent-card.json', agentCardHandler({ agentCardProvider, legacyCompat }))
 
+    // The SDK parses the body before it calls the user builder and reads it afterwards, which makes the
+    // builder the one place that sees the request and can still set a default the 1.x SDK lacks.
+    const userBuilder = this._userBuilder ?? UserBuilder.noAuthentication
     router.use(
       '/',
       jsonRpcHandler({
         requestHandler: this._requestHandler,
-        userBuilder: this._userBuilder ?? UserBuilder.noAuthentication,
+        userBuilder: async (req) => {
+          if ((await loadProtocol()).major === 'v1') defaultBlocking(req.body)
+          return userBuilder(req)
+        },
         legacyCompat,
       })
     )
