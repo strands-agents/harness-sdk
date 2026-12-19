@@ -3,26 +3,12 @@ import harnessTypeScript from '../content/docs/user-guide/harness/landing-exampl
 import sdkRust from '../content/docs/user-guide/sdk/quickstart/landing-example.rs?raw'
 import sdkTypeScript from '../content/docs/user-guide/sdk/quickstart/landing-example.ts?raw'
 import { extractSection } from '../util/code-snippet'
-import { siteLink } from '../util/links'
 import { SDK_LANGUAGES, SDK_LANGUAGE_LABELS, type SdkLanguage } from './languages'
-import { buildProductContentMarkdown, getProductContent } from './product-content'
+import { buildLandingMarkdown, type LandingPage } from './product-landing'
 
-interface LandingLink {
-  label: string
-  href: string
-}
-
-interface HarnessLanding {
-  name: string
-  headline: string
-  description: string
-  quickstart: string
-  exampleTitle: string
-  exampleDescription: string
+interface HarnessLanding extends LandingPage {
   install: Record<SdkLanguage, string>
   examples: Record<SdkLanguage, string>
-  features: (LandingLink & { category: string; title: string; description: string })[]
-  nextSteps: LandingLink[]
 }
 
 const sdkDocs = '/docs/user-guide/sdk/'
@@ -149,23 +135,14 @@ agent("Convert 20 degrees Celsius using the tool.")`,
 
 export type HarnessProduct = keyof typeof HARNESS_LANDINGS
 
-export async function buildHarnessLandingMarkdown(project: HarnessProduct, headingLevel: 1 | 2 = 1) {
+export function buildHarnessLandingMarkdown(project: HarnessProduct, headingLevel: 1 | 2 = 1) {
   const page = HARNESS_LANDINGS[project]
-  const heading = '#'.repeat(headingLevel)
-  const level = `${heading}#`
-  const content = await getProductContent(project)
-  const nextSteps = page.nextSteps.map(({ label, href }) => `- [${label}](${siteLink(href)})`)
-  return [
-    `${heading} ${page.name}`,
-    '',
-    page.description,
-    '',
-    `${level} ${page.exampleTitle}`,
-    '',
-    page.exampleDescription,
-    '',
-    ...SDK_LANGUAGES.flatMap((language) => [
-      `${level}# ${SDK_LANGUAGE_LABELS[language]}`,
+  const level = '#'.repeat(headingLevel + 2)
+  return buildLandingMarkdown(
+    project,
+    page,
+    SDK_LANGUAGES.flatMap((language) => [
+      `${level} ${SDK_LANGUAGE_LABELS[language]}`,
       '',
       '```sh',
       page.install[language],
@@ -176,16 +153,6 @@ export async function buildHarnessLandingMarkdown(project: HarnessProduct, headi
       '```',
       '',
     ]),
-    `${level} Capabilities`,
-    '',
-    ...page.features.map(
-      ({ title, description, label, href }) => `- **${title}.** ${description} [${label}](${siteLink(href)}).`
-    ),
-    '',
-    ...buildProductContentMarkdown(content, headingLevel + 1),
-    `${level} Start with ${page.name}`,
-    '',
-    ...nextSteps,
-    '',
-  ].join('\n')
+    headingLevel
+  )
 }

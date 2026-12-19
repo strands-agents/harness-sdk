@@ -10,6 +10,7 @@ import { BOX_LANDING_DESCRIPTION } from '../config/box-landing'
 import { DECIDER_LANDING_DESCRIPTION } from '../config/decider-landing'
 import { FAQ_DESCRIPTION } from '../config/faq'
 import { HARNESS_LANDINGS } from '../config/harness-landing'
+import { PRODUCT_LANDINGS } from '../config/product-landing'
 import { loadSidebarFromConfig, type StarlightSidebarItem } from '../sidebar'
 import path from 'node:path'
 
@@ -98,6 +99,9 @@ export function buildLlmsTxt(
   }
   lines.push(linkLine('Strands Box', siteLink('/box/index.md'), BOX_LANDING_DESCRIPTION))
   lines.push(linkLine('Strands Decider', siteLink('/decider/index.md'), DECIDER_LANDING_DESCRIPTION))
+  for (const page of PRODUCT_LANDINGS) {
+    lines.push(linkLine(page.name, siteLink(`/${page.slug}/index.md`), page.description))
+  }
   lines.push('')
 
   // Process every top-level sidebar group in its curated order. Each product

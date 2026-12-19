@@ -218,6 +218,14 @@ first. The same agent code runs against Amazon Bedrock, Anthropic, OpenAI, Googl
 Ollama, or [other providers](../sdk/model-providers/index.md), so model
 portability does not cost you a rewrite.
 
+To test that portability with your own models,
+[run the same Python agent on hosted OpenAI and local Ollama][hosted-to-local].
+The example checks that a tool ran, validates a typed result, and shows the
+stream events and OpenTelemetry spans for each run.
+
+[hosted-to-local]:
+  ../sdk/model-providers/ollama.md#switch-between-hosted-openai-and-local-ollama
+
 Choose the migration path that matches your current foundation. For a new agent,
 start with the [Python quickstart](../sdk/quickstart/python.md) or the
 [TypeScript quickstart](../sdk/quickstart/typescript.md), then add the jobs above

@@ -9,6 +9,7 @@ runs the graph, and maps the result.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import weakref
 from collections.abc import AsyncGenerator, Mapping, Sequence
@@ -17,7 +18,7 @@ from urllib.parse import quote
 
 from typing_extensions import Required, TypedDict
 
-from ...multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildMultiAgentAdapter
+from ...multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildMultiAgentAdapter, _strip_parent_loop_keys
 from ...multiagent.graph import GraphBuilder, GraphResult
 from ...multiagent.spec import (
     AgentBuilder,
@@ -201,8 +202,7 @@ def make_graph(
                 child = await _build_agent(build, spec)
                 for tool_name, child_tool in list(child.tool_registry.registry.items()):
                     if child_tool in _GRAPH_TOOLS:
-                        del child.tool_registry.registry[tool_name]
-                        child.tool_registry.dynamic_tools.pop(tool_name, None)
+                        child.tool_registry.remove(tool_name)
                 graph_builder.add_node(child, node_id=spec.name)
         except Exception as error:
             if not tool_streamer.is_resuming():
@@ -226,14 +226,15 @@ def make_graph(
         graph_input: MultiAgentInput = task if resumed is None else resumed
 
         logger.info("task=<%s>, nodes=<%d>, edges=<%d> | starting graph", task[:120], len(specs), len(validated_edges))
-        # Drop request_state so a child's stop can't halt the parent.
-        child_state = {key: value for key, value in tool_context.invocation_state.items() if key != "request_state"}
         source = sdk_graph.stream_async(
-            graph_input, invocation_state=child_state, invocation_context=tool_context.invocation_context
+            graph_input,
+            invocation_state=_strip_parent_loop_keys(tool_context.invocation_state),
+            invocation_context=tool_context.invocation_context,
         )
         try:
-            async for event in tool_streamer.stream(_GRAPH_ADAPTER, sdk_graph, source):
-                yield event
+            async with contextlib.aclosing(tool_streamer.stream(_GRAPH_ADAPTER, sdk_graph, source)) as events:
+                async for event in events:
+                    yield event
         except Exception as error:
             # The streamer's own interrupt or error is already model-facing.
             if tool_streamer.interrupts is not None or tool_streamer.error is not None:

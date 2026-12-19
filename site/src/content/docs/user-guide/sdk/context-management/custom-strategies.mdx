@@ -58,10 +58,10 @@ agent = Agent(
     context_manager={
         "strategies": [
             Offload.truncate("tool_results").when(
-                threshold=2000,
+                block_threshold=2000,
             ),
             Offload.summarize("*").when(
-                utilization=0.8,
+                context_utilization=0.8,
                 preserve_recent=4,
             ),
         ],
@@ -114,7 +114,7 @@ from strands.context_manager import Offload
 Offload.truncate(
     "tool_results",
     {"preview_tokens": 750},
-).when(threshold=1500)
+).when(block_threshold=1500)
 ```
 
 </Tab>
@@ -185,7 +185,7 @@ On models that preserve thinking, some summaries drop thinking blocks. See [Mode
 from strands.context_manager import Offload
 
 Offload.summarize("*").when(
-    utilization=0.85,
+    context_utilization=0.85,
     preserve_recent=4,
 )
 ```
@@ -313,8 +313,8 @@ strategy fires.
 | Preserve recent | Newest matches to skip         |
 
 The condition keys are
-<Syntax py="threshold" ts="blockThreshold" rs="block_threshold" />,
-<Syntax py="utilization" ts="contextUtilization" rs="context_utilization" />, and
+<Syntax py="block_threshold" ts="blockThreshold" rs="block_threshold" />,
+<Syntax py="context_utilization" ts="contextUtilization" rs="context_utilization" />, and
 <Syntax py="preserve_recent" ts="preserveRecent" rs="preserve_recent" />.
 
 The selected implementation determines whether a strategy acts on whole
@@ -323,13 +323,15 @@ messages or individual blocks.
 <Tabs>
 <Tab label="Python">
 
-Conditions decide granularity. `threshold` alone acts on each block above that
-size as messages arrive. `utilization` alone removes or summarizes the oldest
-messages once usage is exceeded. Both together target messages holding blocks
-over the threshold, firing at the utilization level.
+The target decides granularity. `"*"` acts on whole messages; every other
+target acts on individual blocks. `context_utilization` controls when a strategy
+fires, and `preserve_recent` controls what is protected.
 
-`preserve_recent` accepts an integer (absolute count) or a float between 0 and
-1 (ratio of matching messages, e.g., `0.7` keeps 70%).
+Each value is a whole number in the condition's unit (tokens, or messages for
+`preserve_recent`), or a `"N%"` share: of the context window for
+`block_threshold` and `context_utilization`, of the matching messages for
+`preserve_recent`. `context_utilization` also takes a number above 0 up to 1, so
+`0.85` means `"85%"` and `1` means `"100%"`; other decimals raise.
 
 </Tab>
 <Tab label="TypeScript">
@@ -341,8 +343,9 @@ is protected.
 
 Each value is a whole number in the condition's own unit (tokens, or messages for
 `preserveRecent`), or an `'N%'` share: of the context window for `blockThreshold`
-and `contextUtilization`, of the matching messages for `preserveRecent`. Decimals
-throw, so write `'85%'` rather than `0.85`.
+and `contextUtilization`, of the matching messages for `preserveRecent`.
+`contextUtilization` also takes a number above 0 up to 1, so `0.85` means
+`'85%'` and `1` means `'100%'`; other decimals throw.
 
 </Tab>
 <Tab label="Rust">
@@ -352,7 +355,8 @@ every other target acts on individual blocks. `context_utilization` controls
 when a strategy fires, and `preserve_recent` controls what is protected.
 
 Each value is a whole number in the condition's unit, or an `"N%"` share of the
-context window or matching messages.
+context window or matching messages. `context_utilization` also takes a number above 0
+up to 1, so `0.85` means `"85%"` and `1` means `"100%"`.
 
 </Tab>
 </Tabs>
@@ -367,7 +371,7 @@ Fire eagerly on individual blocks over 2,000 tokens:
 ```python
 from strands.context_manager import Offload
 
-Offload.truncate("tool_results").when(threshold=2000)
+Offload.truncate("tool_results").when(block_threshold=2000)
 ```
 
 </Tab>
@@ -400,7 +404,7 @@ Summarize oldest messages when the window reaches 85%:
 from strands.context_manager import Offload
 
 Offload.summarize("*").when(
-    utilization=0.85,
+    context_utilization=0.85,
     preserve_recent=4,
 )
 ```
@@ -435,8 +439,8 @@ Target tool results over 1,500 tokens, but only fire when the window reaches 90%
 from strands.context_manager import Offload
 
 Offload.truncate("tool_results").when(
-    threshold=1500,
-    utilization=0.9,
+    block_threshold=1500,
+    context_utilization=0.9,
 )
 ```
 

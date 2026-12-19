@@ -45,7 +45,7 @@ mod backoff {
                 .multiplier(2.0)
                 .jitter(JitterKind::Full)
                 .build(),
-        );
+        )?;
         let strategy = DefaultModelRetryStrategy::new(
             DefaultModelRetryStrategyOptions::builder()
                 .max_attempts(4)

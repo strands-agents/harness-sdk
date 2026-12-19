@@ -2,6 +2,8 @@ import type { SnapshotStorage, SnapshotLocation } from './storage.js'
 import type { Snapshot, SnapshotManifest } from './types.js'
 
 import { SessionError } from '../errors.js'
+import { logger } from '../logging/logger.js'
+import { warnOnce } from '../logging/warn-once.js'
 import { validateIdentifier, validateScope, validateUuidV7 } from './validation.js'
 
 const MANIFEST = 'manifest.json'
@@ -34,9 +36,12 @@ let pathModule: Promise<typeof import('path')> | undefined
 export class FileStorage implements SnapshotStorage {
   /** Absolute path to the root directory where all session data is stored. */
   private readonly _baseDir: string
+  private _rootChecked = false
 
   /**
-   * @param baseDir - Absolute path to the root directory for storing session snapshots.
+   * @param baseDir - Absolute path to the root directory for storing session snapshots. A missing
+   *   directory is created accessible to the owner only. An existing one keeps its permissions, and
+   *   on POSIX a warning is logged if it is accessible by group or others.
    */
   constructor(baseDir: string) {
     this._baseDir = baseDir
@@ -169,7 +174,8 @@ export class FileStorage implements SnapshotStorage {
 
   /**
    * Atomically writes JSON to a file through a unique `.tmp` intermediary to prevent partial writes.
-   * Creates parent directories if they do not exist.
+   * Creates parent directories if they do not exist. New directories and files are accessible
+   * to the owner only, and a symbolic link at `path` or on a directory below the root is refused.
    * Overlapping saves to the same file write concurrently and are renamed one at a time in call
    * order, so the last save called wins. This holds within one process only.
    */
@@ -182,9 +188,17 @@ export class FileStorage implements SnapshotStorage {
       tmpPath = uniquePath
       const target = resolve(path)
       // Only the shared imports are awaited before this save takes its place in the queue, which keeps call order.
-      const written = fs
-        .mkdir(dirname(path), { recursive: true })
-        .then(() => fs.writeFile(uniquePath, JSON.stringify(data, null, 2), 'utf8'))
+      const written = (async (): Promise<void> => {
+        if (await this._hasLinkBelowRoot(path)) {
+          throw new SessionError(`Refusing to write through a symbolic link at ${path}`)
+        }
+        // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
+        // root, and a real failure here also fails the mkdir below.
+        await fs.mkdir(dirname(resolve(this._baseDir)), { recursive: true }).catch(() => {})
+        await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 })
+        await this._warnIfRootIsOpen()
+        await fs.writeFile(uniquePath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+      })()
       const pendingRename = Promise.allSettled([PENDING_RENAMES.get(target), written])
         .then(() => written)
         .then(() => fs.rename(uniquePath, path))
@@ -195,7 +209,9 @@ export class FileStorage implements SnapshotStorage {
         if (PENDING_RENAMES.get(target) === pendingRename) PENDING_RENAMES.delete(target)
       }
     } catch (error: unknown) {
-      if (tmpPath) {
+      if (error instanceof SessionError) throw error
+      // On EEXIST the temp path was not created by this call, so it is not ours to remove.
+      if (tmpPath && !this._hasErrorCode(error, 'EEXIST')) {
         const { promises: fs } = await import('fs')
         await fs.rm(tmpPath, { force: true }).catch(() => {})
       }
@@ -205,27 +221,96 @@ export class FileStorage implements SnapshotStorage {
 
   /**
    * Reads and parses a JSON file. Returns null if the file does not exist.
-   * Throws SessionError on parse failure or unexpected filesystem errors.
+   * Throws SessionError on a symbolic link, a path that is not a regular file, parse failure, or
+   * unexpected filesystem errors.
    */
   private async _readJSON<T>(path: string): Promise<T | null> {
+    if (await this._hasLinkBelowRoot(path)) {
+      throw new SessionError(`Refusing to read through a symbolic link at ${path}`)
+    }
     try {
-      const { promises: fs } = await import('fs')
-      const content = await fs.readFile(path, 'utf8')
+      const { promises: fs, constants } = await import('fs')
+      // O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above, and
+      // O_NONBLOCK keeps a named pipe at the path from blocking the open.
+      const flag = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+      const handle = await fs.open(path, flag)
+      let content: string
+      try {
+        if (!(await handle.stat()).isFile()) {
+          throw new SessionError(`Refusing to read ${path}: not a regular file`)
+        }
+        content = await handle.readFile({ encoding: 'utf8' })
+      } finally {
+        await handle.close()
+      }
       return JSON.parse(content)
     } catch (error: unknown) {
+      if (error instanceof SessionError) throw error
       if (this._isFileNotFoundError(error)) {
         return null
       }
       if (error instanceof SyntaxError) {
         throw new SessionError(`Invalid JSON in file ${path}`, { cause: error })
       }
+      // ELOOP on Linux and macOS, EMLINK on FreeBSD.
+      if (this._hasErrorCode(error, 'ELOOP') || this._hasErrorCode(error, 'EMLINK')) {
+        throw new SessionError(`Refusing to read through a symbolic link at ${path}`, { cause: error })
+      }
       throw new SessionError(`File system error reading ${path}`, { cause: error })
     }
   }
 
+  /**
+   * Warns once if the storage root is accessible by group or others; an existing root keeps its mode.
+   * The check is advisory, so it never fails a save. A check that fails is tried again on the next save.
+   */
+  private async _warnIfRootIsOpen(): Promise<void> {
+    // Windows does not report POSIX permission bits.
+    if (this._rootChecked || process.platform === 'win32') return
+    const { resolve } = await import('path')
+    const root = resolve(this._baseDir)
+    try {
+      const { promises: fs } = await import('fs')
+      const mode = (await fs.stat(root)).mode & 0o777
+      this._rootChecked = true
+      if (mode & 0o077) {
+        warnOnce(
+          logger,
+          `path=<${root}>, mode=<${mode.toString(8)}> | session storage directory is accessible by group or others | restrict it with chmod 700`
+        )
+      }
+    } catch (error: unknown) {
+      logger.debug(`path=<${root}>, error=<${error}> | could not check session storage directory permissions`)
+    }
+  }
+
+  /**
+   * Returns true if `path`, or a directory between the storage root and it, is a symbolic link.
+   * The walk stops at the first path that does not exist yet.
+   */
+  private async _hasLinkBelowRoot(path: string): Promise<boolean> {
+    const { promises: fs } = await (fsModule ??= import('fs'))
+    const { join, relative, resolve, sep } = await (pathModule ??= import('path'))
+    let current = resolve(this._baseDir)
+    for (const segment of relative(current, resolve(path)).split(sep).filter(Boolean)) {
+      current = join(current, segment)
+      try {
+        if ((await fs.lstat(current)).isSymbolicLink()) return true
+      } catch {
+        return false
+      }
+    }
+    return false
+  }
+
   /** Returns true if the error represents a missing file or directory (ENOENT). */
   private _isFileNotFoundError(error: unknown): boolean {
-    return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
+    return this._hasErrorCode(error, 'ENOENT')
+  }
+
+  /** Returns true if the error carries the given Node.js error code. */
+  private _hasErrorCode(error: unknown, code: string): boolean {
+    return error !== null && typeof error === 'object' && 'code' in error && error.code === code
   }
 
   /** Returns the file path for `snapshot_latest.json` within the given scope. */

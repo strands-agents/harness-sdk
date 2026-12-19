@@ -3,31 +3,46 @@
 - Docs: https://ai.google.dev/api
 """
 
+import asyncio
 import base64
 import json
 import logging
 import mimetypes
 import os
 import secrets
+import threading
 from collections import Counter
 from collections.abc import AsyncGenerator, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
+import httpx
 import pydantic
 from google import genai
 from typing_extensions import Required, Unpack, override
 
 from ..types.content import ContentBlock, ContentBlockStartToolUse, Messages, SystemContentBlock
 from ..types.event_loop import Usage
-from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException, ProviderTokenCountError
+from ..types.exceptions import (
+    ContextWindowOverflowException,
+    ModelNetworkException,
+    ModelThrottledException,
+    ProviderTokenCountError,
+)
 from ..types.media import DocumentContent, ImageContent
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
 from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
-from .model import BaseModelConfig, Model
+from .model import (
+    BaseModelConfig,
+    Model,
+    _await_unless_cancelled,
+    _Cancelled,
+    _Exhausted,
+    _read_unless_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +84,29 @@ def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | Document
     raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")
 
 
+# Connection failures of the transports google-genai can use (httpx, httpx2, aiohttp). google-genai does not retry
+# them unless the caller sets HttpRetryOptions. Connect timeouts count; read timeouts do not.
+_NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ConnectTimeout)
+_CONNECT_TIMEOUTS: tuple[type[Exception], ...] = ()
+try:
+    import httpx2
+
+    _NETWORK_ERRORS += (httpx2.NetworkError, httpx2.RemoteProtocolError, httpx2.ConnectTimeout)
+except ImportError:
+    pass
+try:
+    import aiohttp
+
+    _NETWORK_ERRORS += (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+    # ConnectionTimeoutError is new in aiohttp 3.10; earlier versions raise ServerTimeoutError for connect timeouts.
+    _CONNECT_TIMEOUTS = tuple(t for t in (getattr(aiohttp, "ConnectionTimeoutError", None),) if t is not None)
+except ImportError:
+    pass
+
+
 @contextmanager
 def _map_client_errors() -> Iterator[None]:
-    """Translate Gemini client and server errors into the Strands exceptions the agent loop handles."""
+    """Translate Gemini client, server and connection errors into the Strands exceptions the agent loop handles."""
     try:
         yield
     except (genai.errors.ClientError, genai.errors.ServerError) as error:
@@ -82,6 +117,24 @@ def _map_client_errors() -> Iterator[None]:
         if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
             raise ContextWindowOverflowException(error.message) from error
         raise
+    except _NETWORK_ERRORS as error:
+        # aiohttp's read timeouts subclass ClientConnectionError.
+        if isinstance(error, asyncio.TimeoutError) and not isinstance(error, _CONNECT_TIMEOUTS):
+            raise
+        raise ModelNetworkException(str(error) or type(error).__name__) from error
+
+
+def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
+    """One content for ``parts``, or two when a user turn holds function responses alongside other parts.
+
+    Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+    turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+    """
+    responses = [part for part in parts if part.function_response is not None]
+    others = [part for part in parts if part.function_response is None]
+    if role != "user" or not responses or not others:
+        return [genai.types.Content(parts=parts, role=role)]
+    return [genai.types.Content(parts=responses, role=role), genai.types.Content(parts=others, role=role)]
 
 
 class GeminiModel(Model):
@@ -356,12 +409,7 @@ class GeminiModel(Model):
                     continue
                 parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.append(
-                genai.types.Content(
-                    parts=parts,
-                    role="user" if message["role"] == "user" else "model",
-                )
-            )
+            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
         _log_skipped_blocks(logger, skipped)
         return contents
@@ -379,18 +427,22 @@ class GeminiModel(Model):
         """
         if not tool_specs and not self.config.get("gemini_tools"):
             return None
-        tools = [
-            genai.types.Tool(
-                function_declarations=[
-                    genai.types.FunctionDeclaration(
-                        description=tool_spec["description"],
-                        name=tool_spec["name"],
-                        parameters_json_schema=tool_spec["inputSchema"]["json"],
-                    )
-                    for tool_spec in tool_specs or []
-                ],
-            ),
-        ]
+        tools: list[genai.types.Tool | Any] = []
+        # Only send the function declaration Tool when there are tool specs: Vertex AI rejects a Tool with no
+        # field set, which is what an empty function_declarations list serializes to.
+        if tool_specs:
+            tools.append(
+                genai.types.Tool(
+                    function_declarations=[
+                        genai.types.FunctionDeclaration(
+                            description=tool_spec["description"],
+                            name=tool_spec["name"],
+                            parameters_json_schema=tool_spec["inputSchema"]["json"],
+                        )
+                        for tool_spec in tool_specs
+                    ],
+                )
+            )
         if self.config.get("gemini_tools"):
             tools.extend(self.config["gemini_tools"])
         return tools
@@ -644,6 +696,24 @@ class GeminiModel(Model):
             case _:  # pragma: no cover
                 raise RuntimeError(f"chunk_type=<{event['chunk_type']} | unknown type")
 
+    def _format_message_stop(self, finish_reason: Any, tool_used: bool) -> StreamEvent:
+        """Format the message stop event for a finished stream.
+
+        A function call only turns a normal stop into tool_use. A truncated or blocked turn keeps its reason, so
+        the event loop does not run tools from an incomplete response.
+
+        Args:
+            finish_reason: The finish reason of the last candidate.
+            tool_used: Whether the stream emitted a function call.
+
+        Returns:
+            The formatted message stop event.
+        """
+        stop_event = self._format_chunk({"chunk_type": "message_stop", "data": finish_reason})
+        if tool_used and stop_event["messageStop"]["stopReason"] == "end_turn":
+            return self._format_chunk({"chunk_type": "message_stop", "data": "TOOL_USE"})
+        return stop_event
+
     @override
     async def count_tokens(
         self,
@@ -713,6 +783,7 @@ class GeminiModel(Model):
         system_prompt: str | None = None,
         *,
         tool_choice: ToolChoice | None = None,
+        cancel_signal: threading.Event | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream conversation with the Gemini model.
@@ -724,6 +795,8 @@ class GeminiModel(Model):
             tool_choice: Selection strategy for tool invocation. Applied only when tool specs are provided,
                 since there is nothing to choose from without them, and only when params sets no tool config of
                 its own - an explicit tool config takes precedence.
+            cancel_signal: Event that aborts the request. Once it is set the stream stops waiting for the response
+                or its next chunk and ends, closing the HTTP response. A signal that is already set sends no request.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
@@ -731,96 +804,111 @@ class GeminiModel(Model):
 
         Raises:
             ModelThrottledException: If the request is throttled by Gemini.
+            ModelNetworkException: If the connection to Gemini fails before or while the response is received.
         """
         request = self._format_request(
             messages, tool_specs, system_prompt, self.config.get("params"), tool_choice=tool_choice
         )
 
+        if cancel_signal is not None and cancel_signal.is_set():
+            return
+
         client = self._get_client().aio
 
         with _map_client_errors():
-            response = await client.models.generate_content_stream(**request)
+            response = await _await_unless_cancelled(client.models.generate_content_stream(**request), cancel_signal)
+            if isinstance(response, _Cancelled):
+                return
 
-            yield self._format_chunk({"chunk_type": "message_start"})
+            try:
+                yield self._format_chunk({"chunk_type": "message_start"})
 
-            data_type: str | None = None
-            deferred_signature_parts: list[genai.types.Part] = []
-            tool_used = False
-            candidate = None
-            event = None
-            async for event in response:
-                candidates = event.candidates
-                candidate = candidates[0] if candidates else None
-                content = candidate.content if candidate else None
-                parts = content.parts if content and content.parts else []
+                data_type: str | None = None
+                deferred_signature_parts: list[genai.types.Part] = []
+                tool_used = False
+                candidate = None
+                event = None
+                events = aiter(response)
+                while True:
+                    nxt = await _read_unless_cancelled(events, cancel_signal)
+                    if isinstance(nxt, _Exhausted):
+                        break
+                    if isinstance(nxt, _Cancelled):
+                        return
+                    event = nxt
+                    candidates = event.candidates
+                    candidate = candidates[0] if candidates else None
+                    content = candidate.content if candidate else None
+                    parts = content.parts if content and content.parts else []
 
-                for part in parts:
-                    if part.function_call:
-                        if data_type is not None:
-                            yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-                            data_type = None
-
-                        yield self._format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": part})
-                        yield self._format_chunk({"chunk_type": "content_delta", "data_type": "tool", "data": part})
-                        yield self._format_chunk({"chunk_type": "content_stop", "data_type": "tool", "data": part})
-                        tool_used = True
-
-                    if part.text:
-                        new_data_type = "reasoning_content" if part.thought else "text"
-                        if new_data_type != data_type:
+                    for part in parts:
+                        if part.function_call:
                             if data_type is not None:
                                 yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-                            yield self._format_chunk({"chunk_type": "content_start", "data_type": new_data_type})
-                            data_type = new_data_type
-                        yield self._format_chunk(
-                            {
-                                "chunk_type": "content_delta",
-                                "data_type": data_type,
-                                "data": part,
-                            },
-                        )
+                                data_type = None
 
-                    # A thought signature can arrive on a part carrying no text of its own (Gemini
-                    # attaches it to a trailing empty part), so emit it independently of part.text;
-                    # gating on part.text drops those signatures during aggregation. Function-call
-                    # parts carry their signature on the tool-use block start instead (see above).
-                    # A signature arriving inside a text block (Gemini can sign an early text part and
-                    # keep streaming text) is held until the stream ends so the text stays one block.
-                    if part.thought_signature and not part.function_call:
-                        if data_type == "text":
-                            deferred_signature_parts.append(part)
-                            continue
-                        if data_type is None:
-                            yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
-                            data_type = "reasoning_content"
-                        yield self._format_chunk(
-                            {
-                                "chunk_type": "content_delta",
-                                "data_type": "reasoning_signature",
-                                "data": part,
-                            },
-                        )
+                            yield self._format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": part})
+                            yield self._format_chunk({"chunk_type": "content_delta", "data_type": "tool", "data": part})
+                            yield self._format_chunk({"chunk_type": "content_stop", "data_type": "tool", "data": part})
+                            tool_used = True
 
-            if data_type is not None:
-                yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-            for deferred_part in deferred_signature_parts:
-                yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
-                yield self._format_chunk(
-                    {
-                        "chunk_type": "content_delta",
-                        "data_type": "reasoning_signature",
-                        "data": deferred_part,
-                    },
-                )
-                yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
-            yield self._format_chunk(
-                {
-                    "chunk_type": "message_stop",
-                    "data": "TOOL_USE" if tool_used else (candidate.finish_reason if candidate else "STOP"),
-                }
-            )
-            if event and event.usage_metadata is not None:
-                yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
+                        if part.text:
+                            new_data_type = "reasoning_content" if part.thought else "text"
+                            if new_data_type != data_type:
+                                if data_type is not None:
+                                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
+                                yield self._format_chunk({"chunk_type": "content_start", "data_type": new_data_type})
+                                data_type = new_data_type
+                            yield self._format_chunk(
+                                {
+                                    "chunk_type": "content_delta",
+                                    "data_type": data_type,
+                                    "data": part,
+                                },
+                            )
+
+                        # A thought signature can arrive on a part carrying no text of its own (Gemini
+                        # attaches it to a trailing empty part), so emit it independently of part.text;
+                        # gating on part.text drops those signatures during aggregation. Function-call
+                        # parts carry their signature on the tool-use block start instead (see above).
+                        # A signature arriving inside a text block (Gemini can sign an early text part and
+                        # keep streaming text) is held until the stream ends so the text stays one block.
+                        if part.thought_signature and not part.function_call:
+                            if data_type == "text":
+                                deferred_signature_parts.append(part)
+                                continue
+                            if data_type is None:
+                                yield self._format_chunk(
+                                    {"chunk_type": "content_start", "data_type": "reasoning_content"}
+                                )
+                                data_type = "reasoning_content"
+                            yield self._format_chunk(
+                                {
+                                    "chunk_type": "content_delta",
+                                    "data_type": "reasoning_signature",
+                                    "data": part,
+                                },
+                            )
+
+                if data_type is not None:
+                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
+                for deferred_part in deferred_signature_parts:
+                    yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
+                    yield self._format_chunk(
+                        {
+                            "chunk_type": "content_delta",
+                            "data_type": "reasoning_signature",
+                            "data": deferred_part,
+                        },
+                    )
+                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+                yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
+                if event and event.usage_metadata is not None:
+                    yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
+            finally:
+                aclose = getattr(response, "aclose", None)
+                if aclose is not None:
+                    await aclose()
 
     @override
     async def structured_output(
@@ -842,6 +930,7 @@ class GeminiModel(Model):
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
             ModelThrottledException: If the request is throttled by Gemini.
+            ModelNetworkException: If the connection to Gemini fails before or while the response is received.
         """
         params = {
             **(self.config.get("params") or {}),

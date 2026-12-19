@@ -60,7 +60,7 @@ navbar:
     basePath:
       - /docs/user-guide/evals-sdk/
   - label: Decider
-    href: /docs/labs/strands-decider/overview/
+    href: /decider/
     basePath:
       - /docs/labs/strands-decider/
   # Fallback: any /docs/user-guide/ page not matched by a product above still
@@ -85,6 +85,7 @@ navbar:
       - /integrations/
       - /docs/integrations/
       - /docs/labs/
+    excludeNestedSections: true
   - label: Contribute
     href: /docs/contribute/
     basePath:
@@ -168,7 +169,8 @@ products:
     accent: yellow
     name: Strands Shell
     slug: "/shell"
-    href: /docs/user-guide/shell/
+    href: /shell/
+    docsHref: /docs/user-guide/shell/
     description: A virtual shell designed for AI agents to use safely.
     repository: https://github.com/strands-agents/shell
     languages:
@@ -188,7 +190,8 @@ products:
     accent: pink
     name: Strands Evals
     slug: "/evals"
-    href: /docs/user-guide/evals-sdk/
+    href: /evals/
+    docsHref: /docs/user-guide/evals-sdk/
     description: Validate your agent before you ship.
     repository: https://github.com/strands-agents/evals
     languages:
@@ -209,14 +212,12 @@ products:
     name: Strands Decider
     slug: "/decider"
     href: /decider/
-    docsHref: /docs/labs/strands-decider/overview/
+    docsHref: /docs/labs/strands-decider/quickstart/
     description: Route, classify, and score with confidence.
     repository: https://github.com/strands-labs/strands-decider
     languages:
       - Python
     pages:
-      - label: Overview
-        href: /docs/labs/strands-decider/overview/
       - label: Quickstart
         href: /docs/labs/strands-decider/quickstart/
       - label: Introduction
@@ -231,7 +232,8 @@ products:
     accent: cyan
     name: Strands Stash
     slug: "/stash"
-    href: /docs/user-guide/stash/overview/
+    href: /stash/
+    docsHref: /docs/user-guide/stash/overview/
     navDescription: Mount agent context sources as files.
     description: A stateful workspace that mounts an agent's context sources as files.
     repository: https://github.com/strands-agents/stash
@@ -500,6 +502,7 @@ sidebar:
                   - docs/user-guide/sdk/tools/vended-tools/web-fetch
                   - docs/user-guide/sdk/tools/vended-tools/a2a-client
                   - docs/user-guide/sdk/tools/vended-tools/python-repl
+                  - docs/user-guide/sdk/tools/vended-tools/programmatic-tool-caller
                   - docs/user-guide/sdk/tools/vended-tools/subagent
                   - docs/user-guide/sdk/tools/vended-tools/swarm
                   - docs/user-guide/sdk/tools/vended-tools/graph
@@ -628,6 +631,8 @@ sidebar:
 
   # Expanded from .build/external-docs/strands-stash/navigation.json.
   - externalDocs: strands-stash
+
+  - externalDocs: strands-decider
 
   - label: Evals SDK
     items:
@@ -779,7 +784,6 @@ sidebar:
           - label: PyWebRTC Audio
             href: https://github.com/strands-labs/pywebrtc-audio
             external: true
-          - externalDocs: strands-decider
       # Feeds llms.txt lesson listing (src/pages/llms.txt.ts extractLinks); visual sidebar built by route-middleware.
       - label: Learning
         items:

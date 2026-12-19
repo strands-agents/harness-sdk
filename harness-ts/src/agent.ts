@@ -4,7 +4,8 @@
 
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstat, mkdir } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import {
   Agent,
   type AgentConfig,
@@ -293,6 +294,30 @@ function checkNameCollisions(sources: ReadonlyArray<readonly [string, boolean, T
   }
 }
 
+/**
+ * Creates the session directory private before the stores can write. The stash keeps only
+ * its own folder private and can write first: for initial messages, while the context manager initializes.
+ */
+function sessionDirectoryPlugin(dir: string, sessionId: string): Plugin {
+  return {
+    name: 'strands:session-directory',
+    initAgent: async (): Promise<void> => {
+      // mkdir failures are left for the stores to report when they write.
+      await mkdir(dirname(resolve(dir)), { recursive: true }).catch(() => {})
+      await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => {})
+      // The stash is rooted at the session folder, and a store's root may be a link, so refuse one here.
+      const sessionFolder = join(dir, sessionId)
+      const linked = await lstat(sessionFolder).then(
+        (stats) => stats.isSymbolicLink(),
+        () => false
+      )
+      if (linked) {
+        throw new Error(`Refusing to use session folder ${sessionFolder}: it is a symbolic link.`)
+      }
+    },
+  }
+}
+
 /** The tools each plugin vends (e.g. the todos plugin's `todo_write`), via the SDK's `getTools()`. */
 function pluginTools(plugins: readonly Plugin[]): ToolList {
   return plugins.flatMap((plugin) => plugin.getTools?.() ?? [])
@@ -315,6 +340,13 @@ function resolveBackgroundTasks(
 
   const policy: BackgroundTasksConfig =
     configured === undefined || configured === true ? { agentic: ['*'] } : configured
+  for (const mode of ['agentic', 'always', 'never'] as const) {
+    // Checked here, not only in the SDK, because omitForced below would fail on a string with an unclear error first.
+    const selectors: unknown = policy[mode]
+    if (typeof selectors === 'string') {
+      throw new TypeError(`'${mode}' must be an array of tools or tool names, got the string '${selectors}'`)
+    }
+  }
   const forcedNames = new Set(forced.map((tool) => tool.name))
   const omitForced = (
     selectors: NonNullable<BackgroundTasksConfig['agentic']>
@@ -439,6 +471,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
 
   let sessionManager = agentConfig.sessionManager
   let storage = agentConfig.storage
+  let sessionDirectory: Plugin | undefined
   if (session && sessionManager === undefined) {
     if (session instanceof SessionManager) {
       sessionManager = session
@@ -457,6 +490,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
       // The context manager's archive goes to files, not into the snapshot rewritten on every message. It
       // lives in the session's own folder because each folder under the session dir is read as a session.
       storage ??= new LocalFileStorage(join(sessionDir, sessionId))
+      sessionDirectory = sessionDirectoryPlugin(sessionDir, sessionId)
     }
   }
 
@@ -514,7 +548,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     ...agentConfig,
     model: resolvedModel,
     tools: agentTools,
-    plugins,
+    plugins: sessionDirectory ? [sessionDirectory, ...plugins] : plugins,
     backgroundTasks: resolvedBackgroundTasks,
     contextManager,
     ...(sessionManager !== undefined && { sessionManager }),

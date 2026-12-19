@@ -97,6 +97,8 @@ export class MemoryManager implements Plugin {
   private readonly _extractionStores: ExtractionBinding[]
   /** Background extraction coordinator, created in {@link initAgent} when extraction is configured. */
   private _coordinator: ExtractionCoordinator | undefined
+  /** In-flight fire-and-forget `add_memory` writes, removed as each settles; awaited by {@link flush}. */
+  private readonly _backgroundWrites = new Set<Promise<void>>()
   /** Resolved injection config, or `false` when injection is disabled. */
   private readonly _injectionConfig: MemoryInjectionConfig | false
   /**
@@ -332,8 +334,9 @@ export class MemoryManager implements Plugin {
   }
 
   /**
-   * Saves every store's remaining messages and waits for all saves to finish. No-op when no store has
-   * extraction configured.
+   * Saves every store's remaining messages and waits for all writes to finish. Waits for automatic
+   * extraction and for `add_memory` fire-and-forget writes, including writes started while waiting.
+   * A no-op when nothing is pending.
    *
    * Extraction normally runs in the background, so the most recent turn may not be saved yet when the
    * agent responds. Call this once at a boundary you control - typically your app's shutdown handler -
@@ -345,6 +348,10 @@ export class MemoryManager implements Plugin {
    */
   async flush(): Promise<void> {
     await this._coordinator?.flush()
+
+    while (this._backgroundWrites.size > 0) {
+      await Promise.all(this._backgroundWrites)
+    }
   }
 
   /**
@@ -688,7 +695,9 @@ export class MemoryManager implements Plugin {
           // Fire-and-forget: dispatch the writes without awaiting so the agent loop isn't blocked.
           // add() logs per-store failures; swallow the rejection so it isn't an unhandled rejection.
           for (const content of input.entries) {
-            void this.add(content, { stores }, true).catch(() => {})
+            const write = this.add(content, { stores }, true).catch(() => {})
+            this._backgroundWrites.add(write)
+            void write.finally(() => this._backgroundWrites.delete(write))
           }
           return { accepted: input.entries.length } as JSONValue
         }

@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import inspect
 import threading
@@ -1300,17 +1301,67 @@ async def test_process_stream_adds_the_call_usage_to_the_invocation_context(agen
 
 
 @pytest.mark.asyncio
-async def test_process_stream_adds_the_usage_when_the_consumer_stops_at_the_stop_event(agenerator):
+@pytest.mark.parametrize(
+    ("stop_at", "cancel"),
+    [("metadata", False), ("stop", False), ("stop", True)],
+    ids=["on-metadata", "on-stop", "on-cancelled-stop"],
+)
+async def test_process_stream_adds_the_usage_once_when_the_consumer_stops(agenerator, stop_at, cancel):
     invocation_context = _create_invocation_context()
-    response = [{"messageStart": {"role": "assistant"}}, {"messageStop": {"stopReason": "end_turn"}}, _USAGE_METADATA]
-    stream = strands.event_loop.streaming.process_stream(agenerator(response), invocation_context=invocation_context)
+    cancel_signal = threading.Event()
+    response = [{"messageStart": {"role": "assistant"}}, _USAGE_METADATA, {"messageStop": {"stopReason": "end_turn"}}]
+    stream = strands.event_loop.streaming.process_stream(
+        agenerator(response), cancel_signal=cancel_signal, invocation_context=invocation_context
+    )
 
     async for event in stream:
-        if "stop" in event:
+        if cancel and "metadata" in event.get("event", {}):
+            cancel_signal.set()
+        if stop_at in event or stop_at in event.get("event", {}):
             break
     await stream.aclose()
 
     assert invocation_context.usage == {"turns_taken": 0, "inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
+
+
+@pytest.mark.asyncio
+async def test_process_stream_closes_the_model_stream_when_cancelled():
+    closed = asyncio.Event()
+
+    async def chunks():
+        try:
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "x"}, "contentBlockIndex": 0}}
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    signal = threading.Event()
+    stream = strands.event_loop.streaming.process_stream(chunks(), cancel_signal=signal)
+    await anext(stream)
+    signal.set()
+    event = await anext(stream)
+
+    assert event.stop_reason == "cancelled"
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_process_stream_closes_the_model_stream_when_the_consumer_stops():
+    closed = asyncio.Event()
+
+    async def chunks():
+        try:
+            yield {"messageStart": {"role": "assistant"}}
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    stream = strands.event_loop.streaming.process_stream(chunks())
+    await anext(stream)
+    await stream.aclose()
+
+    assert closed.is_set()
 
 
 @pytest.mark.asyncio
@@ -1348,19 +1399,41 @@ async def test_process_stream_adds_the_call_usage_under_its_model(response, canc
 
 
 @pytest.mark.asyncio
-async def test_process_stream_adds_nothing_to_the_invocation_context_when_the_stream_raises(alist):
+@pytest.mark.parametrize(
+    ("chunks", "exp_usage_by_model"),
+    [
+        pytest.param(
+            [_USAGE_METADATA],
+            [
+                ModelUsage(
+                    provider_name="bedrock",
+                    model_id="model-a",
+                    usage={"inputTokens": 3, "outputTokens": 4, "totalTokens": 7},
+                )
+            ],
+            id="after_metadata",
+        ),
+        pytest.param([{"messageStart": {"role": "assistant"}}], [], id="before_metadata"),
+    ],
+)
+async def test_process_stream_adds_the_reported_usage_to_the_invocation_context_when_the_stream_raises(
+    alist, chunks, exp_usage_by_model
+):
     invocation_context = _create_invocation_context()
 
     async def failing_stream():
-        yield _USAGE_METADATA
+        for chunk in chunks:
+            yield chunk
         raise RuntimeError("stream failed")
 
     with pytest.raises(RuntimeError, match="stream failed"):
         await alist(
-            strands.event_loop.streaming.process_stream(failing_stream(), invocation_context=invocation_context)
+            strands.event_loop.streaming.process_stream(
+                failing_stream(), invocation_context=invocation_context, model_key=("bedrock", "model-a")
+            )
         )
 
-    assert invocation_context.usage == {"turns_taken": 0, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+    assert invocation_context.usage_by_model == exp_usage_by_model
 
 
 def _get_message_from_event(event: ModelStopReason) -> Message:

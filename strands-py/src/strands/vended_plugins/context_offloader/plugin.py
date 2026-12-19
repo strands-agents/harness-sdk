@@ -1,5 +1,10 @@
 """ContextOffloader plugin for managing large tool outputs.
 
+.. deprecated::
+    ``ContextOffloader`` will be removed in v2.0.0. Use the Agent's ``context_manager`` parameter with
+    ``Offload.truncate`` strategies instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api).
+
 This module provides the ContextOffloader plugin that intercepts oversized
 tool results, persists each content block to a storage backend, and replaces
 the in-context result with a truncated preview and per-block references.
@@ -49,7 +54,7 @@ import weakref
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Protocol
 
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, deprecated
 
 from ...agent._agent_as_tool import _AgentAsTool
 from ...hooks.events import AfterToolCallEvent, BeforeModelCallEvent
@@ -169,8 +174,20 @@ class ShouldOffload(Protocol):
         ...
 
 
+@deprecated(
+    "ContextOffloader is deprecated and will be removed in v2.0.0. Pass "
+    'context_manager={"strategies": ["large_tool_offloading"]} to the Agent, or a ContextManager '
+    "built from Offload.truncate strategies. See the migration guide: "
+    "https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api"
+)
 class ContextOffloader(Plugin):
     """Plugin that offloads oversized tool results to reduce context consumption.
+
+    Deprecated: This plugin will be removed in v2.0.0. Pass
+    ``context_manager={"strategies": ["large_tool_offloading"]}`` to the Agent, or build a
+    ``ContextManager`` from ``Offload.truncate`` strategies. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     When a tool result exceeds the configured token threshold, this plugin
     stores each content block individually to a storage backend and replaces

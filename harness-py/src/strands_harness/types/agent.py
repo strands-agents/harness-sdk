@@ -109,7 +109,6 @@ BuiltinToolsConfig = TypedDict(
         "*": bool,
         "read": bool | ReadConfig,
         "shell": bool | ShellConfig,
-        "read": bool,
         "write": bool,
         "edit": bool,
         "web_fetch": bool | WebFetchConfig,

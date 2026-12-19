@@ -3,7 +3,7 @@
 import logging
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from typing_extensions import override
+from typing_extensions import deprecated, override
 
 from ..._async import run_async
 from ...hooks.events import AfterModelCallEvent
@@ -22,7 +22,7 @@ from .compression.context_compression import (
 )
 from .compression.pin_message import apply_pin_first, partition_pinned
 from .compression.truncate_text import _text_blocks, _truncate_largest_text_blocks
-from .conversation_manager import ConversationManager, ProactiveCompressionConfig
+from .conversation_manager import ConversationManager, ProactiveCompressionConfig, _deprecation_message
 
 if TYPE_CHECKING:
     from ..agent import Agent
@@ -35,8 +35,21 @@ logger = logging.getLogger(__name__)
 __all__ = ["DEFAULT_SUMMARIZATION_PROMPT", "SummarizingConversationManager"]
 
 
+@deprecated(
+    _deprecation_message(
+        "SummarizingConversationManager",
+        'Pass context_manager="auto" to the Agent, or a ContextManager built from Offload.summarize strategies.',
+    ),
+    # The Agent raises the runtime notice once from its conversation_manager parameter; see ConversationManager.
+    category=None,
+)
 class SummarizingConversationManager(ConversationManager):
     """Implements a summarizing window manager.
+
+    Deprecated: This class will be removed in v2.0.0. Pass ``context_manager="auto"`` to the Agent, or
+    build a ``ContextManager`` from ``Offload.summarize`` strategies. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     This manager provides a configurable option to summarize older context instead of
     simply trimming it, helping preserve important information while staying within

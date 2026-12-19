@@ -328,6 +328,44 @@ def test_list_messages_single_message(s3_manager, sample_session, sample_agent):
     assert len(result) == 1
 
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "message_backup.json",
+        "message_.json",
+        "message_-1.json",
+        "message_+1.json",
+        "message_ 1.json",
+        "message_1_0.json",
+        "message_01.json",
+        "message_00.json",
+        "message_1xjson",
+        "message_1.json.bak",
+        "archive/message_1.json",
+        "message_1/message_2.json",
+    ],
+)
+def test_list_messages_ignores_malformed_message_key(
+    filename, s3_manager, sample_session, sample_agent, sample_message
+):
+    """Test listing messages skips keys that do not match messages/message_<id>.json."""
+    s3_manager.create_session(sample_session)
+    s3_manager.create_agent(sample_session.session_id, sample_agent)
+    s3_manager.create_message(sample_session.session_id, sample_agent.agent_id, sample_message)
+
+    messages_prefix = f"{s3_manager._get_agent_path(sample_session.session_id, sample_agent.agent_id)}messages/"
+    s3_manager.client.put_object(
+        Bucket=s3_manager.bucket,
+        Key=f"{messages_prefix}{filename}",
+        Body=json.dumps({"message_id": "backup"}),
+    )
+
+    result = s3_manager.list_messages(sample_session.session_id, sample_agent.agent_id)
+
+    assert len(result) == 1
+    assert result[0].message_id == sample_message.message_id
+
+
 def test_list_no_messages(s3_manager, sample_session, sample_agent):
     """Test listing all messages from S3."""
     # Create session and agent

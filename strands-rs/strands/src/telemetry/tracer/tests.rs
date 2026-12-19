@@ -53,11 +53,13 @@ mod otel {
     use crate::types::ReasoningBlock;
 
     use super::*;
+    use crate::error::ModelThrottledError;
     use crate::telemetry::test_support::{
         attr, attr_i64, attr_str, capture_spans, event_attr, event_json, events, exceptions, is_error,
     };
     use crate::types::{
-        CachePointBlock, InjectedBlock, SummaryBlock, SystemContentBlock, TextBlock, ToolResultContent, ToolUseBlock,
+        CachePointBlock, InjectedBlock, StopReason, SummaryBlock, SystemContentBlock, TextBlock, ToolResultContent,
+        ToolUseBlock,
     };
 
     fn latest() -> Arc<Tracer> {
@@ -291,7 +293,10 @@ mod otel {
         tracer()
             .start_agent_span(agent_options(&hi(), "agent"))
             .end(EndAgentSpanOptions {
-                error: Some("agent failed".into()),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "agent failed".into(),
+                }),
                 ..EndAgentSpanOptions::default()
             });
         let span = capture.span("invoke_agent agent");
@@ -733,13 +738,42 @@ mod otel {
         end_chat(
             &tracer(),
             EndModelSpanOptions {
-                error: Some("model timeout"),
+                error: Some(SpanError {
+                    name: ModelThrottledError::NAME,
+                    message: "model timeout".into(),
+                }),
                 ..EndModelSpanOptions::default()
             },
         );
         let span = capture.span("chat");
         assert!(is_error(&span, "model timeout"));
         assert_eq!(exceptions(&span), vec!["model timeout".to_owned()]);
+        assert_eq!(attr_str(&span, "error.type").as_deref(), Some("ModelThrottledError"));
+    }
+
+    #[test]
+    fn sets_finish_reasons_from_the_stop_reason() {
+        let capture = capture_spans();
+        end_chat(
+            &tracer(),
+            EndModelSpanOptions {
+                stop_reason: Some(StopReason::ToolUse.as_str()),
+                ..EndModelSpanOptions::default()
+            },
+        );
+        assert_eq!(
+            attr(&capture.span("chat"), "gen_ai.response.finish_reasons"),
+            Some(opentelemetry::Value::Array(opentelemetry::Array::String(vec![
+                "toolUse".into()
+            ])))
+        );
+    }
+
+    #[test]
+    fn omits_finish_reasons_when_there_is_no_stop_reason() {
+        let capture = capture_spans();
+        end_chat(&tracer(), EndModelSpanOptions::default());
+        assert_eq!(attr(&capture.span("chat"), "gen_ai.response.finish_reasons"), None);
     }
 
     #[test]
@@ -873,7 +907,10 @@ mod otel {
             .start_tool_call_span(&tool_use("calc", "call-1", json!({})))
             .end(EndToolCallSpanOptions {
                 tool_result: None,
-                error: Some("tool crashed"),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "tool crashed".into(),
+                }),
             });
         let span = capture.span("execute_tool calc");
         assert!(is_error(&span, "tool crashed"));
@@ -922,9 +959,10 @@ mod otel {
     #[test]
     fn records_error_on_loop_failure() {
         let capture = capture_spans();
-        tracer()
-            .start_agent_loop_span("cycle-1", &hi())
-            .end(Some("loop failed"));
+        tracer().start_agent_loop_span("cycle-1", &hi()).end(Some(SpanError {
+            name: "Error",
+            message: "loop failed".into(),
+        }));
         let span = capture.span("execute_agent_loop_cycle");
         assert!(is_error(&span, "loop failed"));
         assert_eq!(exceptions(&span), vec!["loop failed".to_owned()]);
@@ -1308,11 +1346,154 @@ mod otel {
         tracer
             .start_agent_span(agent_options(&hi(), "agent"))
             .end(EndAgentSpanOptions {
-                error: Some("test".into()),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "test".into(),
+                }),
                 ..EndAgentSpanOptions::default()
             });
-        tracer.start_agent_loop_span("c", &hi()).end(Some("test"));
+        tracer.start_agent_loop_span("c", &hi()).end(Some(SpanError {
+            name: "Error",
+            message: "test".into(),
+        }));
         assert_eq!(tracer.local_traces().len(), 1);
+    }
+
+    /// The `gen_ai.usage.*` attributes of a span, by key.
+    fn usage_attributes(span: &SpanData) -> BTreeMap<String, i64> {
+        span.attributes
+            .iter()
+            .filter(|kv| kv.key.as_str().starts_with("gen_ai.usage."))
+            .map(|kv| (kv.key.to_string(), attr_i64(span, kv.key.as_str()).unwrap()))
+            .collect()
+    }
+
+    fn usage_map(input: i64, output: i64, total: i64) -> BTreeMap<String, i64> {
+        [
+            ("gen_ai.usage.prompt_tokens", input),
+            ("gen_ai.usage.input_tokens", input),
+            ("gen_ai.usage.completion_tokens", output),
+            ("gen_ai.usage.output_tokens", output),
+            ("gen_ai.usage.total_tokens", total),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect()
+    }
+
+    mod usage_on_model_spans_only {
+        use super::*;
+
+        const OPT_IN: (&str, &str) = ("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_usage_on_model_spans_only");
+
+        fn end_agent(tracer: &Arc<Tracer>) {
+            tracer
+                .start_agent_span(agent_options(&hi(), "agent"))
+                .end(EndAgentSpanOptions {
+                    accumulated_usage: Some(Usage::new(10, 20, 30)),
+                    ..EndAgentSpanOptions::default()
+                });
+        }
+
+        #[test]
+        fn leaves_usage_off_the_agent_span() {
+            let capture = capture_spans();
+            end_agent(&tracer_with(&[OPT_IN], &[]));
+            assert!(usage_attributes(&capture.span("invoke_agent agent")).is_empty());
+        }
+
+        #[test]
+        fn still_sets_usage_on_the_model_span() {
+            let capture = capture_spans();
+            end_chat(
+                &tracer_with(&[OPT_IN], &[]),
+                EndModelSpanOptions {
+                    usage: Some(&Usage::new(10, 20, 30)),
+                    ..EndModelSpanOptions::default()
+                },
+            );
+            assert_eq!(usage_attributes(&capture.span("chat")), usage_map(10, 20, 30));
+        }
+
+        #[test]
+        fn keeps_langfuse_observation_type_on_the_agent_span() {
+            let capture = capture_spans();
+            end_agent(&tracer_with(
+                &[OPT_IN, ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://us.cloud.langfuse.com")],
+                &[],
+            ));
+            let span = capture.span("invoke_agent agent");
+            assert_eq!(attr_str(&span, "langfuse.observation.type").as_deref(), Some("span"));
+            assert!(usage_attributes(&span).is_empty());
+        }
+    }
+
+    mod latest_invocation_tokens {
+        use super::*;
+
+        const LATEST: (&str, &str) = ("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_use_latest_invocation_tokens");
+
+        fn end_agent(tracer: &Arc<Tracer>, latest_invocation_usage: Option<Usage>) {
+            tracer
+                .start_agent_span(agent_options(&hi(), "agent"))
+                .end(EndAgentSpanOptions {
+                    accumulated_usage: Some(Usage::new(1000, 500, 1500)),
+                    latest_invocation_usage,
+                    ..EndAgentSpanOptions::default()
+                });
+        }
+
+        #[test]
+        fn reports_the_accumulated_usage_on_the_agent_span_by_default() {
+            let capture = capture_spans();
+            end_agent(&tracer(), Some(Usage::new(100, 50, 150)));
+            assert_eq!(
+                usage_attributes(&capture.span("invoke_agent agent")),
+                usage_map(1000, 500, 1500)
+            );
+        }
+
+        #[test]
+        fn reports_the_latest_invocation_usage_on_the_agent_span_when_opted_in() {
+            let capture = capture_spans();
+            end_agent(&tracer_with(&[LATEST], &[]), Some(Usage::new(100, 50, 150)));
+            assert_eq!(
+                usage_attributes(&capture.span("invoke_agent agent")),
+                usage_map(100, 50, 150)
+            );
+        }
+
+        #[test]
+        fn warns_and_reports_zero_usage_when_opted_in_without_a_latest_invocation() {
+            let capture = capture_spans();
+            end_agent(&tracer_with(&[LATEST], &[]), None);
+            assert_eq!(
+                capture.warnings(),
+                ["latest_invocation_usage is None despite gen_ai_use_latest_invocation_tokens being set"]
+            );
+            assert_eq!(
+                usage_attributes(&capture.span("invoke_agent agent")),
+                usage_map(0, 0, 0)
+            );
+        }
+
+        #[test]
+        fn is_ignored_with_a_single_warning_when_usage_is_recorded_on_model_spans_only() {
+            let capture = capture_spans();
+            let tracer = tracer_with(
+                &[(
+                    "OTEL_SEMCONV_STABILITY_OPT_IN",
+                    "gen_ai_use_latest_invocation_tokens,gen_ai_usage_on_model_spans_only",
+                )],
+                &[],
+            );
+            end_agent(&tracer, Some(Usage::new(100, 50, 150)));
+            assert_eq!(
+                capture.warnings(),
+                ["gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set"]
+            );
+            assert!(usage_attributes(&capture.span("invoke_agent agent")).is_empty());
+        }
     }
 }
 

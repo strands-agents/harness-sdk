@@ -256,8 +256,8 @@ describe('summarize keeps the current request', () => {
     expect(messages[1]!.content.map(isOffloaded)).toEqual([true])
     expect((messages[1]!.content[0] as TextBlock).text).toBe(SUMMARY_FOLLOWS_NEXT_USER_MESSAGE)
     expect(messages[2]).toBe(opener)
-    expect(messages[3]!.content[0]).toBeInstanceOf(ToolUseBlock)
-    expect((messages[3]!.content.at(-1) as TextBlock).text).toMatch(/^\[Summarized/)
+    expect((messages[3]!.content[0] as TextBlock).text).toMatch(/^\[Summarized/)
+    expect(messages[3]!.content.at(-1)).toBeInstanceOf(ToolUseBlock)
     expect(summarize).toHaveBeenCalledTimes(1)
   })
 
@@ -490,6 +490,11 @@ describe('summarize instructions', () => {
     // Without the STOP, Gemini answered the summarize call with a tool call.
     expect(SUMMARIZE_GUARD.startsWith('STOP.')).toBe(true)
     expect(SUMMARIZE_GUARD).toContain('do not call any tools - tool calls will be rejected')
+  })
+
+  it('the guard asks to keep tool results', () => {
+    // Keeps tool results in the summary (#7190).
+    expect(SUMMARIZE_GUARD).toContain('including the results of any tool calls')
   })
 
   it('the guard asks to be left out of the summary', () => {
