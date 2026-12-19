@@ -138,7 +138,20 @@ export class A2AServer {
       ...(config.agentFactory !== undefined && { agentFactory: config.agentFactory }),
       ...(config.maxContexts !== undefined && { maxContexts: config.maxContexts }),
     })
-    this._requestHandler = new DefaultRequestHandler(this._agentCard, taskStore, executor)
+    // `keepBusAliveStates: []` closes a task's event bus when the task parks on `input-required`, as the
+    // `@a2a-js/sdk` 0.3 handler did: `tasks/resubscribe` then returns the stored task and ends, and a parked
+    // task and its bus are not held in memory until a client comes back. 0.3 ignores the argument.
+    this._requestHandler = new DefaultRequestHandler(
+      this._agentCard,
+      taskStore,
+      executor,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { keepBusAliveStates: [] }
+    )
   }
 
   /**

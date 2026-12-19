@@ -8,6 +8,10 @@ import { dataPart, newMessage, textPart } from '../__fixtures__/protocol-v1.js'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import type { JSONValue } from '../../types/json.js'
+import type { InvokableAgent } from '../../types/agent.js'
+import { AgentResult } from '../../types/agent.js'
+import { Message, TextBlock } from '../../types/messages.js'
+import { Interrupt } from '../../interrupt.js'
 
 /** Exposes the request handler `A2AServer` serves, so a test can send requests without a socket. */
 class HandlerServer extends A2AServer {
@@ -106,5 +110,40 @@ describe('A2AServer behind the 1.x request handler', () => {
         }
       }
     )
+  })
+
+  describe('a task parked on an interrupt', () => {
+    // An agent that stops on an interrupt emits no stream events, only the result.
+    const interruptingAgent: InvokableAgent = {
+      id: 'test-agent',
+      name: 'Test Agent',
+      invoke: vi.fn(),
+      // eslint-disable-next-line require-yield
+      async *stream() {
+        return new AgentResult({
+          stopReason: 'interrupt',
+          lastMessage: new Message({ role: 'assistant', content: [new TextBlock('')] }),
+          invocationState: {},
+          interrupts: [new Interrupt({ id: 'int-1', name: 'approve', source: 'tool' })],
+        })
+      },
+    }
+
+    it('ends a resubscribe with the stored task, as the 0.3 handler did', async () => {
+      const server = new HandlerServer({ agentFactory: () => interruptingAgent, name: 'Parking Agent' })
+      const context = new ServerCallContext()
+      const parked = (await server.handler.sendMessage(
+        request(newMessage('msg-1', [textPart('launch')], { contextId: 'ctx-1' }), false),
+        context
+      )) as Task
+      expect(parked.status?.state).toBe(TaskState.TASK_STATE_INPUT_REQUIRED)
+
+      // The SDK keeps the bus of an interrupted task open by default, which makes this loop wait for ever.
+      const events: string[] = []
+      for await (const event of server.handler.resubscribe({ tenant: '', id: parked.id }, context)) {
+        events.push(event.payload?.$case ?? 'empty')
+      }
+      expect(events).toStrictEqual(['task'])
+    })
   })
 })
