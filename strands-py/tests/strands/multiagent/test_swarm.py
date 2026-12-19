@@ -1092,6 +1092,26 @@ async def test_swarm_node_timeout_with_mocked_streaming():
 
 
 @pytest.mark.asyncio
+async def test_swarm_node_timeout_excludes_time_the_caller_spends_on_events():
+    """A slow stream consumer must not trip node_timeout or receive a CancelledError (#6593)."""
+    agent = Agent(
+        name="fast_agent",
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}]),
+        callback_handler=None,
+    )
+    swarm = Swarm(nodes=[agent], node_timeout=0.2)
+
+    tru_result = None
+    async for event in swarm.stream_async("Test slow consumer"):
+        await asyncio.sleep(0.05)
+        if "result" in event:
+            tru_result = event["result"]
+
+    assert tru_result is not None
+    assert tru_result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
 async def test_swarm_timeout_cleanup_on_exception():
     """Test that timeout properly cleans up tasks even when exceptions occur."""
     # Create an agent
