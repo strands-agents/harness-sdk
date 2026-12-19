@@ -38,6 +38,12 @@ export const FINISH_REASON_MAP: Partial<Record<GeminiFinishReason, StopReason>> 
   [GeminiFinishReason.MAX_TOKENS]: 'maxTokens',
   [GeminiFinishReason.SAFETY]: 'guardrailIntervened',
   [GeminiFinishReason.RECITATION]: 'contentFiltered',
+  [GeminiFinishReason.BLOCKLIST]: 'contentFiltered',
+  [GeminiFinishReason.PROHIBITED_CONTENT]: 'contentFiltered',
+  [GeminiFinishReason.SPII]: 'contentFiltered',
+  [GeminiFinishReason.IMAGE_SAFETY]: 'contentFiltered',
+  [GeminiFinishReason.IMAGE_PROHIBITED_CONTENT]: 'contentFiltered',
+  [GeminiFinishReason.IMAGE_RECITATION]: 'contentFiltered',
 }
 
 // =============================================================================

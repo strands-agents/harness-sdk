@@ -524,10 +524,16 @@ describe('GoogleModel', () => {
       expect(stopEvent!.stopReason).toBe('maxTokens')
     })
 
-    // guards against SAFETY and RECITATION stops being reported as endTurn (#5127)
+    // guards against Gemini block finish reasons being reported as endTurn (#5127)
     it.each([
       { finishReason: 'SAFETY', stopReason: 'guardrailIntervened' },
       { finishReason: 'RECITATION', stopReason: 'contentFiltered' },
+      { finishReason: 'BLOCKLIST', stopReason: 'contentFiltered' },
+      { finishReason: 'PROHIBITED_CONTENT', stopReason: 'contentFiltered' },
+      { finishReason: 'SPII', stopReason: 'contentFiltered' },
+      { finishReason: 'IMAGE_SAFETY', stopReason: 'contentFiltered' },
+      { finishReason: 'IMAGE_PROHIBITED_CONTENT', stopReason: 'contentFiltered' },
+      { finishReason: 'IMAGE_RECITATION', stopReason: 'contentFiltered' },
     ])('maps $finishReason finish reason to $stopReason', async ({ finishReason, stopReason }) => {
       const { provider, messages } = setupStreamTest(async function* () {
         yield {
@@ -550,6 +556,8 @@ describe('GoogleModel', () => {
     it.each([
       { finishReason: 'STOP', stopReason: 'toolUse' },
       { finishReason: 'MAX_TOKENS', stopReason: 'maxTokens' },
+      { finishReason: 'SAFETY', stopReason: 'guardrailIntervened' },
+      { finishReason: 'RECITATION', stopReason: 'contentFiltered' },
     ])(
       'maps finish reason $finishReason to $stopReason when a tool call was emitted',
       async ({ finishReason, stopReason }) => {
