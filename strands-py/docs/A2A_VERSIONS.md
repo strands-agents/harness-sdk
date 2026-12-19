@@ -88,3 +88,29 @@ Behavior:
 
 The compatibility layer only covers the Strands API. If you build A2A messages, parts or agent cards yourself, or use
 the `a2a-sdk` client or server directly, that code uses `a2a-sdk` directly and follows the installed line.
+
+## Upgrading a database task store
+
+`a2a-sdk` 1.x changed the schema of `DatabaseTaskStore`: the `tasks` table gains `owner`, `last_updated` and
+`protocol_version` columns, and the `push_notification_configs` table gains `owner` and `protocol_version`. A 1.x server
+that opens a database written on 0.3 fails every task call with `-32603` and `no such column: tasks.owner`.
+
+Migrate the schema with the `a2a-db` tool from the `a2a-sdk[db-cli]` extra before the 1.x server starts, as the
+[a2a-sdk database migration guide](https://github.com/a2aproject/a2a-python/blob/main/docs/migrations/v1_0/database/README.md)
+describes. Back up the database first:
+
+```bash
+pip install 'a2a-sdk[db-cli]'
+a2a-db --database-url 'sqlite+aiosqlite:///tasks.db' upgrade
+```
+
+The migration keeps the 0.3 rows, and the 1.x store reads them, but it gives each one the owner
+`legacy_v03_no_user_info`. A 1.x server looks a task up under the owner of the request, and a request without
+authentication has the empty owner, so the old tasks answer `Task not found` (`-32001`). The tool's
+`--add_columns_owner_last_updated-default-owner` flag sets another owner, but an empty value falls back to
+`legacy_v03_no_user_info`. To keep the old tasks reachable without authentication, set their owner after the
+migration:
+
+```sql
+UPDATE tasks SET owner = '' WHERE owner = 'legacy_v03_no_user_info';
+```
