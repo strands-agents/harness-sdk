@@ -968,6 +968,20 @@ def test_convert_a2a_parts_to_content_blocks_file_part_no_bytes_no_uri():
     assert len(result) == 0
 
 
+@pytest.mark.parametrize("media_type", ["image/png", "video/mp4", "audio/mpeg", "application/pdf"])
+def test_convert_a2a_parts_to_content_blocks_skips_zero_byte_file_part(media_type):
+    """A zero-byte file part is dropped, because Bedrock rejects a content block with empty bytes."""
+    executor = StrandsA2AExecutor(MagicMock())
+
+    empty_file = FileWithBytes(bytes="", mime_type=media_type, name="empty.bin")
+    parts = [Part(TextPart(text="hello")), Part(FilePart(file=empty_file))]
+
+    tru_blocks = executor._convert_a2a_parts_to_content_blocks(parts)
+
+    exp_blocks = [{"text": "hello"}]
+    assert tru_blocks == exp_blocks
+
+
 def test_convert_a2a_parts_to_content_blocks_data_part_serialization_error():
     """Test conversion of DataPart with non-serializable data."""
     from a2a.types import DataPart

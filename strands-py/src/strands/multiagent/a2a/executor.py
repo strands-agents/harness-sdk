@@ -823,7 +823,8 @@ class StrandsA2AExecutor(AgentExecutor):
                 if text is not None:
                     content_blocks.append(ContentBlock(text=text))
 
-                elif file is not None and file.data is not None:
+                # Bedrock rejects empty bytes, so a zero-byte file part is skipped like a missing one.
+                elif file is not None and file.data:
                     mime_type = file.media_type
                     raw_file_name = file.filename or "FileNameNotProvided"
                     file_name = self._strip_file_extension(raw_file_name)
