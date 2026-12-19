@@ -25,6 +25,7 @@ jobs:
       harness-py: ${{ steps.filter.outputs.harness-py }}
       harness-ts: ${{ steps.filter.outputs.harness-ts }}
       rust: ${{ steps.filter.outputs.rust }}
+      rust-ts-fixtures: ${{ steps.filter.outputs.rust-ts-fixtures }}
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
@@ -32,6 +33,7 @@ jobs:
       pr-metrics: ${{ steps.filter.outputs.pr-metrics }}
       integ-metrics: ${{ steps.filter.outputs.integ-metrics }}
       markdown: ${{ steps.filter.outputs.markdown }}
+      parity: ${{ steps.filter.outputs.parity }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -72,7 +74,6 @@ jobs:
             rust:
               - 'strands-rs/**/!(*.md)'
               - 'harness-rs/**/!(*.md)'
-              - 'strands-ts/src/**'
               - 'shared/model-info.json'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -82,6 +83,16 @@ jobs:
               - 'clippy.toml'
               - '.github/workflows/strands-rs-*'
               - '.github/workflows/ci.yml'
+            # TS sources and packages strands-rs/conformance/generate.ts writes the Rust fixtures from. On their
+            # own they run only the Rust "Conformance fixtures" job, not the Rust build and tests.
+            rust-ts-fixtures:
+              - 'strands-ts/src/**/!(*.md)'
+              - 'strands-ts/package.json'
+              - 'harness-ts/src/**/!(*.md)'
+              - 'harness-ts/package.json'
+              - 'harness-ts/package-lock.json'
+              - 'package-lock.json'
+              - 'shared/model-info.json'
             # SDK runtime sources: changes here also run the harness suites against the local SDK.
             strands-py-src:
               - 'strands-py/src/**/!(*.md)'
@@ -121,6 +132,12 @@ jobs:
             markdown:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
+              - '.github/workflows/ci.yml'
+            # The Rust parity map and the TS specs it counts.
+            parity:
+              - 'strands-rs/docs/**'
+              - 'strands-ts/src/**/__tests__/**'
+              - 'strands-ts/test/integ/**'
               - '.github/workflows/ci.yml'
 
   dependency-review:
@@ -203,12 +220,13 @@ jobs:
   rust:
     name: Rust
     needs: detect-changes
-    if: needs.detect-changes.outputs.rust == 'true'
+    if: needs.detect-changes.outputs.rust == 'true' || needs.detect-changes.outputs.rust-ts-fixtures == 'true'
     uses: ./.github/workflows/strands-rs-test-lint.yml
     permissions:
       contents: read
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      rust-checks: ${{ needs.detect-changes.outputs.rust == 'true' }}
 
   cli:
     name: Strands CLI
@@ -304,6 +322,21 @@ jobs:
             exit 1
           }
 
+  parity:
+    name: Rust Parity Map
+    needs: detect-changes
+    if: needs.detect-changes.outputs.parity == 'true'
+    runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Fails only on mistakes in PARITY.md; TS specs it hasn't caught up with are warnings.
+      - name: Check PARITY.md against strands-ts
+        run: python3 strands-rs/docs/parity-sweep.py
+
   ci-gate:
     name: CI Gate
     if: always()
@@ -324,11 +357,12 @@ jobs:
         pr-metrics,
         integ-metrics,
         markdown,
+        parity,
       ]
     runs-on: strands-agents_ubuntu-latest_4-core
     permissions: {}
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
           jobs: ${{ toJSON(needs) }}

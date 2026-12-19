@@ -1,12 +1,14 @@
 """Abstract base class for Agent model providers."""
 
 import abc
+import asyncio
+import inspect
 import json
 import logging
 import math
 import threading
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
 
@@ -31,6 +33,81 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+_AwaitedT = TypeVar("_AwaitedT")
+
+# threading.Event has no async notification hook. Same interval as the agent's cancel watcher.
+_CANCEL_POLL_INTERVAL = 0.05
+
+
+class _Cancelled:
+    """The cancel signal won the race."""
+
+
+class _Exhausted:
+    """The provider stream ended."""
+
+
+_CANCELLED = _Cancelled()
+_EXHAUSTED = _Exhausted()
+
+
+async def _await_unless_cancelled(
+    awaitable: Awaitable[_AwaitedT], cancel_signal: threading.Event | None
+) -> _AwaitedT | _Cancelled:
+    """Await ``awaitable``, giving up and cancelling it once ``cancel_signal`` is set.
+
+    Providers that read their response on the event loop use this. The signal is polled, and the await
+    blocked on the network is cancelled, which is what closes the HTTP response.
+
+    Args:
+        awaitable: The provider call to wait for, such as opening a stream or reading its next event.
+        cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
+
+    Returns:
+        The awaitable's result, or ``_CANCELLED`` when the signal was set first. An awaitable is not
+        started once the signal is set. One that finishes in the same step the signal is seen keeps its result.
+    """
+    if cancel_signal is None:
+        return await awaitable
+    if cancel_signal.is_set():
+        # Closed rather than dropped, so an unstarted coroutine raises no "never awaited" warning.
+        if inspect.iscoroutine(awaitable):
+            awaitable.close()
+        return _CANCELLED
+
+    task = asyncio.ensure_future(awaitable)
+    stopped = False
+    try:
+        while not task.done() and not cancel_signal.is_set():
+            await asyncio.wait({task}, timeout=_CANCEL_POLL_INTERVAL)
+    finally:
+        if not task.done():
+            stopped = True
+            task.cancel()
+        # Also when the task already finished: leaving its error unretrieved warns.
+        await asyncio.gather(task, return_exceptions=True)
+
+    if stopped:
+        return _CANCELLED
+    return task.result()
+
+
+async def _read_unless_cancelled(
+    iterator: AsyncIterator[_AwaitedT], cancel_signal: threading.Event | None
+) -> _AwaitedT | _Cancelled | _Exhausted:
+    """Return the iterator's next item, ``_EXHAUSTED`` when it ends, or ``_CANCELLED``.
+
+    Args:
+        iterator: Provider stream being read.
+        cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
+
+    Returns:
+        The next item, ``_EXHAUSTED`` at the end, or ``_CANCELLED`` when the signal was set first.
+    """
+    try:
+        return await _await_unless_cancelled(anext(iterator), cancel_signal)
+    except StopAsyncIteration:
+        return _EXHAUSTED
 
 
 def _heuristic_estimate_text(text: str) -> int:
@@ -207,8 +284,8 @@ class CacheConfig:
         tools_ttl: Cache the tool definitions, auto-injecting a cache point on the tool block so repeated calls
             with the same tools hit the cache. A TTL string (e.g. "1h") sets this section's own
             duration and is honored as written; True derives the duration from ``ttl``; False disables it.
-            None (the default) leaves it unset, deferring to the deprecated model-level ``cache_tools``;
-            any explicit value — including False — takes precedence over ``cache_tools``.
+            None (the default) caches them, unless the deprecated model-level ``cache_tools`` is set, which then
+            applies; any explicit value — including False — takes precedence over ``cache_tools``.
     """
 
     strategy: Literal["auto", "anthropic"] = "auto"
@@ -404,6 +481,8 @@ class Model(abc.ABC):
 
         Raises:
             ModelThrottledException: When the model service is throttling requests from the client.
+            ModelNetworkException: When the connection to the model service fails before or while the response is
+                received.
         """
         pass
 

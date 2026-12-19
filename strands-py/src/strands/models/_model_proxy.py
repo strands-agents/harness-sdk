@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from ..event_loop.streaming import _normalize_messages, process_stream
 from ..types._events import ModelStopReason
+from ..types._mime import _MEDIA_MIME_TYPES
 from ..types.content import ContentBlock, Message, Messages, SystemContentBlock
 from ..types.event_loop import Metrics, Usage
 from ..types.tools import ToolSpec
@@ -278,32 +279,6 @@ def _without_foreign_reasoning(messages: Messages, model: "Model") -> Messages:
     ]
 
 
-# The MIME type _accepts_mime_type checks for each media format; audio is ``audio/<format>``.
-_MEDIA_MIME_TYPES: dict[str, dict[str, str]] = {
-    "image": {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"},
-    "document": {
-        "pdf": "application/pdf",
-        "csv": "text/csv",
-        "doc": "application/msword",
-        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xls": "application/vnd.ms-excel",
-        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "html": "text/html",
-        "txt": "text/plain",
-        "md": "text/markdown",
-    },
-    "video": {
-        "flv": "video/x-flv",
-        "mkv": "video/x-matroska",
-        "mov": "video/quicktime",
-        "mpeg": "video/mpeg",
-        "mpg": "video/mpeg",
-        "mp4": "video/mp4",
-        "three_gp": "video/3gpp",
-        "webm": "video/webm",
-        "wmv": "video/x-ms-wmv",
-    },
-}
 _MEDIA_KINDS = ("image", "document", "video", "audio")
 
 

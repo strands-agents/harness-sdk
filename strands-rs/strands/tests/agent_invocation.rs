@@ -15,19 +15,26 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::{MockTool, async_tool, tool_use_turn};
+use futures::StreamExt;
 use serde_json::json;
 use strands::agent::AgentAsToolOptions;
 use strands::hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeModelCallEvent,
     MessageAddedEvent,
 };
+use strands::middleware::{InvokeModelStage, Middleware, MiddlewareError, StageItem, StageStream};
+use strands::models::{AggregatedEvent, BaseModelConfig, BoxStream, Model, ModelRequest};
 use strands::testing::{MockModel, MockTurn};
-use strands::types::ToolResultContent;
+use strands::types::{Role, ToolResultContent};
 use strands::{
-    Agent, Error, InvocationContext, InvocationState, InvokeLimits, InvokeOptions, Message, StopReason,
-    ToolResultBlock, ToolResultStatus, Usage,
+    Agent, AgentStreamEvent, CancelOptions, ConstantBackoff, ConstantBackoffOptions, DefaultModelRetryStrategy,
+    DefaultModelRetryStrategyOptions, Error, InvocationContext, InvocationState, InvokeLimits, InvokeOptions, Message,
+    ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent, ModelMessageStartEvent,
+    ModelMessageStopEvent, ModelMetadataEvent, ModelStreamEvent, ModelThrottledError, RetryStrategy, StopReason,
+    TextDelta, ToolResultBlock, ToolResultStatus, Usage,
 };
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -528,6 +535,360 @@ async fn reports_the_whole_requests_usage_on_the_result_while_metrics_cover_this
     assert_eq!(request.usage, usage(7, 10, 17));
     let own = &result.metrics().unwrap().accumulated_usage;
     assert_eq!((own.input_tokens, own.output_tokens, own.total_tokens), (2, 3, 5));
+}
+
+fn no_delay_retry() -> Vec<RetryStrategy> {
+    let options = DefaultModelRetryStrategyOptions {
+        max_attempts: 2,
+        backoff: Some(Arc::new(ConstantBackoff::new(ConstantBackoffOptions {
+            delay: Duration::ZERO,
+        }))),
+        ..DefaultModelRetryStrategyOptions::default()
+    };
+    vec![RetryStrategy::model(DefaultModelRetryStrategy::new(options).unwrap())]
+}
+
+/// A turn that reports `usage`, then fails with a throttling error.
+fn throttled_after(usage: Usage) -> MockTurn {
+    MockTurn::events([ModelMetadataEvent::new().with_usage(usage)])
+        .with_error(|| ModelThrottledError::new("throttled").into())
+}
+
+/// Retries a throttled call once from a wrap middleware.
+fn retry_throttled_in_middleware() -> Middleware<InvokeModelStage> {
+    InvokeModelStage::wrap(|context, next| {
+        StageStream::new(async_stream::stream! {
+            for attempt in 0..2 {
+                let mut inner = next.call(context.clone());
+                while let Some(item) = inner.next().await {
+                    match item {
+                        StageItem::Done(Err(MiddlewareError::Error(Error::ModelThrottled(_)))) if attempt == 0 => break,
+                        StageItem::Done(outcome) => {
+                            yield StageItem::Done(outcome);
+                            return;
+                        }
+                        event => yield event,
+                    }
+                }
+            }
+        })
+    })
+}
+
+#[tokio::test]
+async fn records_the_usage_streamed_before_a_retried_failure_matching_the_streamed_metadata() {
+    for retry_in in ["retry_strategy", "wrap_middleware"] {
+        let model = MockModel::new()
+            .with_turn(throttled_after(usage(3, 4, 7)))
+            .with_turn(text_with_usage("done", usage(10, 17, 27)));
+        let builder = Agent::builder().model(model).printer(false);
+        let builder = if retry_in == "retry_strategy" {
+            builder.retry_strategy(no_delay_retry())
+        } else {
+            builder.retry_strategy(vec![])
+        };
+        let mut agent = builder.build().unwrap();
+        if retry_in == "wrap_middleware" {
+            agent.add_middleware(retry_throttled_in_middleware());
+        }
+
+        let mut streamed = Usage::default();
+        let mut result = None;
+        let mut stream = agent.stream("go");
+        while let Some(event) = stream.next().await {
+            match event.unwrap() {
+                AgentStreamEvent::ModelStreamUpdate(update) => {
+                    if let ModelStreamEvent::Metadata(metadata) = &update.event {
+                        streamed.accumulate(metadata.usage.as_ref().unwrap());
+                    }
+                }
+                AgentStreamEvent::AgentResult(done) => result = Some(done),
+                _ => {}
+            }
+        }
+        drop(stream);
+        let result = result.unwrap();
+
+        let request = result.invocation_context().unwrap().usage();
+        assert_eq!(streamed, usage(13, 21, 34), "{retry_in}");
+        assert_eq!(
+            (request.turns_taken, request.usage),
+            (1, usage(13, 21, 34)),
+            "{retry_in}"
+        );
+        assert_eq!(
+            result.metrics().unwrap().accumulated_usage,
+            usage(13, 21, 34),
+            "{retry_in}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn counts_the_usage_streamed_before_a_retried_failure_toward_the_token_limits() {
+    let model = MockModel::new()
+        .with_turn(throttled_after(usage(20, 30, 50)))
+        .with_turn(tool_use_turn("loop", "tu-1", json!({})).with_usage(usage(5, 5, 10)))
+        .with_turn(text_with_usage("done", usage(5, 5, 10)));
+    let mut agent = Agent::builder()
+        .model(model)
+        .tools([MockTool::text("loop", "again")])
+        .retry_strategy(no_delay_retry())
+        .printer(false)
+        .build()
+        .unwrap();
+
+    let result = agent
+        .invoke_with(
+            "go",
+            limits(InvokeLimits {
+                total_tokens: Some(40),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+    let request = result.invocation_context().unwrap().usage();
+    assert_eq!(result.stop_reason(), StopReason::LimitTotalTokens);
+    assert_eq!((request.turns_taken, request.usage), (1, usage(25, 35, 60)));
+}
+
+#[tokio::test]
+async fn meters_a_finished_call_whose_wrap_middleware_throws_as_the_request_does() {
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn(text_with_usage("done", usage(3, 4, 7))))
+        .retry_strategy(vec![])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.add_middleware(InvokeModelStage::wrap(|context, next| {
+        next.call(context)
+            .map_result(|_| async { Err(Error::other("middleware failed").into()) })
+    }));
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let error = agent.invoke("go").await.unwrap_err();
+
+    assert_eq!(error.to_string(), "middleware failed");
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_cancelled_on_its_stream_event_in_the_request_and_the_metrics() {
+    for cancel_on in ["modelMessageStartEvent", "modelMetadataEvent"] {
+        let model = MockModel::new().with_turn(MockTurn::events([
+            ModelStreamEvent::from(ModelMessageStartEvent::new(Role::Assistant)),
+            ModelMetadataEvent::new().with_usage(usage(3, 4, 7)).into(),
+            ModelContentBlockStartEvent::new().into(),
+            ModelContentBlockDeltaEvent::new(TextDelta::new("late")).into(),
+            ModelContentBlockStopEvent::new().into(),
+            ModelMessageStopEvent::new(StopReason::EndTurn).into(),
+        ]));
+        let mut agent = agent(model);
+        let handle = agent.cancel_handle();
+
+        let mut result = None;
+        let mut stream = agent.stream("go");
+        while let Some(event) = stream.next().await {
+            match event.unwrap() {
+                AgentStreamEvent::ModelStreamUpdate(update)
+                    if serde_json::to_value(&update.event).unwrap()["type"] == cancel_on =>
+                {
+                    handle.cancel(CancelOptions::default());
+                }
+                AgentStreamEvent::AgentResult(done) => result = Some(done),
+                _ => {}
+            }
+        }
+        drop(stream);
+        let result = result.unwrap();
+
+        let request = result.invocation_context().unwrap().usage();
+        assert_eq!(result.stop_reason(), StopReason::Cancelled, "{cancel_on}");
+        assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)), "{cancel_on}");
+        assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7), "{cancel_on}");
+    }
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_whose_agent_stream_is_dropped_after_its_metadata() {
+    let model = MockModel::new().with_turn(text_with_usage("done", usage(3, 4, 7)));
+    let mut agent = agent(model);
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let mut stream = agent.stream("go");
+    while let Some(event) = stream.next().await {
+        if let AgentStreamEvent::ModelStreamUpdate(update) = event.unwrap()
+            && matches!(update.event, ModelStreamEvent::Metadata(_))
+        {
+            break;
+        }
+    }
+    drop(stream);
+
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test(start_paused = true)]
+async fn meters_a_finished_call_whose_agent_stream_is_dropped_while_a_wrap_middleware_awaits() {
+    let mut agent = agent(MockModel::new().with_turn(text_with_usage("done", usage(3, 4, 7))));
+    agent.add_middleware(InvokeModelStage::wrap(|context, next| {
+        next.call(context).map_result(|result| async move {
+            futures::future::pending::<()>().await;
+            result
+        })
+    }));
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let mut stream = agent.stream("go");
+    let stalled = loop {
+        match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
+            Ok(Some(event)) => drop(event.unwrap()),
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
+    assert!(stalled, "the middleware should still be awaiting");
+    drop(stream);
+
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_whose_wrap_middleware_drops_it_after_its_metadata() {
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn(text_with_usage("done", usage(3, 4, 7))))
+        .retry_strategy(vec![])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.add_middleware(InvokeModelStage::wrap(|context, next| {
+        StageStream::new(async_stream::stream! {
+            let mut inner = next.call(context);
+            while let Some(item) = inner.next().await {
+                if let StageItem::Event(AgentStreamEvent::ModelStreamUpdate(update)) = &item
+                    && matches!(update.event, ModelStreamEvent::Metadata(_))
+                {
+                    break;
+                }
+                yield item;
+            }
+            drop(inner);
+            yield StageItem::Done(Err(Error::other("middleware stopped").into()));
+        })
+    }));
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let error = agent.invoke("go").await.unwrap_err();
+
+    assert_eq!(error.to_string(), "middleware stopped");
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+/// Streams a metadata event, then either ends without a result or never yields again.
+struct MetadataThenModel {
+    hang: bool,
+}
+
+#[strands::async_trait]
+impl Model for MetadataThenModel {
+    fn stream(&self, _request: ModelRequest) -> BoxStream<'static, strands::Result<ModelStreamEvent>> {
+        unreachable!("the agent calls stream_aggregated")
+    }
+
+    fn stream_aggregated(&self, _request: ModelRequest) -> BoxStream<'static, strands::Result<AggregatedEvent>> {
+        let metadata = futures::stream::iter([Ok(AggregatedEvent::ModelStreamEvent(
+            ModelMetadataEvent::new().with_usage(usage(3, 4, 7)).into(),
+        ))]);
+        if self.hang {
+            Box::pin(metadata.chain(futures::stream::pending()))
+        } else {
+            Box::pin(metadata)
+        }
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        BaseModelConfig::default()
+    }
+
+    fn update_config(&self, _config: BaseModelConfig) -> strands::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_cancelled_while_its_model_stream_waits() {
+    let mut agent = Agent::builder()
+        .model(MetadataThenModel { hang: true })
+        .printer(false)
+        .build()
+        .unwrap();
+    let handle = agent.cancel_handle();
+
+    let mut result = None;
+    let mut stream = agent.stream("go");
+    while let Some(event) = stream.next().await {
+        match event.unwrap() {
+            AgentStreamEvent::ModelStreamUpdate(update) if matches!(update.event, ModelStreamEvent::Metadata(_)) => {
+                handle.cancel(CancelOptions::default());
+            }
+            AgentStreamEvent::AgentResult(done) => result = Some(done),
+            _ => {}
+        }
+    }
+    drop(stream);
+    let result = result.unwrap();
+
+    let request = result.invocation_context().unwrap().usage();
+    assert_eq!(result.stop_reason(), StopReason::Cancelled);
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
+}
+
+#[tokio::test]
+async fn counts_the_usage_of_a_call_whose_model_stream_ends_without_a_result() {
+    let mut agent = Agent::builder()
+        .model(MetadataThenModel { hang: false })
+        .printer(false)
+        .build()
+        .unwrap();
+    let request_context = Arc::new(Mutex::new(None));
+    let slot = request_context.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        *slot.lock().unwrap() = event.invocation_context().cloned();
+    });
+
+    let error = agent.invoke("go").await.unwrap_err();
+
+    assert_eq!(error.to_string(), "model stream ended without a result");
+    let request = request_context.lock().unwrap().take().unwrap().usage();
+    assert_eq!((request.turns_taken, request.usage), (1, usage(3, 4, 7)));
+    assert_eq!(agent.metrics().accumulated_usage, usage(3, 4, 7));
 }
 
 #[tokio::test]

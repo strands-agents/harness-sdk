@@ -16,7 +16,7 @@ import logging
 import threading
 import uuid
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -801,6 +801,7 @@ class Agent(AgentBase, LocalAgent):
             self._invoking_depth += 1
             if self._invoking_depth == 1:
                 self._reset_cancel_state()
+        self.tool_registry._hold_provider_refreshes()
 
     def _exit_invocation(self, *, direct_tool_call: bool = False) -> None:
         """Uncount it, and clear the cancel state so it never reaches the next invocation.
@@ -815,6 +816,8 @@ class Agent(AgentBase, LocalAgent):
                 self._invoking_depth -= 1
             if self._invoking_depth == 0 and (not direct_tool_call or self._direct_tool_calls == 0):
                 self._reset_cancel_state()
+        if not direct_tool_call:
+            self.tool_registry._release_provider_refreshes()
 
     def _reset_cancel_state(self) -> None:
         """Clear the cancel signal, deferred cancel and message; callers hold the cancel lock."""
@@ -1556,7 +1559,7 @@ class Agent(AgentBase, LocalAgent):
         cancel_signal: threading.Event | None = None,
         invocation_context: InvocationContext | None = None,
         **kwargs: Any,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         """Process a natural language prompt and yield events as an async iterator.
 
         This method provides an asynchronous interface for streaming agent events with multiple input patterns:
@@ -1863,18 +1866,19 @@ class Agent(AgentBase, LocalAgent):
                     _interrupts=dict(self._interrupt_state.interrupts) if self._interrupt_state.activated else {},
                 )
                 try:
-                    middleware_events = self._middleware_registry.invoke(
-                        AgentStreamStage,
-                        middleware_context,
-                        self._make_agent_stream_terminal(
-                            structured_output_context,
-                            invocation_context,
-                            pass_progress,
-                            continuation_event,
-                        ),
-                    )
-                    async with contextlib.aclosing(middleware_events):
-                        async for event in middleware_events:
+                    async with contextlib.aclosing(
+                        self._middleware_registry.invoke(
+                            AgentStreamStage,
+                            middleware_context,
+                            self._make_agent_stream_terminal(
+                                structured_output_context,
+                                invocation_context,
+                                pass_progress,
+                                continuation_event,
+                            ),
+                        )
+                    ) as stream_events:
+                        async for event in stream_events:
                             if isinstance(event, EventLoopStopEvent):
                                 agent_result = AgentResult(*event["stop"])
                                 agent_result.invocation_context = invocation_context

@@ -487,13 +487,16 @@ async def process_stream(
     # Set while reported usage is not yet in the invocation context, for a stream that raises or whose consumer stops.
     usage_unrecorded = False
     try:
-        async with contextlib.aclosing(chunks) if hasattr(chunks, "aclose") else contextlib.nullcontext():
+        async with contextlib.aclosing(chunks) if isinstance(chunks, AsyncGenerator) else contextlib.nullcontext():
             async for chunk in chunks:
                 # Check for cancellation during stream processing
                 if cancel_signal and cancel_signal.is_set():
                     logger.debug("cancellation detected during stream processing")
                     _record_usage(invocation_context, usage, model_key)
                     usage_unrecorded = False
+                    # Close before yielding: a consumer that stops on the cancelled event never resumes this
+                    # generator, and `async for` does not close `chunks` on its own.
+                    await _close_chunks(chunks)
                     # Return cancelled stop reason with cancellation message
                     # The incomplete message in state["message"] is discarded and never added to agent.messages
                     yield ModelStopReason(
@@ -535,6 +538,9 @@ async def process_stream(
         if usage_unrecorded:
             _record_usage(invocation_context, usage, model_key)
         raise
+    finally:
+        # A consumer that stops early arrives as aclose(); closing here ends the provider stream with it.
+        await _close_chunks(chunks)
 
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
@@ -550,6 +556,21 @@ async def process_stream(
 
     _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
+
+
+async def _close_chunks(chunks: object) -> None:
+    """Close a model stream so its response ends when processing stops early.
+
+    Args:
+        chunks: The provider stream being read. Left as it is when it cannot be closed.
+    """
+    aclose = getattr(chunks, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception as error:
+        logger.debug("error=<%s> | failed to close the model stream", error)
 
 
 def _record_usage(
@@ -605,20 +626,21 @@ async def stream_messages(
     # Lazy: _model_proxy imports this module at load time.
     from ..models._model_proxy import ModelProxy
 
-    stream = ModelProxy(model).stream(
-        messages,
-        tool_specs,
-        system_prompt,
-        tool_choice=tool_choice,
-        system_prompt_content=system_prompt_content,
-        invocation_state=invocation_state,
-        model_state=model_state,
-        dynamic_trailing_blocks=dynamic_trailing_blocks,
-        cancel_signal=cancel_signal,
-        agent_metadata=agent_metadata,
-        structured_output_model=structured_output_model,
-        invocation_context=invocation_context,
-    )
-    async with contextlib.aclosing(stream) if hasattr(stream, "aclose") else contextlib.nullcontext():
-        async for event in stream:
+    async with contextlib.aclosing(
+        ModelProxy(model).stream(
+            messages,
+            tool_specs,
+            system_prompt,
+            tool_choice=tool_choice,
+            system_prompt_content=system_prompt_content,
+            invocation_state=invocation_state,
+            model_state=model_state,
+            dynamic_trailing_blocks=dynamic_trailing_blocks,
+            cancel_signal=cancel_signal,
+            agent_metadata=agent_metadata,
+            structured_output_model=structured_output_model,
+            invocation_context=invocation_context,
+        )
+    ) as events:
+        async for event in events:
             yield event

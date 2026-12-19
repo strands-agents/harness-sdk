@@ -34,6 +34,14 @@ def __getattr__(name: str) -> Any:
         from .decisions_api_decision_model import DecisionsAPIDecisionModel
 
         return DecisionsAPIDecisionModel
+    if name == "HttpDecisionModel":
+        from .http_decision_model import HttpDecisionModel
+
+        return HttpDecisionModel
+    if name == "AWSSigV4Auth":
+        from .http_decision_model import AWSSigV4Auth
+
+        return AWSSigV4Auth
     if name == "SageMakerDecisionModel":
         from .sagemaker_decision_model import SageMakerDecisionModel
 

@@ -119,7 +119,59 @@ async fn content_is_truncated_at_max_content_chars() {
     let server = TestServer::start(|_| Reply::ok("text/plain", "x".repeat(200))).await;
     let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
     let result = ok_text(&tool, json!({"url": server.url}), &agent()).await;
-    assert_eq!(result, format!("{}\n\n[content truncated]", "x".repeat(50)));
+    assert_eq!(
+        result,
+        format!(
+            "{}\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]",
+            "x".repeat(50)
+        )
+    );
+}
+
+#[tokio::test]
+async fn offset_returns_the_next_window() {
+    let body = format!("{}{}{}", "a".repeat(50), "b".repeat(50), "c".repeat(20));
+    let server = TestServer::start(move |_| Reply::ok("text/plain", body.clone())).await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
+
+    let middle = ok_text(&tool, json!({"url": server.url, "offset": 50}), &agent()).await;
+    assert_eq!(
+        middle,
+        format!(
+            "{}\n\n[content truncated: showing characters 50-100 of 120; pass offset=100 to read the next window]",
+            "b".repeat(50)
+        )
+    );
+
+    let last = ok_text(&tool, json!({"url": server.url, "offset": 100}), &agent()).await;
+    assert_eq!(
+        last,
+        format!(
+            "{}\n\n[content truncated: showing characters 100-120 of 120; end of content]",
+            "c".repeat(20)
+        )
+    );
+}
+
+#[tokio::test]
+async fn no_marker_when_content_fits() {
+    let server = serve("text/plain", b"short").await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
+    assert_eq!(ok_text(&tool, json!({"url": server.url}), &agent()).await, "short");
+}
+
+#[tokio::test]
+async fn rejects_out_of_range_offset() {
+    let server = serve("text/plain", b"short").await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(50).build());
+    for (offset, expected) in [
+        (-1, "offset must be non-negative, got -1"),
+        (5, "past the end of the content (5 characters)"),
+        (50, "past the end"),
+    ] {
+        let message = error_text(&tool, json!({"url": server.url, "offset": offset}), &agent()).await;
+        assert!(message.contains(expected), "{offset}: {message}");
+    }
 }
 
 #[tokio::test]
@@ -222,6 +274,191 @@ async fn sends_correct_user_agent_header() {
     );
 }
 
+/// A PNG signature and every byte value 188 times: 48,136 bytes, NULs and about half undecodable as UTF-8.
+fn binary_body() -> Vec<u8> {
+    let mut body = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    for _ in 0..188 {
+        body.extend(0..=255_u8);
+    }
+    body
+}
+
+async fn fetch_markdown(content_type: Option<&'static str>, body: Vec<u8>) -> String {
+    let server = TestServer::start(move |_| Reply::Respond {
+        status: "200 OK",
+        headers: content_type
+            .map(|value| ("content-type", value.to_owned()))
+            .into_iter()
+            .collect(),
+        body: body.clone(),
+    })
+    .await;
+    let url = format!("{}/file", server.url);
+    ok_text(
+        &markdown_tool(MakeWebFetchOptions::default()),
+        json!({"url": url}),
+        &agent(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn body_returns_a_marker() {
+    let pdf = [b"%PDF-1.7\n".as_slice(), &[0, 0xe2, 0xe3]].concat();
+    let cases: [(Option<&'static str>, Vec<u8>, &str); 9] = [
+        (
+            Some("image/png"),
+            binary_body(),
+            "[binary image/png, 48,136 bytes; not shown]",
+        ),
+        (
+            Some("Audio/MPEG; foo=bar"),
+            vec![0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0],
+            "[binary audio/mpeg, 10 bytes; not shown]",
+        ),
+        (
+            Some("application/octet-stream"),
+            binary_body(),
+            "[binary application/octet-stream, 48,136 bytes; not shown]",
+        ),
+        (
+            Some("application/pdf; charset=iso-8859-1"),
+            pdf,
+            "[binary application/pdf, 12 bytes; not shown]",
+        ),
+        (
+            Some("text/html; charset=utf-8"),
+            binary_body(),
+            "[undecodable text/html, 48,136 bytes; not shown]",
+        ),
+        (
+            Some("text/plain"),
+            [[0x61; 6].as_slice(), &[0xff; 4]].concat(),
+            "[undecodable text/plain, 10 bytes; not shown]",
+        ),
+        (None, vec![0, 1, 0, 2], "[binary content, 4 bytes; not shown]"),
+        (
+            Some("text/plain; charset=utf-16le"),
+            vec![0x61, 0, 0, 0],
+            "[undecodable text/plain, 4 bytes; not shown]",
+        ),
+        (
+            Some("text/plain; charset=utf-16le"),
+            [0x00, 0xD8].repeat(10),
+            "[undecodable text/plain, 20 bytes; not shown]",
+        ),
+    ];
+    for (content_type, body, expected) in cases {
+        assert_eq!(fetch_markdown(content_type, body).await, expected, "{content_type:?}");
+    }
+}
+
+#[tokio::test]
+async fn text_body_is_returned_as_text() {
+    let emoji = "\u{1f600}".repeat(35);
+    let cases: [(&'static str, Vec<u8>, String); 6] = [
+        (
+            "application/octet-stream",
+            b"plain notes".to_vec(),
+            "plain notes".to_owned(),
+        ),
+        (
+            "audio/mpegurl",
+            b"#EXTM3U\nsegment1.ts\n".to_vec(),
+            "#EXTM3U\nsegment1.ts\n".to_owned(),
+        ),
+        (
+            "text/plain",
+            [[0x63, 0x61, 0x66, 0xe9, 0x20].as_slice(), &[0x61; 20]].concat(),
+            format!("caf\u{fffd} {}", "a".repeat(20)),
+        ),
+        (
+            "text/plain",
+            [[0x61; 7].as_slice(), &[0xff; 3]].concat(),
+            format!("{}{}", "a".repeat(7), "\u{fffd}".repeat(3)),
+        ),
+        (
+            "text/plain",
+            [[0xff; 30].as_slice(), emoji.as_bytes()].concat(),
+            format!("{}{emoji}", "\u{fffd}".repeat(30)),
+        ),
+        (
+            "text/plain; charset=utf-16le",
+            vec![0x68, 0, 0x69, 0, 0],
+            "hi\u{fffd}".to_owned(),
+        ),
+    ];
+    for (content_type, body, expected) in cases {
+        assert_eq!(
+            fetch_markdown(Some(content_type), body).await,
+            expected,
+            "{content_type}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn marker_is_not_truncated() {
+    let server = TestServer::start(|_| Reply::ok("image/png", binary_body())).await;
+    let tool = markdown_tool(MakeWebFetchOptions::builder().max_content_chars(10).build());
+    let result = ok_text(&tool, json!({"url": server.url}), &agent()).await;
+    assert_eq!(result, "[binary image/png, 48,136 bytes; not shown]");
+}
+
+#[tokio::test]
+async fn marker_counts_decompressed_bytes() {
+    // gzip of 1,000 NUL bytes.
+    let gzipped = vec![
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x63, 0x60, 0x18, 0x05, 0xa3, 0x60, 0x14, 0x0c,
+        0x77, 0x00, 0x00, 0x80, 0x17, 0x0b, 0x06, 0xe8, 0x03, 0x00, 0x00,
+    ];
+    let server = TestServer::start(move |_| Reply::Respond {
+        status: "200 OK",
+        headers: vec![
+            ("content-type", "application/octet-stream".to_owned()),
+            ("content-encoding", "gzip".to_owned()),
+        ],
+        body: gzipped.clone(),
+    })
+    .await;
+    let tool = markdown_tool(MakeWebFetchOptions::default());
+    let result = ok_text(&tool, json!({"url": server.url}), &agent()).await;
+    assert_eq!(result, "[binary application/octet-stream, 1,000 bytes; not shown]");
+}
+
+#[test]
+fn groups_sizes_in_thousands() {
+    for (size, expected) in [
+        (0, "0"),
+        (999, "999"),
+        (1_000, "1,000"),
+        (48_136, "48,136"),
+        (5_242_880, "5,242,880"),
+    ] {
+        assert_eq!(grouped(size), expected);
+    }
+}
+
+#[tokio::test]
+async fn agentic_mode_returns_the_marker_without_running_the_analyst() {
+    let server = TestServer::start(|_| Reply::ok("image/png", binary_body())).await;
+    let model = MockModel::new();
+    let tool = agentic_tool(Some(model.clone()), MakeWebFetchOptions::default());
+    let url = format!("{}/a.png", server.url);
+    let result = ok_text(&tool, json!({"url": url, "prompt": "Describe it"}), &agent()).await;
+    assert_eq!(result, "[binary image/png, 48,136 bytes; not shown]");
+    assert!(model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn returns_the_marker_before_checking_the_offset() {
+    // An offset past the end of the decoded body would fail if the window were selected first.
+    let server = TestServer::start(|_| Reply::ok("image/png", binary_body())).await;
+    let tool = markdown_tool(MakeWebFetchOptions::default());
+    let result = ok_text(&tool, json!({"url": server.url, "offset": 1_000_000}), &agent()).await;
+    assert_eq!(result, "[binary image/png, 48,136 bytes; not shown]");
+}
+
 #[tokio::test]
 async fn requires_a_non_empty_prompt() {
     let server = serve("text/html", b"<p>content</p>").await;
@@ -295,11 +532,44 @@ async fn truncates_content_before_passing_to_analyst() {
         Some(model.clone()),
         MakeWebFetchOptions::builder().max_content_chars(50).build(),
     );
-    ok_text(&tool, json!({"url": server.url, "prompt": "Summarize"}), &agent()).await;
+    let result = ok_text(&tool, json!({"url": server.url, "prompt": "Summarize"}), &agent()).await;
+    let prompt = last_prompt(&model);
+    // The analyst sees the bounds only; the paging hint is for the calling agent.
+    assert!(
+        prompt.ends_with(&format!(
+            "--- Content ---\n{}\n\n[content truncated: showing characters 0-50 of 200]",
+            "x".repeat(50)
+        )),
+        "{prompt}"
+    );
+    assert_eq!(
+        result,
+        "answer\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
+    );
+}
+
+#[tokio::test]
+async fn offset_selects_the_window_passed_to_the_analyst() {
+    let body = format!("{}{}", "a".repeat(50), "b".repeat(50));
+    let server = TestServer::start(move |_| Reply::ok("text/plain", body.clone())).await;
+    let model = MockModel::new().with_turn("answer");
+    let tool = agentic_tool(
+        Some(model.clone()),
+        MakeWebFetchOptions::builder().max_content_chars(50).build(),
+    );
+    let input = json!({"url": server.url, "prompt": "Summarize", "offset": 50});
+    let result = ok_text(&tool, input, &agent()).await;
     let prompt = last_prompt(&model);
     assert!(
-        prompt.ends_with(&format!("{}\n\n[content truncated]", "x".repeat(50))),
+        prompt.ends_with(&format!(
+            "--- Content ---\n{}\n\n[content truncated: showing characters 50-100 of 100]",
+            "b".repeat(50)
+        )),
         "{prompt}"
+    );
+    assert_eq!(
+        result,
+        "answer\n\n[content truncated: showing characters 50-100 of 100; end of content]"
     );
 }
 
@@ -384,7 +654,23 @@ fn decodes_windows_1252_and_utf_16() {
 }
 
 #[test]
-fn truncates_at_utf_16_code_units_without_splitting_characters() {
-    assert_eq!(truncate("ab\u{1F600}c".to_owned(), 3), "ab\n\n[content truncated]");
-    assert_eq!(truncate("abc".to_owned(), 3), "abc");
+fn windows_count_utf_16_code_units_without_splitting_characters() {
+    let window = |content: &str, offset: i64, max_chars: usize| {
+        let window = select_window(content, offset, max_chars).unwrap();
+        (window.text, window.offset, window.end, window.total)
+    };
+    assert_eq!(window("ab\u{1F600}c", 0, 3), ("ab".to_owned(), 0, 2, 5));
+    assert_eq!(window("ab\u{1F600}c", 2, 3), ("\u{1F600}c".to_owned(), 2, 5, 5));
+    assert_eq!(window("ab\u{1F600}c", 3, 3), ("c".to_owned(), 4, 5, 5));
+    assert_eq!(window("\u{1F600}a", 0, 1), ("\u{1F600}".to_owned(), 0, 2, 3));
+    assert_eq!(window("abc", 0, 3), ("abc".to_owned(), 0, 3, 3));
+    assert_eq!(window("", 0, 3), (String::new(), 0, 0, 0));
+    assert_eq!(window("a\u{1F600}b", 2, 3), ("b".to_owned(), 3, 4, 4));
+    let Err(error) = select_window("a\u{1F600}", 2, 3) else {
+        panic!("an offset inside the last character is past the end");
+    };
+    assert_eq!(
+        error.to_string(),
+        "offset 2 is past the end of the content (3 characters); omit offset or pass a value below 2"
+    );
 }
