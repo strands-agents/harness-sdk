@@ -803,3 +803,17 @@ def test_projected_context_size_does_not_double_count_subset_cache_tokens(event_
     )
 
     assert event_loop_metrics.projected_context_size == 12946
+
+
+@pytest.mark.parametrize("tool_id", ["call_42", "tooluse_42"])
+def test_metrics_to_string_cycle_and_tool_labels(event_loop_metrics, tool_id):
+    event_loop_metrics.reset_usage_metrics()
+    _, cycle = event_loop_metrics.start_cycle({"event_loop_cycle_id": "c1"})
+    child = strands.telemetry.metrics.Trace("tool")
+    cycle.add_child(child)
+    tool = {"name": "lookup", "toolUseId": tool_id, "input": {}}
+    event_loop_metrics.add_tool_usage(tool, 0.1, child, True)
+
+    summary = strands.telemetry.metrics.metrics_to_string(event_loop_metrics)
+    assert f"lookup - {tool_id} - Duration" in summary
+    assert "Cycle 1 - Duration" in summary
