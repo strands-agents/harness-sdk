@@ -452,6 +452,19 @@ def test_convert_a2a_parts_to_content_blocks_data_part():
     assert "value" in content_block["text"]
 
 
+def test_convert_a2a_parts_to_content_blocks_data_part_keeps_key_order():
+    """A 0.3 data part is plain JSON, so the data text keeps the key order the peer sent."""
+    executor = StrandsA2AExecutor(MagicMock())
+
+    test_data = {"zeta": 1, "alpha": {"mid": 2, "beta": 3}}
+    part = Part(DataPart(data=test_data))
+
+    tru_text = executor._convert_a2a_parts_to_content_blocks([part])[0]["text"]
+
+    exp_text = "[Structured Data]\n" + json.dumps(test_data, indent=2)
+    assert tru_text == exp_text
+
+
 def test_convert_a2a_parts_to_content_blocks_mixed_parts():
     """Test conversion of mixed A2A parts to ContentBlocks."""
     from a2a.types import DataPart, TextPart

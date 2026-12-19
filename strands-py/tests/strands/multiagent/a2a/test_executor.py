@@ -288,11 +288,22 @@ def test_convert_a2a_parts_to_content_blocks_data_part():
 
     result = executor._convert_a2a_parts_to_content_blocks([part])
 
-    assert len(result) == 1
-    tru_label, _, tru_json = result[0]["text"].partition("\n")
-    assert tru_label == "[Structured Data]"
-    # A protobuf Struct does not keep the key order, and 42 == 42.0, so compare the sorted JSON text.
-    assert json.dumps(json.loads(tru_json), sort_keys=True) == '{"key": "value", "number": 42}'
+    exp_result = [{"text": '[Structured Data]\n{\n  "key": "value",\n  "number": 42\n}'}]
+    assert result == exp_result
+
+
+def test_convert_a2a_parts_to_content_blocks_data_part_sorts_keys():
+    """A protobuf Struct keeps no key order, so the data text sorts keys at every level for a stable prompt."""
+    executor = StrandsA2AExecutor(MagicMock())
+
+    keys = "hgfedcba"
+    nested = {key: index for index, key in enumerate(keys)}
+    part = new_data_part({**nested, "z": {"list": [nested]}})
+
+    tru_text = executor._convert_a2a_parts_to_content_blocks([part])[0]["text"]
+
+    exp_text = "[Structured Data]\n" + json.dumps({**nested, "z": {"list": [nested]}}, indent=2, sort_keys=True)
+    assert tru_text == exp_text
 
 
 def test_convert_a2a_parts_to_content_blocks_mixed_parts():

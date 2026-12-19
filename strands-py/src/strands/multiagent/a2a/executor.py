@@ -882,7 +882,9 @@ class StrandsA2AExecutor(AgentExecutor):
                 elif data is not None:
                     # Handle a data Part - convert structured data to JSON text
                     try:
-                        data_text = json.dumps(data, indent=2)
+                        # A 1.x data part is a protobuf Struct, whose keys keep no order, so sort them for a
+                        # stable prompt; a 0.3 data part keeps the order the peer sent.
+                        data_text = json.dumps(data, indent=2, sort_keys=_compat.A2A_V1)
                         content_blocks.append(ContentBlock(text=f"[Structured Data]\n{data_text}"))
                     except Exception:
                         logger.exception("Failed to serialize data part")
