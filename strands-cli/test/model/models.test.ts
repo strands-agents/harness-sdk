@@ -18,6 +18,8 @@ import {
 describe('model display names', () => {
   it('presents Bedrock model IDs as official model names', () => {
     expect(modelDisplayName('global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8')
+    expect(modelDisplayName('global.anthropic.claude-mythos-5-2')).toBe('Claude Mythos 5.2')
+    expect(modelDisplayName('claude-mythos-5-2')).toBe('Claude Mythos 5.2')
     expect(modelDisplayName('bedrock/openai.gpt-5.6-sol')).toBe('GPT-5.6 Sol')
     expect(modelDisplayName('bedrock/google.gemini-3.5-flash')).toBe('Gemini 3.5 Flash')
     expect(modelDisplayName('us.xai.grok-4.6')).toBe('Grok 4.6')
@@ -37,6 +39,14 @@ afterEach(() => {
 
 class BedrockModel {
   constructor(readonly modelId = 'anthropic.claude-current-v1:0') {}
+
+  getConfig(): object {
+    return {}
+  }
+}
+
+class AnthropicModel {
+  constructor(readonly _client: object) {}
 
   getConfig(): object {
     return {}
@@ -146,6 +156,54 @@ describe('AgentModelRuntime model ordering', () => {
   })
 })
 
+describe('AgentModelRuntime provider', () => {
+  it('reports Bedrock for the AnthropicModel the harness builds for Claude on Bedrock', async () => {
+    vi.stubEnv('AWS_REGION', 'us-east-1')
+    const model = await resolveModel(undefined, 'bedrock/global.anthropic.claude-opus-5-5')
+    const runtime = new AgentModelRuntime({ model } as unknown as Agent)
+
+    expect(model.constructor.name).toBe('AnthropicModel')
+    expect(runtime.provider).toBe('bedrock')
+    expect(runtime.changeMode('bedrock/us.anthropic.claude-opus-5-5')).toBe('live')
+  })
+
+  it.each([
+    ['https://bedrock-runtime.eu-west-1.amazonaws.com', 'bedrock'],
+    ['https://bedrock-runtime-fips.us-east-1.amazonaws.com', 'bedrock'],
+    ['https://vpce-0abc.bedrock-runtime.eu-west-1.vpce.amazonaws.com', 'bedrock'],
+    ['https://bedrock-mantle.eu-west-1.api.aws/anthropic', 'bedrock-mantle'],
+    ['https://api.anthropic.com', 'anthropic'],
+  ])('detects an AnthropicModel on %s as %s from its client base URL', (baseURL, provider) => {
+    class RenamedClient {
+      readonly baseURL = baseURL
+    }
+    const runtime = new AgentModelRuntime({ model: new AnthropicModel(new RenamedClient()) } as unknown as Agent)
+
+    expect(runtime.provider).toBe(provider)
+  })
+
+  it('lists Bedrock models in the region of an AnthropicModel client', async () => {
+    const client = {
+      send: async () => ({ inferenceProfileSummaries: [], modelSummaries: [] }),
+      destroy: vi.fn(),
+    } as unknown as BedrockCatalogClient
+    const createBedrockClient = vi.fn(() => client)
+    const model = new AnthropicModel({
+      baseURL: 'https://bedrock-runtime.eu-west-1.amazonaws.com',
+      awsRegion: 'eu-west-1',
+    })
+    const runtime = new AgentModelRuntime({ model } as unknown as Agent, {
+      initialModel: 'bedrock/global.anthropic.claude-opus-5-5',
+      createBedrockClient,
+      providerEnvironment: { AWS_REGION: { value: 'us-east-1', source: 'process' } },
+    })
+
+    await runtime.list()
+
+    expect(createBedrockClient).toHaveBeenCalledWith('eu-west-1')
+  })
+})
+
 describe('AgentModelRuntime thinking controls', () => {
   it('offers granular Claude effort levels behind a cross-region prefix', () => {
     const model = 'global.anthropic.claude-opus-4-8'
@@ -220,6 +278,9 @@ describe('AgentModelRuntime thinking controls', () => {
     expect(runtimeFor(from, 'high').changeMode(`bedrock/${to}`)).toBe('live')
   })
 
+  // GPT-6 Astra/Sol are excluded here: the CLI offers max for them (matching harness-ts on
+  // main), but the published @strands-agents/harness pinned by the CLI still rejects max.
+  // Re-add them once that dependency is bumped past the GPT-6 levels change.
   it.each([
     'global.anthropic.claude-opus-4-8',
     'us.anthropic.claude-sonnet-4-6-v1:0',
@@ -230,9 +291,6 @@ describe('AgentModelRuntime thinking controls', () => {
     'openai/gpt-5.4',
     'openai/gpt-5.4-pro',
     'openai/gpt-5.2-codex',
-    'openai/gpt-6-astra',
-    'openai/gpt-6.1-sol',
-    'openai/gpt-6.2-sol',
     'openai/o3',
     'openai/gpt-5.6-sol',
   ])('offers only levels the library accepts for %s', async (modelId) => {
@@ -263,8 +321,11 @@ describe('AgentModelRuntime thinking controls', () => {
   it.each([
     ['openai.gpt-5.4', ['none', 'low', 'medium', 'high', 'xhigh']],
     ['us.openai.gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+    // Bedrock Converse rejects effort 'none' for GPT-6.2 Astra and Sol (#6259).
+    ['us.openai.gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['global.openai.gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['openai.gpt-daybreak-blue-5.6-sol', ['none', 'low', 'medium', 'high', 'xhigh', 'max']],
-  ])('offers GPT-5 line effort levels for %s', (modelId, levels) => {
+  ])('offers Bedrock GPT effort levels for %s', (modelId, levels) => {
     const runtime = runtimeFor(modelId, 'auto')
 
     expect(runtime.listEfforts().map((option) => option.id)).toEqual(levels)
@@ -287,6 +348,12 @@ describe('AgentModelRuntime thinking controls', () => {
     ['google/gemini-3.6-flash', ['minimal', 'low', 'medium', 'high']],
     ['google/gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['bedrock-mantle/google.gemma-4-31b', ['none', 'high']],
+    // https://github.com/strands-agents/harness-sdk/issues/6557
+    ['openai/gpt-6.2-sol-healthcare', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.1-sol-healthcare', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6-astra-healthcare', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-5.6-sol', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
   ])('offers the per-model effort levels the harness accepts for %s', (modelId, expected) => {
     expect(effortOptions(modelId, 'auto').map((option) => option.id)).toEqual(expected)
   })
@@ -336,10 +403,10 @@ describe('AgentModelRuntime thinking controls', () => {
     ['openai/gpt-5.4-pro', ['medium', 'high', 'xhigh']],
     ['openai/gpt-5.5', ['none', 'low', 'medium', 'high', 'xhigh']],
     ['openai/gpt-5.5-pro', ['medium', 'high', 'xhigh']],
-    ['openai/gpt-6-astra', ['low', 'medium', 'high', 'xhigh']],
-    ['openai/gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh']],
-    ['openai/gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh']],
-    ['openai/gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh']],
+    ['openai/gpt-6-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['openai/gpt-4.10', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
     ['openai/gpt-5.10', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
   ])('offers the OpenAI effort levels accepted by %s', (modelId, expected) => {

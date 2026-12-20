@@ -29,18 +29,7 @@ const OPENAI_NON_REASONING_PREFIXES = [
 const OPENAI_EFFORT_RULES: readonly [readonly string[], readonly string[]][] = [
   [['gpt-5-pro'], OPENAI_HIGH_ONLY_EFFORTS],
   [['gpt-5.2-pro', 'gpt-5.4-pro', 'gpt-5.5-pro'], OPENAI_MEDIUM_TO_XHIGH_EFFORTS],
-  [
-    [
-      'gpt-5.1-codex-max',
-      'gpt-5.2-codex',
-      'gpt-5.3-codex',
-      'gpt-6-astra',
-      'gpt-6.1-sol',
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
-    ],
-    OPENAI_LOW_TO_XHIGH_EFFORTS,
-  ],
+  [['gpt-5.1-codex-max', 'gpt-5.2-codex', 'gpt-5.3-codex'], OPENAI_LOW_TO_XHIGH_EFFORTS],
   [['gpt-5-codex', 'gpt-5.1-codex', 'o1', 'o3', 'o4', 'codex-mini', 'gpt-oss'], OPENAI_REASONING_BASIC_EFFORTS],
   [['gpt-5.2', 'gpt-5.4', 'gpt-5.5'], OPENAI_NO_MINIMAL_EFFORTS],
   [['gpt-5.1'], OPENAI_GPT5_1_EFFORTS],
@@ -49,6 +38,9 @@ const OPENAI_EFFORT_RULES: readonly [readonly string[], readonly string[]][] = [
 const GOOGLE_EFFORTS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const
 // Per-model levels by provider; mirrors MODEL_LEVELS in harness-ts src/models.ts.
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
   google: [
     ['gemini-3.1-flash-lite-image', ['minimal', 'high']],
@@ -57,12 +49,24 @@ const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_EFFORTS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_EFFORTS],
   ],
+  openai: [
+    ['gpt-6-astra', OPENAI_GPT6_EFFORTS],
+    ['gpt-6.1-sol', OPENAI_GPT6_EFFORTS],
+    ['gpt-6.2-', OPENAI_GPT6_EFFORTS],
+    ['gpt-6.3-astra', OPENAI_GPT6_EFFORTS],
+  ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
 const BEDROCK_GPT_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 // Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol.
 const BEDROCK_GPT_NO_MAX_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh'] as const
 const BEDROCK_GPT_NO_NONE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const BEDROCK_GPT_NO_NONE_PREFIXES = [
+  'openai.gpt-6-astra',
+  'openai.gpt-6.1-sol',
+  'openai.gpt-6.2-astra',
+  'openai.gpt-6.2-sol',
+] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
 const BEDROCK_GPT_OSS_EFFORTS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -175,6 +179,12 @@ function openaiEfforts(modelId: string): readonly string[] {
   ) {
     return []
   }
+  // Upstream per-model rows (GPT-6 Astra/Sol: low..max, no none/minimal) win over the
+  // broader family rules below.
+  const perModel = MODEL_EFFORTS['openai']?.find(([prefix]) => modelId.startsWith(prefix))
+  if (perModel !== undefined) {
+    return perModel[1]
+  }
   const matched = OPENAI_EFFORT_RULES.find(([prefixes]) => matchesOpenaiPrefix(modelId, prefixes))
   if (matched !== undefined) {
     return matched[1]
@@ -213,7 +223,7 @@ function effortLevels(modelId: string): readonly string[] {
   if (family.startsWith('openai.gpt-5.4') || family.startsWith('openai.gpt-5.5')) {
     return BEDROCK_GPT_NO_MAX_EFFORTS
   }
-  if (family.startsWith('openai.gpt-6-astra') || family.startsWith('openai.gpt-6.1-sol')) {
+  if (BEDROCK_GPT_NO_NONE_PREFIXES.some((prefix) => family.startsWith(prefix))) {
     return BEDROCK_GPT_NO_NONE_EFFORTS
   }
   if (BEDROCK_GPT_PREFIXES.some((prefix) => family.startsWith(prefix))) {
