@@ -241,16 +241,20 @@ def _unique_document_name(name: str, taken: set[str]) -> str:
     """Return a unique document name for Bedrock Converse, recording it in ``taken``.
 
     Bedrock rejects requests containing duplicate ``document.name`` values across
-    the message list. Renaming duplicates in message order preserves earlier
-    names (and prompt-cache prefixes) while using only Bedrock-accepted
-    characters.
+    the message list and caps document names at 200 characters. Renaming duplicates
+    in message order preserves earlier names (and prompt-cache prefixes) while
+    using only Bedrock-accepted characters.
     """
     if name not in taken:
         taken.add(name)
         return name
-    sep = "" if name[-1:].isspace() else " "
     index = 2
-    while (candidate := f"{name}{sep}({index})") in taken:
+    while True:
+        suffix = f" ({index})"
+        # Bedrock caps document names at 200 characters.
+        candidate = name[: 200 - len(suffix)].rstrip() + suffix
+        if candidate not in taken:
+            break
         index += 1
     taken.add(candidate)
     return candidate
