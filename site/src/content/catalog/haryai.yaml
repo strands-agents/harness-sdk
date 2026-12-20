@@ -1,0 +1,9 @@
+name: HaryAI
+description: Run Strands agents on DeepSeek, Claude, GPT and MiniMax chat models through HaryAI's OpenAI-compatible API, at a discount off the official prices.
+integrationType: model-provider
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/haryai-com/plugins
+docsUrl: https://haryai.com/en/docs/frameworks
+addedDate: 2026-12-20
