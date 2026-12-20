@@ -32,9 +32,11 @@ from ..bidi.agent import BidiAgent
 from ..bidi.hooks import BidiAgentStopEvent, BidiBeforeConnectionRestartEvent
 from ..hooks.events import (
     AfterInvocationEvent,
+    AfterModelCallEvent,
     AfterMultiAgentInvocationEvent,
     AfterNodeCallEvent,
     AgentInitializedEvent,
+    BeforeModelCallEvent,
     BeforeMultiAgentInvocationEvent,
     MessageAddedEvent,
     MessageUpdatedEvent,
@@ -200,22 +202,34 @@ def _deserialize_snapshot(data: bytes) -> Snapshot:
         raise SnapshotException(f"Failed to deserialize snapshot: {error}") from error
 
 
-def _discard_acknowledged_messages(agent: LocalAgent) -> None:
-    """Drop messages up through the last assistant turn for a stateful model.
+def _is_model_generated_assistant_message(message: Message) -> bool:
+    """Return True when ``message`` carries response metadata attached by a completed model call."""
+    if message.get("role") != "assistant":
+        return False
+    metadata = message.get("metadata")
+    return isinstance(metadata, dict) and ("usage" in metadata or "metrics" in metadata)
 
-    Stateful models persist acknowledged turns server-side via ``model_state``, so replaying
-    them on restore would duplicate provider history. Trailing messages after the last
-    assistant turn (such as an unsent user prompt or tool result saved before a crash) were
-    never acknowledged by the provider and are kept.
+
+def _discard_acknowledged_messages(agent: LocalAgent, *, has_model_state: bool) -> None:
+    """Drop legacy acknowledged turns for a stateful model on restore.
+
+    Snapshots written by this manager omit messages already acknowledged by a stateful model
+    call at capture time. Pre-existing snapshots (or snapshots captured outside lifecycle hooks)
+    may still include model-generated assistant turns alongside persisted ``model_state``; drop
+    everything up through the last such assistant turn while preserving unsent caller inputs
+    (including ``[user, assistant, user]`` batches) and trailing pending messages.
     """
-    last_assistant_idx = next(
-        (i for i in range(len(agent.messages) - 1, -1, -1) if agent.messages[i].get("role") == "assistant"),
-        -1,
-    )
-    if last_assistant_idx < 0:
+    if not has_model_state:
         return
 
-    discarded_count = last_assistant_idx + 1
+    last_acknowledged_idx = next(
+        (i for i in range(len(agent.messages) - 1, -1, -1) if _is_model_generated_assistant_message(agent.messages[i])),
+        -1,
+    )
+    if last_acknowledged_idx < 0:
+        return
+
+    discarded_count = last_acknowledged_idx + 1
     logger.warning(
         "agent_id=<%s>, message_count=<%s> | discarding restored messages for stateful model",
         agent.agent_id,
@@ -335,6 +349,11 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         # Each orchestrator rebinds independently because synchronous invocations use fresh event loops.
         self._multi_agent_save_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
         self._agent_archive: Archive | None = None
+        # Per-agent tracking of messages acknowledged by a completed stateful model call so
+        # mid-invocation snapshots omit server-acknowledged history while keeping unsent prompts.
+        self._stateful_acknowledged_tracking_ids: dict[str, str] = {}
+        self._stateful_expecting_model_message: set[str] = set()
+        self._stateful_model_call_cancelled: set[str] = set()
 
     @property
     def _resolved_storage(self) -> Storage:
@@ -354,6 +373,12 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """
         # Restore must be synchronous — AgentInitializedEvent forbids async callbacks.
         registry.add_callback(AgentInitializedEvent, lambda event: self.initialize(event.agent))
+
+        # Track stateful model acknowledgements across model calls so mid-invocation snapshots
+        # strip only turns actually acknowledged by the provider.
+        registry.add_callback(BeforeModelCallEvent, self._on_before_model_call, order=HookOrder.SDK_LAST)
+        registry.add_callback(AfterModelCallEvent, self._on_after_model_call, order=HookOrder.SDK_LAST)
+        registry.add_callback(MessageAddedEvent, self._on_stateful_message_added, order=HookOrder.SDK_FIRST)
 
         # The save paths run under invoke_callbacks_async, so register them as native
         # async handlers and avoid the sync bridge. MessageAddedEvent is emitted by both agent
@@ -611,11 +636,53 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         if data is None:
             return False
         snapshot = _deserialize_snapshot(data)
+        self._clear_stateful_tracking(agent.agent_id)
         agent.load_snapshot(snapshot)
         if agent.model.stateful and agent.messages:
-            _discard_acknowledged_messages(agent)
+            _discard_acknowledged_messages(agent, has_model_state=bool(snapshot.data.get("model_state")))
         await self._restore_archive_data(agent, snapshot)
         return True
+
+    def _clear_stateful_tracking(self, agent_id: str) -> None:
+        """Clear in-flight stateful acknowledgement tracking for an agent."""
+        self._stateful_acknowledged_tracking_ids.pop(agent_id, None)
+        self._stateful_expecting_model_message.discard(agent_id)
+        self._stateful_model_call_cancelled.discard(agent_id)
+
+    def _on_before_model_call(self, event: BeforeModelCallEvent) -> None:
+        """Record whether a hook cancelled an upcoming stateful model call."""
+        if not event.agent.model.stateful:
+            return
+        if event.cancel:
+            self._stateful_model_call_cancelled.add(event.agent.agent_id)
+        else:
+            self._stateful_model_call_cancelled.discard(event.agent.agent_id)
+
+    def _on_after_model_call(self, event: AfterModelCallEvent) -> None:
+        """Advance the acknowledged boundary after a stateful model call completes without retry."""
+        if not event.agent.model.stateful:
+            return
+        agent_id = event.agent.agent_id
+        was_cancelled = agent_id in self._stateful_model_call_cancelled
+        self._stateful_model_call_cancelled.discard(agent_id)
+        if was_cancelled or event.exception is not None or event.retry or event.stop_response is None:
+            return
+        if event.agent.messages:
+            tracking_id = event.agent.messages[-1].get("tracking_id")
+            if tracking_id:
+                self._stateful_acknowledged_tracking_ids[agent_id] = tracking_id
+        self._stateful_expecting_model_message.add(agent_id)
+
+    def _on_stateful_message_added(self, event: MessageAddedEvent[LocalAgent]) -> None:
+        """Include the assistant response appended right after a completed stateful model call."""
+        if isinstance(event.agent, BidiAgent) or not event.agent.model.stateful:
+            return
+        agent_id = event.agent.agent_id
+        if event.message.get("role") == "assistant" and agent_id in self._stateful_expecting_model_message:
+            self._stateful_expecting_model_message.discard(agent_id)
+            tracking_id = event.message.get("tracking_id")
+            if tracking_id:
+                self._stateful_acknowledged_tracking_ids[agent_id] = tracking_id
 
     async def _save_latest(self, agent: LocalAgent) -> None:
         """Capture the agent and overwrite ``snapshot_latest``."""
@@ -666,7 +733,10 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         ``MessageAddedEvent`` but before this event, so the per-message saves would otherwise
         persist pre-management messages and a stale ``removed_message_count``.
         """
-        await self._save_on_completion(event.agent, save_latest=self._save_latest_on != "trigger")
+        try:
+            await self._save_on_completion(event.agent, save_latest=self._save_latest_on != "trigger")
+        finally:
+            self._clear_stateful_tracking(event.agent.agent_id)
 
     async def _on_bidi_stop_or_restart(self, event: BidiAgentStopEvent | BidiBeforeConnectionRestartEvent) -> None:
         """Save latest and evaluate the checkpoint trigger after stopping or before restarting.
@@ -709,9 +779,22 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
 
         The shared ``"session"`` preset omits ``system_prompt`` (opt-in for callers like
         the goal plugin); session persistence includes it so a rehydrated agent behaves
-        identically to the original.
+        identically to the original. For stateful models, messages already acknowledged by
+        a completed model call are omitted so only unsent messages are persisted alongside
+        ``model_state``.
         """
-        return agent.take_snapshot(preset="session", include=["system_prompt"])
+        snapshot = agent.take_snapshot(preset="session", include=["system_prompt"])
+        if agent.model.stateful:
+            last_ack_id = self._stateful_acknowledged_tracking_ids.get(agent.agent_id)
+            messages = snapshot.data.get("messages")
+            if last_ack_id and isinstance(messages, list):
+                ack_idx = next(
+                    (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("tracking_id") == last_ack_id),
+                    -1,
+                )
+                if ack_idx >= 0:
+                    snapshot.data["messages"] = messages[ack_idx + 1 :]
+        return snapshot
 
     # -- Archive integration --
 

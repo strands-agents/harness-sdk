@@ -1070,18 +1070,24 @@ def _stateful_model(*texts):
     return model
 
 
+_MODEL_METADATA = {
+    "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+    "metrics": {"latencyMs": 1},
+}
+
+
 def test_stateful_model_discards_restored_messages(storage):
-    """Restore keeps model_state but drops acknowledged turns for a stateful model."""
+    """Restore keeps model_state but drops legacy acknowledged turns for a stateful model."""
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=original, session_manager=manager, agent_id="a1")
-        # Persist a snapshot containing an acknowledged turn (a stateful model normally
-        # clears local history on AfterInvocationEvent, so sync it before that clear).
+        # Persist a legacy snapshot containing a model-generated turn alongside model_state.
         agent.messages = [
             {"role": "user", "content": [{"text": "hello"}]},
-            {"role": "assistant", "content": [{"text": "hi"}]},
+            {"role": "assistant", "content": [{"text": "hi"}], "metadata": dict(_MODEL_METADATA)},
         ]
+        agent._model_state = {"response_id": "resp-123"}
         manager.sync_agent(agent)
 
         manager_2 = SnapshotSessionManager("s1", storage=storage)
@@ -1093,14 +1099,14 @@ def test_stateful_model_discards_restored_messages(storage):
 
 @pytest.mark.asyncio
 async def test_stateful_model_discards_acknowledged_turns_but_keeps_trailing_pending(storage, caplog):
-    """Automatic and explicit restore drop acknowledged turns while keeping trailing unsent messages."""
+    """Automatic and explicit restore drop legacy acknowledged turns while keeping trailing unsent messages."""
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=original, session_manager=manager, agent_id="a1")
         agent.messages = [
             {"role": "user", "content": [{"text": "first"}]},
-            {"role": "assistant", "content": [{"text": "reply"}]},
+            {"role": "assistant", "content": [{"text": "reply"}], "metadata": dict(_MODEL_METADATA)},
             {"role": "user", "content": [{"text": "pending follow-up"}]},
         ]
         agent._model_state = {"response_id": "resp-123"}
@@ -1126,7 +1132,7 @@ async def test_stateful_model_discards_acknowledged_turns_but_keeps_trailing_pen
 
 @pytest.mark.asyncio
 async def test_stateful_model_preserves_pending_tool_result_after_acknowledged_tool_use(storage):
-    """A mid-tool-loop snapshot drops the acknowledged tool call turn and keeps the unsent tool result."""
+    """A legacy mid-tool-loop snapshot drops the acknowledged tool call turn and keeps the unsent tool result."""
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
@@ -1140,6 +1146,7 @@ async def test_stateful_model_preserves_pending_tool_result_after_acknowledged_t
             {
                 "role": "assistant",
                 "content": [{"toolUse": {"toolUseId": "call_1", "name": "get_weather", "input": {}}}],
+                "metadata": dict(_MODEL_METADATA),
             },
             tool_result_msg,
         ]
@@ -1157,6 +1164,72 @@ async def test_stateful_model_preserves_pending_tool_result_after_acknowledged_t
         del type(original).stateful
 
 
+@pytest.mark.asyncio
+async def test_stateful_model_preserves_unsent_batch_when_model_state_is_empty(storage, caplog):
+    """With empty model_state, even an assistant message carrying metadata is preserved on both restore paths."""
+    original = _stateful_model("hi")
+    try:
+        manager = SnapshotSessionManager("s1", storage=storage)
+        agent = Agent(model=original, session_manager=manager, agent_id="a1")
+        unsent_batch = [
+            {"role": "user", "content": [{"text": "first"}]},
+            {"role": "assistant", "content": [{"text": "copied reply"}], "metadata": dict(_MODEL_METADATA)},
+            {"role": "user", "content": [{"text": "second"}]},
+        ]
+        agent.messages = list(unsent_batch)
+        manager.sync_agent(agent)
+
+        with caplog.at_level(logging.WARNING):
+            auto_agent = Agent(
+                model=_stateful_model("x"),
+                session_manager=SnapshotSessionManager("s1", storage=storage),
+                agent_id="a1",
+            )
+            explicit_agent = Agent(model=_stateful_model("x"), agent_id="a1")
+            assert await SnapshotSessionManager("s1", storage=storage).restore_snapshot(explicit_agent) is True
+
+        assert auto_agent.messages == unsent_batch
+        assert explicit_agent.messages == unsent_batch
+        assert "discarding restored messages for stateful model" not in caplog.text
+    finally:
+        del type(original).stateful
+
+
+@pytest.mark.asyncio
+async def test_stateful_model_cancelled_before_model_call_does_not_mark_messages_acknowledged(storage):
+    """A BeforeModelCallEvent.cancel prevents marking unsent messages as acknowledged by the provider."""
+    client = _RecordingResponsesClient()
+    snapshot_key = _on_disk_key("cancelled-call", "default")
+    cancelled_bytes: bytes | None = None
+
+    def _cancel_model_call(event: BeforeModelCallEvent) -> None:
+        event.cancel = "denied by hook"
+
+    async def _capture_after_cancel_message(event: MessageAddedEvent) -> None:
+        nonlocal cancelled_bytes
+        if event.message["role"] == "assistant":
+            cancelled_bytes = await storage.read(snapshot_key)
+            raise _AbortBeforeSend()
+
+    agent = Agent(
+        model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=client),
+        session_manager=SnapshotSessionManager("cancelled-call", storage=storage, save_latest_on="message"),
+        hooks=[_cancel_model_call],
+        callback_handler=None,
+        retry_strategy=None,
+    )
+    agent.hooks.add_callback(MessageAddedEvent, _capture_after_cancel_message, order=HookOrder.SDK_LAST)
+
+    with pytest.raises(_AbortBeforeSend):
+        await agent.invoke_async("unsent prompt")
+    assert client.calls == []
+    assert cancelled_bytes is not None
+
+    snapshot = _deserialize_snapshot(cancelled_bytes)
+    assert [msg["role"] for msg in snapshot.data["messages"]] == ["user", "assistant"]
+    assert snapshot.data["model_state"] == {}
+
+
 class _AbortBeforeSend(BaseException):
     """Simulates a crash in BeforeModelCallEvent without running post-invocation cleanup."""
 
@@ -1164,7 +1237,7 @@ class _AbortBeforeSend(BaseException):
 class _RecordingResponsesClient:
     """Local OpenAI Responses client stub that records requests and optionally replays a completed response."""
 
-    def __init__(self, scripted_responses: list[tuple[str, str]] | None = None):
+    def __init__(self, scripted_responses: list[tuple[str, str] | dict] | None = None):
         self.responses = self
         self.calls: list[dict] = []
         self._scripted = list(scripted_responses or [])
@@ -1173,14 +1246,271 @@ class _RecordingResponsesClient:
         self.calls.append(request)
         if not self._scripted:
             raise _AbortBeforeSend()
-        response_id, text = self._scripted.pop(0)
+        scripted = self._scripted.pop(0)
 
         async def _stream():
-            yield SimpleNamespace(type="response.created", response=SimpleNamespace(id=response_id))
-            yield SimpleNamespace(type="response.output_text.delta", delta=text)
-            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
+            if isinstance(scripted, tuple):
+                response_id, text = scripted
+                yield SimpleNamespace(type="response.created", response=SimpleNamespace(id=response_id))
+                yield SimpleNamespace(type="response.output_text.delta", delta=text)
+                yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
+            else:
+                response_id = scripted["response_id"]
+                yield SimpleNamespace(type="response.created", response=SimpleNamespace(id=response_id))
+                if "tool_call" in scripted:
+                    call = scripted["tool_call"]
+                    yield SimpleNamespace(
+                        type="response.output_item.added",
+                        item=SimpleNamespace(
+                            type="function_call",
+                            call_id=call["call_id"],
+                            name=call["name"],
+                            id=call.get("item_id", "item_1"),
+                        ),
+                    )
+                    yield SimpleNamespace(
+                        type="response.function_call_arguments.done",
+                        item_id=call.get("item_id", "item_1"),
+                        arguments=call.get("arguments", "{}"),
+                    )
+                if "text" in scripted:
+                    yield SimpleNamespace(type="response.output_text.delta", delta=scripted["text"])
+                yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
         return _stream()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stateful", [False, True])
+async def test_openai_responses_preserves_unsent_multi_message_prompt_on_restore(storage, stateful, caplog):
+    """A single agent([user, assistant, user]) crash before send preserves all three messages on both restore paths."""
+    initial_client = _RecordingResponsesClient()
+    snapshot_key = _on_disk_key("restart-multi", "default")
+    pre_send_bytes: bytes | None = None
+
+    async def _capture_pre_send_and_abort(event: BeforeModelCallEvent) -> None:
+        nonlocal pre_send_bytes
+        assert initial_client.calls == []
+        pre_send_bytes = await storage.read(snapshot_key)
+        raise _AbortBeforeSend()
+
+    prompt = [
+        {"role": "user", "content": [{"text": "first question"}]},
+        {"role": "assistant", "content": [{"text": "seed answer"}]},
+        {"role": "user", "content": [{"text": "follow-up question"}]},
+    ]
+    initial_agent = Agent(
+        model=OpenAIResponsesModel(model_id="gpt-4o", stateful=stateful, client=initial_client),
+        session_manager=SnapshotSessionManager("restart-multi", storage=storage, save_latest_on="message"),
+        hooks=[_capture_pre_send_and_abort],
+        callback_handler=None,
+        retry_strategy=None,
+    )
+    with pytest.raises(_AbortBeforeSend):
+        await initial_agent.invoke_async(prompt)
+    assert initial_client.calls == []
+    assert pre_send_bytes is not None
+
+    expected_input = [
+        {"role": "user", "content": [{"type": "input_text", "text": "first question"}]},
+        {"role": "assistant", "content": "seed answer"},
+        {"role": "user", "content": [{"type": "input_text", "text": "follow-up question"}]},
+    ]
+    recorded_inputs: list[list[dict]] = []
+    with caplog.at_level(logging.WARNING):
+        for mode in ("explicit", "automatic"):
+            crash_storage = InMemoryStorage()
+            await crash_storage.write(snapshot_key, pre_send_bytes)
+            client = _RecordingResponsesClient()
+            manager = SnapshotSessionManager("restart-multi", storage=crash_storage, save_latest_on="message")
+            restored_agent = Agent(
+                model=OpenAIResponsesModel(model_id="gpt-4o", stateful=stateful, client=client),
+                session_manager=manager if mode == "automatic" else None,
+                callback_handler=None,
+                retry_strategy=None,
+            )
+            if mode == "explicit":
+                assert await manager.restore_snapshot(restored_agent) is True
+            with pytest.raises(_AbortBeforeSend):
+                await restored_agent.invoke_async()
+            assert len(client.calls) == 1
+            req = client.calls[0]
+            assert req["store"] is stateful
+            assert "previous_response_id" not in req
+            recorded_inputs.append(req["input"])
+
+    assert recorded_inputs[0] == expected_input
+    assert recorded_inputs[1] == expected_input
+    assert "discarding restored messages for stateful model" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_openai_responses_stateful_preserves_unsent_multi_message_followup_after_completed_turn(storage, caplog):
+    """After a completed stateful turn, an unsent [user, assistant, user] batch keeps previous_response_id."""
+    initial_client = _RecordingResponsesClient([("resp_done", "first answer")])
+    snapshot_key = _on_disk_key("restart-followup-multi", "default")
+    should_crash = False
+    pre_send_bytes: bytes | None = None
+
+    async def _crash_on_second_turn(event: BeforeModelCallEvent) -> None:
+        nonlocal pre_send_bytes
+        if should_crash:
+            pre_send_bytes = await storage.read(snapshot_key)
+            raise _AbortBeforeSend()
+
+    initial_agent = Agent(
+        model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=initial_client),
+        session_manager=SnapshotSessionManager("restart-followup-multi", storage=storage, save_latest_on="message"),
+        hooks=[_crash_on_second_turn],
+        callback_handler=None,
+        retry_strategy=None,
+    )
+    await initial_agent.invoke_async("first question")
+    assert initial_agent.messages == []
+    assert initial_agent._model_state == {"response_id": "resp_done"}
+    assert len(initial_client.calls) == 1
+
+    should_crash = True
+    followup_batch = [
+        {"role": "user", "content": [{"text": "turn 2 question"}]},
+        {"role": "assistant", "content": [{"text": "prefilled context"}]},
+        {"role": "user", "content": [{"text": "turn 2 final"}]},
+    ]
+    with pytest.raises(_AbortBeforeSend):
+        await initial_agent.invoke_async(followup_batch)
+    assert len(initial_client.calls) == 1
+    assert pre_send_bytes is not None
+
+    expected_input = [
+        {"role": "user", "content": [{"type": "input_text", "text": "turn 2 question"}]},
+        {"role": "assistant", "content": "prefilled context"},
+        {"role": "user", "content": [{"type": "input_text", "text": "turn 2 final"}]},
+    ]
+    with caplog.at_level(logging.WARNING):
+        for mode in ("explicit", "automatic"):
+            crash_storage = InMemoryStorage()
+            await crash_storage.write(snapshot_key, pre_send_bytes)
+            client = _RecordingResponsesClient()
+            manager = SnapshotSessionManager("restart-followup-multi", storage=crash_storage, save_latest_on="message")
+            restored_agent = Agent(
+                model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=client),
+                session_manager=manager if mode == "automatic" else None,
+                callback_handler=None,
+                retry_strategy=None,
+            )
+            if mode == "explicit":
+                assert await manager.restore_snapshot(restored_agent) is True
+            with pytest.raises(_AbortBeforeSend):
+                await restored_agent.invoke_async()
+            assert len(client.calls) == 1
+            req = client.calls[0]
+            assert req["store"] is True
+            assert req["previous_response_id"] == "resp_done"
+            assert req["input"] == expected_input
+    assert "discarding restored messages for stateful model" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_openai_responses_stateful_mid_tool_loop_crash_preserves_only_tool_result(storage):
+    """A mid-tool-loop crash after a stateful tool call preserves only the unsent tool result on restore."""
+
+    @tool
+    def get_weather() -> str:
+        """Return the current weather."""
+        return "72F"
+
+    initial_client = _RecordingResponsesClient(
+        [{"response_id": "resp_tool", "tool_call": {"call_id": "call_1", "name": "get_weather", "arguments": "{}"}}]
+    )
+    snapshot_key = _on_disk_key("restart-tool-loop", "default")
+    pre_cycle2_bytes: bytes | None = None
+    model_call_count = 0
+
+    async def _crash_before_cycle2(event: BeforeModelCallEvent) -> None:
+        nonlocal model_call_count, pre_cycle2_bytes
+        model_call_count += 1
+        if model_call_count == 2:
+            pre_cycle2_bytes = await storage.read(snapshot_key)
+            raise _AbortBeforeSend()
+
+    initial_agent = Agent(
+        model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=initial_client),
+        tools=[get_weather],
+        session_manager=SnapshotSessionManager("restart-tool-loop", storage=storage, save_latest_on="message"),
+        hooks=[_crash_before_cycle2],
+        callback_handler=None,
+        retry_strategy=None,
+    )
+    with pytest.raises(_AbortBeforeSend):
+        await initial_agent.invoke_async("weather?")
+    assert len(initial_client.calls) == 1
+    assert pre_cycle2_bytes is not None
+
+    for mode in ("explicit", "automatic"):
+        crash_storage = InMemoryStorage()
+        await crash_storage.write(snapshot_key, pre_cycle2_bytes)
+        client = _RecordingResponsesClient()
+        manager = SnapshotSessionManager("restart-tool-loop", storage=crash_storage, save_latest_on="message")
+        restored_agent = Agent(
+            model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=client),
+            tools=[get_weather],
+            session_manager=manager if mode == "automatic" else None,
+            callback_handler=None,
+            retry_strategy=None,
+        )
+        if mode == "explicit":
+            assert await manager.restore_snapshot(restored_agent) is True
+        with pytest.raises(_AbortBeforeSend):
+            await restored_agent.invoke_async()
+        assert len(client.calls) == 1
+        req = client.calls[0]
+        assert req["store"] is True
+        assert req["previous_response_id"] == "resp_tool"
+        assert req["input"] == [{"type": "function_call_output", "call_id": "call_1", "output": "72F"}]
+
+
+@pytest.mark.asyncio
+async def test_openai_responses_stateful_post_model_crash_drops_acknowledged_turn(storage):
+    """A crash right after saving a stateful model response (before AfterInvocationEvent) restores empty messages."""
+    initial_client = _RecordingResponsesClient([("resp_done", "first answer")])
+    snapshot_key = _on_disk_key("restart-post-model", "default")
+    post_model_bytes: bytes | None = None
+
+    async def _crash_after_assistant_saved(event: MessageAddedEvent) -> None:
+        nonlocal post_model_bytes
+        if event.message["role"] == "assistant":
+            post_model_bytes = await storage.read(snapshot_key)
+            raise _AbortBeforeSend()
+
+    initial_agent = Agent(
+        model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=initial_client),
+        session_manager=SnapshotSessionManager("restart-post-model", storage=storage, save_latest_on="message"),
+        callback_handler=None,
+        retry_strategy=None,
+    )
+    # Register after SnapshotSessionManager so the crash runs right after snapshot_latest is written.
+    initial_agent.hooks.add_callback(MessageAddedEvent, _crash_after_assistant_saved, order=HookOrder.SDK_LAST)
+
+    with pytest.raises(_AbortBeforeSend):
+        await initial_agent.invoke_async("first question")
+    assert len(initial_client.calls) == 1
+    assert post_model_bytes is not None
+
+    for mode in ("explicit", "automatic"):
+        crash_storage = InMemoryStorage()
+        await crash_storage.write(snapshot_key, post_model_bytes)
+        client = _RecordingResponsesClient()
+        manager = SnapshotSessionManager("restart-post-model", storage=crash_storage, save_latest_on="message")
+        restored_agent = Agent(
+            model=OpenAIResponsesModel(model_id="gpt-4o", stateful=True, client=client),
+            session_manager=manager if mode == "automatic" else None,
+            callback_handler=None,
+            retry_strategy=None,
+        )
+        if mode == "explicit":
+            assert await manager.restore_snapshot(restored_agent) is True
+        assert restored_agent.messages == []
+        assert restored_agent._model_state == {"response_id": "resp_done"}
 
 
 @pytest.mark.asyncio
@@ -1569,14 +1899,14 @@ async def test_delete_session_is_scoped_to_its_own_session(temp_dir):
 
 
 def test_stateful_model_restore_keeps_model_state(storage):
-    """Restoring a stateful-model session drops acknowledged turns but preserves model_state."""
+    """Restoring a stateful-model session drops legacy acknowledged turns but preserves model_state."""
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=original, session_manager=manager, agent_id="a1")
         agent.messages = [
             {"role": "user", "content": [{"text": "hello"}]},
-            {"role": "assistant", "content": [{"text": "hi"}]},
+            {"role": "assistant", "content": [{"text": "hi"}], "metadata": dict(_MODEL_METADATA)},
         ]
         agent._model_state = {"response_id": "resp-123"}
         manager.sync_agent(agent)
