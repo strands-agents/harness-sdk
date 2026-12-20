@@ -200,6 +200,30 @@ def _deserialize_snapshot(data: bytes) -> Snapshot:
         raise SnapshotException(f"Failed to deserialize snapshot: {error}") from error
 
 
+def _discard_acknowledged_messages(agent: LocalAgent) -> None:
+    """Drop messages up through the last assistant turn for a stateful model.
+
+    Stateful models persist acknowledged turns server-side via ``model_state``, so replaying
+    them on restore would duplicate provider history. Trailing messages after the last
+    assistant turn (such as an unsent user prompt or tool result saved before a crash) were
+    never acknowledged by the provider and are kept.
+    """
+    last_assistant_idx = next(
+        (i for i in range(len(agent.messages) - 1, -1, -1) if agent.messages[i].get("role") == "assistant"),
+        -1,
+    )
+    if last_assistant_idx < 0:
+        return
+
+    discarded_count = last_assistant_idx + 1
+    logger.warning(
+        "agent_id=<%s>, message_count=<%s> | discarding restored messages for stateful model",
+        agent.agent_id,
+        discarded_count,
+    )
+    agent.messages = agent.messages[discarded_count:]
+
+
 @runtime_checkable
 class SnapshotTrigger(Protocol):
     """Decides whether to write an immutable checkpoint at a persistence boundary."""
@@ -569,7 +593,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
     # -- Async internals --
 
     async def _initialize_async(self, agent: LocalAgent) -> None:
-        """Restore latest snapshot on init, warning on overwrite and handling stateful models."""
+        """Restore latest snapshot on init, warning if existing messages were overwritten."""
         had_messages = len(agent.messages) > 0
         restored = await self._restore(agent)
 
@@ -580,16 +604,6 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
                 self.session_id,
             )
 
-        # Stateful models manage history server-side, so restored messages would drift
-        # from the server's view. Keep the restored model_state and drop the messages.
-        if restored and agent.model.stateful and len(agent.messages) > 0:
-            logger.warning(
-                "agent_id=<%s>, message_count=<%s> | discarding restored messages for stateful model",
-                agent.agent_id,
-                len(agent.messages),
-            )
-            agent.messages = []
-
     async def _restore(self, agent: LocalAgent, *, snapshot_id: str | None = None) -> bool:
         """Load a snapshot into the agent. Returns False if none exists."""
         key = _snapshot_key(self.session_id, agent.agent_id, snapshot_id=snapshot_id)
@@ -598,6 +612,8 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             return False
         snapshot = _deserialize_snapshot(data)
         agent.load_snapshot(snapshot)
+        if agent.model.stateful and agent.messages:
+            _discard_acknowledged_messages(agent)
         await self._restore_archive_data(agent, snapshot)
         return True
 
