@@ -58,7 +58,7 @@ Figure 2 shows the results on a sample invoice. To find the invoice date, the mo
 
 _Figure 2: Boxes that the 26B-A4B model returned on a sample invoice. We generated the invoice and its OCR output with a script, so the OCR text is error-free by construction. The purchase order number is blank on this invoice, so no box is drawn for it._
 
-The second request is worth it. Without it, the 26B-A4B model boxes 3.3 points fewer filled fields on ExtractBench and 8.0 points fewer on FUNSD. Keep in mind that this is still selection among OCR lines, so the box is only as good as the OCR behind it.
+The second request is worth it. Without it, the 26B-A4B model boxes 3.3 points fewer filled fields on ExtractBench. Keep in mind that this is still selection among OCR lines, so the box is only as good as the OCR behind it.
 
 ### Object boxes in photos in one or two requests
 
@@ -100,7 +100,7 @@ _Figure 4: The boxes that the 31B model (4-bit preview build) returned with `--p
 
 ## How does it perform?
 
-To check the quality of the results, we ran each example with the five released models on public benchmarks: six text datasets for spans, [ExtractBench](https://huggingface.co/datasets/llamaindex/ExtractBench) and [FUNSD](https://guillaumejaume.github.io/FUNSD/) for page fields, and [RefCOCO](https://github.com/lichengunc/refer) for photos. The text test has 1,100 questions: 200 each from [Few-NERD](https://huggingface.co/datasets/DFKI-SLT/few-nerd), [Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII), [SQuAD 2.0](https://rajpurkar.github.io/SQuAD-explorer/), [CrossNER](https://github.com/zliucr/CrossNER), and [Kleister-NDA](https://github.com/applicaai/kleister-nda), and 100 from [CUAD](https://github.com/TheAtticusProject/cuad). Of those, 334 ask for a field the document does not state. The page sets use 200 fields each, 150 the page fills in and 50 it leaves blank, with the default presence cutoff of 0.5. The photo set uses 480 RefCOCO phrases. We picked each design among several we tried on the same questions, so the numbers can be somewhat optimistic.
+To check the quality of the results, we ran each example with the five released models on public benchmarks: six text datasets for spans, [ExtractBench](https://huggingface.co/datasets/llamaindex/ExtractBench) (revision cf85688, Apache-2.0) for page fields, and [RefCOCO](https://github.com/lichengunc/refer) for photos. The text test has 1,100 questions: 200 each from [Few-NERD](https://huggingface.co/datasets/DFKI-SLT/few-nerd), [Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII), [SQuAD 2.0](https://rajpurkar.github.io/SQuAD-explorer/), [CrossNER](https://github.com/zliucr/CrossNER), and [Kleister-NDA](https://github.com/applicaai/kleister-nda), and 100 from [CUAD](https://github.com/TheAtticusProject/cuad). Of those, 334 ask for a field the document does not state. The page set uses 200 fields, 150 the page fills in and 50 it leaves blank, with the default presence cutoff of 0.5. The photo set uses 480 RefCOCO phrases. We picked each design among several we tried on the same questions, so the numbers can be somewhat optimistic.
 
 For context, we put these numbers next to the published results of three other models: Drex Max from Nace, Perplexity Decider 1.3, and VGSE-32B, as listed on the [Drex page](https://www.nace.ai/drex/extraction). Those results come from their own samples, so read the comparisons as directional, not as a controlled ranking.
 
@@ -123,11 +123,10 @@ The 26B-A4B model is level with Drex Max Locate, and the 12B model already passe
 | Benchmark    | Decider v2 26B-A4B | Decider v2 31B | Drex Max Box | VGSE-32B |
 | ------------ | -----------------: | -------------: | -----------: | -------: |
 | ExtractBench |               75.5 |           79.0 |     **84.1** |     64.1 |
-| FUNSD        |               73.5 |           75.0 |         77.8 | **80.9** |
 
-With no training for page fields, the 31B model gets 79.0% of the ExtractBench fields right. That puts it between Drex Max Box (84.1) and VGSE-32B (64.1), a 32B vision model that writes its answer as JSON. On scanned forms (FUNSD), the 31B model is 2.8 points behind Drex Max Box and 5.9 points behind VGSE-32B. Looking at filled fields alone, the 31B model boxes 74.0% of the values on ExtractBench and 70.0% on FUNSD, and it leaves 94% and 90% of the blank fields empty.
+With no training for page fields, the 31B model gets 79.0% of the ExtractBench fields right. That puts it between Drex Max Box (84.1) and VGSE-32B (64.1), a 32B vision model that writes its answer as JSON. Looking at filled fields alone, the 31B model boxes 74.0% of the values, and it leaves 94% of the blank fields empty.
 
-The boxes are less tight at IoU 0.75, where the 31B scores on filled fields drop to 42.0% on ExtractBench and 28.7% on FUNSD. Many boxes overlap the value without fitting it closely. With 150 filled and 50 blank fields per set, the 95% margins of error are up to 8 points for filled fields and 14 points for blank ones. For models with no training on these tasks, we think the results are good enough for a first pass, with low-score fields sent to a person or a larger model.
+The boxes are less tight at IoU 0.75, where the 31B score on filled fields drops to 42.0%. Many boxes overlap the value without fitting it closely. With 150 filled and 50 blank fields, the 95% margins of error are up to 8 points for filled fields and 14 points for blank ones. For models with no training on these tasks, we think the results are good enough for a first pass, with low-score fields sent to a person or a larger model.
 
 **Object boxes in photos.** Percent of RefCOCO targets at IoU 0.5 / 0.75, over 480 phrases that each name one object in the image. For these numbers we set the presence cutoff to 0, so every phrase gets a box.
 
