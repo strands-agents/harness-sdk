@@ -288,7 +288,9 @@ class TestMessageLevelWithRoleAlternation:
     @pytest.mark.asyncio
     async def test_keeps_a_tool_use_whose_result_preserve_recent_protects(self):
         tool_use, tool_result = _tool_call("bash", "tu-1", "result")
-        q1, a1, q2, a3 = _text("user", "q1"), _text("assistant", "a1"), _text("user", "q2"), _text("assistant", "a3")
+        # The earlier step is a tool call too, so message 0 is the request that opened the turn.
+        q1, a3 = _text("user", "q1"), _text("assistant", "a3")
+        a1, q2 = _tool_call("bash", "tu-0", "q2")
         messages = [q1, a1, q2, tool_use, tool_result, a3]
         context = _context(messages)
         removed_tokens = await context.agent.model.count_tokens([a1, q2])
@@ -301,11 +303,11 @@ class TestMessageLevelWithRoleAlternation:
 
     @pytest.mark.asyncio
     async def test_acts_when_only_message_0_precedes_the_candidates(self):
-        messages = _conversation(2)
+        messages = [_text("user", "q1"), *_tool_call("bash", "tu-1", "r1"), _text("assistant", "a2")]
 
         assert await Offload.drop("*").when(context_utilization="50%").apply(_context(messages, 0.9)) is True
 
-        assert _texts_of(messages) == [["q1"], ["a2", "[Dropped: earlier messages, ~2 tokens]"]]
+        assert _texts_of(messages) == [["q1"], ["a2", "[Dropped: earlier messages, ~33 tokens]"]]
 
     @pytest.mark.asyncio
     async def test_leaves_a_history_that_still_starts_with_a_user_message(self):
@@ -623,7 +625,7 @@ class TestOverflowBypass:
     @pytest.mark.parametrize(("overflow", "acted"), [(True, True), (False, False)])
     @pytest.mark.asyncio
     async def test_fires_below_the_utilization_only_when_the_request_overflowed(self, overflow, acted):
-        messages = _conversation(2)
+        messages = [_text("user", "q1"), *_tool_call("bash", "tu-1", "r1"), _text("assistant", "a2")]
         strategy = Offload.drop("*").when(context_utilization="85%")
 
         assert await strategy.apply(_context(messages, 0.5, overflow)) is acted
@@ -715,7 +717,7 @@ class TestInsertMarker:
         assert messages[1]["content"] == [ContentBlock(text="a1"), self._MARKER, tool_use]
 
     def test_gives_a_standalone_marker_message_its_own_tracking_id(self):
-        """A stash ref is keyed by tracking id, so two id-less messages would share one block index."""
+        """An archive ref is keyed by tracking id, so two id-less messages would share one block index."""
         messages = [_text("user", "task"), _text("user", "u1"), _text("user", "u2")]
 
         insert_marker(messages, 1, self._MARKER)
@@ -842,7 +844,7 @@ class TestRepeatedMessageLevelReduction:
 class TestParseCondition:
     _EXPECTED = {
         "context_utilization": (
-            'a float above 0 up to 1.0, a "N%" string up to "100%", or a whole token count of at least 1000'
+            'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least 1000'
         ),
         "block_threshold": 'a "N%" string below "100%" or a whole token count above 0',
         "preserve_recent": 'a "N%" string below "100%" or a whole message count',
@@ -854,6 +856,8 @@ class TestParseCondition:
             ("context_utilization", "70%", ParsedCondition(0.7, True)),
             ("context_utilization", 0.7, ParsedCondition(0.7, True)),
             ("context_utilization", 1.0, ParsedCondition(1.0, True)),
+            ("context_utilization", 1, ParsedCondition(1.0, True)),
+            ("context_utilization", 50_000.0, ParsedCondition(50_000, False)),
             ("context_utilization", 50_000, ParsedCondition(50_000, False)),
             ("context_utilization", 1000, ParsedCondition(1000, False)),
             ("block_threshold", 2500, ParsedCondition(2500, False)),
@@ -872,8 +876,10 @@ class TestParseCondition:
             ("context_utilization", 0.0, "0.0"),
             ("context_utilization", float("nan"), "nan"),
             ("context_utilization", float("inf"), "inf"),
-            ("context_utilization", 1, "1"),
             ("context_utilization", 1.5, "1.5"),
+            ("context_utilization", 999.0, "999.0"),
+            ("context_utilization", 1000.5, "1000.5"),
+            ("context_utilization", True, "True"),
             ("context_utilization", "101%", '"101%"'),
             ("context_utilization", "70", '"70"'),
             ("block_threshold", -1, "-1"),
@@ -895,9 +901,9 @@ class TestParseCondition:
         ("name", "raw", "hint"),
         [
             ("context_utilization", 80, '; for 80%, write 0.8 or "80%"'),
-            ("context_utilization", 1, '; for 100%, write 1.0 or "100%"'),
+            ("context_utilization", 100, '; for 100%, write 1 or "100%"'),
+            ("context_utilization", 80.0, '; for 80%, write 0.8 or "80%"'),
             ("context_utilization", 999, ""),
-            ("context_utilization", 50_000.0, "; for a count, write 50000"),
             ("context_utilization", 1.5, ""),
             ("block_threshold", 1.0, "; for a count, write 1"),
             ("preserve_recent", 4.0, "; for a count, write 4"),

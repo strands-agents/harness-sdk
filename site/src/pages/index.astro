@@ -1,5 +1,4 @@
 ---
-import Search from '@astrojs/starlight/components/Search.astro';
 import Navigation from '../components/Navigation.astro';
 import AnnouncementBanner from '../components/AnnouncementBanner.astro';
 import Banner from '../components/Banner.astro';
@@ -12,13 +11,14 @@ import HomeFaq from '../components/HomeFaq.astro';
 import NextSteps from '../components/NextSteps.astro';
 import Footer from '../components/Footer.astro';
 import SiteHead from '../components/SiteHead.astro';
+import SiteSearch from '../components/SiteSearch.astro';
 import { products } from '../config/navbar';
 import { productSchema } from '../util/structured-data';
 import '../styles/fonts.css';
 
 const pageTitle = 'Strands Agents | The open source toolkit for production AI agents';
 const pageDescription =
-  'Strands is the open source toolkit for building production AI agents in Python and TypeScript: an agent harness, policy-enforced sandboxing, and evals.';
+  'Strands is the open source toolkit for building production AI agents in Python, TypeScript, and Rust: an agent harness, policy-enforced sandboxing, and evals.';
 const siteUrl = Astro.site?.origin || 'https://strandsagents.com';
 const structuredData = products.map((product) => productSchema(product, siteUrl));
 ---
@@ -39,12 +39,7 @@ const structuredData = products.map((product) => productSchema(product, siteUrl)
   <body>
     <AnnouncementBanner />
     <Navigation />
-    {/* Mount Starlight's Pagefind search dialog (button hidden) so the nav's
-        search trigger has a modal to open — the homepage isn't a Starlight
-        page, so it wouldn't otherwise be present. */}
-    <div class="site-search-host">
-      <Search />
-    </div>
+    <SiteSearch />
     <main>
       <Banner />
       <InteractiveToolkit />
@@ -61,15 +56,6 @@ const structuredData = products.map((product) => productSchema(product, siteUrl)
 </html>
 
 <style is:global>
-  /* Keep the search dialog mounted but hide its default trigger button; the
-     nav's own search control is the visible entry point (mirrors Header.astro). */
-  .site-search-host {
-    display: contents;
-  }
-  .site-search-host button[data-open-modal] {
-    display: none;
-  }
-
   /* Starlight's reset provides border-box on docs pages; this standalone
      page needs it too, or width:100% + padding sections overflow the
      viewport and everything sits off-center. */

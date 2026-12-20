@@ -30,6 +30,7 @@ type PermissionSubject =
 interface ShellParse {
   segments: string[][]
   opaque: boolean
+  substitution: boolean
 }
 
 interface ShellState extends ShellParse {
@@ -42,6 +43,9 @@ const MAX_PREFIX_LEVELS = 3
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
 const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
 const SHELL_OPAQUE = new Set(['`', '<', '>', '(', ')', '{', '}'])
+const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/u
+const SHELL_REDIRECT = /^\d*&?[<>]/u
+const SHELL_KEYWORDS = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time', 'coproc'])
 const WHOLE_TOOL_LABELS: Record<PermissionSubject['kind'], string> = {
   command: 'any command',
   path: 'any file',
@@ -71,9 +75,13 @@ export function permissionRuleDecision(
 ): 'allow' | 'deny' | undefined {
   const subject = permissionSubject(toolName, input, workspace)
   const deny = toolPatterns(rules.deny, toolName)
-  if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern)))) return 'deny'
+  if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern, workspace)))) {
+    return 'deny'
+  }
   const allow = toolPatterns(rules.allow, toolName)
-  if (allow.whole || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
+  // Deny rules cannot see which command a substitution or variable runs, so allowing the whole tool does not cover it.
+  const hidden = subject?.kind === 'command' && deny.patterns.length > 0 && hidesCommand(subject.command)
+  if ((allow.whole && !hidden) || (subject && subjectAllowed(subject, allow.patterns, workspace))) return 'allow'
   return undefined
 }
 
@@ -139,6 +147,23 @@ function urlSubject(value: string): PermissionSubject | undefined {
   }
 }
 
+// Deny ignores scheme, query, fragment and userinfo, like prefix rules; allow ignores only the fragment.
+function exactUrlMatches(
+  subject: Extract<PermissionSubject, { kind: 'url' }>,
+  pattern: string,
+  deny: boolean
+): boolean {
+  try {
+    const rule = new URL(pattern.trim())
+    if (deny) return `${rule.host}${rule.pathname}` === subject.key
+    const call = new URL(subject.url)
+    call.hash = rule.hash = ''
+    return call.href === rule.href
+  } catch {
+    return false
+  }
+}
+
 function toolPatterns(rules: readonly string[], toolName: string): { whole: boolean; patterns: string[] } {
   const parsed = rules.map(parsePermissionRule).filter((rule) => rule.tool === toolName)
   return {
@@ -147,8 +172,9 @@ function toolPatterns(rules: readonly string[], toolName: string): { whole: bool
   }
 }
 
-function subjectAllowed(subject: PermissionSubject, patterns: readonly string[]): boolean {
-  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern))
+function subjectAllowed(subject: PermissionSubject, patterns: readonly string[], workspace: string): boolean {
+  if (subject.kind === 'path') return patterns.some((pattern) => pathMatches(subject.path, resolve(workspace, pattern)))
+  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern, false))
   if (patterns.includes(subject.command)) return true
   // Prefix rules cover a compound command only when every part is covered and nothing is hidden in substitutions.
   const parsed = parseShell(subject.command)
@@ -159,19 +185,73 @@ function subjectAllowed(subject: PermissionSubject, patterns: readonly string[])
   )
 }
 
-function subjectDenied(subject: PermissionSubject, pattern: string): boolean {
-  if (subject.kind !== 'command') return subjectMatches(subject, pattern)
+// Deny patterns also match canonicalized (e.g. macOS /tmp), never narrower than raw; allow patterns don't follow links.
+function subjectDenied(subject: PermissionSubject, pattern: string, workspace: string): boolean {
+  if (subject.kind === 'path') {
+    return (
+      pathMatches(subject.path, pattern) || pathMatches(subject.path, canonicalPattern(resolve(workspace, pattern)))
+    )
+  }
+  if (subject.kind !== 'command') return subjectMatches(subject, pattern, true)
   return (
     subject.command === pattern ||
-    parseShell(subject.command).segments.some((words) => commandWordsMatch(words, pattern))
+    parseShell(subject.command).segments.some(
+      (words) => commandWordsMatch(words, pattern) || commandWordsMatch(commandWords(words), pattern, unquoteWord)
+    )
   )
 }
 
-function subjectMatches(subject: Exclude<PermissionSubject, { kind: 'command' }>, pattern: string): boolean {
+function hidesCommand(command: string): boolean {
+  const parsed = parseShell(command)
+  if (parsed.substitution) return true
+  // PowerShell runs a variable's value only through `&`.
+  return process.platform !== 'win32' && parsed.segments.some((words) => commandWords(words)[0]?.includes('$'))
+}
+
+/** The words a shell runs: unquoted, without subshell parens, redirections, or leading assignments and keywords. */
+function commandWords(words: readonly string[]): string[] {
+  // Deny-only, so over-stripping is safe.
+  const unquoted = words.map((word) => unquoteWord(word).replace(/\)+$/u, '')).filter(Boolean)
+  const result: string[] = []
+  for (let index = 0; index < unquoted.length; index++) {
+    const word = result.length ? unquoted[index]! : unquoted[index]!.replace(/^\(+/u, '')
+    if (SHELL_REDIRECT.test(word)) {
+      // A bare operator such as `>` takes its target from the next word.
+      if (/^\d*&?[<>]+&?$/u.test(word)) index++
+    } else if (result.length || (word && !SHELL_ASSIGNMENT.test(word) && !SHELL_KEYWORDS.has(word))) {
+      result.push(word)
+    }
+  }
+  return result
+}
+
+function unquoteWord(word: string): string {
+  let result = ''
+  let quote: string | undefined
+  for (let index = 0; index < word.length; index++) {
+    const character = word[index]!
+    if (character === '\\' && quote !== "'" && process.platform !== 'win32') result += word[++index] ?? ''
+    else if (character === quote) quote = undefined
+    else if (!quote && (character === '"' || character === "'")) quote = character
+    else result += character
+  }
+  return result
+}
+
+function subjectMatches(
+  subject: Extract<PermissionSubject, { kind: 'action' | 'url' }>,
+  pattern: string,
+  deny: boolean
+): boolean {
   if (subject.kind === 'action') return subject.action === pattern
-  if (subject.kind === 'path') return pathMatches(subject.path, pattern)
-  if (pattern.includes('://')) return subject.url === pattern
+  if (pattern.includes('://')) return exactUrlMatches(subject, pattern, deny)
   return prefixMatches(subject.key, pattern, '/')
+}
+
+function canonicalPattern(pattern: string): string {
+  return pattern.endsWith(`${sep}${WILDCARD}`)
+    ? join(canonicalPath(dirname(pattern)), WILDCARD)
+    : canonicalPath(pattern)
 }
 
 function pathMatches(path: string, pattern: string): boolean {
@@ -184,10 +264,14 @@ function prefixMatches(value: string, pattern: string, separator: string): boole
   return value === base || value.startsWith(`${base}${separator}`)
 }
 
-function commandWordsMatch(words: readonly string[], pattern: string): boolean {
+function commandWordsMatch(
+  words: readonly string[],
+  pattern: string,
+  normalize: (word: string) => string = (word) => word
+): boolean {
   const prefix = pattern.endsWith(` ${WILDCARD}`)
   const parsed = parseShell(prefix ? pattern.slice(0, -2) : pattern)
-  const expected = parsed.segments[0]
+  const expected = parsed.segments[0]?.map(normalize)
   if (!expected || parsed.segments.length !== 1) return false
   if (!prefix && words.length !== expected.length) return false
   return words.length >= expected.length && expected.every((word, index) => words[index] === word)
@@ -254,25 +338,26 @@ function displayPath(path: string, workspace: string): string {
 }
 
 function parseShell(command: string): ShellParse {
-  const state: ShellState = { segments: [[]], token: '', quote: undefined, opaque: false }
+  const state: ShellState = { segments: [[]], token: '', quote: undefined, opaque: false, substitution: false }
   for (let index = 0; index < command.length; index++) {
     index = shellStep(state, command, index)
   }
   endToken(state)
-  return { segments: state.segments.filter((segment) => segment.length > 0), opaque: state.opaque }
+  const segments = state.segments.filter((segment) => segment.length > 0)
+  return { segments, opaque: state.opaque, substitution: state.substitution }
 }
 
 function shellStep(state: ShellState, command: string, index: number): number {
   const character = command[index]!
   // PowerShell escapes with backticks; a backslash must not hide a command separator.
   if (character === '\\' && state.quote !== "'" && process.platform !== 'win32') {
-    state.token += command.slice(index, index + 2)
+    if (command[index + 1] !== '\n') state.token += command.slice(index, index + 2)
     return index + 1
   }
   if (state.quote) {
     state.token += character
     if (character === state.quote) state.quote = undefined
-    else if (state.quote === '"' && startsSubstitution(command, index)) state.opaque = true
+    else if (state.quote === '"') markSubstitution(state, command, index)
     return index
   }
   if (character === '"' || character === "'") {
@@ -280,7 +365,8 @@ function shellStep(state: ShellState, command: string, index: number): number {
     state.token += character
     return index
   }
-  if (SHELL_OPAQUE.has(character) || startsSubstitution(command, index)) state.opaque = true
+  if (SHELL_OPAQUE.has(character)) state.opaque = true
+  markSubstitution(state, command, index)
   const separator = SHELL_SEPARATORS.find((candidate) => command.startsWith(candidate, index))
   if (separator || /\s/u.test(character)) {
     endToken(state)
@@ -295,6 +381,13 @@ function endToken(state: ShellState): void {
   if (!state.token) return
   state.segments.at(-1)!.push(state.token)
   state.token = ''
+}
+
+function markSubstitution(state: ShellState, command: string, index: number): void {
+  if (!startsSubstitution(command, index)) return
+  state.opaque = true
+  // PowerShell's backtick is an escape character, not a substitution.
+  state.substitution ||= command[index] === '$' || process.platform !== 'win32'
 }
 
 function startsSubstitution(command: string, index: number): boolean {

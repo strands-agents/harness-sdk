@@ -110,7 +110,9 @@ class MemoryAddToolConfig(MemoryToolConfig, total=False):
         wait_for_writes: When ``True`` (default), wait for writes and return
             ``{"stored": ...}`` (or surface a failure to the model). When
             ``False``, fire-and-forget: return ``{"accepted": ...}`` once writes
-            are dispatched; per-store failures are logged.
+            are dispatched; per-store failures are logged. Synchronous entry
+            points such as ``Agent(...)`` wait for these writes before returning,
+            and :meth:`MemoryManager.flush` waits for them at shutdown.
     """
 
     stores: list[str | MemoryStore]

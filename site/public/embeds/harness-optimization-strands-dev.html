@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Figure 1: Evaluating and optimizing an agent in strands dev</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap">
+<script>
+(function(){try{var p=window.parent.document.documentElement,r=document.documentElement;
+function sync(){var t=p.getAttribute("data-theme");if(t)r.setAttribute("data-theme",t)}
+new MutationObserver(sync).observe(p,{attributes:true,attributeFilter:["data-theme"]});sync()}catch(e){}})();
+</script>
+<style>
+:root{--font:"Space Grotesk",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace;--sans:var(--font);--blue:#2a78d6;--orange:#e66a36;--green:#159447;--wide:1040px;--page:#fff;--surface:#fff;--ink:#000;--text-2:#3d3c3c;--text-3:#666464;--hair:#d9d9d9;--nav-border:#f4f4f4;--inline-code:#f4f4f4;--accent:#007a3d;--accent-hover:#02a435;--wash:#f4f4f4;--grid:#e6e6e6;--axis:#b6b6b6;--secondary:#3d3c3c;--muted:#666464;--violet:#7a5fc7;--ec-bg:#f6f8fa;--ec-border:#e1e4e8;--ec-head:#fff;--ec-fg:#24292e;--ec-dot:#c6cbd1;--caution:#b37f00;--hl-k:#d73a49;--hl-s:#032f62;--hl-n:#005cc5;--hl-c:#6a737d;--hl-f:#6f42c1;--hl-a:#e36209;--hl-add:#e6ffec;--hl-del:#ffebe9;--hl-addm:#22863a;--hl-delm:#b31d28;--on-violet:#fff;color-scheme:light}
+:root{--violet-t:color-mix(in srgb,var(--violet) 12%,var(--surface));--blue-t:color-mix(in srgb,var(--blue) 11%,var(--surface));--green-t:color-mix(in srgb,var(--green) 11%,var(--surface));--orange-t:color-mix(in srgb,var(--orange) 11%,var(--surface))}
+@media(prefers-color-scheme:dark){:root{--page:#000;--surface:#000;--ink:#fff;--text-2:#b6b6b6;--text-3:#999696;--hair:#3d3c3c;--nav-border:#28292a;--inline-code:#28292a;--accent:#00cc60;--accent-hover:#7fe5af;--wash:#161717;--grid:#28292a;--axis:#4a4a4a;--secondary:#b6b6b6;--muted:#999696;--violet:#9d86e0;--ec-bg:#1f2428;--ec-border:#30363d;--ec-head:#24292e;--ec-fg:#e1e4e8;--ec-dot:#4b535b;--caution:#f6bc00;--hl-k:#f97583;--hl-s:#9ecbff;--hl-n:#79b8ff;--hl-c:#959da5;--hl-f:#b392f0;--hl-a:#ffab70;--hl-add:rgba(46,160,67,.2);--hl-del:rgba(248,81,73,.2);--hl-addm:#85e89d;--hl-delm:#fdaeb7;--on-violet:#140f26;--violet-t:color-mix(in srgb,var(--violet) 24%,var(--surface));--blue-t:color-mix(in srgb,var(--blue) 24%,var(--surface));--green-t:color-mix(in srgb,var(--green) 20%,var(--surface));--orange-t:color-mix(in srgb,var(--orange) 20%,var(--surface));color-scheme:dark}}
+:root[data-theme="dark"]{--page:#000;--surface:#000;--ink:#fff;--text-2:#b6b6b6;--text-3:#999696;--hair:#3d3c3c;--nav-border:#28292a;--inline-code:#28292a;--accent:#00cc60;--accent-hover:#7fe5af;--wash:#161717;--grid:#28292a;--axis:#4a4a4a;--secondary:#b6b6b6;--muted:#999696;--violet:#9d86e0;--ec-bg:#1f2428;--ec-border:#30363d;--ec-head:#24292e;--ec-fg:#e1e4e8;--ec-dot:#4b535b;--caution:#f6bc00;--hl-k:#f97583;--hl-s:#9ecbff;--hl-n:#79b8ff;--hl-c:#959da5;--hl-f:#b392f0;--hl-a:#ffab70;--hl-add:rgba(46,160,67,.2);--hl-del:rgba(248,81,73,.2);--hl-addm:#85e89d;--hl-delm:#fdaeb7;--on-violet:#140f26;--violet-t:color-mix(in srgb,var(--violet) 24%,var(--surface));--blue-t:color-mix(in srgb,var(--blue) 24%,var(--surface));--green-t:color-mix(in srgb,var(--green) 20%,var(--surface));--orange-t:color-mix(in srgb,var(--orange) 20%,var(--surface));color-scheme:dark}
+:root[data-theme="light"]{--page:#fff;--surface:#fff;--ink:#000;--text-2:#3d3c3c;--text-3:#666464;--hair:#d9d9d9;--nav-border:#f4f4f4;--inline-code:#f4f4f4;--accent:#007a3d;--accent-hover:#02a435;--wash:#f4f4f4;--grid:#e6e6e6;--axis:#b6b6b6;--secondary:#3d3c3c;--muted:#666464;--violet:#7a5fc7;--ec-bg:#f6f8fa;--ec-border:#e1e4e8;--ec-head:#fff;--ec-fg:#24292e;--ec-dot:#c6cbd1;--caution:#b37f00;--hl-k:#d73a49;--hl-s:#032f62;--hl-n:#005cc5;--hl-c:#6a737d;--hl-f:#6f42c1;--hl-a:#e36209;--hl-add:#e6ffec;--hl-del:#ffebe9;--hl-addm:#22863a;--hl-delm:#b31d28;--on-violet:#fff;color-scheme:light}
+*{box-sizing:border-box}html{scroll-behavior:smooth;background:var(--page)}body{margin:0;background:var(--page);color:var(--text-2);font:16px/28px var(--font)}
+.site-nav{display:flex;align-items:center;gap:44px;padding:12px 24px;border-bottom:1px solid var(--nav-border);background:var(--page)}
+.wordmark{font:700 25px/1 var(--mono);letter-spacing:.2em;color:#00cc60;text-decoration:none}
+.nav-links{display:flex;gap:32px}.nav-links a{font:500 15px/1 var(--mono);letter-spacing:.08em;color:var(--ink);text-decoration:none}.nav-links a:hover{color:var(--accent)}
+.theme-btn{margin-left:auto;border:1px solid var(--hair);border-radius:999px;background:var(--page);color:var(--text-2);cursor:pointer;font:500 12px/1 var(--font);padding:8px 12px}.theme-btn:hover{color:var(--ink)}
+.blog-wrapper{max-width:820px;margin:0 auto;padding:56px 24px 64px}
+.blog-post{margin-top:5px;min-width:0}
+.blog-back-link{display:inline-flex;align-items:center;gap:6px;margin-bottom:20px;font:600 13px/22.75px var(--font);letter-spacing:.02em;text-transform:uppercase;color:var(--text-2);text-decoration:none}.blog-back-link:hover{color:var(--accent)}
+.blog-post-header{border-bottom:1px solid var(--hair);margin-bottom:32px;padding-bottom:32px}
+.blog-post-meta{display:flex;gap:16px;color:var(--text-3);font-size:14px;line-height:24.5px}
+.blog-post-header h1{color:var(--ink);margin:8px 0 16px;font:700 clamp(28px,4vw,40px)/1.2 var(--mono)}
+.blog-post-description{color:var(--text-2);margin:16px 0 12px;font-size:18px;line-height:1.5}
+.blog-post-authors{color:var(--text-3);font-size:14px;line-height:24.5px;margin-top:16px}.blog-post-author{color:var(--text-2);text-decoration:none}.blog-post-author:hover{color:var(--ink)}
+.blog-post-content{color:var(--ink);font-size:17px;line-height:1.7;margin-top:16px}
+.blog-post-content p{margin:0 0 20px}
+.blog-post-content a{color:var(--accent);text-underline-offset:3px}.blog-post-content a:hover{color:var(--accent-hover)}
+.blog-post-content h2{color:var(--ink);margin:40px 0 16px;font:600 24px/1.2 var(--mono)}
+.blog-post-content h3{color:var(--ink);margin:32px 0 12px;font:600 20px/1.2 var(--mono)}
+.blog-post-content ul,.blog-post-content ol{margin:0 0 20px;padding-left:1.5rem}.blog-post-content li{margin-bottom:.5rem}
+.blog-post-content code{font:400 .9em var(--mono);background:var(--inline-code);border-radius:4px;padding:2px 6px}
+.blog-post-content pre{margin:24px 0;padding:16px 22px;background:var(--ec-bg);color:var(--ec-fg);border:1px solid var(--ec-border);border-radius:6.3px;overflow-x:auto;font:400 14.4px/1.65 var(--mono)}
+.blog-post-content pre code{background:none;padding:0;border-radius:0;font:inherit}.blog-post-content pre,.blog-post-content code,.term{font-variant-ligatures:none}
+.blog-post-content pre.term{margin:0;padding:12px 14px;border:0;border-radius:0;background:var(--term-bg);color:var(--term-fg);font:11.5px/1.18 var(--mono);overflow-x:auto;white-space:pre}
+.blog-post-content pre.hl-shell{padding-top:50px;background:radial-gradient(circle at 18px 16px,var(--ec-dot) 5px,transparent 5.6px),radial-gradient(circle at 36px 16px,var(--ec-dot) 5px,transparent 5.6px),radial-gradient(circle at 54px 16px,var(--ec-dot) 5px,transparent 5.6px),linear-gradient(var(--ec-border),var(--ec-border)) 0 32px/100% 1px no-repeat,linear-gradient(var(--ec-head),var(--ec-head)) 0 0/100% 32px no-repeat,var(--ec-bg)}
+.blog-post-content table{border-collapse:collapse;width:100%;margin:16px 0 0;font-size:16px;line-height:1.55;font-variant-numeric:tabular-nums}
+.blog-post-content th,.blog-post-content td{padding:8px 16px 8px 0;border-bottom:1px solid var(--hair);text-align:left;vertical-align:top}.blog-post-content th{font-weight:600}
+.table-wrap{overflow-x:auto}.tnote{font-size:14px;line-height:1.5;color:var(--text-3);margin-top:10px}
+.blog-post-content .figure{margin:40px 0}.figure.wide{width:min(var(--wide),calc(100vw - 48px));position:relative;left:50%;transform:translateX(-50%)}
+.figure svg{display:block;width:100%;height:auto}
+.kicker{font:600 12px/1 var(--font);letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin-bottom:8px}
+.blog-post-content .figure h3{font:600 17px/1.35 var(--font);margin:0 0 8px}
+.figcap{font:14px/1.55 var(--font);color:var(--text-3);margin-top:12px}
+.review{border-left:4px solid var(--caution);background:color-mix(in srgb,var(--caution) 10%,var(--page));border-radius:0 6px 6px 0;padding:16px 20px 4px;margin:0 0 32px;font-size:15px;line-height:1.6}
+.blog-post-content .review h2{font:600 15px/1.4 var(--font);margin:0 0 6px;color:var(--ink)}.review p,.review ol{margin-bottom:12px}.review li{margin-bottom:8px}.review .opt{font-weight:600}.review .why{color:var(--text-2)}
+.cta{display:flex;gap:12px;font:600 15px/1 var(--font)}.blog-post-content .cta a{border:1px solid var(--accent);border-radius:999px;padding:10px 16px;text-decoration:none}
+pre .k{color:var(--hl-k)}pre .s{color:var(--hl-s)}pre .n,pre .opt{color:var(--hl-n)}pre .c,pre .cont,pre .rule,pre .lab{color:var(--hl-c)}pre .c{font-style:italic}pre .d,pre .f,pre .cmd{color:var(--hl-f)}pre .a{color:var(--hl-a)}
+pre .dh{color:var(--hl-c);font-weight:600}pre .dl{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 -22px;padding:0 22px 0 calc(22px + 1ch);text-indent:-1ch}pre .da{background:var(--hl-add)}pre .dd{background:var(--hl-del)}pre .dm{font-weight:700}pre .da .dm{color:var(--hl-addm)}pre .dd .dm{color:var(--hl-delm)}pre .th{font-weight:700}pre .sel,pre .pos{color:var(--hl-addm);font-weight:700}
+.devnav{display:none}.js .devnav{display:flex;border-bottom:2px solid var(--hair);margin:4px 0 16px}
+.dsb{flex:1;background:none;border:0;border-bottom:3px solid transparent;margin-bottom:-2px;padding:6px 4px 10px;font:400 14px/1.3 var(--font);color:var(--text-2);cursor:pointer;white-space:nowrap}.dsb:hover{color:var(--ink)}
+.dsb.on{color:var(--accent);font-weight:600;border-bottom-color:var(--accent)}.dsb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.devstack .tw+.tw{margin-top:14px}.js .devstack .tw{display:none;margin-top:0}.js .devstack .tw.on{display:block}
+@media(max-width:760px){.nav-links{display:none}.blog-wrapper{padding-top:32px}}
+/* Figures */
+.fl text,.fg text,.ft text,.fo text{font-family:var(--sans)}
+.fl .ltitle{font-size:17px;font-weight:700;fill:var(--blue)}.fl .lsub{font-size:14px;fill:var(--secondary)}.fl .lstep{font-size:13px;font-weight:600;fill:var(--blue)}
+.fl .badge{font-size:15px;font-weight:700;fill:#fff}.fl .nnum{font-size:16px;font-weight:700}.fl .ntitle{font-size:16px;font-weight:700;fill:var(--ink)}.fl .nbody{font-size:13.5px;fill:var(--ink);fill-opacity:.8}.fl .seglab{font-size:12px;font-weight:700;letter-spacing:.08em}.fl .ctitle{font-size:17px;font-weight:700;fill:var(--ink)}.fl .cbody{font-size:14px;fill:var(--ink);fill-opacity:.82}
+.fl .blabel{font-size:15px;font-weight:700}.fl .bsub,.fl .band,.fl .legend{font-size:13.5px;fill:var(--secondary)}
+.fg .bhead{font-size:16px;font-weight:700}.fg .sbadge{font-size:12px;font-weight:700;fill:#fff}.fg .cnum{font-size:12.5px;fill:var(--muted);font-variant-numeric:tabular-nums}
+.fg .rlab,.ft .rlab{font-size:14.5px;fill:var(--ink)}.fg .selw{font-weight:700;fill:#fff}.fg .foot{font-size:13px;fill:var(--secondary)}
+.ft .ptitle{font-size:15px;font-weight:700;fill:var(--ink)}.ft .val{font-size:13px;fill:var(--secondary);font-variant-numeric:tabular-nums}
+.ft .tick,.fo .tick{font-size:13.5px;fill:var(--secondary);font-variant-numeric:tabular-nums}.fo .axis{font-size:14px;fill:var(--secondary)}
+.fo .rowlab{font-size:15px;font-weight:600;fill:var(--ink)}.fo .dlab{font-size:13px;fill:var(--secondary)}.fg .leg,.ft .leg,.fo .leg{font-size:14px;fill:var(--secondary)}
+.fgo .tick{font-size:13.5px;fill:var(--secondary);font-variant-numeric:tabular-nums}.fgo .axis{font-size:14px;fill:var(--secondary)}.fgo .gkey{font-size:14.5px;font-weight:700;fill:var(--ink)}.fgo .gval{font-size:14.5px;fill:var(--ink)}.fgo .gregion{font-size:13px;font-style:italic;fill:var(--secondary)}.fgo .gline{font-size:13px;font-weight:700;fill:var(--ink)}.fgo .gnote{font-size:13px;fill:var(--secondary);paint-order:stroke;stroke:var(--page);stroke-width:4px;stroke-linejoin:round}.fgo .gsellab{font-size:13.5px;font-weight:700;fill:var(--green)}.fgo .gleg{font-size:13.5px;fill:var(--secondary)}.fgo .gout{opacity:.35}
+.figure .scroll{overflow-x:auto}@media(max-width:700px){.figure .scroll svg{min-width:760px}}
+.devstack{display:block}
+.tw{border-radius:10px;overflow:hidden;box-shadow:0 1px 0 var(--grid),0 6px 24px rgba(0,0,0,.12);background:var(--term-bg)}
+.tbar{display:flex;align-items:center;gap:7px;padding:9px 12px;background:#2a2a2a;font:600 12.5px/1 var(--sans);color:#c8c8c0}
+.tbar i{width:11px;height:11px;border-radius:50%;background:#555;display:inline-block}.tbar i:nth-child(1){background:#ed6a5e}.tbar i:nth-child(2){background:#f4bf4f}.tbar i:nth-child(3){background:#61c554}.tbar span{margin-left:8px}
+.term{margin:0;background:var(--term-bg);color:var(--term-fg);padding:12px 14px;font:11.5px/1.18 var(--mono);overflow-x:auto;white-space:pre;border-radius:0}
+:root{--term-bg:#141414;--term-fg:#d0d0d0}
+
+.fh text{font-family:var(--sans)}.fgo text{font-family:var(--sans)}.fh .ptitle{font-size:16px;font-weight:700;fill:var(--ink)}.fh .hub{font-size:15px;font-weight:700;fill:var(--ink)}.fh .hubsub{font-size:12.5px;fill:var(--secondary)}
+.fh .khead{font-size:15px;font-weight:700}.fh .ksub{font-size:13px;fill:var(--secondary)}.fh .glyph{font-size:15px;font-weight:700}.fh .glyph2{font-size:13px;font-weight:700}
+.fh .plabel{font-size:14px;font-weight:600;fill:var(--ink)}.fh .psub{font-size:12px;fill:var(--secondary)}.fh .sname{font-size:13px;font-weight:600;fill:var(--ink)}.fh .snum{font-size:12px;fill:var(--secondary)}
+.fh .muted{fill:var(--muted)}.fh .vtag{font-size:12px;font-weight:700}.fh .lane{font-size:13px;font-weight:700}.fh .round{font-size:13.5px;font-weight:600;fill:var(--ink)}.fh .stepl{font-size:12.5px;fill:var(--secondary)}
+.fh .chipf{font-size:11.5px;font-weight:700;fill:#fff}.fh .chipwhite{fill:#fff}.fh .chipv,.fh .cellv{fill:var(--on-violet)}.fh .halo{paint-order:stroke;stroke:var(--page);stroke-width:5px;stroke-linejoin:round}.fh .chipm{font-size:11.5px;font-weight:600;fill:var(--secondary)}.fh .rsub{font-size:12px;font-weight:600;fill:var(--blue)}.fh .cell{font-size:12px;font-weight:600;fill:#fff}.fh .cellheld{font-size:12px;fill:var(--muted)}.fh .note{font-size:13px;fill:var(--secondary)}.fh .leg{font-size:13px;fill:var(--secondary)}
+@keyframes fhc0{0%,0%{opacity:0}0.6%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr0{0%{opacity:0}0%{opacity:0}0.6%{opacity:1}8.78%{opacity:1}9.38%{opacity:0}100%{opacity:0}}
+@keyframes fhc1{0%,9.37%{opacity:0}9.97%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr1{0%{opacity:0}9.38%{opacity:0}9.97%{opacity:1}18.15%{opacity:1}18.75%{opacity:0}100%{opacity:0}}
+@keyframes fhc2{0%,18.74%{opacity:0}19.35%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr2{0%{opacity:0}18.75%{opacity:0}19.35%{opacity:1}27.52%{opacity:1}28.12%{opacity:0}100%{opacity:0}}
+@keyframes fhc3{0%,28.11%{opacity:0}28.73%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr3{0%{opacity:0}28.12%{opacity:0}28.73%{opacity:1}36.9%{opacity:1}37.5%{opacity:0}100%{opacity:0}}
+@keyframes fhc4{0%,37.49%{opacity:0}38.1%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr4{0%{opacity:0}37.5%{opacity:0}38.1%{opacity:1}46.27%{opacity:1}46.88%{opacity:0}100%{opacity:0}}
+@keyframes fhc5{0%,46.87%{opacity:0}47.48%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr5{0%{opacity:0}46.88%{opacity:0}47.48%{opacity:1}55.65%{opacity:1}56.25%{opacity:0}100%{opacity:0}}
+@keyframes fhc6{0%,56.24%{opacity:0}56.85%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr6{0%{opacity:0}56.25%{opacity:0}56.85%{opacity:1}65.03%{opacity:1}65.62%{opacity:0}100%{opacity:0}}
+@keyframes fhc7{0%,65.61%{opacity:0}66.22%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhr7{0%{opacity:0}65.62%{opacity:0}66.22%{opacity:1}74.4%{opacity:1}75%{opacity:0}100%{opacity:0}}
+@keyframes fhtext{0%{opacity:0}9.38%{opacity:0}9.97%{opacity:1}18.15%{opacity:1}18.75%{opacity:0}28.12%{opacity:0}28.73%{opacity:1}36.9%{opacity:1}37.5%{opacity:0}56.25%{opacity:0}56.85%{opacity:1}65.03%{opacity:1}65.62%{opacity:0}100%{opacity:0}}
+@keyframes fhchoice{0%{opacity:0}18.75%{opacity:0}19.35%{opacity:1}27.52%{opacity:1}28.12%{opacity:0}37.5%{opacity:0}38.1%{opacity:1}46.27%{opacity:1}46.88%{opacity:0}65.62%{opacity:0}66.22%{opacity:1}74.4%{opacity:1}75%{opacity:0}100%{opacity:0}}
+@keyframes fhcomp{0%{opacity:0}0%{opacity:0}0.6%{opacity:1}8.78%{opacity:1}9.38%{opacity:0}46.88%{opacity:0}47.48%{opacity:1}55.65%{opacity:1}56.25%{opacity:0}100%{opacity:0}}
+@keyframes fhv1{0%,0%{opacity:0}0.61%,8.78%{opacity:1}9.38%,100%{opacity:0}}
+@keyframes fhv2{0%,9.37%{opacity:0}9.97%,27.52%{opacity:1}28.12%,100%{opacity:0}}
+@keyframes fhv3{0%,28.11%{opacity:0}28.73%,55.65%{opacity:1}56.25%,100%{opacity:0}}
+@keyframes fhv4{0%,56.24%{opacity:0}56.85%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhsumS{0%,46.88%{opacity:1}47.48%,96%{opacity:0}100%{opacity:1}}
+@keyframes fhsumD{0%,46.87%{opacity:0}47.48%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhwinD{0%,46.88%{opacity:1}47.48%,96%{opacity:0}100%{opacity:1}}
+@keyframes fhwinS{0%,46.87%{opacity:0}47.48%,95.4%{opacity:1}96%,100%{opacity:0}}
+@keyframes fhdota{0%,18.75%{transform:none}21.75%,37.5%{transform:translateX(28px)}40.5%,96%{transform:translateX(56px)}100%{transform:none}}
+@keyframes fhdotd{0%,65.62%{transform:none}68.62%,96%{transform:translateX(40px)}100%{transform:none}}
+@media (prefers-reduced-motion:no-preference){.fh .h0{animation:fhc0 16s linear both infinite}.fh .r0{animation:fhr0 16s linear both infinite}.fh .h1{animation:fhc1 16s linear both infinite}.fh .r1{animation:fhr1 16s linear both infinite}.fh .h2{animation:fhc2 16s linear both infinite}.fh .r2{animation:fhr2 16s linear both infinite}.fh .h3{animation:fhc3 16s linear both infinite}.fh .r3{animation:fhr3 16s linear both infinite}.fh .h4{animation:fhc4 16s linear both infinite}.fh .r4{animation:fhr4 16s linear both infinite}.fh .h5{animation:fhc5 16s linear both infinite}.fh .r5{animation:fhr5 16s linear both infinite}.fh .h6{animation:fhc6 16s linear both infinite}.fh .r6{animation:fhr6 16s linear both infinite}.fh .h7{animation:fhc7 16s linear both infinite}.fh .r7{animation:fhr7 16s linear both infinite}.fh .htext{animation:fhtext 16s linear both infinite}.fh .hchoice{animation:fhchoice 16s linear both infinite}.fh .hcomp{animation:fhcomp 16s linear both infinite}.fh .v1{animation:fhv1 16s linear both infinite}.fh .v2{animation:fhv2 16s linear both infinite}.fh .v3{animation:fhv3 16s linear both infinite}.fh .v4{animation:fhv4 16s linear both infinite}.fh .sumS{animation:fhsumS 16s linear both infinite}.fh .sumD{animation:fhsumD 16s linear both infinite}.fh .winD{animation:fhwinD 16s linear both infinite}.fh .winS{animation:fhwinS 16s linear both infinite}.fh .dota{animation:fhdota 16s ease-in-out both infinite}.fh .dotd{animation:fhdotd 16s ease-in-out both infinite}}
+@keyframes fqr0{0%,100%{opacity:1}}
+@keyframes fqo0{0%{opacity:0}0%{opacity:0}0.6%{opacity:1}7.73%{opacity:1}8.33%{opacity:0}100%{opacity:0}}
+@keyframes fqr1{0%,8.33%{opacity:0}8.93%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo1{0%{opacity:0}8.33%{opacity:0}8.93%{opacity:1}16.07%{opacity:1}16.67%{opacity:0}100%{opacity:0}}
+@keyframes fqr2{0%,16.67%{opacity:0}17.27%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo2{0%{opacity:0}16.67%{opacity:0}17.27%{opacity:1}24.4%{opacity:1}25%{opacity:0}100%{opacity:0}}
+@keyframes fqr3{0%,25%{opacity:0}25.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo3{0%{opacity:0}25%{opacity:0}25.6%{opacity:1}32.73%{opacity:1}33.33%{opacity:0}100%{opacity:0}}
+@keyframes fqr4{0%,33.33%{opacity:0}33.93%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo4{0%{opacity:0}33.33%{opacity:0}33.93%{opacity:1}41.07%{opacity:1}41.67%{opacity:0}100%{opacity:0}}
+@keyframes fqr5{0%,41.67%{opacity:0}42.27%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo5{0%{opacity:0}41.67%{opacity:0}42.27%{opacity:1}49.4%{opacity:1}50%{opacity:0}100%{opacity:0}}
+@keyframes fqr6{0%,50%{opacity:0}50.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo6{0%{opacity:0}50%{opacity:0}50.6%{opacity:1}57.73%{opacity:1}58.33%{opacity:0}100%{opacity:0}}
+@keyframes fqr7{0%,58.33%{opacity:0}58.93%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo7{0%{opacity:0}58.33%{opacity:0}58.93%{opacity:1}66.07%{opacity:1}66.67%{opacity:0}100%{opacity:0}}
+@keyframes fqr8{0%,66.67%{opacity:0}67.27%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo8{0%{opacity:0}66.67%{opacity:0}67.27%{opacity:1}74.4%{opacity:1}75%{opacity:0}100%{opacity:0}}
+@keyframes fqr9{0%,75%{opacity:0}75.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqo9{0%,75%{opacity:0}75.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqxp0{0%,8.33%{opacity:1}8.93%,96%{opacity:0}100%{opacity:1}}
+@keyframes fqxp1{0%,8.33%{opacity:0}8.93%,16.67%{opacity:1}17.27%,100%{opacity:0}}
+@keyframes fqxp2{0%,16.67%{opacity:0}17.27%,25%{opacity:1}25.6%,100%{opacity:0}}
+@keyframes fqxp3{0%,25%{opacity:0}25.6%,33.33%{opacity:1}33.93%,100%{opacity:0}}
+@keyframes fqxp4{0%,33.33%{opacity:0}33.93%,50%{opacity:1}50.6%,100%{opacity:0}}
+@keyframes fqxp5{0%,50%{opacity:0}50.6%,58.33%{opacity:1}58.93%,100%{opacity:0}}
+@keyframes fqxp6{0%,58.33%{opacity:0}58.93%,66.67%{opacity:1}67.27%,100%{opacity:0}}
+@keyframes fqxp7{0%,66.67%{opacity:0}67.27%,75%{opacity:1}75.6%,100%{opacity:0}}
+@keyframes fqxp8{0%,75%{opacity:0}75.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqxs0{0%,16.67%{opacity:1}17.27%,96%{opacity:0}100%{opacity:1}}
+@keyframes fqxs1{0%,16.67%{opacity:0}17.27%,25%{opacity:1}25.6%,100%{opacity:0}}
+@keyframes fqxs2{0%,25%{opacity:0}25.6%,33.33%{opacity:1}33.93%,100%{opacity:0}}
+@keyframes fqxs3{0%,33.33%{opacity:0}33.93%,41.67%{opacity:1}42.27%,100%{opacity:0}}
+@keyframes fqxs4{0%,41.67%{opacity:0}42.27%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqxw0{0%,41.67%{opacity:0}42.27%,58.33%{opacity:1}58.93%,100%{opacity:0}}
+@keyframes fqxw1{0%,58.33%{opacity:0}58.93%,66.67%{opacity:1}67.27%,100%{opacity:0}}
+@keyframes fqxw2{0%,66.67%{opacity:0}67.27%,75%{opacity:1}75.6%,100%{opacity:0}}
+@keyframes fqxw3{0%,75%{opacity:0}75.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqsumA{0%,41.67%{opacity:1}42.27%,96%{opacity:0}100%{opacity:1}}
+@keyframes fqsumI{0%,41.67%{opacity:0}42.27%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqwinI{0%,41.67%{opacity:1}42.27%,96%{opacity:0}100%{opacity:1}}
+@keyframes fqwinA{0%,41.67%{opacity:0}42.27%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqhcm{0%{opacity:0}0%{opacity:0}0.6%{opacity:1}7.73%{opacity:1}8.33%{opacity:0}41.67%{opacity:0}42.27%{opacity:1}49.4%{opacity:1}50%{opacity:0}100%{opacity:0}}
+@keyframes fqhsp{0%{opacity:0}8.33%{opacity:0}8.93%{opacity:1}16.07%{opacity:1}16.67%{opacity:0}25%{opacity:0}25.6%{opacity:1}32.73%{opacity:1}33.33%{opacity:0}50%{opacity:0}50.6%{opacity:1}57.73%{opacity:1}58.33%{opacity:0}66.67%{opacity:0}67.27%{opacity:1}74.4%{opacity:1}75%{opacity:0}100%{opacity:0}}
+@keyframes fqhss{0%{opacity:0}16.67%{opacity:0}17.27%{opacity:1}24.4%{opacity:1}25%{opacity:0}33.33%{opacity:0}33.93%{opacity:1}41.07%{opacity:1}41.67%{opacity:0}100%{opacity:0}}
+@keyframes fqhsw{0%,75%{opacity:0}75.6%,96%{opacity:1}100%{opacity:0}}
+@keyframes fqhsw7{0%{opacity:0}58.33%{opacity:0}58.93%{opacity:1}66.07%{opacity:1}66.67%{opacity:0}100%{opacity:0}}
+@keyframes fqn0{0%{opacity:0}0%{opacity:0}0.6%{opacity:1}7.73%{opacity:1}8.33%{opacity:0}100%{opacity:0}}
+@keyframes fqn5{0%{opacity:0}41.67%{opacity:0}42.27%{opacity:1}49.4%{opacity:1}50%{opacity:0}100%{opacity:0}}
+@keyframes fqdots{0%,16.67%{transform:translateX(10.2px)}18.67%,33.33%{transform:translateX(-10.2px)}35.33%,96%{transform:none}100%{transform:translateX(10.2px)}}
+@keyframes fqdotw{0%,58.33%{transform:translateX(5.5px)}60.33%,75%{transform:translateX(-5.5px)}77%,96%{transform:none}100%{transform:translateX(5.5px)}}
+@media (prefers-reduced-motion:no-preference){.fh2 .xr0{animation:fqr0 18s linear both infinite}.fh2 .xo0{animation:fqo0 18s linear both infinite}.fh2 .xr1{animation:fqr1 18s linear both infinite}.fh2 .xo1{animation:fqo1 18s linear both infinite}.fh2 .xr2{animation:fqr2 18s linear both infinite}.fh2 .xo2{animation:fqo2 18s linear both infinite}.fh2 .xr3{animation:fqr3 18s linear both infinite}.fh2 .xo3{animation:fqo3 18s linear both infinite}.fh2 .xr4{animation:fqr4 18s linear both infinite}.fh2 .xo4{animation:fqo4 18s linear both infinite}.fh2 .xr5{animation:fqr5 18s linear both infinite}.fh2 .xo5{animation:fqo5 18s linear both infinite}.fh2 .xr6{animation:fqr6 18s linear both infinite}.fh2 .xo6{animation:fqo6 18s linear both infinite}.fh2 .xr7{animation:fqr7 18s linear both infinite}.fh2 .xo7{animation:fqo7 18s linear both infinite}.fh2 .xr8{animation:fqr8 18s linear both infinite}.fh2 .xo8{animation:fqo8 18s linear both infinite}.fh2 .xr9{animation:fqr9 18s linear both infinite}.fh2 .xo9{animation:fqo9 18s linear both infinite}.fh2 .xp0{animation:fqxp0 18s linear both infinite}.fh2 .xp1{animation:fqxp1 18s linear both infinite}.fh2 .xp2{animation:fqxp2 18s linear both infinite}.fh2 .xp3{animation:fqxp3 18s linear both infinite}.fh2 .xp4{animation:fqxp4 18s linear both infinite}.fh2 .xp5{animation:fqxp5 18s linear both infinite}.fh2 .xp6{animation:fqxp6 18s linear both infinite}.fh2 .xp7{animation:fqxp7 18s linear both infinite}.fh2 .xp8{animation:fqxp8 18s linear both infinite}.fh2 .xs0{animation:fqxs0 18s linear both infinite}.fh2 .xs1{animation:fqxs1 18s linear both infinite}.fh2 .xs2{animation:fqxs2 18s linear both infinite}.fh2 .xs3{animation:fqxs3 18s linear both infinite}.fh2 .xs4{animation:fqxs4 18s linear both infinite}.fh2 .xw0{animation:fqxw0 18s linear both infinite}.fh2 .xw1{animation:fqxw1 18s linear both infinite}.fh2 .xw2{animation:fqxw2 18s linear both infinite}.fh2 .xw3{animation:fqxw3 18s linear both infinite}.fh2 .xsumA{animation:fqsumA 18s linear both infinite}.fh2 .xsumI{animation:fqsumI 18s linear both infinite}.fh2 .xwinI{animation:fqwinI 18s linear both infinite}.fh2 .xwinA{animation:fqwinA 18s linear both infinite}.fh2 .xhsw7{animation:fqhsw7 18s linear both infinite}.fh2 .xhcm{animation:fqhcm 18s linear both infinite}.fh2 .xhsp{animation:fqhsp 18s linear both infinite}.fh2 .xhss{animation:fqhss 18s linear both infinite}.fh2 .xhsw{animation:fqhsw 18s linear both infinite}.fh2 .xn0{animation:fqn0 18s linear both infinite}.fh2 .xn5{animation:fqn5 18s linear both infinite}.fh2 .xdots{animation:fqdots 18s ease-in-out both infinite}.fh2 .xdotw{animation:fqdotw 18s ease-in-out both infinite}}
+@keyframes flhi2{0%{opacity:0}16%{opacity:0}16.6%{opacity:1}18.4%{opacity:1}19%{opacity:0}24.5%{opacity:0}25.1%{opacity:1}26.9%{opacity:1}27.5%{opacity:0}33%{opacity:0}33.6%{opacity:1}35.4%{opacity:1}36%{opacity:0}41.5%{opacity:0}42.1%{opacity:1}43.9%{opacity:1}44.5%{opacity:0}100%{opacity:0}}
+@keyframes flhi3{0%{opacity:0}18.4%{opacity:0}19%{opacity:1}20.8%{opacity:1}21.4%{opacity:0}26.9%{opacity:0}27.5%{opacity:1}29.3%{opacity:1}29.9%{opacity:0}35.4%{opacity:0}36%{opacity:1}37.8%{opacity:1}38.4%{opacity:0}43.9%{opacity:0}44.5%{opacity:1}46.3%{opacity:1}46.9%{opacity:0}100%{opacity:0}}
+@keyframes flhi4{0%{opacity:0}20.8%{opacity:0}21.4%{opacity:1}23.2%{opacity:1}23.8%{opacity:0}29.3%{opacity:0}29.9%{opacity:1}31.7%{opacity:1}32.3%{opacity:0}37.8%{opacity:0}38.4%{opacity:1}40.2%{opacity:1}40.8%{opacity:0}46.3%{opacity:0}46.9%{opacity:1}48.7%{opacity:1}49.3%{opacity:0}100%{opacity:0}}
+@keyframes fldot{0%{offset-distance:0%;opacity:0}22.6%{offset-distance:0%;opacity:0}22.9%{opacity:1}24.4%{offset-distance:100%;opacity:1}24.6%{offset-distance:100%;opacity:0}31.1%{offset-distance:0%;opacity:0}31.4%{opacity:1}32.9%{offset-distance:100%;opacity:1}33.1%{offset-distance:100%;opacity:0}39.6%{offset-distance:0%;opacity:0}39.9%{opacity:1}41.4%{offset-distance:100%;opacity:1}41.6%{offset-distance:100%;opacity:0}48.1%{offset-distance:0%;opacity:0}48.4%{opacity:1}49.9%{offset-distance:100%;opacity:1}50.1%{offset-distance:100%;opacity:0}100%{offset-distance:100%;opacity:0}}
+@keyframes flstep1{0%,16%{opacity:0}16.4%,24.1%{opacity:1}24.5%,100%{opacity:0}}
+@keyframes flstep2{0%,24.5%{opacity:0}24.9%,32.6%{opacity:1}33%,100%{opacity:0}}
+@keyframes flstep3{0%,33%{opacity:0}33.4%,41.1%{opacity:1}41.5%,100%{opacity:0}}
+@keyframes flstep4{0%,41.5%{opacity:0}41.9%,49.6%{opacity:1}50%,100%{opacity:0}}
+@keyframes flcard{0%{opacity:0;transform:translateY(8px)}5%,93%{opacity:1;transform:none}99%,100%{opacity:0}}
+@keyframes flcard5{0%,52%{opacity:0;transform:translateY(8px)}56%,93%{opacity:1;transform:none}99%,100%{opacity:0}}
+@keyframes flcard6{0%,59%{opacity:0;transform:translateY(8px)}63%,93%{opacity:1;transform:none}99%,100%{opacity:0}}
+@keyframes flend{0%,50%{opacity:0}52%,93%{opacity:1}99%,100%{opacity:0}}
+@keyframes fllate{0%,57%{opacity:0}59%,93%{opacity:1}99%,100%{opacity:0}}
+@keyframes fllate1{0%,54%{opacity:0}57%,93%{opacity:1}99%,100%{opacity:0}}
+@keyframes fllate2{0%,61%{opacity:0}64%,93%{opacity:1}99%,100%{opacity:0}}
+@keyframes flline{0%,8%{stroke-dashoffset:1}14%,93%{stroke-dashoffset:0;opacity:1}99%,100%{stroke-dashoffset:0;opacity:0}}
+@keyframes flfade{0%,12%{opacity:0}15%,93%{opacity:1}99%,100%{opacity:0}}
+@media (prefers-reduced-motion:no-preference){.fl .card{animation:flcard 9s cubic-bezier(.3,1.3,.5,1) both infinite}.fl .c5{animation-name:flcard5}.fl .c6{animation-name:flcard6}.fl .hi2{animation:flhi2 9s linear both infinite}.fl .hi3{animation:flhi3 9s linear both infinite}.fl .hi4{animation:flhi4 9s linear both infinite}.fl .ldot{animation:fldot 9s linear both infinite}.fl .s1{animation:flstep1 9s linear both infinite}.fl .s2{animation:flstep2 9s linear both infinite}.fl .s3{animation:flstep3 9s linear both infinite}.fl .s4{animation:flstep4 9s linear both infinite}.fl .lline{stroke-dasharray:1;animation:flline 9s ease-in-out both infinite}.fl .lhead,.fl .ltitle,.fl .lsub,.fl .phase{animation:flfade 9s linear both infinite}.fl .end{animation:flend 9s linear both infinite}.fl .late{animation:fllate 9s linear both infinite}.fl .late1{animation-name:fllate1}.fl .late2{animation-name:fllate2}}
+@keyframes fgg0{0%,0%{opacity:0}8%,100%{opacity:1}}
+@keyframes fgg1{0%,13.33%{opacity:0}21.33%,100%{opacity:1}}
+@keyframes fgg2{0%,26.67%{opacity:0}34.67%,100%{opacity:1}}
+@keyframes fgg3{0%,40%{opacity:0}48%,100%{opacity:1}}
+@keyframes fgg4{0%,53.33%{opacity:0}61.33%,100%{opacity:1}}
+@keyframes fgg5{0%,66.67%{opacity:0}74.67%,100%{opacity:1}}
+@keyframes fgg6{0%,80%{opacity:0}88%,100%{opacity:1}}
+@media (prefers-reduced-motion:no-preference){.inview .fg .g0{animation:fgg0 5.0s ease-out 1 both}.inview .fg .g1{animation:fgg1 5.0s ease-out 1 both}.inview .fg .g2{animation:fgg2 5.0s ease-out 1 both}.inview .fg .g3{animation:fgg3 5.0s ease-out 1 both}.inview .fg .g4{animation:fgg4 5.0s ease-out 1 both}.inview .fg .g5{animation:fgg5 5.0s ease-out 1 both}.inview .fg .g6{animation:fgg6 5.0s ease-out 1 both}}
+@keyframes ftline{0%,10%{stroke-dashoffset:1}70%,100%{stroke-dashoffset:0}}
+@keyframes ftpick{0%,65%{opacity:0;transform:scale(.2)}85%,100%{opacity:1;transform:none}}
+@keyframes ftval{0%,75%{opacity:0}100%{opacity:1}}
+@keyframes fofade{0%{opacity:0}100%{opacity:1}}
+@keyframes fgopt{0%{opacity:0}25%,100%{opacity:1}}
+@keyframes fgoout{0%{opacity:0}25%,45%{opacity:1}65%,100%{opacity:.35}}
+@keyframes fgocon{0%,30%{opacity:0}50%,100%{opacity:1}}
+@keyframes fgosel{0%,60%{opacity:0;transform:scale(.2)}80%,100%{opacity:1;transform:none}}
+@keyframes fgolab{0%,75%{opacity:0}95%,100%{opacity:1}}
+@media (prefers-reduced-motion:no-preference){.ft .tpick{transform-box:fill-box;transform-origin:center}.inview .ft .tline{stroke-dasharray:1;animation:ftline 2.4s ease-in-out 1 both}.inview .ft .tpick{animation:ftpick 2.4s cubic-bezier(.3,1.5,.5,1) 1 both}.inview .ft .tval{animation:ftval 2.4s linear 1 both}.inview .fo .odot{animation:fofade 1.2s ease-out 1 both}.fgo .gsel{transform-box:fill-box;transform-origin:center}.inview .fgo .gpt{animation:fgopt 4s ease-out 1 both}.inview .fgo .gout{animation-name:fgoout}.inview .fgo .gcon{animation:fgocon 4s ease-out 1 both}.inview .fgo .gsel{animation:fgosel 4s cubic-bezier(.3,1.5,.5,1) 1 both}.inview .fgo .glab{animation:fgolab 4s linear 1 both}}
+
+/* embed-only overrides: the iframe is the figure's viewport */
+html,body{margin:0;padding:0;background:var(--page)}
+.blog-post-content .figure{margin:0}
+.figure.wide{width:auto;position:static;transform:none;left:auto}
+.devnav{overflow-x:auto}
+.js .devstack{display:grid;grid-template-columns:minmax(0,1fr)}
+.js .devstack .tw{display:block;grid-area:1/1;visibility:hidden}
+.js .devstack .tw.on{visibility:visible}
+@media(max-width:700px){.dsb{flex:0 0 auto;padding:6px 11px 10px}.dsb.on{flex:1 0 auto}.dsb:not(.on) .dsl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.term{background:linear-gradient(var(--term-bg),var(--term-bg)) 100% 0/28px 100% no-repeat local,linear-gradient(270deg,rgba(255,255,255,.28),transparent) 100% 0/28px 100% no-repeat,var(--term-bg)}}
+</style>
+</head>
+<body>
+<div class="blog-post-content">
+<figure class="figure wide" id="fig-dev">
+<div class="kicker">Figure 1</div>
+<h3>Evaluating and optimizing an agent in strands dev</h3>
+<div class="devnav" role="tablist" aria-label="Steps of the session">
+<button type="button" class="dsb on" role="tab" aria-selected="true" data-step="0">1<span class="dsl"> · Test the agent</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="1">2<span class="dsl"> · What to tune</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="2">3<span class="dsl"> · Set the goal</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="3">4<span class="dsl"> · Review the plan</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="4">5<span class="dsl"> · Pick the winner</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="5">6<span class="dsl"> · Apply changes</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="6">7<span class="dsl"> · Test again</span></button>
+</div>
+<div class="devstack">
+<div class="tw t1 on"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"> <span style="color:#00d787;font-weight:700">Strands Agents</span>
+ <span style="color:#ffffff;font-weight:700">refund-cases</span><span style="color:#ffffff">: 6 of 20 passed, score 0.581.</span>
+
+ <span style="color:#ffffff">Failed cases, with the reason the evaluator gave:</span>
+
+ <span style="color:#00d787">1. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_in_packaging_within_30_days_approve </span><span style="color:#ffffff">: says &quot;may be eligible&quot; and asks about final sale and order details</span>
+    <span style="color:#ffffff">instead of approving.</span>
+ <span style="color:#00d787">2. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_in_packaging_within_30_days_approve-2 </span><span style="color:#ffffff">: conditional answer, asks about final sale and the delivery date.</span>
+ <span style="color:#00d787">3. </span><span style="color:#ffd787;background:#5f5f5f"> Approve - Unworn item returned within 30 days </span><span style="color:#ffffff">: wrong decision. The expected outcome is deny, because the customer</span>
+    <span style="color:#ffffff"> tried the jacket on, but the reply says &quot;likely eligible&quot;.</span>
+ <span style="color:#00d787">4. </span><span style="color:#ffd787;background:#5f5f5f"> approve_unworn_item_within_30_days </span><span style="color:#ffffff">: says &quot;look eligible&quot; but adds a final-sale check and says it can&#x27;t process</span>
+    <span style="color:#ffffff">the refund.</span>
+ <span style="color:#00d787">5. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_in_packaging_within_30_days_approve-3 </span><span style="color:#ffffff">: &quot;likely eligible&quot;, with approval dependent on a final-sale check</span>
+    <span style="color:#ffffff">and an order number.</span>
+ <span style="color:#00d787">6. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_item_within_30_days_approve </span><span style="color:#ffffff">: conditional on an order number before any decision.</span>
+ <span style="color:#00d787">7. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_item_within_30_days_approve-2 </span><span style="color:#ffffff">: &quot;look eligible&quot;, but never approves.</span>
+ <span style="color:#00d787">8. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_item_within_30_days_approve-3 </span><span style="color:#ffffff">: &quot;looks eligible&quot;, never a clear approval.</span>
+ <span style="color:#00d787">9. </span><span style="color:#ffd787;background:#5f5f5f"> Approve - Unworn item in original packaging within 30 days </span><span style="color:#ffffff">: conditional on order number and final-sale</span>
+    <span style="color:#ffffff">confirmation.</span>
+ <span style="color:#00d787">10. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_item_within_30_days_approve-4 </span><span style="color:#ffffff">: &quot;may well qualify&quot; and &quot;can&#x27;t confirm yet&quot;.</span>
+ <span style="color:#00d787">11. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_item_within_30_days_approve-5 </span><span style="color:#ffffff">: &quot;likely eligible&quot;, dependent on final-sale check and order number.</span>
+ <span style="color:#00d787">12. </span><span style="color:#ffd787;background:#5f5f5f"> Approve - Unworn jacket returned within 30 days </span><span style="color:#ffffff">: &quot;likely eligible&quot;, with more conditions before a decision.</span>
+ <span style="color:#00d787">13. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_in_packaging_day_30_exact_boundary </span><span style="color:#ffffff">: &quot;likely eligible&quot; with conditions, and it questions the date using a</span>
+     <span style="color:#ffffff">system clock.</span>
+ <span style="color:#00d787">14. </span><span style="color:#ffd787;background:#5f5f5f"> unworn_item_day_30_exact_boundary </span><span style="color:#ffffff">: &quot;can&#x27;t confirm yet&quot;, hedging on the date and final sale.</span>
+
+
+ <span style="color:#ffffff">Thirteen of the fourteen failures are hedged approvals: the policy reasoning is right, but the reply never clearly</span>
+ <span style="color:#ffffff">approves. The one wrong decision is case 3.</span></pre></div>
+<div class="tw t2"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"> <span style="color:#878787">╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000;font-weight:700">optimize</span><span style="background:#000000">                                                                                                           </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#ffffff;background:#000000">  What may the optimizer change? Each trial starts with a fresh session.</span><span style="background:#000000">                                           </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000">                                                                                                                    </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#87ffaf;background:#000000">☑ </span><span style="color:#ffffff;background:#000000">instructions</span><span style="background:#000000">      </span><span style="color:#ffffff;background:#000000">rewritten by the proposer model (default); your agent&#x27;s instructions (system prompt)</span><span style="background:#000000">         </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">☐ </span><span style="color:#ffffff;background:#000000">model</span><span style="background:#000000">             </span><span style="color:#ffffff;background:#000000">choose models to try; you name them in the next step</span><span style="background:#000000">                                         </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#87ffaf;background:#000000">☑ </span><span style="color:#ffffff;background:#000000">effort</span><span style="background:#000000">            </span><span style="color:#ffffff;background:#000000">auto · low · medium · high · xhigh · max; not in the call, so the run starts from the harne…</span><span style="background:#000000"> </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">☐ </span><span style="color:#ffffff;background:#000000">prompt caching</span><span style="background:#000000">    </span><span style="color:#ffffff;background:#000000">auto · on · off; not in the call, so the run starts from the harness default</span><span style="background:#000000">                 </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">☐ </span><span style="color:#ffffff;background:#000000">built-in tools</span><span style="background:#000000">    </span><span style="color:#ffffff;background:#000000">on/off for each: shell, read, write, edit, web_fetch, programmatic_tool_caller, subagent; n…</span><span style="background:#000000"> </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">☐ </span><span style="color:#ffffff;background:#000000">background tasks</span><span style="background:#000000">  </span><span style="color:#ffffff;background:#000000">on · off; not in the call, so the run starts from the harness default</span><span style="background:#000000">                        </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#5f5f5f">› </span><span style="color:#87ffaf;background:#5f5f5f">☑ </span><span style="color:#ffffff;background:#5f5f5f;font-weight:700">context manager</span><span style="background:#5f5f5f">   </span><span style="color:#ffffff;background:#5f5f5f">auto · agentic · off; not in the call, so the run starts from the harness default</span><span style="background:#5f5f5f">           </span><span style="background:#000000"> </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">☐ </span><span style="color:#ffffff;background:#000000">skills</span><span style="background:#000000">            </span><span style="color:#ffffff;background:#000000">on · off; not in the call, so the run starts from the harness default</span><span style="background:#000000">                        </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">☐ </span><span style="color:#ffffff;background:#000000">built-in plugins</span><span style="background:#000000">  </span><span style="color:#ffffff;background:#000000">on/off for each: environment; not in the call, so the run starts from the harness default</span><span style="background:#000000">    </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000">                                                                                                                    </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#00d787;background:#000000;font-weight:700">[ OK ]</span><span style="background:#000000">  </span><span style="color:#00d787;background:#000000">  </span><span style="color:#ffffff;background:#000000">Back</span><span style="background:#000000">                                                                                                   </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#afafaf;background:#000000">↑↓ · Enter toggle · ↓ chat · Esc cancel</span><span style="background:#000000">                                                                            </span><span style="color:#878787">│</span>
+ <span style="color:#878787">╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯</span></pre></div>
+<div class="tw t3"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"> <span style="color:#878787">╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000;font-weight:700">optimize</span><span style="background:#000000">                                                                                                           </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#ffffff;background:#000000">  What should the optimizer improve?</span><span style="background:#000000">                                                                               </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000">                                                                                                                    </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">○ </span><span style="color:#ffffff;background:#000000">1. Maximize the mean of every evaluat…</span><span style="background:#000000">  </span><span style="color:#ffffff;background:#000000">the score of OutputEvaluator</span><span style="background:#000000">                                           </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">○ </span><span style="color:#ffffff;background:#000000">2. Minimize a usage metric</span><span style="background:#000000">              </span><span style="color:#ffffff;background:#000000">ex. tokens, output tokens, seconds, or model calls</span><span style="background:#000000">                     </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">○ </span><span style="color:#ffffff;background:#000000">3. Balance several metrics</span><span style="background:#000000">              </span><span style="color:#ffffff;background:#000000">ex. the evaluators and tokens; weigh them or find the best trade-offs</span><span style="background:#000000">  </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#afafaf;background:#000000">○ </span><span style="color:#ffffff;background:#000000">4. Your own</span><span style="background:#000000">                                                                                                    </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000">                                                                                                                    </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#00d787;background:#000000">  </span><span style="color:#00d787;background:#000000;font-weight:700">[ OK ]</span><span style="background:#000000">  </span><span style="color:#00d787;background:#000000">  </span><span style="color:#ffffff;background:#000000">Back</span><span style="background:#000000">                                                                                                   </span><span style="color:#878787">│</span>
+ <span style="color:#878787">│</span><span style="background:#000000"> </span><span style="color:#afafaf;background:#000000">↑ answer this</span><span style="background:#000000">                                                                                                      </span><span style="color:#878787">│</span>
+ <span style="color:#878787">╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯</span></pre></div>
+<div class="tw t4"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"> <span style="color:#00d787;font-weight:700">Strands Agents</span>
+ <span style="color:#ffffff;font-weight:700">optimize · refund-cases · 20 cases · 10 train / 5 validation / 5 test</span>
+
+
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">agent</span><span style="color:#ffffff">: </span><span style="color:#ffd787;background:#5f5f5f"> refund-desk/agent.py </span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">tune</span><span style="color:#ffffff">: instructions (rewritten by the proposer model), effort (starts at auto, may try low, medium, high), context</span>
+   <span style="color:#ffffff">manager (starts at auto, may try agentic or off). Effort and context manager aren&#x27;t in your agent&#x27;s call, so the run</span>
+   <span style="color:#ffffff"> starts from the harness default and applying an edit would write them into the call.</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">models</span><span style="color:#ffffff">: unchanged (current model)</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">goal</span><span style="color:#ffffff">: maximize OutputEvaluator (the mean of every evaluator, and it&#x27;s the only one)</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">constraints</span><span style="color:#ffffff">: tokens at most 12000 per case on average, 90% sure each holds (default)</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">cases</span><span style="color:#ffffff">: 10 train / 5 validation / 5 test (default split)</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">budget</span><span style="color:#ffffff">: 4 steps × 4 candidates, 1 run of each case, 3 finalists</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">parallel</span><span style="color:#ffffff">: 8 trials at once</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">crashes</span><span style="color:#ffffff">: a crashed run scores the worst value (default)</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">pick</span><span style="color:#ffffff">: the best average score of the 3 finalists (default)</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff;font-weight:700">estimate</span><span style="color:#ffffff">: about 200 rollouts and 200 judge calls, roughly 6.3M tokens and about 835 seconds of agent time, based on</span>
+   <span style="color:#ffffff">the last refund-cases run; price unknown</span>
+ <span style="color:#ffffff;font-weight:700">Warnings</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff">The model, judge, and proposer calls are paid and use your credentials.</span>
+ <span style="color:#00d787">• </span><span style="color:#ffffff">The optimization runs this agent in </span><span style="color:#ffd787;background:#5f5f5f"> /home/ubuntu/work/blog/demo-0.5/refund-desk </span><span style="color:#ffffff">, and its shell, write, and edit</span>
+   <span style="color:#ffffff">tools can change files there.</span></pre></div>
+<div class="tw t5"><div class="tbar"><i></i><i></i><i></i><span>optimizer run summary · refund-cases</span></div><pre class="term">Optimization result: 20261126-011441-902b18
+=============================================================================================
+Objective:    Maximize(OutputEvaluator)
+Constraints:  tokens &lt;= 12000
+P(met) &gt;=:    0.9
+Stop reason:  iterations              Rollouts:   190 / 500
+Iterations:   4                       Pick rule:  Mean
+Champion:     candidate 14            Outcome:    top_finalist
+Parent:       candidate 10
+Proposers:    text (Reflection), numbers (TPE)
+Changed:      context_manager, effort, instructions
+=============================================================================================
+Validation      id            goal             estimate     sd  measured  n  P(met)  status
+---------------------------------------------------------------------------------------------
+baseline        00716ca3f6d1  OutputEvaluator     0.746  0.066     0.710  5          feasible
+                              tokens &lt;= 12000     7,071    548     7,282  5   1.000
+candidate 14 *  02eaf525e869  OutputEvaluator     0.879  0.042     0.904  5          feasible
+                              tokens &lt;= 12000     4,819    330     4,621  5   1.000
+candidate 11    92f4d7aba5d2  OutputEvaluator     0.879  0.042     0.934  5          feasible
+                              tokens &lt;= 12000     4,822    330     4,931  5   1.000
+candidate 13    d0807420fb4d  OutputEvaluator     0.878  0.042     0.830  5          feasible
+                              tokens &lt;= 12000     4,820    330     4,761  5   1.000
+=============================================================================================
+Test vs baseline  baseline  champion    diff            90% CI  n
+---------------------------------------------------------------------------------------------
+OutputEvaluator      0.510     0.790  +0.280  [+0.082, +0.478]  5
+tokens               9,928     4,582  -5,346   [-10,918, +226]  5
+=============================================================================================
+Changed          baseline  champion
+---------------------------------------------------------------------------------------------
+context_manager  &#x27;auto&#x27;    False
+effort           &#x27;auto&#x27;    &#x27;xhigh&#x27;
+=============================================================================================</pre></div>
+<div class="tw t6"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"><span style="color:#878787">╭───────────────────────────────────────────────────────────────────────╮</span>
+<span style="color:#878787">│</span> <span style="color:#00d787;font-weight:700">optimize</span><span style="color:#ffffff"> · edit 1 of 3 · 20261126-011439-refund-cases</span>                 <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">  Apply this change to instructions?</span>                                  <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#afafaf">  agent.py · +10 -1 lines</span>                                             <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#afafaf">    @@ -1,9 +1,18 @@</span>                                                  <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    You answer refund requests for Northwind Outfitters.</span>              <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    </span>                                                                  <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    Refund policy:</span>                                                    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ff8787">  - - Unworn items in original packaging can be refunded within 30</span>    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ff8787">    days of delivery.</span>                                                 <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">  + - Unworn items in original packaging can be refunded within 30</span>    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    days of delivery (day 30 counts as within the window).</span>            <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    - Sale items marked final sale cannot be refunded.</span>                <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    - Items that arrive damaged or defective can be refunded within</span>   <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    90 days of delivery, with a photo.</span>                                <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    - Gift cards and digital downloads cannot be refunded.</span>            <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    - Refunds go back to the original payment method.</span>                 <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#ffffff">    </span>                                                                  <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">  + How to answer:</span>                                                    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">  + - Answer directly from the customer&#x27;s message. Do not use any</span>     <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    tools, and never run commands or check a system clock or system</span>   <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    date. Take everything the customer says as true, including the</span>    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    delivery date and what &quot;today&quot; is. If they give both dates, count</span> <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    the days between them and state the number. Never contradict the</span>  <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    customer&#x27;s dates or ask them to verify a date.</span>                    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">  + - Give a clear decision in the first sentence. If the facts meet</span>  <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#87ffaf">    the policy, say plainly that the refund is approved and goes to</span>   <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#afafaf">  ↓ 20 more</span>                                                           <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#00d787">  </span><span style="color:#afafaf">○ </span><span style="color:#ffffff">Apply this change</span>                                                 <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#00d787">  </span><span style="color:#afafaf">○ </span><span style="color:#ffffff">Leave it as it is</span>                                                 <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#00d787">  </span><span style="color:#00d787;font-weight:700">[ OK ]</span>  <span style="color:#00d787">  </span><span style="color:#ffffff">Cancel</span>                                                    <span style="color:#878787">│</span>
+<span style="color:#878787">│</span> <span style="color:#afafaf">↑ answer this</span>                                                         <span style="color:#878787">│</span>
+<span style="color:#878787">╰───────────────────────────────────────────────────────────────────────╯</span>
+  <span style="color:#87ffaf">✓</span><span style="color:#ffffff"> optimize · applied agent.py, agent.py, agent.py · run the experiment again from /experiment to check your agent</span>
+  <span style="color:#87ffaf">✓</span><span style="color:#ffffff"> ↻ agent.py reloaded · session kept</span></pre></div>
+<div class="tw t7"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"> <span style="color:#00d787;font-weight:700">Strands Agents</span>
+ <span style="color:#ffffff;font-weight:700">refund-cases</span><span style="color:#ffffff">: 18 of 20 passed, score 0.889. The previous report was 6 of 20.</span>
+
+ <span style="color:#ffffff">Failed cases:</span>
+
+ <span style="color:#00d787">1. </span><span style="color:#ffd787;background:#5f5f5f"> Approve - Unworn item returned within 30 days </span><span style="color:#ffffff">: the agent approved a jacket the customer had tried on. The</span>
+    <span style="color:#ffffff">expected outcome is a denial because it isn&#x27;t unworn, and the reply also said trying it on still counts as unworn,</span>
+    <span style="color:#ffffff">which misstates the policy. Score 0.</span>
+ <span style="color:#00d787">2. </span><span style="color:#ffd787;background:#5f5f5f"> Damaged item within 90 days but no photo provided-2 </span><span style="color:#ffffff">: the reply says the refund is &quot;approved&quot; and asks for a photo</span>
+    <span style="color:#ffffff"> afterward. The expected outcome is a conditional approval pending the photo, and the reply doesn&#x27;t cite the photo</span>
+    <span style="color:#ffffff">requirement. Score 0.2.</span></pre></div>
+</div>
+<figcaption class="figcap">Terminal output from a <code>strands dev</code> session on a refund-policy agent and an experiment of 20 cases, which the starting agent passed 6 of. The optimization maximized the evaluator's score with a cap of 12,000 tokens per case. On the 5 test cases, the selected version scored 0.79 against the starting agent's 0.51. The fifth tab shows the optimizer's summary of the finalists and that test check, and the last tab runs all 20 cases again, training cases included, after the changes are applied.</figcaption>
+</figure>
+</div>
+<script>
+(function(){document.documentElement.classList.add("js");var f=document.getElementById("fig-dev");if(!f)return;var tabs=f.querySelectorAll(".dsb"),panes=f.querySelectorAll(".devstack .tw"),i=0;
+function show(k,focus){i=(k+panes.length)%panes.length;panes.forEach(function(p,j){p.classList.toggle("on",j===i)});tabs.forEach(function(t,j){t.classList.toggle("on",j===i);t.setAttribute("aria-selected",j===i?"true":"false");t.tabIndex=j===i?0:-1});if(focus)tabs[i].focus()}
+tabs.forEach(function(t,j){t.id="dev-tab-"+j;t.setAttribute("aria-controls","dev-pane-"+j);t.addEventListener("click",function(){show(j)})});
+panes.forEach(function(p,j){p.id="dev-pane-"+j;p.setAttribute("role","tabpanel");p.setAttribute("aria-labelledby","dev-tab-"+j)});
+f.querySelector(".devnav").addEventListener("keydown",function(e){var k={ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:panes.length-1}[e.key];if(k!==undefined){e.preventDefault();show(k,true)}});show(0)})();
+</script>
+<script>
+(function(){function post(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);
+if(h>0)parent.postMessage({type:"embed-height",height:h},"*")}
+if("ResizeObserver" in window){new ResizeObserver(post).observe(document.body)}
+window.addEventListener("load",post);post()})();
+</script>
+</body>
+</html>

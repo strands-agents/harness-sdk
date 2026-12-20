@@ -9,27 +9,28 @@ import {
   BOX_EXAMPLE_BOUNDARY_LABEL,
   BOX_OVERVIEW_DESCRIPTION,
 } from '../../config/box-landing'
+import { highlightCodeRows } from '../../util/highlight-sdk-examples'
 import { pathWithBase } from '../../util/links'
 import ToolkitTerminal from '../ToolkitTerminal.astro'
 
 const isExternal = (href: string) => href.startsWith('http')
 const linkHref = (href: string) => (isExternal(href) ? href : pathWithBase(href))
-const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
-  const panel = BOX_BOUNDARY_PANELS[index]
-  if (!panel) throw new Error(`Missing Box boundary panel for ${capability.id}`)
+const capabilityCards = await Promise.all(
+  BOX_CAPABILITIES.map(async (capability, index) => {
+    const panel = BOX_BOUNDARY_PANELS[index]
+    if (!panel) throw new Error(`Missing Box boundary panel for ${capability.id}`)
 
-  return {
-    ...capability,
-    panel,
-    terminalCode: {
-      language: panel.id === 'policy' ? ('policy' as const) : ('toml' as const),
-      rows: panel.code.split('\n').map((line, lineIndex) => ({
-        lineNo: lineIndex + 1,
-        tokens: [{ text: line }],
-      })),
-    },
-  }
-})
+    const language = panel.id === 'policy' ? 'policy' : 'toml'
+    return {
+      ...capability,
+      panel,
+      terminalCode: {
+        language,
+        rows: await highlightCodeRows(panel.code, language === 'policy' ? 'dogwood' : 'toml'),
+      },
+    }
+  })
+)
 ---
 
 <section class="box-start" aria-labelledby="box-start-product">
@@ -450,7 +451,11 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
     color: var(--box-purple);
   }
 
-  .box-start__body[data-enhanced='true'] .box-start__agent-tabs a[aria-selected='false'] {
+  /* Skip hovered and focused tabs so the :hover and :focus-visible rules above
+     still apply; this selector outranks them. */
+  .box-start__body[data-enhanced='true']
+    .box-start__agent-tabs
+    a[aria-selected='false']:not(:hover, :focus-visible) {
     border-bottom-color: var(--use-case-muted);
     color: var(--use-case-muted);
   }
@@ -555,7 +560,7 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
 
   .box-start__decision-state--allowed,
   .box-start__decision-state--routed {
-    color: var(--code-string);
+    color: var(--terminal-success);
   }
 
   .box-start__decision-state--blocked {
@@ -610,6 +615,21 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
 
   .box-start__body[data-capabilities-enhanced='true'] .box-start__capability-compact {
     cursor: pointer;
+  }
+
+  /* Tint the border while the tile or code button is hovered or the code
+     button has keyboard focus, so the card reads as something that opens. */
+  .box-start__body[data-capabilities-enhanced='true']
+    .box-start__capability:not(.is-open):has(
+      .box-start__capability-compact:hover,
+      .box-start__capability-toggle:hover,
+      .box-start__capability-toggle:focus-visible
+    ) {
+    border-color: var(--box-purple);
+  }
+
+  .box-start__capability-toggle:hover {
+    opacity: 0.8;
   }
 
   .box-start__capability-label {

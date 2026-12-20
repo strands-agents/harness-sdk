@@ -8,15 +8,20 @@ The event loop allows agents to:
 4. Manage recursive execution cycles
 """
 
+import asyncio
+import contextlib
 import copy
 import logging
 import uuid
 import warnings
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
 
+from .._async import raised_while_closing
+from .._exception_notes import add_exception_note
 from ..agent import _continuation
 from ..agent.invocation_context import (
     InvocationContext,
@@ -31,6 +36,7 @@ from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._model_proxy import ModelProxy, _count_request_tokens
 from ..telemetry.metrics import Trace, _total_prompt_tokens
 from ..telemetry.tracer import Tracer, get_tracer
+from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..tools._validator import validate_and_prepare_tools
 from ..tools.structured_output._structured_output_context import StructuredOutputContext
 from ..types._events import (
@@ -38,6 +44,7 @@ from ..types._events import (
     ForceStopEvent,
     ModelMessageEvent,
     ModelStopReason,
+    ModelStreamChunkEvent,
     StartEvent,
     StartEventLoopEvent,
     StructuredOutputEvent,
@@ -47,18 +54,20 @@ from ..types._events import (
     TypedEvent,
 )
 from ..types.agent import Limits
-from ..types.content import Message, Messages, split_system_prompt
+from ..types.content import ContentBlock, Message, Messages, _ensure_tracking_id, split_system_prompt
 from ..types.event_loop import Metrics, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
+    EmptyToolUseException,
     EventLoopException,
     MaxTokensReachedException,
     StructuredOutputException,
 )
-from ..types.streaming import StopReason
+from ..types.streaming import MetadataEvent, StopReason
 from ..types.tools import ToolChoiceToolDict, ToolResult, ToolSpec, ToolUse
 from ._recover_message_on_max_tokens_reached import recover_message_on_max_tokens_reached
 from ._retry import ModelRetryStrategy
+from .streaming import extract_usage_metrics
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -71,20 +80,30 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 6
 INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
-_MAX_EMPTY_TOOL_USE_RETRIES = 2
+
+# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
+_REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
+
+_REFUSED_OUTPUT_PLACEHOLDER = (
+    "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+    "Its partial output was removed from the conversation.]"
+)
 
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
-    """Check if the latest message contains any ToolUse content blocks.
+    """Check if the latest message is an assistant message containing any ToolUse content blocks.
 
     Args:
         messages: List of messages in the conversation.
 
     Returns:
-        True if the latest message contains at least one ToolUse content block, False otherwise.
+        True if the latest message has role ``"assistant"`` and contains at least one ToolUse content block,
+        False otherwise.
     """
     if len(messages) > 0:
         latest_message = messages[-1]
+        if latest_message.get("role") != "assistant":
+            return False
         content_blocks = latest_message.get("content", [])
 
         for content_block in content_blocks:
@@ -279,17 +298,21 @@ async def event_loop_cycle(
                 )
                 # Always bound: _handle_model_execution raises when the chain yields no ModelStopReason.
                 stop_event: ModelStopReason
-                async for model_event in model_events:
-                    if isinstance(model_event, ModelStopReason):
-                        stop_event = model_event
-                    else:
-                        yield model_event
+                async with contextlib.aclosing(model_events):
+                    async for model_event in model_events:
+                        if isinstance(model_event, ModelStopReason):
+                            stop_event = model_event
+                        else:
+                            yield model_event
 
                 stop_reason, message = stop_event.stop_reason, stop_event.message
                 _record_forced_tool_use_failure(structured_output_context, stop_reason, message, invocation_context)
                 yield ModelMessageEvent(message=message)
         except Exception as e:
             tracer.end_span_with_error(cycle_span, str(e), e)
+            raise
+        except BaseException as cancellation:
+            tracer.end_span_with_cancellation(cycle_span, cancellation)
             raise
 
         try:
@@ -340,8 +363,9 @@ async def event_loop_cycle(
                     structured_output_context=structured_output_context,
                     invocation_context=invocation_context,
                 )
-                async for tool_event in tool_events:
-                    yield tool_event
+                async with contextlib.aclosing(tool_events):
+                    async for tool_event in tool_events:
+                        yield tool_event
 
                 return
 
@@ -358,8 +382,9 @@ async def event_loop_cycle(
                     structured_output_context,
                     invocation_context,
                 )
-                async for typed_event in structured_output_events:
-                    yield typed_event
+                async with contextlib.aclosing(structured_output_events):
+                    async for typed_event in structured_output_events:
+                        yield typed_event
                 return
 
             tracer.end_event_loop_cycle_span(cycle_span, message)
@@ -377,10 +402,15 @@ async def event_loop_cycle(
         except Exception as e:
             tracer.end_span_with_error(cycle_span, str(e), e)
             # Handle any other exceptions
-            yield ForceStopEvent(reason=e)
+            # A cycle that is being closed cannot yield, so it skips the stop event.
+            if not raised_while_closing(e):
+                yield ForceStopEvent(reason=e)
             logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
             logger.debug("event loop cycle failed", exc_info=True)
             raise EventLoopException(e, invocation_state["request_state"]) from e
+        except BaseException as cancellation:
+            tracer.end_span_with_cancellation(cycle_span, cancellation)
+            raise
 
 
 async def _end_structured_output_turn(
@@ -433,8 +463,9 @@ async def _end_structured_output_turn(
         structured_output_context=structured_output_context,
         invocation_context=invocation_context,
     )
-    async for typed_event in events:
-        yield typed_event
+    async with contextlib.aclosing(events):
+        async for typed_event in events:
+            yield typed_event
 
 
 def _structured_output_from_forced_text(
@@ -563,8 +594,9 @@ async def recurse_event_loop(
         limits=limits,
         invocation_context=invocation_context,
     )
-    async for event in events:
-        yield event
+    async with contextlib.aclosing(events):
+        async for event in events:
+            yield event
 
     recursive_trace.end()
 
@@ -610,17 +642,35 @@ async def _handle_model_execution(
 
     Raises:
         ModelThrottledException: If max retry attempts are exceeded.
+        EmptyToolUseException: If the model stops with tool_use and no toolUse block and the call is not retried.
         Exception: Any other model execution errors.
     """
     # Create a trace for the stream_messages call
     stream_trace = Trace("stream_messages", parent_id=cycle_trace.id)
     cycle_trace.add_child(stream_trace)
 
-    empty_tool_use_attempts = 0
+    is_retry_attempt = False
+    stop_reason: StopReason
+    message: Message
+    usage: Usage
+    metrics: Metrics
 
     # Retry loop - actual retry logic is handled by retry_strategy hook
     # Hooks control when to stop retrying via the event.retry flag
+    attempt_count = 1
     while True:
+        if is_retry_attempt and agent._observe_cancellation():
+            stop_reason = "cancelled"
+            cancel_text = agent._cancel_message if agent._cancel_message is not None else "Cancelled by user"
+            message = {"role": "assistant", "content": [{"text": cancel_text}]}
+            usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+            metrics = {"latencyMs": 0}
+            message["metadata"] = {"usage": usage, "metrics": metrics}
+            yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
+            break
+
+        finished_call = _FinishedCall()
+        agent.tool_registry._apply_provider_refreshes_before_model_call()
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -661,14 +711,15 @@ async def _handle_model_execution(
                     if isinstance(before_model_call_event.cancel, str)
                     else "model call denied by hook"
                 )
-                message: Message = {"role": "assistant", "content": [{"text": cancel_text}]}
-                stop_reason: StopReason = "end_turn"
-                usage: Usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
-                metrics: Metrics = {"latencyMs": 0}
+                message = {"role": "assistant", "content": [{"text": cancel_text}]}
+                stop_reason = "end_turn"
+                usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+                metrics = {"latencyMs": 0}
 
                 after_model_call_event = AfterModelCallEvent(
                     agent=agent,
                     invocation_state=invocation_state,
+                    attempt_count=attempt_count,
                     invocation_context=invocation_context,
                     stop_response=AfterModelCallEvent.ModelStopResponse(
                         stop_reason=stop_reason,
@@ -678,6 +729,8 @@ async def _handle_model_execution(
                 await agent.hooks.invoke_callbacks_async(after_model_call_event)
 
                 if after_model_call_event.retry:
+                    attempt_count = after_model_call_event._next_attempt_count()
+                    is_retry_attempt = True
                     continue
                 yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
                 break
@@ -729,14 +782,19 @@ async def _handle_model_execution(
             # Run through the middleware chain. The ModelStopReason is the stage result; middleware
             # may yield other events around it, so it is selected by type and the last one wins.
             stop_event: ModelStopReason | None = None
-            async for event in agent._middleware_registry.invoke(
-                InvokeModelStage,
-                middleware_context,
-                _make_invoke_model_terminal(agent, cycle_span, tracer, model_state_snapshot, invocation_context),
-            ):
-                if isinstance(event, ModelStopReason):
-                    stop_event = event
-                yield event
+            async with contextlib.aclosing(
+                agent._middleware_registry.invoke(
+                    InvokeModelStage,
+                    middleware_context,
+                    _make_invoke_model_terminal(
+                        agent, cycle_span, tracer, model_state_snapshot, invocation_context, finished_call
+                    ),
+                )
+            ) as model_events:
+                async for event in model_events:
+                    if isinstance(event, ModelStopReason):
+                        stop_event = event
+                    yield event
 
             if stop_event is None:
                 raise RuntimeError(
@@ -759,9 +817,15 @@ async def _handle_model_execution(
                 "metrics": metrics,
             }
 
+            if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+                # Meter the chain result, which middleware may have produced without calling the terminal.
+                finished_call.stop_event = stop_event
+                raise EmptyToolUseException()
+
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
+                attempt_count=attempt_count,
                 invocation_context=invocation_context,
                 stop_response=AfterModelCallEvent.ModelStopResponse(
                     stop_reason=stop_reason,
@@ -788,18 +852,9 @@ async def _handle_model_execution(
                     "stop_reason=<%s>, retry_requested=<True> | hook requested model retry",
                     stop_reason,
                 )
+                attempt_count = after_model_call_event._next_attempt_count()
+                is_retry_attempt = True
                 continue  # Retry the model call
-
-            if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
-                empty_tool_use_attempts += 1
-                if empty_tool_use_attempts <= _MAX_EMPTY_TOOL_USE_RETRIES:
-                    agent.event_loop_metrics.update_usage(usage)
-                    agent.event_loop_metrics.update_metrics(metrics)
-                    logger.warning(
-                        "attempt=<%s> | tool_use stop with no toolUse blocks | retrying the model call",
-                        empty_tool_use_attempts,
-                    )
-                    continue
 
             if stop_reason == "max_tokens":
                 message = recover_message_on_max_tokens_reached(message)
@@ -808,10 +863,18 @@ async def _handle_model_execution(
 
         except InterruptException:
             raise
+        except asyncio.CancelledError:
+            finished_call.meter(agent)
+            raise
         except Exception as e:
+            finished_call.meter(agent)
+            if raised_while_closing(e):
+                # The stream is being closed: no after-model hooks, retry or stop event.
+                raise
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
+                attempt_count=attempt_count,
                 invocation_context=invocation_context,
                 exception=e,
             )
@@ -831,19 +894,21 @@ async def _handle_model_execution(
                     type(e).__name__,
                 )
 
+                attempt_count = after_model_call_event._next_attempt_count()
+                is_retry_attempt = True
                 continue  # Retry the model call
 
             # No retry requested, raise the exception
             yield ForceStopEvent(reason=e)
             raise e
 
-    # Raised outside the loop so the model call's except handler cannot fire a second AfterModelCallEvent.
+    # A hook removed every toolUse block; raised outside the loop so no second AfterModelCallEvent fires.
     if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
         agent.event_loop_metrics.update_usage(usage)
         agent.event_loop_metrics.update_metrics(metrics)
         no_tool_error = ValueError(
-            f'Model returned stop_reason "tool_use" but the response contains no toolUse block in '
-            f"{empty_tool_use_attempts} attempts. The reply was discarded rather than reported as a completed turn."
+            'Model returned stop_reason "tool_use" but the response contains no toolUse block after the '
+            "AfterModelCallEvent hooks ran. The reply was discarded rather than reported as a completed turn."
         )
         yield ForceStopEvent(reason=no_tool_error)
         raise no_tool_error
@@ -854,7 +919,9 @@ async def _handle_model_execution(
         stream_trace.end()
 
         # Add the response message to the conversation
-        await agent._append_messages(message, invocation_context=invocation_context)
+        await agent._append_messages(
+            _without_refused_output(message, stop_reason), invocation_context=invocation_context
+        )
 
         # Update metrics
         agent.event_loop_metrics.update_usage(usage)
@@ -865,6 +932,30 @@ async def _handle_model_execution(
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
+    # A refused response must not be replayed: the partial output re-triggers the classifier on
+    # every later turn. Keep a placeholder so the history still alternates user and assistant.
+    if stop_reason not in _REFUSAL_STOP_REASONS:
+        return message
+    return {
+        "role": "assistant",
+        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
+        "tracking_id": _ensure_tracking_id(message),
+    }
+
+
+@dataclass
+class _FinishedCall:
+    """The call the terminal finished in one retry-loop pass, metered by the loop if something above it raises."""
+
+    stop_event: ModelStopReason | None = None
+
+    def meter(self, agent: "Agent") -> None:
+        if self.stop_event is not None:
+            agent.event_loop_metrics.update_usage(self.stop_event["stop"][2])
+            agent.event_loop_metrics.update_metrics(self.stop_event["stop"][3])
 
 
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
@@ -887,14 +978,16 @@ def _make_invoke_model_terminal(
     tracer: Tracer,
     model_state: dict[str, Any],
     invocation_context: InvocationContext,
+    finished_call: _FinishedCall,
 ) -> "Callable[[InvokeModelContext], AsyncGenerator[Any, None]]":
     """Create the terminal function for InvokeModelStage middleware.
 
     Streams against ``model_state`` (a snapshot owned by the caller) rather than
     ``agent._model_state`` directly, so middleware cannot influence model state. The
     caller writes this dict back to the agent after the chain completes successfully.
-    A call that returns normally adds its reported usage to ``invocation_context``; a
-    middleware short-circuit or a raised error adds nothing.
+    A call adds the usage its stream reported to ``invocation_context``, even if it then raises or its consumer
+    stops; such a call is also metered here, since the retry loop sees no result for it. A finished call is left in
+    ``finished_call`` for the loop.
     """
 
     async def terminal(ctx: InvokeModelContext) -> AsyncGenerator[Any, None]:
@@ -914,31 +1007,96 @@ def _make_invoke_model_terminal(
             system_prompt=system_prompt_str,
             system_prompt_content=system_prompt_content,
         )
+        streamed_metadata: MetadataEvent | None = None
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:
-                async for event in ModelProxy(ctx.model, agent).stream(
-                    ctx.messages,
-                    tool_specs,
-                    system_prompt_str,
-                    system_prompt_content=system_prompt_content,
-                    tool_choice=ctx.tool_choice,
-                    invocation_state=ctx.invocation_state,
-                    model_state=model_state,
-                    dynamic_trailing_blocks=ctx.dynamic_trailing_blocks,
-                    cancel_signal=agent._cancel_signal,
-                    agent_metadata=agent._metadata,
-                    structured_output_model=structured_output_model,
-                    invocation_context=invocation_context,
-                ):
-                    yield event
+                async with contextlib.aclosing(
+                    ModelProxy(ctx.model, agent).stream(
+                        ctx.messages,
+                        tool_specs,
+                        system_prompt_str,
+                        system_prompt_content=system_prompt_content,
+                        tool_choice=ctx.tool_choice,
+                        invocation_state=ctx.invocation_state,
+                        model_state=model_state,
+                        dynamic_trailing_blocks=ctx.dynamic_trailing_blocks,
+                        cancel_signal=agent._cancel_signal,
+                        agent_metadata=agent._metadata,
+                        structured_output_model=structured_output_model,
+                        invocation_context=invocation_context,
+                    )
+                ) as model_stream:
+                    async for event in model_stream:
+                        if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
+                            streamed_metadata = event.chunk["metadata"]
+                        elif isinstance(event, ModelStopReason):
+                            streamed_metadata = None
+                            finished_call.stop_event = event
+                        yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
                 tracer.end_model_invoke_span(model_invoke_span, message, usage, metrics, stop_reason)
             except Exception as e:
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
                 raise
+            except BaseException as cancellation:
+                tracer.end_span_with_cancellation(model_invoke_span, cancellation)
+                raise
+            finally:
+                # Set only for a call that reported usage and did not finish: the provider already spent it.
+                if streamed_metadata is not None:
+                    usage, metrics = extract_usage_metrics(streamed_metadata)
+                    agent.event_loop_metrics.update_usage(usage)
+                    agent.event_loop_metrics.update_metrics(metrics)
 
     return terminal
+
+
+async def _append_cancelled_tool_results(
+    agent: "Agent", message: Message, tool_results: list[ToolResult], invocation_context: InvocationContext
+) -> None:
+    """Append the toolResult message for a tool batch that was cancelled while its tools were running.
+
+    Tools that finished keep their real results. The others get the placeholder that the next invocation would otherwise
+    add for every tool in the batch.
+    """
+    if agent._interrupt_state.activated:
+        # The next resume closes the toolUse message; keep finished results so it doesn't rerun them.
+        agent._interrupt_state.set_pending_tool_results(tool_results)
+        return
+
+    results_by_id = {result["toolUseId"]: result for result in tool_results}
+    content: list[ContentBlock] = []
+    for block in message["content"]:
+        if "toolUse" in block:
+            tool_use_id = block["toolUse"]["toolUseId"]
+            if tool_use_id in results_by_id:
+                content.append({"toolResult": results_by_id[tool_use_id]})
+            else:
+                content.extend(generate_missing_tool_result_content([tool_use_id]))
+    # Unlike a normal batch, this is saved before AfterToolsEvent, whose message has no placeholders.
+    try:
+        await agent._append_messages({"role": "user", "content": content}, invocation_context=invocation_context)
+    except Exception:
+        # Never replace the cancellation with an error from a message hook.
+        logger.exception("tool_count=<%d> | failed to record the tool results of a cancelled tool batch", len(content))
+
+
+async def _close_batch_on_cancel(
+    agent: "Agent",
+    message: Message,
+    tool_results: list[ToolResult],
+    tool_events: AsyncGenerator[TypedEvent, None],
+    invocation_context: InvocationContext,
+) -> AsyncGenerator[TypedEvent, None]:
+    """Forward the events of a tool batch, recording its tool results if the batch is cancelled."""
+    try:
+        async with contextlib.aclosing(tool_events):
+            async for tool_event in tool_events:
+                yield tool_event
+    except asyncio.CancelledError:
+        await _append_cancelled_tool_results(agent, message, tool_results, invocation_context)
+        raise
 
 
 async def _stop_for_interrupts(
@@ -1034,18 +1192,21 @@ async def _handle_tool_execution(
     before_tools_event, interrupts = await agent.hooks.invoke_callbacks_async(before_tools_event)
 
     if interrupts:
-        async for interrupt_event in _stop_for_interrupts(
-            agent,
-            message,
-            tool_results,
-            interrupts,
-            cycle_start_time,
-            cycle_trace,
-            cycle_span,
-            invocation_state,
-            tracer,
-        ):
-            yield interrupt_event
+        async with contextlib.aclosing(
+            _stop_for_interrupts(
+                agent,
+                message,
+                tool_results,
+                interrupts,
+                cycle_start_time,
+                cycle_trace,
+                cycle_span,
+                invocation_state,
+                tracer,
+            )
+        ) as interrupt_events:
+            async for interrupt_event in interrupt_events:
+                yield interrupt_event
         return
 
     cancel_message = None
@@ -1057,6 +1218,8 @@ async def _handle_tool_execution(
         cancel_message = "Tool execution cancelled"
 
     structured_output_result = None
+    tool_batch_completed = False
+    after_tools_exception: Exception | None = None
     try:
         if cancel_message:
             logger.debug("tool_count=<%d> | cancellation detected before tool execution", len(tool_uses))
@@ -1091,16 +1254,20 @@ async def _handle_tool_execution(
                 structured_output_context,
                 **_invocation_context_kwargs(agent.tool_executor._execute, invocation_context),
             )
-            async for tool_event in tool_events:
-                if isinstance(tool_event, ToolInterruptEvent):
-                    interrupts.extend(tool_event["tool_interrupt_event"]["interrupts"])
+            async with contextlib.aclosing(
+                _close_batch_on_cancel(agent, message, tool_results, tool_events, invocation_context)
+            ) as batch_events:
+                async for tool_event in batch_events:
+                    if isinstance(tool_event, ToolInterruptEvent):
+                        interrupts.extend(tool_event["tool_interrupt_event"]["interrupts"])
 
-                yield tool_event
+                    yield tool_event
 
             if structured_output_context.is_enabled:
                 if structured_output_result := structured_output_context.extract_result(tool_uses):
                     yield StructuredOutputEvent(structured_output=structured_output_result)
                     structured_output_context.stop_loop = True
+        tool_batch_completed = True
     finally:
         # Always pair BeforeToolsEvent with AfterToolsEvent, even on cancel/interrupt/error paths.
         tool_result_message: Message = {
@@ -1115,7 +1282,7 @@ async def _handle_tool_execution(
         )
         try:
             after_tools_event, _ = await agent.hooks.invoke_callbacks_async(after_tools_event)
-        except Exception:
+        except Exception as exception:
             # Persist pending interrupts before re-raising so they aren't lost.
             if interrupts:
                 agent._interrupt_state.pending_tool_execution = PendingToolExecution(
@@ -1123,24 +1290,31 @@ async def _handle_tool_execution(
                     completed_tool_results=tool_results,
                 )
                 agent._interrupt_state.activate()
-            raise
+            if interrupts or not tool_batch_completed:
+                raise
+            # Completed batch: defer the hook error until the ToolResult is appended, so resuming
+            # doesn't re-run tools with side effects (#4338).
+            after_tools_exception = exception
 
     invocation_state["event_loop_parent_cycle_id"] = invocation_state["event_loop_cycle_id"]
 
     if interrupts:
-        async for interrupt_event in _stop_for_interrupts(
-            agent,
-            message,
-            tool_results,
-            interrupts,
-            cycle_start_time,
-            cycle_trace,
-            cycle_span,
-            invocation_state,
-            tracer,
-            structured_output_result,
-        ):
-            yield interrupt_event
+        async with contextlib.aclosing(
+            _stop_for_interrupts(
+                agent,
+                message,
+                tool_results,
+                interrupts,
+                cycle_start_time,
+                cycle_trace,
+                cycle_span,
+                invocation_state,
+                tracer,
+                structured_output_result,
+            )
+        ) as interrupt_events:
+            async for interrupt_event in interrupt_events:
+                yield interrupt_event
         return
 
     # Reset interrupt state if tools ran so the next cycle starts clean.
@@ -1151,7 +1325,16 @@ async def _handle_tool_execution(
     elif cancel_message is None:
         agent._interrupt_state.set_pending_tool_results(tool_results)
 
-    await agent._append_messages(tool_result_message, invocation_context=invocation_context)
+    try:
+        await agent._append_messages(tool_result_message, invocation_context=invocation_context)
+    except Exception as append_error:
+        # Keep the append error's own cause; attach the deferred hook error as a note.
+        if after_tools_exception is not None:
+            add_exception_note(append_error, f"AfterToolsEvent hook also failed: {after_tools_exception!r}")
+        raise
+
+    if after_tools_exception is not None:
+        raise after_tools_exception
 
     yield ToolResultMessageEvent(message=tool_result_message)
 
@@ -1253,5 +1436,6 @@ async def _handle_tool_execution(
         structured_output_context=structured_output_context,
         invocation_context=invocation_context,
     )
-    async for event in events:
-        yield event
+    async with contextlib.aclosing(events):
+        async for event in events:
+            yield event

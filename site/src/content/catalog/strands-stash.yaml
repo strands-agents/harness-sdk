@@ -1,0 +1,12 @@
+name: Strands Stash
+description: Mount memory, knowledge bases, and tools as files that agents can browse when they need context.
+integrationType: memory-store
+maintainedBy: aws
+languages:
+  python:
+    package: strands-stash-memory-manager
+  typescript:
+    package: "@strands-agents/stash-memory-manager"
+github: https://github.com/strands-agents/stash
+docsPage: docs/user-guide/stash/integrations/strands-agents
+addedDate: 2026-11-27

@@ -1,11 +1,9 @@
 name: welt
-description: Slack front end for Strands agents on Amazon Bedrock AgentCore — streaming replies, file exchange, and human-in-the-loop approvals in threads.
+description: "Slack front end for any AG-UI agent, Strands agents included, on Amazon Bedrock AgentCore or AWS Lambda: streaming replies, files, and approvals in threads."
 integrationType: integration
 languages:
-  python:
-    package: welt-io-strands
-  typescript:
-    package: "@welt-io/strands"
+  python: {}
+  typescript: {}
 github: https://github.com/iwamot/welt
-docsPage: docs/integrations/integrations/welt
+docsUrl: https://github.com/iwamot/welt/blob/main/docs/ag-ui.md
 addedDate: 2026-08-04

@@ -17,10 +17,11 @@ async function main() {
   }
 
   const documentationTools = new McpClient({
-    transport: new StdioClientTransport({
-      command: 'uvx',
-      args: ['awslabs.aws-documentation-mcp-server@latest'],
-    }),
+    transport: () =>
+      new StdioClientTransport({
+        command: 'uvx',
+        args: ['awslabs.aws-documentation-mcp-server@latest'],
+      }),
   })
 
   const agentWithMcpClient = new Agent({
@@ -40,7 +41,7 @@ async function main() {
     console.warn(
       'Skipping GitHub MCP client example; STRANDS_EXAMPLE_GITHUB_PAT environment variable not set. Though prompted not to, this can perform side effects when using certain tools.'
     )
-    await documentationTools.disconnect()
+    await agentWithMcpClient.shutdown()
     return
   }
 
@@ -53,13 +54,14 @@ async function main() {
   // Create a remote MCP client
   const githubMcpClient = new McpClient({
     ...applicationConfig,
-    transport: new StreamableHTTPClientTransport(new URL('https://api.githubcopilot.com/mcp/'), {
-      requestInit: {
-        headers: {
-          Authorization: `Bearer ${process.env.STRANDS_EXAMPLE_GITHUB_PAT}`,
+    transport: () =>
+      new StreamableHTTPClientTransport(new URL('https://api.githubcopilot.com/mcp/'), {
+        requestInit: {
+          headers: {
+            Authorization: `Bearer ${process.env.STRANDS_EXAMPLE_GITHUB_PAT}`,
+          },
         },
-      },
-    }),
+      }),
   })
 
   const agentWithGithubMcpClient = new Agent({
@@ -74,7 +76,8 @@ async function main() {
     'Use a random tool from the GitHub MCP server to illustrate that they work.'
   )
 
-  await Promise.all([documentationTools.disconnect(), githubMcpClient.disconnect()])
+  // Each agent closes the connection it opened
+  await Promise.all([agentWithMcpClient.shutdown(), agentWithGithubMcpClient.shutdown()])
 }
 
 await main().catch(console.error)

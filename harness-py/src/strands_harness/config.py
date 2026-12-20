@@ -361,7 +361,7 @@ class _BuiltinToolsMap(BaseModel):
 
     all_tools: bool = Field(default=_UNSET, alias="*")
     shell: _bool_or(_ShellConfig) = _UNSET
-    read: bool = _UNSET
+    read: _bool_or(_ReadConfig) = _UNSET
     write: bool = _UNSET
     edit: bool = _UNSET
     web_fetch: _bool_or(_WebFetchConfig) = _UNSET

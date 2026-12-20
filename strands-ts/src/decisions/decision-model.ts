@@ -5,7 +5,7 @@
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
 
 import { unwrapInvocationContext } from '../agent/invocation-context.js'
-import { getServiceName } from '../telemetry/utils.js'
+import { getOtelTracer } from '../telemetry/tracer.js'
 import type { AskOptions, DecisionCallOptions, DecisionInput, DecisionResult, Question } from './types.js'
 
 /**
@@ -32,6 +32,10 @@ export abstract class DecisionModel {
    * @throws Error if `questions` is empty or contains an invalid `question`,
    *   `choices`, or `uncertainty`.
    * @throws TypeError if `options.invocationContext` was not created by the SDK.
+   * @throws StructuredOutputError if an LLM-backed model (such as {@link LLMDecisionModel})
+   *   declines to produce a valid answer set, omits an answer, or returns a value outside a
+   *   question's allowed choices. Hosted System One providers raise {@link DecisionProviderResponseError}
+   *   (a {@link ModelError} subclass) for malformed provider responses instead.
    */
   async ask<const Q extends Record<string, Question>>(
     state: DecisionInput,
@@ -41,7 +45,7 @@ export abstract class DecisionModel {
     validateQuestions(questions)
     const invocationContext = unwrapInvocationContext(options.invocationContext)
 
-    const span = trace.getTracer(getServiceName()).startSpan('decision', {
+    const span = getOtelTracer().startSpan('decision', {
       kind: SpanKind.INTERNAL,
       attributes: {
         'gen_ai.operation.name': 'decision',

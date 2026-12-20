@@ -1,4 +1,5 @@
 ---
+unsupportedLanguages: Rust
 title: Inspect the configuration
 description: Read back how a Strands Shell was configured (binds, credentials, allowlist, limits) from a read-only snapshot that never exposes credential secrets.
 sidebar:
@@ -13,8 +14,8 @@ handed. The snapshot never carries a credential's secret value.
 
 ## Read the snapshot
 
-In Python the snapshot is a property; in Node.js it is an async method. Both return a
-frozen view of the shell's configuration.
+Read the configuration from the constructed shell. The selected API returns a frozen
+view of the shell's configuration.
 
 <Tabs>
   <Tab label="Python">
@@ -67,8 +68,8 @@ constructor arguments were merged.
 | <Syntax py="allowed_urls" ts="allowedUrls" /> | The SSRF allowlist: the URL prefixes `curl` may reach. |
 | <Syntax py="env" ts="env" /> | Environment variables seeded into the shell. |
 | <Syntax py="umask" ts="umask" /> | The file-creation mask. |
-| <Syntax py="timeout" ts="timeout" /> | The per-command timeout in seconds, or `None`/`null` when the shell has no timeout. |
-| <Syntax py="limits" ts="limits" /> | The active resource caps: `max_depth`, `max_output`, `max_fds`, `max_bg_jobs`, `max_pipeline`, `max_input`, `max_file_size`, and `max_inodes`. |
+| <Syntax py="timeout" ts="timeout" /> | Per-command timeout; unset when disabled. |
+| <Syntax py="limits" ts="limits" /> | The active resource caps. |
 
 Each credential entry reports its source without ever exposing the secret itself:
 
@@ -78,7 +79,7 @@ Each credential entry reports its source without ever exposing the secret itself
 | <Syntax py="kind" ts="kind" /> | `"bearer"` or `"query"`. |
 | <Syntax py="methods" ts="methods" /> | HTTP methods the credential is scoped to (empty means all methods). |
 | <Syntax py="param" ts="param" /> | The query-parameter name, set only for a `"query"` credential. |
-| <Syntax py="env_var" ts="envVar" /> | The name of the environment variable the secret is read from, or `None`/`null` when a literal token was supplied. |
+| <Syntax py="env_var" ts="envVar" /> | Secret source environment variable, if used. |
 | <Syntax py="from_literal" ts="fromLiteral" /> | `True`/`true` when a literal token was supplied directly. The token value itself is never included. |
 
 The snapshot is a grant-time record, so reading it is safe to expose to the tooling that
