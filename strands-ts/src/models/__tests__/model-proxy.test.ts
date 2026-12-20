@@ -281,12 +281,30 @@ describe('ModelProxy', () => {
       )
     })
 
-    it('replaces audio by its audio/* type', async () => {
-      const audio = new AudioBlock({ format: 'mp3', source: { bytes } })
+    it.each([
+      { format: 'mp3', mimeType: 'audio/mpeg' },
+      { format: 'm4a', mimeType: 'audio/mp4' },
+    ] as const)('replaces $format audio by its canonical MIME type', async ({ format, mimeType }) => {
+      const audio = new AudioBlock({ format, source: { bytes } })
       const [message] = await sent([new Message({ role: 'user', content: [audio] })], ['image/*'])
 
-      expect(message!.content).toEqual([new TextBlock("[audio omitted: this model can't read audio/mp3]")])
+      expect(message!.content).toEqual([new TextBlock(`[audio omitted: this model can't read ${mimeType}]`)])
     })
+
+    it.each([{ acceptedMimeTypes: ['audio/mpeg', 'audio/mp4'] }, { acceptedMimeTypes: ['audio/*'] }])(
+      'passes audio through for $acceptedMimeTypes',
+      async ({ acceptedMimeTypes }) => {
+        const message = new Message({
+          role: 'user',
+          content: [
+            new AudioBlock({ format: 'mp3', source: { bytes } }),
+            new AudioBlock({ format: 'm4a', source: { bytes } }),
+          ],
+        })
+
+        expect((await sent([message], acceptedMimeTypes))[0]).toBe(message)
+      }
+    )
 
     it('sends only text to a text-only model', async () => {
       const [message] = await sent([new Message({ role: 'user', content: [png] })], [])

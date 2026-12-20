@@ -327,7 +327,7 @@ def _omitted_media(block: ContentBlock, info: ModelInfo) -> ContentBlock:
         return block
     media: dict[str, Any] = cast(dict[str, Any], block)[kind]
     media_format = str(media.get("format", "")).lower()
-    mime_type = f"audio/{media_format}" if kind == "audio" else _MEDIA_MIME_TYPES[kind].get(media_format)
+    mime_type = _MEDIA_MIME_TYPES[kind].get(media_format)
     if mime_type is None or _accepts_mime_type(info, mime_type):
         return block
     logger.debug("mime_type=<%s> | model does not accept media type, sending a placeholder text", mime_type)
