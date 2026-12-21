@@ -110,42 +110,19 @@ compile-time rejection of concurrent invocation) are not listed.
 
 ### programmatic_tool_caller
 
-- Inner calls run with the invocation's shared `InvocationState`, not a copy
-  - Reason: `ToolAgent::call_tool_without_interrupts` takes no invocation state
+- The tool is the SDK's `strands::vended_tools::programmatic_tool_caller` with harness-ts's description, its 15-minute
+  run timeout and no per-call timeout. The SDK tool's differences from TypeScript (shared `InvocationState`, refusal
+  texts, `monty` 1.5.0 with `eval`, the worker found through `Isolation` and the in-process fallback, the
+  single-allocation memory limit in-process, the 128-level nesting bound, `<toolUseId>:call:<n>` call ids) are in
+  [strands-rs/docs/DIVERGENCES.md](../../strands-rs/docs/DIVERGENCES.md) and apply here. In-process guest time stays at
+  60 seconds, where harness-ts caps its WebAssembly fallback lower (`WASM_MAX_DURATION_SECS`)
+  - Reason: The harness layers on the SDK tool instead of keeping a copy
   - Wire impact: None
-- A denied inner call reaches the code as `Tool '<n>' error: <text>`, without TS's `Failed to execute tool '<n>': `
-  prefix; refused approvals and tool interrupts carry the TS prefix and text
-  - Reason: A deny comes back from the SDK pipeline as an error result, indistinguishable from a tool error
-  - Wire impact: None
-- `eval` exists (sandboxed); harness-ts at the pin raises `NameError`
-  - Reason: monty 1.5 behaviour
-  - Wire impact: None
-- The interpreter runs in a `monty` 1.5.0 worker subprocess (`monty-pool`) found through `Isolation`:
-  `Isolation::Subprocess` (TS `binaryPath`), else `MONTY_BIN`, `monty` on `PATH`, then a `target/{debug,release}` build
-  in the executable's cargo workspace, the `@pydantic/monty` order without its npm platform package. Installed with
-  `cargo install monty-runtime --version 1.5.0 --locked`
-  - Reason: TS ships its worker as a native addon and a platform package; a library cannot ship or re-exec a binary
-    ([RFC: programmatic tool caller isolation](../../team/designs/0022-rust-sdk.md#decision-programmatic-tool-caller-isolation))
-  - Wire impact: None
-- Without a worker binary the interpreter runs in-process, with a warning that it has no crash isolation and no cap on
-  its total memory; TS falls back to in-process WebAssembly only when its native addon fails to load (an unsupported
-  platform, `--omit=optional`, a broken install)
-  - Reason: Rust cannot install the binary for the user, so a missing worker is the common case; failing every run would
-    make the default harness unusable until it is installed
-  - Wire impact: None
-- In-process, the 256 MiB memory limit only bounds single allocations (500 MiB in five 100 MiB strings succeeds); in a
-  worker it caps the process total. TS caps in-process guest time lower (`WASM_MAX_DURATION_SECS`), Rust keeps 60 s
-  because its steps run off the runtime and a timeout returns at once
-  - Reason: Without `monty-alloc` as the global allocator the VM checks allocation sizes only; installing it in-process
-    would cap and kill the whole host
-  - Wire impact: None
-- A keyword argument or tool result nested more than 128 levels deep raises
-  `TypeError: <f>() argument is nested more than 128 levels deep` or
-  `RuntimeError: Tool '<n>' returned a result nested more than 128 levels deep`
-  - Reason: Bounds the host-side conversion recursion; TS converts through the addon
-  - Wire impact: None
-- Inner call ids are `<toolUseId>:call:<n>`, not `ptc_<uuid>`
-  - Reason: SDK `call_tool` numbering
+- Against harness-ts the tool also streams what the code prints as `{"type":"print","text":...}` tool stream events,
+  fails a run that ends with inner calls unfinished
+  (`Execution error: the code ended with calls to '<n>' unfinished ...`), keeps the printed output before
+  `Execution cancelled.`, logs unregistered `allowed_tools` names at debug, and takes a `tool_timeout` option
+  - Reason: These are the SDK tool's behaviours (TypeScript #6419); harness-ts still has its own copy of the tool
   - Wire impact: None
 
 ### subagent

@@ -55,9 +55,13 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 ### `tools/programmatic-tool-caller.test.ts`
 
-- Rust tests: `tools/programmatic_tool_caller/tests.rs`, `tools/programmatic_tool_caller/tests/isolation.rs`
+- Rust tests: `tools/programmatic_tool_caller/tests.rs`; strands `vended_tools/programmatic_tool_caller/tests.rs`,
+  `vended_tools/programmatic_tool_caller/tests/isolation.rs`
 - Ported / total: 46 / 49
 - Gaps:
+  - The tool itself is the SDK's `programmatic_tool_caller`, so the cases run in the strands crate; the harness module
+    tests the portable config, the harness defaults (description, 900 s run timeout, no per-call timeout) and one run
+    through them.
   - Counted by `it.each` row.
   - "keeps inner calls from changing the parent state" (`ToolAgent::call_tool_without_interrupts` takes no invocation
     state) and "refuses inner calls when the agent hooks cannot be reached" (no Rust equivalent: the call always runs

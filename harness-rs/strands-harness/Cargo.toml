@@ -25,10 +25,10 @@ mcp = ["strands/mcp"]
 otel = ["strands/otel"]
 cedar = ["strands/cedar"]
 # Runs programmatic_tool_caller code in `monty` worker subprocesses when a worker binary is found.
-monty-pool = ["dep:monty-pool"]
+monty-pool = ["strands/monty-pool"]
 
 [dependencies]
-strands.workspace = true
+strands = { workspace = true, features = ["programmatic-tool-caller"] }
 
 aws-config = { workspace = true, optional = true }
 aws-credential-types = { workspace = true, optional = true }
@@ -41,9 +41,6 @@ encoding_rs = "0.8"
 futures.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
-monty.workspace = true
-monty-pool = { workspace = true, optional = true }
-monty-types.workspace = true
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true

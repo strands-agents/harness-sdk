@@ -916,6 +916,70 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: No zod in Rust
 - Wire impact: None: model-facing tool error text
 
+### `programmatic_tool_caller` inner calls
+
+- Difference: Inner calls run with the invocation's shared `InvocationState`, not a copy, and their ids are
+  `<toolUseId>:call:<n>`, not `ptc_<uuid>`
+- Reason: `ToolAgent::call_tool_without_interrupts` takes no invocation state and numbers calls as `call_tool` does
+- Wire impact: None
+
+### `programmatic_tool_caller` refusals
+
+- Difference: A denied inner call reaches the code as `Tool '<n>' error: <text>`. A refused approval reads
+  `Failed to execute tool '<n>': Tool '<n>' needs approval (<reason>), which programmatic_tool_caller cannot prompt for; call it as a normal tool call instead.`;
+  TS has `Tool '<n>' error: needs approval (<reason>), ...` for a hook or intervention and
+  `Tool '<n>' needs approval, which ...` for a tool that pauses
+- Reason: The texts come from the harness tool this one was moved from; the SDK pipeline returns a deny as an error
+  result, indistinguishable from a tool error
+- Wire impact: None
+
+### `programmatic_tool_caller` ungated calls
+
+- Difference: For an agent with no tool pipeline, an inner call runs the tool directly, without hooks or interventions;
+  TS refuses it (`refusing to run it ungated`). Model-issued calls always have a pipeline; views such as
+  `InvokeModelContext::agent` and `strands::testing::tool_context` do not
+- Reason: `ToolAgent::call_tool_without_interrupts` runs the tool directly when the view has no pipeline
+- Wire impact: None
+
+### `programmatic_tool_caller` tool timeout
+
+- Difference: An inner call that exceeds `tool_timeout` is dropped, which stops it at once, so the code sees
+  `Tool '<n>' timed out after <s> seconds.` without TS's `; it may still be running.`, and its `AfterToolCallEvent`
+  never fires; TS fires the tool's cancel signal, and a tool that ignores it keeps running and fires
+  `AfterToolCallEvent` late. Zero and `Duration::MAX` are accepted: a zero `timeout` ends the run, and a zero
+  `tool_timeout` times out any call that does not complete on its first poll; TS rejects zero, negative, NaN and over
+  2,147,483,647 ms
+- Reason: A Rust future is cancelled by dropping it; a `Duration` cannot be negative or NaN and has no timer ceiling
+- Wire impact: None
+
+### `programmatic_tool_caller` print events
+
+- Difference: Printed output streams by line: an event carries the complete lines printed since the last one, and text
+  without a newline arrives with the next newline or when the run ends; TS emits one event per print callback
+- Reason: The interpreter writes a print's text and its end separately
+- Wire impact: None: the `{"type":"print","text":...}` event shape is the same
+
+### `programmatic_tool_caller` interpreter
+
+- Difference: The interpreter is `monty` 1.5.0 (TS `@pydantic/monty` ^1.6), so `eval` exists (sandboxed) where TS
+  raises `NameError`. It runs in a `monty` worker subprocess (feature `monty-pool`) found through `Isolation`:
+  `Isolation::Subprocess(path)`, else `MONTY_BIN`, `monty` on `PATH`, then a `target/{debug,release}` build in the
+  executable's cargo workspace. Without a worker it runs in-process with a warning that it has no crash isolation and no
+  cap on its total memory (the 256 MiB limit then bounds single allocations); TS falls back to in-process WebAssembly
+  only when its native addon fails to load
+- Reason: A library cannot ship or re-exec a binary
+  ([RFC: programmatic tool caller isolation](../../team/designs/0022-rust-sdk.md#decision-programmatic-tool-caller-isolation));
+  without `monty-alloc` as the global allocator the VM checks allocation sizes only
+- Wire impact: None
+
+### `programmatic_tool_caller` nesting
+
+- Difference: A keyword argument or tool result nested more than 128 levels deep raises
+  `TypeError: <f>() argument is nested more than 128 levels deep` or
+  `RuntimeError: Tool '<n>' returned a result nested more than 128 levels deep`
+- Reason: Bounds the host-side conversion recursion; TS converts through the addon
+- Wire impact: None
+
 ## Plugins and skills
 
 ### URL skill order

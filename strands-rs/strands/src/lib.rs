@@ -67,6 +67,8 @@
 //! | `otel` | | OpenTelemetry export of the agent's spans and metrics (`telemetry::setup_tracer`, `telemetry::setup_meter`) |
 //! | `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
 //! | `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
+//! | `programmatic-tool-caller` | | The `programmatic_tool_caller` vended tool, which runs model-written Python in a Monty interpreter |
+//! | `monty-pool` | | Runs `programmatic_tool_caller` code in `monty` worker subprocesses; turns on `programmatic-tool-caller` |
 //!
 //! Without `bedrock` an agent needs an explicit model; a Bedrock model id then fails with
 //! [`DefaultNotConfiguredError`]. The `otel` feature's `opentelemetry`, `opentelemetry_sdk`,
@@ -95,7 +97,7 @@
 //! | [`memory`] | The [`MemoryManager`] plugin, the [`MemoryStore`] trait and extraction |
 //! | [`vended_memory_stores`] | `FileMemoryStore` and `TestMemoryStore` |
 //! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, and `NotASandboxLocalEnvironment` |
-//! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, and `mcp_router` (feature `mcp`) |
+//! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, `mcp_router` (feature `mcp`) and `programmatic_tool_caller` (feature `programmatic-tool-caller`) |
 //! | [`vended_plugins`] | The context injector and [`AgentSkills`](vended_plugins::skills::AgentSkills) |
 //! | [`multiagent`] | The authority-mode policies child agents are specified with |
 //! | [`background_tasks`] | Running tool calls detached from the turn that requested them |

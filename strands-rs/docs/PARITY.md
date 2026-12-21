@@ -6,11 +6,11 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | | Count |
 |---|---|
 | TS spec files | 310 (245 unit, 65 integ) |
-| In-scope spec files | 218 |
-| Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4625 (4577 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
+| In-scope spec files | 222 |
+| Out-of-scope spec files | 87 |
+| TS cases in in-scope rows | 5702 (5414 unit, 288 integ) |
+| Ported cases | 4707 (4653 unit, 54 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5730 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -594,7 +594,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests: `strands/src/agent/tool_agent.rs`, `strands/tests/agent_interventions.rs`
 - Ported / total: 2 / 12
 - Gaps:
-  - TS `Agent._executeToolCall` is `ToolAgent::call_tool_without_interrupts` in Rust, which the harness
+  - TS `Agent._executeToolCall` is `ToolAgent::call_tool_without_interrupts` in Rust, which
     `programmatic_tool_caller` uses; it takes a refusal text instead of an interrupt callback, ignores saved responses
     and returns the interrupt in a `RefusedCall` error.
   - "refuses the call with the interrupt error when a hook interrupts" is
@@ -2042,15 +2042,22 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `src/vended-tools/programmatic-tool-caller/__tests__/{monty-runtime,programmatic-tool-caller}.test.node.ts`
 
-- Rust tests: none
-- Ported / total: out of scope
+- Rust tests: `strands/src/vended_tools/programmatic_tool_caller/tests.rs`,
+  `strands/src/vended_tools/programmatic_tool_caller/tests/isolation.rs`
+- Ported / total: 76 / 89 (hand count, 69 call sites)
 - Gaps:
-  - Rust vends the programmatic tool caller (69 cases here) in `strands-harness`, not `strands`, because `monty` is a
-    dependency of `strands-harness` only
-    ([RFC: dependency features](../../team/designs/0022-rust-sdk.md#decision-dependency-features)).
-  - Its Rust tests are mapped against harness-ts `tools/programmatic-tool-caller.test.ts` in
-    [`harness-rs/docs/PARITY.md`](../../harness-rs/docs/PARITY.md).
-  - The `Monty runtime` cases test the Node native addon and its WebAssembly fallback
+  - Counted by `it.each` row.
+  - Not ported: the 8 `rejects %s=%s` rows (a `Duration` cannot be negative or NaN and has no timer ceiling;
+    `accepts_zero_and_max_timeouts` covers zero and `Duration::MAX` instead), "keeps inner calls from changing the parent
+    state" (inner calls share `InvocationState`), "refuses inner calls for an agent that has no tool executor" (a
+    `ToolAgent` without a pipeline runs the call directly), and the 3 `monty-runtime` cases (no WebAssembly build; the
+    in-process fallback is in `isolation.rs`).
+  - A timed-out inner call is dropped, so "keeps the slot of a timed-out call until its tool settles" checks the slot
+    frees when the call is stopped; "refuses an inner call whose tool pauses for approval on the agent" and the refusal
+    cases assert the Rust texts (`DIVERGENCES.md`).
+  - Rust adds the spec check, an inner approval inside the agent loop, the tool-raised interrupt refusal,
+    `fires_after_tool_call_for_a_refused_inner_approval_with_the_refusal`,
+    `calls_a_hyphenated_mcp_tool_via_its_identifier_alias` and the isolation cases
 
 ### MCP stdio, `load_servers` files and the agent (no single strands-ts spec)
 
@@ -2559,10 +2566,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/mcp/mcp-programmatic-tool-caller.test.node.ts`
 
-- Rust tests: none
-- Ported / total: out of scope
-- Gaps: Rust vends the programmatic tool caller in `strands-harness`, not `strands`; see the
-  `src/vended-tools/programmatic-tool-caller/**` section above
+- Rust tests: `strands/src/vended_tools/programmatic_tool_caller/tests.rs` (`mcp` module)
+- Ported / total: 5 / 5
+- Gaps: Against an in-process rmcp server (feature `mcp`) instead of a stdio server
 
 ### `test/integ/mcp/{mcp-sep2663,mcp-tasks}.test.node.ts`, `mcp-tasks-stdio.test.node.ts`
 
@@ -2591,10 +2597,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/tools/programmatic-tool-caller.test.node.ts`
 
-- Rust tests: none
-- Ported / total: out of scope
-- Gaps: Rust vends the programmatic tool caller in `strands-harness`, not `strands`; see the
-  `src/vended-tools/programmatic-tool-caller/**` section above
+- Rust tests: `strands/tests/live_bedrock.rs`
+- Ported / total: 1 / 1
+- Gaps: The case is `live_runs_model_written_code_that_calls_a_tool_in_a_loop_and_returns_what_it_printed`
 
 ### `test/integ/{environment.test,environment.test.node}.ts`
 
