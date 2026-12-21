@@ -966,6 +966,29 @@ class TestSearch:
             "content": [{"text": "Error: limit=21 is invalid: expected a whole number from 1 to 20"}],
         }
 
+    @pytest.mark.parametrize(
+        ("tool_input", "reason"),
+        [
+            ({"query": "weather", "limit": "2"}, 'limit="2" is invalid: expected a whole number from 1 to 20'),
+            ({"query": "weather", "limit": True}, "limit=true is invalid: expected a whole number from 1 to 20"),
+            ({"query": "weather", "limit": None}, "limit=null is invalid: expected a whole number from 1 to 20"),
+            ({"query": None, "names": ["get_weather"]}, "query=null is invalid: leave it out instead"),
+            ({"query": "weather", "names": None}, "names=null is invalid: leave it out instead"),
+        ],
+        ids=["a limit as a string", "a limit as a boolean", "a null limit", "a null query", "null names"],
+    )
+    def test_rejects_input_the_schema_does_not_allow(self, tool_input, reason):
+        assert self.search_result(tool_input) == {
+            "toolUseId": "search-1",
+            "status": "error",
+            "content": [{"text": f"Error: {reason}"}],
+        }
+
+    def test_takes_a_whole_limit_sent_as_a_float(self):
+        result = self.search_result({"query": "weather", "limit": 2.0})
+
+        assert result["content"] == [{"toolReference": {"name": "weather"}}, {"toolReference": {"name": "get_weather"}}]
+
     def test_search_strategy_loads_what_it_picks_without_tools_it_may_not_return_or_repeats_and_at_most_the_limit(
         self,
     ):

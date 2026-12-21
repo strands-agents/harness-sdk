@@ -3,6 +3,7 @@
 Mirrors ``search-tools.ts`` in TypeScript. Deferred tool loading is experimental and may change in future versions.
 """
 
+import json
 import logging
 import math
 import re
@@ -12,7 +13,7 @@ import warnings
 import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
 
 from ..storage.search.keyword import STOP_WORDS
 from ..types.tools import AgentTool, ToolContext, ToolResult, ToolSpec
@@ -150,8 +151,7 @@ def create_search_tools(
             names: Exact names of tools to load.
             limit: Most tools a query loads; 5 by default, 20 at most.
         """
-        if limit is not None and not 1 <= limit <= _MAX_LIMIT:
-            raise ValueError(f"limit={limit} is invalid: expected a whole number from 1 to {_MAX_LIMIT}")
+        _check_input(tool_context.tool_use["input"])
         agent = tool_context.agent
         deferred = list(deferred_tools(agent))
         loaded = loadable_names(agent, deferred, names or [])
@@ -186,6 +186,26 @@ def create_search_tools(
     limit_schema.update(minimum=1, maximum=_MAX_LIMIT)  # the decorator can't express it
     _SEARCH_TOOLS.add(search_tools)
     return search_tools
+
+
+def _check_input(tool_input: dict[str, Any]) -> None:
+    """Reject input strands-ts's schema rejects and the decorator's coercion would let through.
+
+    That is a ``null`` field, or a ``limit`` that isn't a whole number from 1 to 20, such as ``"2"`` or ``true``.
+
+    Raises:
+        ValueError: Naming the field and the value the model sent.
+    """
+    for name in ("query", "names"):
+        if name in tool_input and tool_input[name] is None:
+            raise ValueError(f"{name}=null is invalid: leave it out instead")
+    if "limit" not in tool_input:
+        return
+    limit = tool_input["limit"]
+    whole = isinstance(limit, int | float) and not isinstance(limit, bool) and float(limit).is_integer()
+    if not whole or not 1 <= limit <= _MAX_LIMIT:
+        shown = json.dumps(limit, default=repr)
+        raise ValueError(f"limit={shown} is invalid: expected a whole number from 1 to {_MAX_LIMIT}")
 
 
 async def _searched(strategy: ToolSearchStrategy, context: ToolSearchContext) -> list[str]:
