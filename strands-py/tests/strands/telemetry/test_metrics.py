@@ -817,3 +817,12 @@ def test_metrics_to_string_cycle_and_tool_labels(event_loop_metrics, tool_id):
     summary = strands.telemetry.metrics.metrics_to_string(event_loop_metrics)
     assert f"lookup - {tool_id} - Duration" in summary
     assert "Cycle 1 - Duration" in summary
+
+
+@pytest.mark.parametrize(("fields", "label"), [({}, "None"), ({"name": None}, "None"), ({"name": 42}, "42")])
+def test_trace_to_lines_non_string_name(fields, label):
+    trace = {**fields, "metadata": {"toolUseId": "call_42"}}
+
+    lines = list(strands.telemetry.metrics._trace_to_lines(trace, set(), 0))
+
+    assert lines == [f"└─ {label} - call_42 - Duration: N/A"]

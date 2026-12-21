@@ -541,12 +541,12 @@ def _trace_to_lines(trace: dict, allowed_names: set[str], indent: int) -> Iterab
     duration = trace.get("duration", "N/A")
     duration_str = f"{duration:.4f}s" if isinstance(duration, (int, float)) else str(duration)
 
-    name = trace.get("raw_name") or trace["name"]
+    name = trace.get("raw_name") or trace.get("name")
     metadata = trace.get("metadata")
     if isinstance(metadata, dict) and metadata.get("toolUseId"):
         suffix = f" - {metadata['toolUseId']}"
-        if not name.endswith(suffix):
-            name += suffix
+        if not isinstance(name, str) or not name.endswith(suffix):
+            name = f"{name}{suffix}"
     yield f"{'   ' * indent}└─ {name} - Duration: {duration_str}"
 
     for child in trace.get("children", []):
