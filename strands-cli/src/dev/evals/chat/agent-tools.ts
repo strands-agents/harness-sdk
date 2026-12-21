@@ -26,7 +26,7 @@ import type {
 import { uiTools } from './ui-tools.js'
 import { evalsWorkflowSkills } from './workflow-skills.js'
 import { readEvalsExperimentFile } from '../runs/experiment.js'
-import { plural } from '../host.js'
+import { plural, scoreTexts, shownScore } from '../host.js'
 import type { EvalsStore } from '../jobs.js'
 import {
   BACKGROUND_COMMANDS,
@@ -249,11 +249,13 @@ const answerOf = (edit: ProposedEdit, { auto, applied, reviewed }: OptimizeRevie
 }
 
 const reviewReport = (review: OptimizeReview): object => {
-  const { run, baseline, best, measuredOn, edits, applied, applyError, auto } = review
+  const { run, baseline, best, measuredOn, minimized, edits, applied, applyError, auto } = review
   return defined({
     run,
-    baseline,
-    best,
+    // A run that only minimized a metric reports that metric's means, so a lower best is the better one.
+    minimized,
+    baseline: shownScore(baseline, minimized),
+    best: shownScore(best, minimized),
     measuredOn,
     edits: edits.map((edit, index) =>
       defined({
@@ -1030,7 +1032,8 @@ const applyTool = (applyEdits: NonNullable<EvalsDevChatHost['applyEdits']>): Dev
   },
 })
 
-const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`
+/** A score with its sign, and zero without one. */
+const signed = (text: string): string => (text.startsWith('-') || Number(text) === 0 ? text : `+${text}`)
 
 const changedValue = (text: string): string => JSON.stringify(clip(text) ?? '')
 
@@ -1041,12 +1044,24 @@ const changedEdit = ({ label, kind, target, before, after, added }: ProposedEdit
     : `  - ${label}${where}: ${before} → ${after}${added ? `; ${added}` : ''}`
 }
 
-const testCheckText = (check: TestCheck | undefined): string => {
+const testCheckText = (check: TestCheck | undefined, minimized: string | undefined): string => {
   if (!check) return ''
-  const range = check.range
-    ? ` (${Math.round(check.confidence * 100)}% confidence range ${signed(check.range[0])} to ${signed(check.range[1])})`
-    : ''
-  return ` The test check gave ${signed(check.difference)} on ${plural(check.cases, 'unseen test case')}${range}.`
+  const shown = [check.difference, ...(check.range ?? [])].map((score) => shownScore(score, minimized))
+  const [difference, low, high] = scoreTexts(...shown)
+  // Turning the sign of a minimized run's range turns its ends too.
+  const [from, to] = minimized ? [high, low] : [low, high]
+  const range =
+    from && to ? ` (${Math.round(check.confidence * 100)}% confidence range ${signed(from)} to ${signed(to)})` : ''
+  const unit = minimized ? ` ${minimized}` : ''
+  return ` The test check gave ${signed(difference!)}${unit} on ${plural(check.cases, 'unseen test case')}${range}.`
+}
+
+const scoresText = ({ baseline, best, measuredOn, minimized }: EvalsAppliedChange): string => {
+  const [before, after] = scoreTexts(shownScore(baseline, minimized), shownScore(best, minimized))
+  const scores = before === after ? before : `${before} → ${after}`
+  return minimized
+    ? `The run minimized ${minimized}, with a mean of ${scores} on the ${measuredOn}.`
+    : `The best candidate scored ${scores} on the ${measuredOn}.`
 }
 
 const changeSummary = (change: EvalsAppliedChange): string =>
@@ -1055,8 +1070,8 @@ const changeSummary = (change: EvalsAppliedChange): string =>
   (change.auto
     ? 'The developer has auto-accept on, so they were not shown these edits before they were written. '
     : '') +
-  `The best candidate scored ${change.baseline.toFixed(2)} → ${change.best.toFixed(2)} on the ${change.measuredOn}.` +
-  testCheckText(change.testCheck) +
+  scoresText(change) +
+  testCheckText(change.testCheck, change.minimized) +
   (change.error ? ` Apply stopped early: ${change.error}` : '')
 
 const changesSection = (changes: readonly EvalsAppliedChange[]): string[] =>

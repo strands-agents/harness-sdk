@@ -57,6 +57,39 @@ export const firstLine = (text: string): string =>
 
 export const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`
 
+/** A score this close to zero is what the arithmetic that averaged a tie left over. */
+const NOISE = 1e-9
+const MOST_DECIMALS = 20
+
+/** Two decimals, or as many as show two significant digits of the smallest score under 0.1. */
+const decimalsOf = (scores: readonly number[]): number => {
+  const smallest = Math.min(...scores.map(Math.abs).filter((size) => size >= NOISE))
+  return smallest < 0.1 ? 1 - Math.floor(Math.log10(smallest)) : 2
+}
+
+const collide = (scores: readonly number[], texts: readonly string[]): boolean =>
+  texts.some((text, i) =>
+    texts.some((other, j) => j > i && other === text && Math.abs(scores[i]! - scores[j]!) >= NOISE)
+  )
+
+/**
+ * Scores shown side by side, with the same decimals: two, or two significant digits of the smallest under 0.1, so a
+ * small score such as a cost in dollars shows. Scores that differ get more decimals until they read differently.
+ */
+export const scoreTexts = (...scores: readonly number[]): string[] => {
+  const values = scores.map((score) => (Math.abs(score) < NOISE ? 0 : score))
+  let decimals = decimalsOf(values)
+  let texts = values.map((value) => value.toFixed(decimals))
+  while (decimals < MOST_DECIMALS && collide(values, texts)) {
+    decimals += 1
+    texts = values.map((value) => value.toFixed(decimals))
+  }
+  return texts
+}
+
+/** A run that only minimized a metric shows that metric's mean, which its score is with the sign turned. */
+export const shownScore = (score: number, minimized: string | undefined): number => (minimized ? -score : score)
+
 const FILE_TOOLS: ReadonlySet<string> = new Set(['shell', 'write', 'edit'])
 const listed = new Intl.ListFormat('en', { type: 'conjunction' })
 
