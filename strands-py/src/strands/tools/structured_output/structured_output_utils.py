@@ -151,6 +151,8 @@ def _process_property(
             # Need to process item refs as well (#337)
             if "items" in result:
                 result["items"] = _process_property(result["items"], defs)
+            if "prefixItems" in result:
+                result["prefixItems"] = _expand_prefix_items(result["prefixItems"], defs)
 
             return result
 
@@ -171,6 +173,8 @@ def _process_property(
         if key not in ["$ref", "anyOf"]:
             if isinstance(value, dict):
                 result[key] = _process_nested_dict(value, defs)
+            elif key == "prefixItems":
+                result[key] = _expand_prefix_items(value, defs)
             elif key == "type" and not is_required and not is_nullable and "enum" not in prop and "const" not in prop:
                 # For non-required fields, ensure type is a list with "null"
                 if isinstance(value, str):
@@ -183,6 +187,11 @@ def _process_property(
                 result[key] = value
 
     return result
+
+
+def _expand_prefix_items(items: list[Any], defs: dict[str, Any]) -> list[Any]:
+    """Resolve model references in the positional schemas of a fixed-length tuple."""
+    return [_process_nested_dict(item, defs) if isinstance(item, dict) else item for item in items]
 
 
 def _has_multiple_non_null_branches(prop: dict[str, Any]) -> bool:

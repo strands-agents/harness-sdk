@@ -38,6 +38,21 @@ class ListOfUsersWithPlanet(BaseModel):
     users: list[UserWithPlanet] = Field(description="The users", min_length=2, max_length=3)
 
 
+def test_fixed_tuple_expands_model_references():
+    class Pair(BaseModel):
+        members: tuple[User, User]
+        alternate: tuple[User, int] | None = None
+
+    schema = convert_pydantic_to_tool_spec(Pair)["inputSchema"]["json"]
+    members = schema["properties"]["members"]
+    assert members["minItems"] == members["maxItems"] == 2
+    for item in members["prefixItems"]:
+        assert item["properties"]["name"]["type"] == "string"
+    alternate = schema["properties"]["alternate"]["prefixItems"]
+    assert alternate[0]["properties"]["name"]["type"] == "string"
+    assert alternate[1]["type"] == "integer"
+
+
 def test_convert_pydantic_to_tool_spec_basic():
     tool_spec = convert_pydantic_to_tool_spec(User)
 
