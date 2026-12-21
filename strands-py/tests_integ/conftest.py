@@ -10,6 +10,17 @@ from tenacity import RetryCallState, RetryError, Retrying, stop_after_attempt, w
 
 logger = logging.getLogger(__name__)
 
+try:
+    from strands.multiagent.a2a._compat import A2A_V1
+except ImportError:  # the `a2a` extra is not installed
+    A2A_V1 = None
+
+# The A2A executor tests send raw wire messages of one a2a-sdk line, and only one line is installed:
+# `test_a2a_executor_v0_3.py` runs on a2a-sdk 0.3, `test_a2a_executor.py` on 1.x. The a2a-0.3 scope in
+# python-integration-test.yml forces a2a-sdk 0.3.
+if A2A_V1 is not None:
+    collect_ignore = ["test_a2a_executor_v0_3.py" if A2A_V1 else "test_a2a_executor.py"]
+
 
 @pytest.fixture
 def quiet_strands_logging():

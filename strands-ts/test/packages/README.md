@@ -7,6 +7,9 @@ are three checks, catching different classes of packaging bug:
   CommonJS `await import()`, and a static `import` from a CommonJS TypeScript project run through `tsx` (which resolves
   the SDK's dependencies under the CommonJS export conditions). Run by `npm run test:package`. These resolve through the
   monorepo, so they share the root `node_modules` and cannot detect missing-optional-peer regressions.
+- **`a2a-types/`** — a consumer that type-checks the built A2A declarations with `skipLibCheck: false`. The "Test A2A on
+  @a2a-js/sdk 0.3" CI job runs it with 0.3 installed, so a declaration that names a type only one `@a2a-js/sdk` major
+  exports fails there. Run it with `npx tsc -p test/packages/a2a-types/tsconfig.json` after `npm run build`.
 - **`assert-package-contents.js`** — local tarball contents guard. Reads `npm pack --dry-run --ignore-scripts --json`
   output from `npm run test:package` and fails if the published file list contains generated test artifacts
   (`__tests__/`, `__fixtures__/`, or `*.test.*`).

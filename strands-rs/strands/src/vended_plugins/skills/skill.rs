@@ -277,6 +277,10 @@ impl Skill {
     ///
     /// `skills_dir` is not a directory (`path=<dir> | skills directory does not exist`), or it
     /// cannot be listed.
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+    )]
     pub fn from_directory(skills_dir: impl AsRef<Path>, options: SkillLoadOptions) -> Result<Vec<Self>> {
         let resolved = resolve_path(skills_dir.as_ref());
         if !resolved.is_dir() {

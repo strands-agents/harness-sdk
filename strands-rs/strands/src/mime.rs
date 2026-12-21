@@ -68,6 +68,47 @@ const TO_MEDIA_FORMAT: [(&str, &str); 23] = [
     ("application/xml", "xml"),
 ];
 
+#[cfg(feature = "a2a")]
+const TO_AUDIO_MIME_TYPE: [(&str, &str); 15] = [
+    ("mp3", "audio/mpeg"),
+    ("opus", "audio/opus"),
+    ("wav", "audio/wav"),
+    ("aac", "audio/aac"),
+    ("flac", "audio/flac"),
+    ("mp4", "audio/mp4"),
+    ("ogg", "audio/ogg"),
+    ("mkv", "audio/x-matroska"),
+    ("mka", "audio/x-matroska"),
+    ("x-aac", "audio/x-aac"),
+    ("m4a", "audio/mp4"),
+    ("mpeg", "audio/mpeg"),
+    ("mpga", "audio/mpeg"),
+    ("pcm", "audio/pcm"),
+    ("webm", "audio/webm"),
+];
+
+#[cfg(feature = "a2a")]
+const TO_AUDIO_FORMAT: [(&str, &str); 18] = [
+    ("audio/mpeg", "mp3"),
+    ("audio/mp3", "mp3"),
+    ("audio/opus", "opus"),
+    ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/wave", "wav"),
+    ("audio/vnd.wave", "wav"),
+    ("audio/aac", "aac"),
+    ("audio/flac", "flac"),
+    ("audio/x-flac", "flac"),
+    ("audio/mp4", "mp4"),
+    ("audio/m4a", "m4a"),
+    ("audio/x-m4a", "m4a"),
+    ("audio/ogg", "ogg"),
+    ("audio/x-matroska", "mkv"),
+    ("audio/x-aac", "x-aac"),
+    ("audio/pcm", "pcm"),
+    ("audio/webm", "webm"),
+];
+
 fn lookup(table: &[(&str, &'static str)], key: &str) -> Option<&'static str> {
     table
         .iter()
@@ -94,6 +135,18 @@ pub(crate) fn wire_name(value: impl serde::Serialize) -> String {
 )]
 pub(crate) fn to_media_format(mime_type: &str) -> Option<&'static str> {
     lookup(&TO_MEDIA_FORMAT, mime_type)
+}
+
+/// The MIME type of an audio format (`toAudioMimeType`).
+#[cfg(feature = "a2a")]
+pub(crate) fn to_audio_mime_type(format: &str) -> Option<&'static str> {
+    lookup(&TO_AUDIO_MIME_TYPE, format)
+}
+
+/// The canonical audio format of an audio MIME type, case-insensitively (`toAudioMediaFormat`).
+#[cfg(feature = "a2a")]
+pub(crate) fn to_audio_media_format(mime_type: &str) -> Option<&'static str> {
+    lookup(&TO_AUDIO_FORMAT, mime_type)
 }
 
 #[cfg(test)]
@@ -142,5 +195,14 @@ mod tests {
         assert_eq!(to_media_format("image/bmp"), None);
         assert_eq!(to_media_format("application/octet-stream"), None);
         assert_eq!(to_media_format(""), None);
+    }
+
+    #[cfg(feature = "a2a")]
+    #[test]
+    fn audio_formats_map_both_ways() {
+        assert_eq!(to_audio_mime_type("m4a"), Some("audio/mp4"));
+        assert_eq!(to_audio_mime_type("x-aac"), Some("audio/x-aac"));
+        assert_eq!(to_audio_media_format("AUDIO/X-WAV"), Some("wav"));
+        assert_eq!(to_audio_media_format("audio/aiff"), None);
     }
 }

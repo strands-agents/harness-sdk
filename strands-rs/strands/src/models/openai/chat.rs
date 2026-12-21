@@ -297,6 +297,10 @@ fn format_user_block(block: &ContentBlock) -> Vec<JsonValue> {
 }
 
 /// A tool result as a `tool` message, and the images it held.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+)]
 fn format_tool_result(result: &ToolResultBlock) -> Result<(JsonValue, Vec<JsonValue>)> {
     let mut texts = Vec::new();
     let mut images = Vec::new();

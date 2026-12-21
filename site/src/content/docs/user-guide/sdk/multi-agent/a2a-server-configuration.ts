@@ -15,7 +15,7 @@ async function serverConfigExample() {
     description: 'A helpful agent',
     // Retain at most 1000 per context agents; evict least recently used
     maxContexts: 1000,
-    host: '0.0.0.0',
+    host: '127.0.0.1',
     port: 8080,
     version: '1.0.0',
     httpUrl: 'https://my-agent.example.com', // Public URL override

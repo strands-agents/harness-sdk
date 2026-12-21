@@ -11,7 +11,10 @@
 //!   [`web_fetch`] make HTTP requests.
 //! - Agent loop: [`sleep`], [`stop`], [`handoff_to_user`], [`notebook`] and [`subagent`].
 //! - `mcp_router` (feature `mcp`): connects to allowlisted MCP servers at runtime.
+//! - `a2a_client` (feature `a2a`): discovers and messages allowlisted A2A agents.
 
+#[cfg(feature = "a2a")]
+pub mod a2a_client;
 pub mod bash;
 pub mod edit;
 pub mod handoff_to_user;

@@ -982,6 +982,10 @@ fn step_back_to_text(content: &[JsonValue], index: usize) -> usize {
 /// `false` when nothing cacheable precedes it (or, on a model that takes a cache point only after
 /// text, no text does), so it was removed: Bedrock rejects a cache point with no content ahead of
 /// it.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+)]
 fn honor_placed_cache_point(
     content: &mut Vec<JsonValue>,
     placed_index: usize,
@@ -1068,6 +1072,10 @@ fn inject_cache_point(
     }
 }
 
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+)]
 fn place_last_user_cache_point(
     messages: &mut [JsonValue],
     message_index: usize,

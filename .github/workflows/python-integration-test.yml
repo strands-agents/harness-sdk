@@ -125,6 +125,12 @@ jobs:
             scope: mcp-1x
             test-path: tests_integ/mcp
             artifact-name: mcp-1x-test-results
+          # The `a2a-sdk` range spans 0.3 and 1.x and the main scope resolves 1.x, so this scope reruns the A2A
+          # integration tests on a forced a2a-sdk 0.3.
+          - python-version: '3.10'
+            scope: a2a-0.3
+            test-path: tests_integ/a2a tests_integ/test_a2a_executor_v0_3.py
+            artifact-name: a2a-0.3-test-results
     outputs:
       publish-metrics: ${{ steps.fresh.outputs.publish }}
     environment:
@@ -198,6 +204,8 @@ jobs:
           STRANDS_TEST_API_KEYS_SECRET_NAME: ${{ secrets.STRANDS_TEST_API_KEYS_SECRET_NAME }}
           # Caps the hatch-test env at mcp 1.x via the pyproject override.
           STRANDS_TEST_MCP_V1: ${{ matrix.scope == 'mcp-1x' && '1' || '' }}
+          # Caps the hatch-test env at a2a-sdk 0.3 via the pyproject override.
+          STRANDS_TEST_A2A_V0_3: ${{ matrix.scope == 'a2a-0.3' && '1' || '' }}
         id: tests
         run: |
           hatch test ${{ matrix.test-path }}
@@ -239,7 +247,8 @@ jobs:
             .github/scripts
           persist-credentials: false
 
-      # One directory per matrix leg: test-results/, bidi-test-results/, mcp-1x-test-results/.
+      # One directory per matrix leg: test-results/, bidi-test-results/, mcp-1x-test-results/,
+      # a2a-0.3-test-results/.
       - name: Download test results
         uses: actions/download-artifact@v8.0.2
         with:

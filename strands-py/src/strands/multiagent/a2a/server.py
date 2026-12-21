@@ -9,18 +9,30 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import uvicorn
-from a2a.server.apps import A2AFastAPIApplication, A2AStarletteApplication
 from a2a.server.events import QueueManager
-from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.tasks import InMemoryTaskStore, PushNotificationConfigStore, PushNotificationSender, TaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentSkill
 from fastapi import FastAPI
 from starlette.applications import Starlette
+from starlette.routing import BaseRoute
 
 from ...agent.agent import Agent as SAAgent
+from ._compat import A2A_V1
 from .executor import AgentFactory, StrandsA2AExecutor
 
+if A2A_V1:
+    from a2a.server.request_handlers import LegacyRequestHandler
+    from a2a.server.routes import add_a2a_routes_to_fastapi, create_agent_card_routes, create_jsonrpc_routes
+    from a2a.types import AgentInterface
+    from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
+else:
+    from a2a.server.apps import A2AFastAPIApplication, A2AStarletteApplication
+    from a2a.server.request_handlers import DefaultRequestHandler
+
 logger = logging.getLogger(__name__)
+
+# Where the agent card was served before A2A 0.3 named ``/.well-known/agent-card.json``.
+_LEGACY_AGENT_CARD_PATH = "/.well-known/agent.json"
 
 # Placeholder context id used to build a representative agent for card metadata in factory mode.
 _AGENT_CARD_CONTEXT_ID = "__agent_card__"
@@ -82,7 +94,7 @@ class A2AServer:
             task_store: Custom task store implementation for managing agent tasks. If None,
                 uses InMemoryTaskStore.
             queue_manager: Custom queue manager for handling message queues. If None,
-                no queue management is used.
+                the request handler streams events in memory.
             push_config_store: Custom store for push notification configurations. If None,
                 no push notification configuration is used.
             push_sender: Custom push notification sender implementation. If None,
@@ -92,8 +104,10 @@ class A2AServer:
                 for backwards compatibility. Defaults to False.
 
         Raises:
-            ValueError: If neither or both of ``agent``/``agent_factory`` are provided, or if
-                ``max_contexts`` is less than 1.
+            ValueError: If neither or both of ``agent``/``agent_factory`` are provided, if
+                ``max_contexts`` is less than 1, or, on a2a-sdk 1.x, if the agent's ``name`` or
+                ``description`` is None or empty (1.x validates the AgentCard at construction time;
+                0.3 raises the same error when the app is built).
         """
         if (agent is None) == (agent_factory is None):
             raise ValueError("Provide exactly one of 'agent' or 'agent_factory'.")
@@ -124,20 +138,38 @@ class A2AServer:
         self.name = self.strands_agent.name
         self.description = self.strands_agent.description
         self.capabilities = AgentCapabilities(streaming=True)
-        self.request_handler = DefaultRequestHandler(
-            agent_executor=StrandsA2AExecutor(
-                agent,
-                agent_factory=agent_factory,
-                enable_a2a_compliant_streaming=enable_a2a_compliant_streaming,
-                max_contexts=max_contexts,
-            ),
-            task_store=task_store or InMemoryTaskStore(),
-            queue_manager=queue_manager,
-            push_config_store=push_config_store,
-            push_sender=push_sender,
-        )
         self._agent_skills = skills
         self._agent_card_url: str | None = None
+        executor = StrandsA2AExecutor(
+            agent,
+            agent_factory=agent_factory,
+            enable_a2a_compliant_streaming=enable_a2a_compliant_streaming,
+            max_contexts=max_contexts,
+        )
+        if A2A_V1:
+            # The legacy handler of a2a-sdk 1.x keeps a task that the executor refuses a message for
+            # (an interrupt answer that names no pending interrupt) in its state, where the default
+            # handler fails the task, and it uses the given ``queue_manager``, which the default
+            # handler ignores.
+            self.request_handler = LegacyRequestHandler(
+                agent_executor=executor,
+                task_store=task_store or InMemoryTaskStore(),
+                queue_manager=queue_manager,
+                push_config_store=push_config_store,
+                push_sender=push_sender,
+                # The handler keeps this copy of the card: a later change through the
+                # ``agent_card_url`` or ``agent_skills`` setter, or of ``capabilities``, reaches the
+                # served card and not the handler, which reads only capabilities and input modes.
+                agent_card=self.public_agent_card,
+            )
+        else:
+            self.request_handler = DefaultRequestHandler(
+                agent_executor=executor,
+                task_store=task_store or InMemoryTaskStore(),
+                queue_manager=queue_manager,
+                push_config_store=push_config_store,
+                push_sender=push_sender,
+            )
         logger.info("Strands' integration with A2A is experimental. Be aware of frequent breaking changes.")
 
     def _parse_public_url(self, url: str) -> tuple[str, str]:
@@ -178,14 +210,29 @@ class A2AServer:
         if not self.description:
             raise ValueError("A2A agent description cannot be None or empty")
 
+        if not A2A_V1:
+            return AgentCard(
+                name=self.name,
+                description=self.description,
+                url=self.agent_card_url,
+                version=self.version,
+                skills=self.agent_skills,
+                default_input_modes=["text/plain"],
+                default_output_modes=["text/plain"],
+                capabilities=self.capabilities,
+            )
+
         return AgentCard(
             name=self.name,
             description=self.description,
-            url=self.agent_card_url,
+            supported_interfaces=[
+                AgentInterface(protocol_binding="JSONRPC", protocol_version=version, url=self.agent_card_url)
+                for version in (PROTOCOL_VERSION_CURRENT, PROTOCOL_VERSION_0_3)
+            ],
             version=self.version,
             skills=self.agent_skills,
-            default_input_modes=["text"],
-            default_output_modes=["text"],
+            default_input_modes=["text/plain"],
+            default_output_modes=["text/plain"],
             capabilities=self.capabilities,
         )
 
@@ -193,15 +240,46 @@ class A2AServer:
         """Get the list of skills from Strands agent tools.
 
         Skills represent specific capabilities that the agent can perform.
-        Strands agent tools are adapted to A2A skills.
+        Strands agent tools are adapted to A2A skills. A2A requires at least one tag on a skill,
+        so a tool without tags is tagged with its own name. A2A also requires at least one skill,
+        so an agent without tools is described as one skill named after the agent.
 
         Returns:
             list[AgentSkill]: A list of skills this agent provides.
         """
+        tool_configs = self.strands_agent.tool_registry.get_all_tools_config().values()
+        if not tool_configs:
+            name = self.name or ""
+            return [AgentSkill(id=name, name=name, description=self.description or "", tags=[name])]
+
+        tags_by_tool = self._get_tags_by_tool_name()
         return [
-            AgentSkill(name=config["name"], id=config["name"], description=config["description"], tags=[])
-            for config in self.strands_agent.tool_registry.get_all_tools_config().values()
+            AgentSkill(
+                name=config["name"],
+                id=config["name"],
+                description=config["description"],
+                tags=tags_by_tool.get(config["name"]) or [config["name"]],
+            )
+            for config in tool_configs
         ]
+
+    def _get_tags_by_tool_name(self) -> dict[str, list[str]]:
+        """Map tool names to their tags.
+
+        Tool configurations are keyed by the registry's tool name while a skill is named after
+        the tool spec's name, so both are registered to keep the lookup working either way.
+
+        Returns:
+            Dictionary mapping tool name to the tool's list of tags.
+        """
+        tags_by_tool: dict[str, list[str]] = {}
+        for tool_name, tool in self.strands_agent.tool_registry.get_all_tools().items():
+            tags = list(tool.tags)
+            tags_by_tool[tool_name] = tags
+            spec_name = tool.tool_spec.get("name")
+            if isinstance(spec_name, str):
+                tags_by_tool.setdefault(spec_name, tags)
+        return tags_by_tool
 
     @property
     def agent_card_url(self) -> str:
@@ -215,6 +293,8 @@ class A2AServer:
     @agent_card_url.setter
     def agent_card_url(self, url: str) -> None:
         """Override the URL advertised in the AgentCard.
+
+        Set this before calling ``to_starlette_app``/``to_fastapi_app``.
 
         Args:
             url: The URL to advertise in the AgentCard.
@@ -230,10 +310,36 @@ class A2AServer:
     def agent_skills(self, skills: list[AgentSkill]) -> None:
         """Set the list of skills this agent provides.
 
+        Set this before calling ``to_starlette_app``/``to_fastapi_app``.
+
         Args:
             skills: A list of AgentSkill objects to set for this agent.
         """
         self._agent_skills = skills
+
+    def _a2a_routes(self, app_kwargs: dict[str, Any]) -> tuple[list[BaseRoute], list[BaseRoute]]:
+        """Build the agent card and JSON-RPC routes, consuming their path keys from ``app_kwargs``.
+
+        ``agent_card_url`` and ``rpc_url`` place the card and the JSON-RPC endpoint, as in the
+        ``build()`` of a2a-sdk 0.3. The card is also served at the path older clients probe when
+        it sits at the well-known path. ``extended_agent_card_url`` is accepted for the same calls
+        and adds no route: this server does not offer an extended card.
+
+        Returns:
+            The agent card routes and the JSON-RPC routes.
+        """
+        agent_card_url = app_kwargs.pop("agent_card_url", AGENT_CARD_WELL_KNOWN_PATH)
+        rpc_url = app_kwargs.pop("rpc_url", "/")
+        app_kwargs.pop("extended_agent_card_url", None)
+
+        card = self.public_agent_card
+        card_routes: list[BaseRoute] = [*create_agent_card_routes(card, card_url=agent_card_url)]
+        if agent_card_url == AGENT_CARD_WELL_KNOWN_PATH:
+            card_routes.extend(create_agent_card_routes(card, card_url=_LEGACY_AGENT_CARD_PATH))
+        jsonrpc_routes: list[BaseRoute] = [
+            *create_jsonrpc_routes(self.request_handler, rpc_url=rpc_url, enable_v0_3_compat=True)
+        ]
+        return card_routes, jsonrpc_routes
 
     def to_starlette_app(self, *, app_kwargs: dict[str, Any] | None = None) -> Starlette:
         """Create a Starlette application for serving this agent via HTTP.
@@ -243,13 +349,21 @@ class A2AServer:
 
         Args:
             app_kwargs: Additional keyword arguments to pass to the Starlette constructor.
+                ``agent_card_url`` and ``rpc_url`` set the paths of the agent card and of the
+                JSON-RPC endpoint, and ``routes`` are served next to the A2A routes.
 
         Returns:
             Starlette: A Starlette application configured to serve this agent.
         """
-        a2a_app = A2AStarletteApplication(agent_card=self.public_agent_card, http_handler=self.request_handler).build(
-            **app_kwargs or {}
-        )
+        if A2A_V1:
+            starlette_kwargs = dict(app_kwargs or {})
+            card_routes, jsonrpc_routes = self._a2a_routes(starlette_kwargs)
+            routes = [*(starlette_kwargs.pop("routes", None) or []), *card_routes, *jsonrpc_routes]
+            a2a_app = Starlette(routes=routes, **starlette_kwargs)
+        else:
+            a2a_app = A2AStarletteApplication(
+                agent_card=self.public_agent_card, http_handler=self.request_handler
+            ).build(**app_kwargs or {})
 
         if self.mount_path:
             # Create parent app and mount the A2A app at the specified path
@@ -268,13 +382,21 @@ class A2AServer:
 
         Args:
             app_kwargs: Additional keyword arguments to pass to the FastAPI constructor.
+                ``agent_card_url`` and ``rpc_url`` set the paths of the agent card and of the
+                JSON-RPC endpoint, and ``routes`` are served next to the A2A routes.
 
         Returns:
             FastAPI: A FastAPI application configured to serve this agent.
         """
-        a2a_app = A2AFastAPIApplication(agent_card=self.public_agent_card, http_handler=self.request_handler).build(
-            **app_kwargs or {}
-        )
+        if A2A_V1:
+            fastapi_kwargs = dict(app_kwargs or {})
+            card_routes, jsonrpc_routes = self._a2a_routes(fastapi_kwargs)
+            a2a_app = FastAPI(**fastapi_kwargs)
+            add_a2a_routes_to_fastapi(a2a_app, agent_card_routes=card_routes, jsonrpc_routes=jsonrpc_routes)
+        else:
+            a2a_app = A2AFastAPIApplication(agent_card=self.public_agent_card, http_handler=self.request_handler).build(
+                **app_kwargs or {}
+            )
 
         if self.mount_path:
             # Create parent app and mount the A2A app at the specified path
@@ -302,8 +424,10 @@ class A2AServer:
         Args:
             app_type: The type of application to serve, either "fastapi" or "starlette".
                 Defaults to "starlette".
-            host: The host address to bind the server to. Defaults to "0.0.0.0".
-            port: The port number to bind the server to. Defaults to 9000.
+            host: The host address to bind the server to. Defaults to the constructor's ``host``,
+                "127.0.0.1" unless set there.
+            port: The port number to bind the server to. Defaults to the constructor's ``port``,
+                9000 unless set there.
             **kwargs: Additional keyword arguments to pass to uvicorn.run.
         """
         # Update host/port if overridden, and recalculate URLs if http_url wasn't explicitly set

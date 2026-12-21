@@ -275,6 +275,10 @@ fn on_failure<E>(
 
 /// Runs the handlers for one event (`_dispatch`): a cancel short-circuits, guidance accumulates
 /// and is applied once at the end, transforms apply in place so later handlers see them.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+)]
 async fn dispatch<E: Send, L: Lifecycle<E>>(handlers: &Handlers, event: &mut E) -> std::result::Result<(), BoxError> {
     let method = L::METHOD;
     tracing::debug!("event=<{method}> | dispatching to {} handler(s)", handlers.len());

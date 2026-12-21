@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 import { playwright } from '@vitest/browser-playwright'
 import * as path from 'node:path'
 import { fileURLToPath } from 'url'
@@ -12,8 +12,16 @@ if (process.platform === 'win32') {
   coverageExclude.push('src/vended-tools/bash/**')
 }
 
+// With `STRANDS_TEST_A2A_V0=1` the A2A tests run against `@a2a-js/sdk` 0.3: the files of the other major do not load.
+const a2aOtherMajor = process.env.STRANDS_TEST_A2A_V0 === '1' ? '*.v1.test.*' : '*.v0_3.test.*'
+const a2aExclude = [...configDefaults.exclude, `src/**/__tests__/**/${a2aOtherMajor}`]
+
 export default defineConfig({
+  // The browser projects prebundle dependencies, so each major keeps its own prebundle cache.
+  ...(process.env.STRANDS_TEST_A2A_V0 === '1' && { cacheDir: 'node_modules/.vite-a2a-v0' }),
   test: {
+    // A separate transform cache, so modules resolved against one major are not reused for the other.
+    ...(process.env.STRANDS_TEST_A2A_V0 === '1' && { fsModuleCachePath: '../node_modules/.vitest-cache-a2a-v0' }),
     unstubEnvs: true,
     // vitest 5 defaults this to true, which would wipe spies set up in beforeAll between tests.
     clearMocks: false,
@@ -35,6 +43,7 @@ export default defineConfig({
       {
         test: {
           setupFiles: ['./src/__fixtures__/register-node-defaults.ts'],
+          exclude: a2aExclude,
           include: [
             'src/**/__tests__/**/*.test.ts',
             'src/**/__tests__/**/*.test.node.ts',
@@ -48,7 +57,8 @@ export default defineConfig({
           // test still fails after the retries and holds the gate.
           retry: 2,
           typecheck: {
-            enabled: true,
+            // The type tests are written against the 1.x types of `@a2a-js/sdk`.
+            enabled: process.env.STRANDS_TEST_A2A_V0 !== '1',
             tsconfig: 'src/tsconfig.json',
             include: ['src/**/__tests__**/*.test-d.ts'],
           },
@@ -56,6 +66,7 @@ export default defineConfig({
       },
       {
         test: {
+          exclude: a2aExclude,
           include: [
             'src/**/__tests__/**/*.test.ts',
             'src/**/__tests__/**/*.test.browser.ts',

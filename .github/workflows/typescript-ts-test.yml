@@ -61,3 +61,60 @@ jobs:
 
       - name: Test packaging
         run: npm run test:package
+
+  # The `@a2a-js/sdk` peer accepts 0.3 and 1.x. The job above runs on 1.x, the devDependency; this one
+  # installs 0.3 and runs the A2A unit tests against it.
+  test-a2a-v0:
+    name: Test A2A on @a2a-js/sdk 0.3
+    permissions:
+      contents: read
+    runs-on: strands-agents_ubuntu-latest_4-core
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      # An app that bundles Strands with esbuild must build and run on either major, so the same small
+      # app runs once on 1.x here and once on 0.3 below.
+      - name: Bundle and run an A2A app on @a2a-js/sdk 1.x
+        working-directory: strands-ts
+        run: node test/packages/a2a-bundle/check.mjs
+
+      # The lockfile pins 0.3 under the alias `@a2a-js/sdk-v0`; it replaces the 1.x copy in place. The
+      # package was built on 1.x, the way it is published.
+      - name: Switch to @a2a-js/sdk 0.3
+        run: |
+          rm -rf node_modules/@a2a-js/sdk
+          cp -R node_modules/@a2a-js/sdk-v0 node_modules/@a2a-js/sdk
+          node -e "const v = JSON.parse(require('fs').readFileSync('node_modules/@a2a-js/sdk/package.json', 'utf8')).version; if (!v.startsWith('0.3.')) throw new Error('expected @a2a-js/sdk 0.3, got ' + v); console.log('@a2a-js/sdk', v)"
+
+      - name: Run the A2A unit tests
+        working-directory: strands-ts
+        timeout-minutes: 10
+        env:
+          STRANDS_TEST_A2A_V0: '1'
+        run: npx vitest run --project unit-node src/a2a src/vended-tools/a2a-client
+
+      - name: Bundle and run an A2A app on @a2a-js/sdk 0.3
+        working-directory: strands-ts
+        run: node test/packages/a2a-bundle/check.mjs
+
+      # A project on 0.3 that type-checks its libraries reads the published A2A declarations.
+      - name: Type-check the A2A declarations from a 0.3 project
+        working-directory: strands-ts
+        run: npx tsc -p test/packages/a2a-types/tsconfig.json
