@@ -27,6 +27,7 @@ from strands.agent.conversation_manager.sliding_window_conversation_manager impo
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
 from strands.hooks import (
+    AfterModelCallEvent,
     AfterToolsEvent,
     BeforeInvocationEvent,
     BeforeModelCallEvent,
@@ -48,6 +49,7 @@ from strands.types.exceptions import (
     CheckpointException,
     ConcurrencyException,
     ContextWindowOverflowException,
+    EmptyToolUseException,
     EventLoopException,
 )
 from strands.types.session import Session, SessionAgent, SessionMessage, SessionType
@@ -813,7 +815,9 @@ def test_agent__call__retry_with_overwritten_tool(mock_model, agent, tool, agene
         ),
     ],
 )
-def test_agent__call__retries_tool_use_that_names_no_tool(glitch_deltas, mock_model, agent, agenerator):
+def test_agent__call__retries_tool_use_that_names_no_tool(
+    glitch_deltas, mock_model, agent, agenerator, callback_handler
+):
     usage = {
         "metadata": {"usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, "metrics": {"latencyMs": 100}}
     }
@@ -850,6 +854,8 @@ def test_agent__call__retries_tool_use_that_names_no_tool(glitch_deltas, mock_mo
         "totalTokens": 15 * calls,
     }
     assert agent.event_loop_metrics.accumulated_metrics["latencyMs"] == 100 * calls
+    # Re-asks do not back off, so no throttle event reaches the callback handler.
+    assert not any("event_loop_throttled_delay" in call.kwargs for call in callback_handler.call_args_list)
     assert result.message["content"] == [{"text": "the vault code is 4417"}]
     assert agent.messages == [
         {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
@@ -913,14 +919,14 @@ def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_raises_event_loop_
     prior_turn, glitch, mock_model, agent, agenerator, user
 ):
     first_reply, (assistant_block, user_block) = prior_turn
-    mock_model.mock_stream.side_effect = [agenerator(first_reply), *(agenerator(glitch) for _ in range(3))]
+    # The default ModelRetryStrategy makes 6 attempts.
+    mock_model.mock_stream.side_effect = [agenerator(first_reply), *(agenerator(glitch) for _ in range(6))]
 
     with pytest.raises(EventLoopException) as caught:
         agent("test message", structured_output_model=type(user), limits={"structured_output_attempts": 3})
 
-    assert isinstance(caught.value.original_exception, ValueError)
-    assert "no toolUse block" in str(caught.value.original_exception)
-    assert mock_model.mock_stream.call_count == 4
+    assert isinstance(caught.value.original_exception, EmptyToolUseException)
+    assert mock_model.mock_stream.call_count == 7
     assert agent.messages == [
         {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
         {
@@ -931,6 +937,44 @@ def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_raises_event_loop_
         },
         {"role": "user", "content": [user_block], "tracking_id": unittest.mock.ANY},
     ]
+
+
+def test_agent__call__tool_use_names_no_tool_without_retry_strategy_raises(glitch, mock_model, agenerator):
+    mock_model.mock_stream.side_effect = [agenerator(glitch)]
+    agent = Agent(model=mock_model, retry_strategy=None)
+
+    with pytest.raises(EmptyToolUseException):
+        agent("test message")
+
+    assert mock_model.mock_stream.call_count == 1
+    assert agent.messages == [{"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY}]
+
+
+def test_agent__call__hook_that_strips_tool_use_raises_without_retry(mock_model, agenerator, tool_decorated):
+    mock_model.mock_stream.side_effect = [
+        agenerator(
+            [
+                {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "tool_decorated"}}}},
+                {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"random_string": "abc"}'}}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "tool_use"}},
+            ]
+        )
+    ]
+    agent = Agent(model=mock_model, tools=[tool_decorated])
+
+    def redact(event: AfterModelCallEvent) -> None:
+        if event.stop_response is not None:
+            event.stop_response.message["content"] = [{"text": "[redacted]"}]
+
+    agent.add_hook(redact, AfterModelCallEvent)
+
+    with pytest.raises(ValueError, match="after the AfterModelCallEvent hooks ran") as caught:
+        agent("test message")
+
+    assert not isinstance(caught.value, EmptyToolUseException)
+    assert mock_model.mock_stream.call_count == 1
+    assert agent.messages == [{"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY}]
 
 
 def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_recovers(

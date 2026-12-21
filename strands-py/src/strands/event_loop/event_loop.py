@@ -58,6 +58,7 @@ from ..types.content import ContentBlock, Message, Messages, _ensure_tracking_id
 from ..types.event_loop import Metrics, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
+    EmptyToolUseException,
     EventLoopException,
     MaxTokensReachedException,
     StructuredOutputException,
@@ -79,7 +80,6 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 6
 INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
-_MAX_EMPTY_TOOL_USE_RETRIES = 2
 
 # Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
 _REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
@@ -642,13 +642,13 @@ async def _handle_model_execution(
 
     Raises:
         ModelThrottledException: If max retry attempts are exceeded.
+        EmptyToolUseException: If the model stops with tool_use and no toolUse block and the call is not retried.
         Exception: Any other model execution errors.
     """
     # Create a trace for the stream_messages call
     stream_trace = Trace("stream_messages", parent_id=cycle_trace.id)
     cycle_trace.add_child(stream_trace)
 
-    empty_tool_use_attempts = 0
     is_retry_attempt = False
     stop_reason: StopReason
     message: Message
@@ -817,6 +817,11 @@ async def _handle_model_execution(
                 "metrics": metrics,
             }
 
+            if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+                # Meter the chain result, which middleware may have produced without calling the terminal.
+                finished_call.stop_event = stop_event
+                raise EmptyToolUseException()
+
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
@@ -850,19 +855,6 @@ async def _handle_model_execution(
                 attempt_count = after_model_call_event._next_attempt_count()
                 is_retry_attempt = True
                 continue  # Retry the model call
-
-            if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
-                empty_tool_use_attempts += 1
-                if empty_tool_use_attempts <= _MAX_EMPTY_TOOL_USE_RETRIES:
-                    agent.event_loop_metrics.update_usage(usage)
-                    agent.event_loop_metrics.update_metrics(metrics)
-                    logger.warning(
-                        "attempt=<%s> | tool_use stop with no toolUse blocks | retrying the model call",
-                        empty_tool_use_attempts,
-                    )
-                    is_retry_attempt = True
-                    attempt_count += 1
-                    continue
 
             if stop_reason == "max_tokens":
                 message = recover_message_on_max_tokens_reached(message)
@@ -910,13 +902,13 @@ async def _handle_model_execution(
             yield ForceStopEvent(reason=e)
             raise e
 
-    # Raised outside the loop so the model call's except handler cannot fire a second AfterModelCallEvent.
+    # A hook removed every toolUse block; raised outside the loop so no second AfterModelCallEvent fires.
     if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
         agent.event_loop_metrics.update_usage(usage)
         agent.event_loop_metrics.update_metrics(metrics)
         no_tool_error = ValueError(
-            f'Model returned stop_reason "tool_use" but the response contains no toolUse block in '
-            f"{empty_tool_use_attempts} attempts. The reply was discarded rather than reported as a completed turn."
+            'Model returned stop_reason "tool_use" but the response contains no toolUse block after the '
+            "AfterModelCallEvent hooks ran. The reply was discarded rather than reported as a completed turn."
         )
         yield ForceStopEvent(reason=no_tool_error)
         raise no_tool_error

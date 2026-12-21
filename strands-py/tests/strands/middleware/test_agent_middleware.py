@@ -860,3 +860,30 @@ def test_terminal_streams_context_model_override():
 
     assert result.message["content"][0]["text"] == "B"
     model_a.stream.assert_not_called()
+
+
+def test_short_circuit_meters_discarded_empty_tool_use_replies(model, monkeypatch):
+    """Each empty tool use reply a middleware returns is metered, like the one that ends the turn."""
+    monkeypatch.setattr("strands.retry.model_retry_strategy.asyncio.sleep", AsyncMock())
+    agent = Agent(model=model, callback_handler=None)
+    replies = iter(
+        [
+            ("tool_use", [{"text": "looking it up"}]),
+            ("tool_use", [{"text": "looking it up"}]),
+            ("end_turn", [{"text": "Cached"}]),
+        ]
+    )
+
+    async def cached(context, next_fn):
+        stop_reason, content = next(replies)
+        msg = {"role": "assistant", "content": content}
+        yield ModelStopReason(
+            stop_reason, msg, Usage(inputTokens=10, outputTokens=5, totalTokens=15), Metrics(latencyMs=100)
+        )
+
+    agent.add_middleware(InvokeModelStage, cached)
+    result = agent("test")
+
+    assert result.message["content"] == [{"text": "Cached"}]
+    assert agent.event_loop_metrics.accumulated_usage["totalTokens"] == 45
+    assert agent.event_loop_metrics.accumulated_metrics["latencyMs"] == 300
