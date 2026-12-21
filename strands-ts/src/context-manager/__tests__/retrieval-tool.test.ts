@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from '../retrieval-tool.js'
 import { Archive } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
@@ -82,7 +82,7 @@ describe('retrieval tool', () => {
 
     await expect(invoke(retrievalTool, { reference: '[ref: nonexistent]' })).rejects.toThrow(
       'reference not found: [ref: nonexistent]. Pass only the <id> from the placeholder\'s "[ref: <id>]". ' +
-        'If that is what you passed, the content is unavailable — do not retry.'
+        'If that is what you passed, search without a reference to find the id holding the content.'
     )
   })
 
@@ -325,7 +325,7 @@ describe('retrieval tool', () => {
 
       expect(result.status).toBe('error')
       expect((result.content[0] as TextBlock).text).toContain('reference not found: tu-old_0')
-      expect((result.content[0] as TextBlock).text).toContain('do not retry')
+      expect((result.content[0] as TextBlock).text).toContain('search without a reference')
     })
 
     it('reports a stored placeholder as an error', async () => {
@@ -707,6 +707,18 @@ describe('retrieval tool', () => {
       )
     })
 
+    it('lists the archive once, not once per reference', async () => {
+      // A reference's keys are one group of a single listing. Asking per reference costs a listing each,
+      // which is quadratic in the size of the archive on a storage that walks a tree to answer one.
+      const storage = new InMemoryStorage()
+      const archive = await archiveWith(storage)
+      using listSpy = vi.spyOn(storage, 'list')
+
+      await invoke(createRetrievalTool(archive), { pattern: 'pool' })
+
+      expect(listSpy).toHaveBeenCalledTimes(1)
+    })
+
     describe('by query', () => {
       it('searches every offloaded entry and names the references that match', async () => {
         const archive = await archiveWith(new InMemoryStorage())
@@ -720,13 +732,14 @@ describe('retrieval tool', () => {
       })
 
       it('orders the references the way the configured search strategy ranks them', async () => {
-        const keys: string[] = []
+        const prefix = 'context/test-session/scopes/agent/test-agent/'
+        let listed: string[] = []
         const strategy: SearchStrategy = {
           search: async (storage) => {
-            keys.push(...(await storage.list('')))
+            listed = await storage.list('')
             return [
-              { key: 'tool-b_0', score: 0.9 },
-              { key: 'tool-a_0', score: 0.5 },
+              { key: `${prefix}tool-c_0`, score: 0.9 },
+              { key: `${prefix}tool-a_0`, score: 0.5 },
             ]
           },
         }
@@ -734,12 +747,11 @@ describe('retrieval tool', () => {
 
         const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
 
-        // A strategy is handed the archive's own scope, so it both sees and returns archive-relative keys.
-        expect(keys).toStrictEqual(['tool-a_0', 'tool-b_0', 'tool-c_0'])
-        expect(result.indexOf('[ref: tool-b] showing 0 of 0')).toBeLessThan(
-          result.indexOf('[ref: tool-a] showing 1 of 1')
-        )
-        expect(result).not.toContain('tool-c')
+        // A strategy is handed the backend itself, so it both sees and returns backend-absolute keys, and
+        // the archive's view maps the results back to its own root. Ranked by relevance, tool-a comes first.
+        expect(listed).toContain(`${prefix}tool-a_0`)
+        expect(result.indexOf('[ref: tool-c]')).toBeLessThan(result.indexOf('[ref: tool-a]'))
+        expect(result).not.toContain('tool-b')
       })
 
       it('falls back to a keyword scan when the search strategy fails', async () => {
@@ -799,7 +811,10 @@ describe('retrieval tool', () => {
           pattern: 'ECONNREFUSED',
         })
 
-        expect(result).toBe("No offloaded content matches query 'connection pool exhausted' matching /ECONNREFUSED/.")
+        expect(result).toBe(
+          "No offloaded content answering query 'connection pool exhausted' also matches /ECONNREFUSED/. " +
+            'Drop the pattern to see what the query alone finds.'
+        )
       })
     })
 
@@ -836,6 +851,20 @@ describe('retrieval tool', () => {
         expect(result.indexOf('[ref: tool-many] showing 3 of 3 sections')).toBeLessThan(
           result.indexOf('[ref: tool-one] showing 1 of 1 section')
         )
+      })
+
+      it('shows the passage holding the most matching lines first', async () => {
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        const filler = Array.from({ length: 20 }, (_, index) => `row ${index}`)
+        const lines = ['one timeout', ...filler, 'timeout', 'timeout', 'timeout', ...filler]
+        await archive.storeMessage(toolResult('tool-dense', lines.join('\n')))
+
+        // Budgeted for one of the two sections, so which one it is says how they were ranked.
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timeout', max_tokens: 180 })) as string
+
+        expect(result).toContain('showing 1 of 2 sections')
+        expect(result).toContain('| timeout')
+        expect(result).not.toContain('| one timeout')
       })
 
       it('says so when nothing matches', async () => {
