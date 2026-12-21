@@ -494,14 +494,18 @@ languageToggle: false
 ---
 ```
 
-Most pages don't need it. `src/util/language-toggle-visibility.ts` already hides
-the toggle on pages that read the same in every SDK language: the blog, the
-changelog (which has its own language filter), the FAQ, the single-example
-product pages, and the imported Box, Decider, and Stash docs. Two kinds of page
-keep it anyway: docs routes written for one SDK (a path segment such as
-`python/`), and blog posts with SDK language tabs. Set the field only when a page
-differs from its section. Hiding drops the visible control only; the language
-preference script still runs.
+Most pages don't need it. Only multi-language products have an SDK language:
+`MULTI_LANGUAGE_PRODUCTS` in `src/util/multi-language-pages.ts` (Harness, Harness SDK, Shell, Evals,
+by their navbar `basePath`), with their landing pages, plus the homepage,
+examples, integrations, learning, and contribute. There a path segment such as
+`quickstart/python/` sets the page language, and the toggle shows. Everywhere
+else (Box, Stash, Decider, the blog, the changelog, standalone pages) there is
+no page language, the toggle is hidden, and no stored language hides the page
+body, even when a segment such as Box's `reference/python/` names a language.
+`languages` and `unsupportedLanguages` frontmatter has no effect there.
+Blog posts with SDK language tabs keep the toggle. Set the field only when a
+page differs from its section. Hiding drops the visible control only; the
+language preference script still runs.
 
 ### `community`
 

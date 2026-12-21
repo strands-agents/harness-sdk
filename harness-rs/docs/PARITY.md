@@ -1,6 +1,6 @@
 # Parity map: harness-ts specs to Rust tests
 
-Baseline: harness-ts at `d6c5fae7c`. One section per harness-ts spec file; `Ported` counts TS `it(...)` cases (the tool and
+Counts follow harness-ts in this checkout, as in the strands-ts map. One section per harness-ts spec file; `Ported` counts TS `it(...)` cases (the tool and
 plugin sections count each `it.each` row; the core sections, `prompt.test.ts` to `agent.test.ts`, count an `it.each`
 table once)
 with a Rust test of the same intent, and `Gaps` lists the cases not ported and why. Paths are relative to
@@ -17,8 +17,11 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/file-tools.test.ts`
 
 - Rust tests: `tools/file_tools/tests.rs`
-- Ported / total: 31 / 31
-- Gaps: The `it.each` tables are one test each. Rust adds the past-the-end text and the spec check
+- Ported / total: 48 / 49
+- Gaps:
+  - The `it.each` tables are one test each.
+  - Rust adds the past-the-end text and the spec check.
+  - Not ported yet: "defaults to a text placeholder for Bedrock Grok"
 
 ### `tools/shell.test.ts`
 
@@ -29,12 +32,12 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `tools/web-fetch.test.ts`
 
 - Rust tests: `tools/web_fetch/tests.rs`
-- Ported / total: 27 / 27
+- Ported / total: 36 / 36
 - Gaps:
   - The summarizer is a `MockModel`, the direct transport and the end-to-end run use local TCP servers.
   - "rejects an unknown transport" asserts the serde rejection.
-  - Rust adds the TTL expiry and the `aux_model` fallback, and ports the binary-body marker cases TS added after the
-    baseline (each `it.each` table loops in one test)
+  - Each binary-body marker `it.each` table loops in one test.
+  - Rust adds the TTL expiry and the `aux_model` fallback
 
 ### `tools/web-search.test.ts`
 
@@ -86,7 +89,7 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `plugins/environment.test.ts`
 
 - Rust tests: `plugins/environment/tests.rs`, `agent/tests.rs` (`builtin_plugins`)
-- Ported / total: 11 / 11
+- Ported / total: 12 / 12
 - Gaps: "reports the real working directory" uses the test process's directory (changing it would race other tests).
   Rust adds the depth limit and an agent-level injection
 
@@ -99,41 +102,32 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `models.test.ts`
 
 - Rust tests: `models/tests.rs`, `model_info/tests.rs`
-- Ported / total: 108 / 119
+- Ported / total: 119 / 129
 - Gaps:
   - TS reads the built model's `getConfig()`; Rust asserts the `ModelPlan` the provider is built from, and builds each
     provider once.
   - Not ported: the region fallback to the AWS config, the endpoint-override table and the `AWS_BEARER_TOKEN_BEDROCK`
-    case, which the AWS SDK resolves inside `AnthropicModel::bedrock` (see DIVERGENCES); the `google` and `litellm`
-    cases (`maps google auto`, `uses the google model id directly`, the `googleSearch` pair, and "builds litellm with
-    explicit caching and sets no cacheConfig";
-    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers); "does not warn when caching is
-    supported for litellm" is ported on a Bedrock Mantle model, `does_not_warn_when_caching_is_supported`), replaced by
-    the Rust `not supported in Rust yet` error; the `google` rows of mixed tables are dropped.
+    case, which the AWS SDK resolves inside `AnthropicModel::bedrock` (see DIVERGENCES); the `google` cases
+    (`maps google auto`, `uses the google model id directly` and the `googleSearch` pair;
+    [RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)), replaced by the Rust
+    `not supported in Rust yet` error; the `google` rows of mixed tables are dropped.
   - The `AWS_REGION` case asserts the planned region.
-  - Rust adds the feature-disabled error, the unknown-provider text and `supports_thinking` for the providers Rust does
-    not build yet.
+  - Rust adds the feature-disabled error, the unknown-provider text, `supports_thinking` for `google`, and the Ollama
+    and LiteLLM base URL, provider caching and `web_fetch` summarizer cases.
   - Not ported, because AgentCore web search is chosen from the model string only (see DIVERGENCES): "is true for a
     BedrockModel instance and false for another Model", "covers every Bedrock API: Anthropic Bedrock/Mantle clients and
     OpenAI bedrockMantleConfig" (its string assertions are in `web_search_kind_names_the_backend`) and "is true for an
     all-Bedrock ModelRouter and false for a mixed one"; `web_search_kind_names_the_backend` drops the `BedrockModel`
-    instance line. 3 further cases TS added by `d6c5fae7c` are not counted as ported yet.
-  - After the pin, [#6472](https://github.com/strands-agents/harness-sdk/pull/6472) adds GPT-6.2 Astra and Sol to the
-    Bedrock no-none case (`resolves_bedrock_gpt_effort_without_none`), and
-    [#6696](https://github.com/strands-agents/harness-sdk/pull/6696) adds "resolves GPT-6 effort without none or minimal
-    on OpenAI" and "keeps none and minimal for default OpenAI models"
-    (`resolves_gpt_6_effort_without_none_or_minimal_on_openai`, `keeps_none_and_minimal_for_default_openai_models`);
-    these are ported and not counted until the pin moves
+    instance line.
+  - The two Ergo `supportsMedia` cases are one test, `is_false_for_ergo_on_bedrock_converse`, which checks the instance
+    case on a mock model with the Ergo id.
 
 ### `model-info.test.ts`
 
 - Rust tests: `model_info/tests.rs`
-- Ported / total: 5 / 5
-- Gaps:
-  - "reads a copy equal to the shared data" checks the data `build.rs` embeds against `shared/model-info.json`; "matches
-    the same entry as the SDK" compares with `AnthropicModel`'s `model_info()`.
-  - The dated snapshot `it.each` of [#6497](https://github.com/strands-agents/harness-sdk/pull/6497), after the pin, is
-    ported (`resolves_a_dated_snapshot_to_its_model`) and not counted until the pin moves
+- Ported / total: 6 / 6
+- Gaps: "reads a copy equal to the shared data" checks the data `build.rs` embeds against `shared/model-info.json`;
+  "matches the same entry as the SDK" compares with `AnthropicModel`'s `model_info()`
 
 ### `openai-cache.test.ts`
 
@@ -150,11 +144,13 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `builtin-tools.test.ts`
 
 - Rust tests: `builtin_tools/tests.rs`, `config/tests.rs`
-- Ported / total: 16 / 22
-- Gaps: Typed options make six checks on untyped input compile errors (an unknown key in a mapping, a config object on
-  `write`/`edit`, an unknown config key, a non-boolean value or `*`, a non-list non-mapping value); their JSON forms are
-  rejected by the portable config schema, tested in `config/tests.rs` (`builtin_tool_config_keys`) with the schema's
-  messages
+- Ported / total: 16 / 23
+- Gaps:
+  - Typed options make six checks on untyped input compile errors (an unknown key in a mapping, a config object on
+    `write`/`edit`, an unknown config key, a non-boolean value or `*`, a non-list non-mapping value); their JSON forms
+    are rejected by the portable config schema, tested in `config/tests.rs` (`builtin_tool_config_keys`) with the
+    schema's messages.
+  - Not ported yet: "leaves process lifecycle handlers with the embedding application"
 
 ### `interventions.test.ts`
 
@@ -214,16 +210,16 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 ### `agent.test.ts`
 
 - Rust tests: `agent/tests.rs`, `agent/tests/connected_mcp_delegates.rs`
-- Ported / total: 96 / 107
+- Ported / total: 96 / 110
 - Gaps:
   - TS reads the built agent's private fields; Rust asserts the `AgentConfig` `assemble` resolves and builds the agent
     where the behaviour shows (sandbox tool cleanup, session snapshots, archive retrieval).
   - The factory-spy tables run `assemble_with` on a recording factory.
   - The connected MCP cases (every server on a narrowed delegate, grandchildren) use an in-process rmcp server passed in
     `tools` as an `McpClient`; the client-handoff cases also run on unconnected clients.
-  - Not ported: four rejections of untyped input (an unknown name in a list or mapping, a config on `write`, an unknown
-    config key), which are compile errors; the `google` web-search case
-    ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)); the three `todo_write`
+  - Not ported: five rejections of untyped input (an unknown name in a list or mapping, a config on `write`, an unknown
+    config key, a bare string as a Background Tasks selector list), which are compile errors; the `google` web-search
+    case ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)); the three `todo_write`
     collision cases, since no built-in plugin vends a tool without the deprecated `todos`.
   - The AgentCore tool on bedrock is checked by name and, through the recording factory, by mode and the harness
     environment its region resolves from
@@ -231,7 +227,9 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
   - Not ported, because AgentCore web search is chosen from the model string only (see DIVERGENCES): "serves web_search
     on a BedrockModel instance from AgentCore, taking nothing from the model", "serves web_search from AgentCore for an
     AnthropicModel on a Bedrock client" and "serves web_search on an all-Bedrock ModelRouter and names the router when
-    it cannot", whose second half is `names_a_model_router_when_it_cannot_serve_web_search`
+    it cannot", whose second half is `names_a_model_router_when_it_cannot_serve_web_search`.
+  - Not ported yet: "is private when %s", "refuses a session folder that is a symbolic link before anything is
+    stashed"
 
 ### `integration/e2e.test.ts`
 

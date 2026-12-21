@@ -52,6 +52,21 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
     defaults to the agent's model
 - Wire impact: None
 
+## Decision models
+
+### `HttpDecisionModel` `auth` and `AWSSigV4Auth`
+
+- Difference: `auth` takes only an `httpx.Auth`, custom or pre-built (including multi-step flows such as
+  `httpx.DigestAuth`), and SigV4 is the `AWSSigV4Auth` class, an `httpx.Auth` that an httpx client calling a standard
+  SigV4 service can use too. Without `auth`, the `http_client`'s own `auth` runs. The model checks the endpoint at
+  construction but not the requests an auth flow sends, so a flow may send to plain http or set a header value that
+  httpx then quotes in its error. strands-ts takes a function over a `Request`, named `HttpDecisionModelAuth`, checks
+  the request it returns, and has a `sigV4Auth` function
+- Reason: `httpx.Auth` is how httpx clients authenticate, so a custom scheme is a small subclass and a pre-built one,
+  or SigV4 for another httpx client, needs no adapter. The caller writes or picks the auth, so the model leaves what
+  it sends to it ([#7313](https://github.com/strands-agents/harness-sdk/pull/7313))
+- Wire impact: None
+
 ## Errors
 
 ### No `ModelError` base class
@@ -61,7 +76,7 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   `botocore.ClientError`, provider-SDK errors) propagate as-is, and the SDK's own typed exceptions
   (`ContextWindowOverflowException`, `ModelThrottledException`, `ModelNetworkException`,
   `DecisionProviderResponseException`) are siblings with no shared parent. For the HTTP decision providers (TypeSafe,
-  Decisions API), catch every failure in one clause with `except (DecisionProviderResponseException,
+  Decisions API, `HttpDecisionModel`), catch every failure in one clause with `except (DecisionProviderResponseException,
   ModelThrottledException, ContextWindowOverflowException, httpx.HTTPError)`; `SageMakerDecisionModel` additionally
   propagates `botocore.exceptions.ClientError` and `BotoCoreError` (see its error table)
 - Reason: Python chose to let vendor exceptions propagate from day one; retro-fitting a base would either reparent live
@@ -94,6 +109,19 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   could make the call fail with an unknown tool ([#7146](https://github.com/strands-agents/harness-sdk/pull/7146)).
   strands-ts resolves the tool object once. No way to get the strands-ts behavior
 - Wire impact: None
+
+## A2A
+
+### Interrupt reason in the `input-required` text
+
+- Difference: The text part of an `input-required` message writes each reason with `str()` (`- approve: Need approval`)
+  and leaves out any falsy reason. strands-ts writes it with `JSON.stringify` (`- approve: "Need approval"`) and leaves
+  out only a `null` reason. Read the `interrupts` data part to get the same value from both servers
+- Reason: `JSON.stringify` is the usual way the strands-ts SDK turns a value into text. The strands-ts reason is a JSON
+  value, not `Any`, so the text has to show which JSON type it is, such as `"5"` for a string and `5` for a number
+  ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559),
+  [#7083](https://github.com/strands-agents/harness-sdk/issues/7083))
+- Wire impact: The A2A text part differs. The `interrupts` data part is the same
 
 ## Multi-agent
 
