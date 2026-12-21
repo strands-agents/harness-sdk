@@ -1,0 +1,8 @@
+name: SupaBird
+description: Draft, schedule and review posts on X, LinkedIn and more through SupaBird's hosted MCP server. Needs a SupaBird Pro or trial account.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/Farid18baku/supabird-mcp
+docsUrl: https://github.com/Farid18baku/supabird-mcp/blob/main/docs/integrations/strands.md
+addedDate: 2026-12-21
