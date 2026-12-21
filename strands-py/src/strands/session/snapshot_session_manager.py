@@ -23,6 +23,7 @@ import json
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args, runtime_checkable
+from weakref import WeakSet
 
 from .._async import run_async
 from .._identifier import Identifier, is_uuid7
@@ -110,6 +111,9 @@ _SESSIONS_NAMESPACE = "session"
 _SNAPSHOT_LATEST = "snapshot_latest.json"
 _IMMUTABLE_HISTORY = "immutable_history"
 _SNAPSHOT_REGEX = re.compile(r"snapshot_([\w-]+)\.json\Z")
+# Marks stateful snapshots whose ``messages`` were already filtered to pending-only turns at
+# capture time so restore skips the legacy acknowledged-turn heuristic.
+_PENDING_MESSAGES_ONLY_KEY = "pending_messages_only"
 
 # Cap concurrent deletes so a session with many immutable checkpoints does not spawn thousands
 # of simultaneous blocking storage calls (e.g. S3's per-object delete via asyncio.to_thread).
@@ -223,7 +227,11 @@ def _discard_acknowledged_messages(agent: LocalAgent, *, has_model_state: bool) 
         return
 
     last_acknowledged_idx = next(
-        (i for i in range(len(agent.messages) - 1, -1, -1) if _is_model_generated_assistant_message(agent.messages[i])),
+        (
+            index
+            for index in range(len(agent.messages) - 1, -1, -1)
+            if _is_model_generated_assistant_message(agent.messages[index])
+        ),
         -1,
     )
     if last_acknowledged_idx < 0:
@@ -351,6 +359,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         self._agent_archive: Archive | None = None
         # Per-agent tracking of messages acknowledged by a completed stateful model call so
         # mid-invocation snapshots omit server-acknowledged history while keeping unsent prompts.
+        self._tracked_agents: WeakSet[LocalAgent] = WeakSet()
         self._stateful_acknowledged_tracking_ids: dict[str, str] = {}
         self._stateful_expecting_model_message: set[str] = set()
         self._stateful_model_call_cancelled: set[str] = set()
@@ -372,7 +381,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         snapshot save/restore handlers.
         """
         # Restore must be synchronous — AgentInitializedEvent forbids async callbacks.
-        registry.add_callback(AgentInitializedEvent, lambda event: self.initialize(event.agent))
+        registry.add_callback(AgentInitializedEvent, self._on_agent_initialized)
 
         # Track stateful model acknowledgements across model calls so mid-invocation snapshots
         # strip only turns actually acknowledged by the provider.
@@ -638,10 +647,15 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         snapshot = _deserialize_snapshot(data)
         self._clear_stateful_tracking(agent.agent_id)
         agent.load_snapshot(snapshot)
-        if agent.model.stateful and agent.messages:
+        if agent.model.stateful and agent.messages and snapshot.data.get(_PENDING_MESSAGES_ONLY_KEY) is not True:
             _discard_acknowledged_messages(agent, has_model_state=bool(snapshot.data.get("model_state")))
         await self._restore_archive_data(agent, snapshot)
         return True
+
+    def _on_agent_initialized(self, event: AgentInitializedEvent) -> None:
+        """Track lifecycle-wired agents for capture-time filtering and restore latest state."""
+        self._tracked_agents.add(event.agent)
+        self.initialize(event.agent)
 
     def _clear_stateful_tracking(self, agent_id: str) -> None:
         """Clear in-flight stateful acknowledgement tracking for an agent."""
@@ -774,6 +788,27 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         elif save_latest or trigger_failed:
             await self._save_latest(agent)
 
+    def _filter_stateful_snapshot(self, agent: LocalAgent, snapshot: Snapshot) -> None:
+        """Omit acknowledged messages for a stateful model and mark pending-only snapshots."""
+        pending_only = agent in self._tracked_agents
+        last_ack_id = self._stateful_acknowledged_tracking_ids.get(agent.agent_id)
+        messages = snapshot.data.get("messages")
+        if last_ack_id and isinstance(messages, list):
+            ack_idx = next(
+                (
+                    index
+                    for index in range(len(messages) - 1, -1, -1)
+                    if messages[index].get("tracking_id") == last_ack_id
+                ),
+                -1,
+            )
+            if ack_idx >= 0:
+                snapshot.data["messages"] = messages[ack_idx + 1 :]
+            elif messages:
+                pending_only = False
+        if pending_only:
+            snapshot.data[_PENDING_MESSAGES_ONLY_KEY] = True
+
     def _capture(self, agent: LocalAgent) -> Snapshot:
         """Capture a full session snapshot including the system prompt.
 
@@ -781,19 +816,12 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         the goal plugin); session persistence includes it so a rehydrated agent behaves
         identically to the original. For stateful models, messages already acknowledged by
         a completed model call are omitted so only unsent messages are persisted alongside
-        ``model_state``.
+        ``model_state``, and snapshots from tracked agents are marked so restore preserves
+        those pending messages without running the legacy heuristic.
         """
         snapshot = agent.take_snapshot(preset="session", include=["system_prompt"])
         if agent.model.stateful:
-            last_ack_id = self._stateful_acknowledged_tracking_ids.get(agent.agent_id)
-            messages = snapshot.data.get("messages")
-            if last_ack_id and isinstance(messages, list):
-                ack_idx = next(
-                    (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("tracking_id") == last_ack_id),
-                    -1,
-                )
-                if ack_idx >= 0:
-                    snapshot.data["messages"] = messages[ack_idx + 1 :]
+            self._filter_stateful_snapshot(agent, snapshot)
         return snapshot
 
     # -- Archive integration --

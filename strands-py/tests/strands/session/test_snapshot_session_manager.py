@@ -41,6 +41,7 @@ from strands.models.openai_responses import OpenAIResponsesModel
 from strands.multiagent import GraphBuilder, Swarm
 from strands.multiagent.base import Status
 from strands.session.snapshot_session_manager import (
+    _PENDING_MESSAGES_ONLY_KEY,
     SnapshotSessionManager,
     _deserialize_snapshot,
     _multi_agent_latest_key,
@@ -1081,14 +1082,18 @@ def test_stateful_model_discards_restored_messages(storage):
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
-        agent = Agent(model=original, session_manager=manager, agent_id="a1")
-        # Persist a legacy snapshot containing a model-generated turn alongside model_state.
+        agent = Agent(model=original, agent_id="a1")
+        # Persist an unmarked legacy snapshot containing a model-generated turn alongside model_state.
         agent.messages = [
             {"role": "user", "content": [{"text": "hello"}]},
             {"role": "assistant", "content": [{"text": "hi"}], "metadata": dict(_MODEL_METADATA)},
         ]
         agent._model_state = {"response_id": "resp-123"}
         manager.sync_agent(agent)
+
+        raw = asyncio.run(storage.read(_on_disk_key("s1", "a1")))
+        assert raw is not None
+        assert _PENDING_MESSAGES_ONLY_KEY not in _deserialize_snapshot(raw).data
 
         manager_2 = SnapshotSessionManager("s1", storage=storage)
         agent_2 = Agent(model=_stateful_model("x"), session_manager=manager_2, agent_id="a1")
@@ -1102,15 +1107,17 @@ async def test_stateful_model_discards_acknowledged_turns_but_keeps_trailing_pen
     """Automatic and explicit restore drop legacy acknowledged turns while keeping trailing unsent messages."""
     original = _stateful_model("hi")
     try:
-        manager = SnapshotSessionManager("s1", storage=storage)
-        agent = Agent(model=original, session_manager=manager, agent_id="a1")
+        agent = Agent(model=original, agent_id="a1")
         agent.messages = [
             {"role": "user", "content": [{"text": "first"}]},
             {"role": "assistant", "content": [{"text": "reply"}], "metadata": dict(_MODEL_METADATA)},
             {"role": "user", "content": [{"text": "pending follow-up"}]},
         ]
         agent._model_state = {"response_id": "resp-123"}
-        manager.sync_agent(agent)
+        # Write a raw unmarked snapshot directly to storage to mirror pre-marker persisted snapshots.
+        legacy_snapshot = agent.take_snapshot(preset="session", include=["system_prompt"])
+        assert _PENDING_MESSAGES_ONLY_KEY not in legacy_snapshot.data
+        await storage.write(_on_disk_key("s1", "a1"), _serialize_snapshot(legacy_snapshot))
 
         with caplog.at_level(logging.WARNING):
             auto_agent = Agent(
@@ -1136,7 +1143,7 @@ async def test_stateful_model_preserves_pending_tool_result_after_acknowledged_t
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
-        agent = Agent(model=original, session_manager=manager, agent_id="a1")
+        agent = Agent(model=original, agent_id="a1")
         tool_result_msg = {
             "role": "user",
             "content": [{"toolResult": {"toolUseId": "call_1", "status": "success", "content": [{"text": "72F"}]}}],
@@ -1166,11 +1173,11 @@ async def test_stateful_model_preserves_pending_tool_result_after_acknowledged_t
 
 @pytest.mark.asyncio
 async def test_stateful_model_preserves_unsent_batch_when_model_state_is_empty(storage, caplog):
-    """With empty model_state, even an assistant message carrying metadata is preserved on both restore paths."""
+    """With empty model_state, even an unmarked legacy snapshot keeps an assistant message carrying metadata."""
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
-        agent = Agent(model=original, session_manager=manager, agent_id="a1")
+        agent = Agent(model=original, agent_id="a1")
         unsent_batch = [
             {"role": "user", "content": [{"text": "first"}]},
             {"role": "assistant", "content": [{"text": "copied reply"}], "metadata": dict(_MODEL_METADATA)},
@@ -1310,6 +1317,10 @@ async def test_openai_responses_preserves_unsent_multi_message_prompt_on_restore
         await initial_agent.invoke_async(prompt)
     assert initial_client.calls == []
     assert pre_send_bytes is not None
+    saved_snapshot = _deserialize_snapshot(pre_send_bytes)
+    assert (_PENDING_MESSAGES_ONLY_KEY in saved_snapshot.data) is stateful
+    if stateful:
+        assert saved_snapshot.data[_PENDING_MESSAGES_ONLY_KEY] is True
 
     expected_input = [
         {"role": "user", "content": [{"type": "input_text", "text": "first question"}]},
@@ -1345,8 +1356,19 @@ async def test_openai_responses_preserves_unsent_multi_message_prompt_on_restore
 
 
 @pytest.mark.asyncio
-async def test_openai_responses_stateful_preserves_unsent_multi_message_followup_after_completed_turn(storage, caplog):
-    """After a completed stateful turn, an unsent [user, assistant, user] batch keeps previous_response_id."""
+@pytest.mark.parametrize(
+    "assistant_metadata",
+    [None, dict(_MODEL_METADATA)],
+    ids=["plain_assistant", "assistant_with_usage_metadata"],
+)
+async def test_openai_responses_stateful_preserves_unsent_multi_message_followup_after_completed_turn(
+    storage, caplog, assistant_metadata
+):
+    """After a completed stateful turn, an unsent [user, assistant, user] batch keeps previous_response_id.
+
+    Including response-style ``metadata.usage`` on a caller-supplied assistant message must still preserve
+    all three unsent messages on both automatic and explicit restore.
+    """
     initial_client = _RecordingResponsesClient([("resp_done", "first answer")])
     snapshot_key = _on_disk_key("restart-followup-multi", "default")
     should_crash = False
@@ -1371,15 +1393,19 @@ async def test_openai_responses_stateful_preserves_unsent_multi_message_followup
     assert len(initial_client.calls) == 1
 
     should_crash = True
+    assistant_message: dict[str, object] = {"role": "assistant", "content": [{"text": "prefilled context"}]}
+    if assistant_metadata is not None:
+        assistant_message["metadata"] = dict(assistant_metadata)
     followup_batch = [
         {"role": "user", "content": [{"text": "turn 2 question"}]},
-        {"role": "assistant", "content": [{"text": "prefilled context"}]},
+        assistant_message,
         {"role": "user", "content": [{"text": "turn 2 final"}]},
     ]
     with pytest.raises(_AbortBeforeSend):
         await initial_agent.invoke_async(followup_batch)
     assert len(initial_client.calls) == 1
     assert pre_send_bytes is not None
+    assert _deserialize_snapshot(pre_send_bytes).data.get(_PENDING_MESSAGES_ONLY_KEY) is True
 
     expected_input = [
         {"role": "user", "content": [{"type": "input_text", "text": "turn 2 question"}]},
@@ -1540,6 +1566,10 @@ async def test_openai_responses_preserves_unsent_prompt_on_automatic_and_explici
         await initial_agent.invoke_async("first question")
     assert initial_client.calls == []
     assert pre_send_bytes is not None
+    saved_snapshot = _deserialize_snapshot(pre_send_bytes)
+    assert (_PENDING_MESSAGES_ONLY_KEY in saved_snapshot.data) is stateful
+    if stateful:
+        assert saved_snapshot.data[_PENDING_MESSAGES_ONLY_KEY] is True
 
     recorded_inputs: list[list[dict]] = []
     with caplog.at_level(logging.WARNING):
@@ -1903,7 +1933,7 @@ def test_stateful_model_restore_keeps_model_state(storage):
     original = _stateful_model("hi")
     try:
         manager = SnapshotSessionManager("s1", storage=storage)
-        agent = Agent(model=original, session_manager=manager, agent_id="a1")
+        agent = Agent(model=original, agent_id="a1")
         agent.messages = [
             {"role": "user", "content": [{"text": "hello"}]},
             {"role": "assistant", "content": [{"text": "hi"}], "metadata": dict(_MODEL_METADATA)},
