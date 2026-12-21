@@ -152,13 +152,30 @@ test('internal mode uses GitHub OIDC trust', () => {
 
   template.hasResourceProperties('AWS::IAM::Role', {
     AssumeRolePolicyDocument: {
-      Statement: Match.arrayWith([
-        Match.objectLike({
+      // Exact match, so any extra trust statement or condition fails the test.
+      Statement: Match.exact([
+        {
+          Effect: 'Allow',
           Action: 'sts:AssumeRoleWithWebIdentity',
           Principal: {
             Federated: Match.stringLikeRegexp('oidc-provider/token.actions.githubusercontent.com$'),
           },
-        }),
+          Condition: {
+            StringEquals: {
+              'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+              'token.actions.githubusercontent.com:sub': [
+                'repo:strands-agents/harness-sdk:environment:auto-approve',
+                'repo:strands-agents/harness-sdk:environment:manual-approval',
+                'repo:strands-agents/evals:environment:auto-approve',
+                'repo:strands-agents/evals:environment:manual-approval',
+                'repo:strands-agents/repo-a:environment:auto-approve',
+                'repo:strands-agents/repo-a:environment:manual-approval',
+                'repo:strands-agents/repo-b:environment:auto-approve',
+                'repo:strands-agents/repo-b:environment:manual-approval',
+              ],
+            },
+          },
+        },
       ]),
     },
   });

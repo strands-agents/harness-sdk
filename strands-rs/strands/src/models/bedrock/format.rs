@@ -981,7 +981,8 @@ fn step_back_to_text(content: &[JsonValue], index: usize) -> usize {
 /// Keeps a caller-placed cache point with the configured TTL and the placement rules. Returns
 /// `false` when nothing cacheable precedes it (or, on a model that takes a cache point only after
 /// text, no text does), so it was removed: Bedrock rejects a cache point with no content ahead of
-/// it.
+/// it. The caller then retries automatic placement, except after a leading document, where the
+/// blocks after the point are per-call content and no position ahead of them is legal.
 fn honor_placed_cache_point(
     content: &mut Vec<JsonValue>,
     placed_index: usize,
@@ -1026,6 +1027,7 @@ fn honor_placed_cache_point(
         return false;
     }
     if target == 0 {
+        // Nothing precedes the documents, so the point has nowhere legal to go ahead of the caller's boundary.
         tracing::warn!("msg_idx=<{message_index}> | dropped cache point ahead of a leading document");
         return false;
     }
@@ -1112,6 +1114,11 @@ fn place_last_user_cache_point(
             tracing::debug!("msg_idx=<{message_index}> | no content left to cache");
             return;
         }
+        if first > 0 && !rules.after_text_only {
+            // Only leading documents preceded the point, and the blocks after it are per-call content.
+            tracing::debug!("msg_idx=<{message_index}> | no position ahead of the caller's boundary");
+            return;
+        }
     }
     if rules.after_text_only {
         inject_nova_cache_points(messages, message_index, trailing_blocks, rules.conversation_points);
@@ -1133,15 +1140,14 @@ fn place_last_user_cache_point(
         honor_placed_cache_point(content, boundary, message_index, ttl, rules);
         return;
     }
-    match content.iter().position(is_non_pdf_document) {
-        None => content.push(point),
-        Some(0) => {
-            // A leading non-PDF document leaves no prefix to cache and Bedrock rejects it.
-            tracing::debug!("msg_idx=<{message_index}> | skipped cache point for leading non-PDF document");
-            return;
-        }
-        Some(index) => content.insert(index, point),
+    // At the end, stepped back over trailing non-PDF documents: Bedrock rejects a cache point
+    // directly after one.
+    let index = step_back_over_documents(content, content.len());
+    if index == 0 {
+        tracing::debug!("msg_idx=<{message_index}> | skipped cache point, message holds only non-PDF documents");
+        return;
     }
+    content.insert(index, point);
     tracing::debug!("msg_idx=<{message_index}> | added cache point to last user message");
 }
 

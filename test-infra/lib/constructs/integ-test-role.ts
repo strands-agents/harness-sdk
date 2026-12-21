@@ -31,14 +31,9 @@ export class IntegTestRole extends Construct {
     super(scope, id);
 
     // Public repos that need to assume this role. Keep in sync with CI workflows.
-    const publicRepos = [
-      'harness-sdk',
-      'tools',
-      'agent-builder',
-      'evals',
-      'sdk-python',
-      'sdk-typescript',
-    ];
+    const publicRepos = ['harness-sdk', 'evals'];
+    // CI jobs that assume this role must run in one of these GitHub environments.
+    const environments = ['auto-approve', 'manual-approval'];
     const privateRepos = props.internal
       ? requiredInternalEnv('STRANDS_TEST_INFRA_PRIVATE_REPOS').split(',')
       : [];
@@ -53,10 +48,8 @@ export class IntegTestRole extends Construct {
             {
               StringEquals: {
                 'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-              },
-              StringLike: {
-                'token.actions.githubusercontent.com:sub': [...publicRepos, ...privateRepos].map(
-                  (repo) => `repo:strands-agents/${repo}:*`,
+                'token.actions.githubusercontent.com:sub': [...publicRepos, ...privateRepos].flatMap(
+                  (repo) => environments.map((env) => `repo:strands-agents/${repo}:environment:${env}`),
                 ),
               },
             },

@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4616 (4570 unit, 46 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
+| TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
+| Ported cases | 4626 (4580 unit, 46 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -180,13 +180,12 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/models/__tests__/bedrock.test.ts`
 
 - Rust tests: `strands/src/models/bedrock/tests/`, `strands/src/models/thinking_binding.rs`
-- Ported / total: 320 / 357
+- Ported / total: 327 / 357
 - Not ported yet:
   - "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with their own
     signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
-    ModelThrottledError or ModelNetworkError", "places no fallback cache point after one dropped behind a leading
-    document"
+    ModelThrottledError or ModelNetworkError"
   - the GPT-5.6+ cache point cases of [#6548](https://github.com/strands-agents/harness-sdk/pull/6548): "caches the
     system prompt and the prompt that started a tool loop but not the tool definitions: %s", "keeps per-call text after
     a tool result out of the cached prefix", "drops every configured TTL and warns", "warns that an explicit toolsTTL
@@ -199,11 +198,6 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
     config", "keeps cache points on when the resend is rejected", "rethrows $name without resending or turning cache
     points off", "rethrows a cache point rejection for a request without cache points", "keeps the structured output
     mechanism when cache points are rejected"
-  - the non-PDF document cases of [#6538](https://github.com/strands-agents/harness-sdk/pull/6538): "inserts cache
-    point before a trailing non-PDF document", "inserts cache point before the trailing non-PDF documents, after a
-    PDF", "inserts cache point before a trailing run of non-PDF documents", "appends cache point after text that
-    follows a leading non-PDF document", "appends cache point after text that follows a non-PDF document", "skips cache
-    point when the message holds only non-PDF documents"
 - Won't port:
   - "lets the caller override requestTimeout" and the two handler-instance cases (Rust has one `request_timeout` and no
     handler instances)
@@ -244,7 +238,7 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
 - Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
-- Ported / total: 16 / 17
+- Ported / total: 17 / 18
 - Won't port: "throws without retrying when computeRetryDecision returns waitMs %s" (a `Duration` cannot be NaN,
   negative or infinite)
 
@@ -396,7 +390,9 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/agent/__tests__/agent.model-retry.test.ts`
 
 - Rust tests: `strands/tests/agent_model_retry.rs`
-- Ported / total: 12 / 12
+- Ported / total: 13 / 14
+- Won't port: "fails without retry when a hook strips the tool use from a reply" (`AfterModelCallEvent` hooks can't
+  change the reply)
 
 ### `src/agent/__tests__/agent.stateful-model.test.ts`
 
@@ -1455,7 +1451,7 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/agent/__tests__/agent.model-routing.test.ts`
 
 - Rust tests: `strands/tests/agent_model_routing.rs`, `strands/src/models/routing/router/tests.rs`
-- Ported / total: 10 / 10
+- Ported / total: 11 / 11
 
 ### `src/vended-plugins/skills/__tests__/skill.test.node.ts`
 
