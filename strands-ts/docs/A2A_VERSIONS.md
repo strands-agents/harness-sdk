@@ -25,7 +25,7 @@ installed major changes.
 
 ## Choosing a version
 
-The optional peer range is `^0.3.10 || ^1.0.0`. A fresh `npm install @a2a-js/sdk` gets the newest 1.x release.
+The optional peer range is `^0.3.10 || ^1.1.0`. A fresh `npm install @a2a-js/sdk` gets the newest 1.x release.
 
 To stay on 0.3, pin it in your own project:
 
