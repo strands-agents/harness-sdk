@@ -637,7 +637,9 @@ The `response` becomes the return value of the `interrupt()` call that paused th
 In Python with `a2a-sdk` 1.x, data parts carry numbers as protobuf `Value`, which has no integer
 type: every number is a double on the wire. The server turns a whole number back into an `int`
 before it reaches `response`, so a peer's `3` arrives as `3`. A peer's `3.0` also arrives as `3`;
-a number such as `1.5` stays a `float`. With `a2a-sdk` 0.3, a number arrives as the JSON gave it.
+a number such as `1.5` stays a `float`. A double holds integers exactly only up to 2^53, so a
+larger integer arrives rounded; send such numbers as strings. With `a2a-sdk` 0.3, a number arrives
+as the JSON gave it.
 
 Reading the ids off the status message and answering them:
 
