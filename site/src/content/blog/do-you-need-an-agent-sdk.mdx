@@ -1,0 +1,82 @@
+---
+title: "Do you need an agent SDK if your coding agent can build the agent for you?"
+date: 2026-12-21
+description: "Exploring the most common ways to build an agent and the tradeoffs of each approach."
+authors:
+  - david-patlut
+tags:
+  - Harness SDK
+  - Strands harness
+  - Best Practices
+product:
+  - harness
+  - harness-sdk
+draft: false
+---
+
+import Diagram from '@components/Diagram.astro'
+
+Over the last few months, we've had conversations with developers and their teams about how they think about building an agent. One point has come up repeatedly: "Why can't I just use my favorite coding agent (e.g., Claude, Codex, Kiro) to build the agent for me?" It's a fair question, and the honest answer is that you *should.* Any of the popular coding agents will write you a working agent in a few minutes, and that agent will start as a loop: call the model, run the tools it asks for, feed the results back, repeat.
+
+Writing that loop has never been the hard part. As you might guess, the hard part comes once the agent is in production. The version built in an afternoon will cover the happy path, where the model responds as expected and every tool call succeeds. Production is mostly about failure paths, and a coding agent can only build for the potential failures someone has described to it (or that its training dictates). The rest show up after launch, when the loop is already the foundation of your agent and moving off it costs more than anyone would have planned for. This makes the early decision of how you build your agent one of the most important. Most of that decision is about the harness around the loop: the context management, provider handling and other parts that keep it running. Your coding agent can add those parts itself, or it can build on a harness that an agent SDK already provides. That harness can be the coding agent's own or an open-source one, so we've seen developers (and their teams) choose one of three starting points:
+
+1. **Use the loop and harness a coding agent writes:** Have it build the agent from scratch, calling the model API directly and adding each part of the harness as the agent needs it.
+2. **Use the coding agent's own harness:** Run the coding agent itself as your production agent, in headless mode or through its SDK. The loop and its internals are the vendor's, and so are the model and defaults.
+3. **Use an open harness:** Start from an open-source agent SDK. Components come from the harness; write only what's unique to your agent. The model and the pieces underneath remain changeable.
+
+All three are valid options, and each gives a different answer to the same question: how much of the harness do you own, and how easy is it to change later? In our experience, that question is easiest to miss when a coding agent builds the agent for you. We'll start by examining what the coding agent builds by default before exploring the rest.
+
+## Your agent is reinventing the wheel
+
+By default, a coding agent writes an agent the same way it writes mostly everything else: from scratch. Our research across the major models and coding tools found that 63% of the time, the loop is hand-rolled against the model API. This happens even when the prompt asks it to choose a foundation or stack for the agent; 55% of responses still rolled their own. Only 5% of responses reached for any agent SDK, ours included.
+
+To be fair, what a coding agent typically writes is a good starting point. You'll get a loop around a model call, a handful of tools, and a cap on iterations, and a good coding agent might even add retries on throttling and send tool errors back to the model so it can recover. For an agent that will stay small, that may be all it needs (our [Choosing an Agent Foundation guide](/docs/user-guide/migrate/choosing-an-agent-foundation/) covers when a simple loop is enough), but in reality, once it is pushed to production, it needs the same handful of capabilities that every agent ends up needing: controls on runs, context management, memory, tracing, and sooner or later a second model provider.
+
+<Diagram
+  name="loop-day-one-vs-production"
+  alt="An agent loop on day one and in production. On day one the loop has four steps that run in a circle: call the model, run the tools, feed results back, repeat. It is a loop, a few tools and a cap on rounds. In production the same four-step loop is surrounded by five patches, one for each need: run controls, context management, memory, tracing and a second model provider."
+/>
+
+The hard part is knowing which ones you need and how each will fail before it does. Take an agent that uses prompt caching and then adds a second model provider. The loop trims old messages when the input token count gets high, but providers count differently: OpenAI and Gemini include cached tokens in that count, while Bedrock and Anthropic leave them out. In our test on Bedrock, a cached call reported 11 input tokens, with another 5,203 read from cache. So on Bedrock a nearly full context window looks almost empty, the loop never trims, and the agent runs until the provider rejects the request.
+
+<Diagram
+  name="cached-token-count"
+  alt="The same conversation on two kinds of provider. On OpenAI and Gemini, cached tokens are in the input count, so the count the loop reads is as tall as the context window and crosses the line above which the loop trims. The count is high, so the loop trims. On Bedrock and Anthropic, cached tokens are not in the input count. The context window holds 11 new tokens plus 5,203 cached tokens, but the count the loop reads is 11, far below the trim line, because the 5,203 cached tokens are not counted. The count stays low, so the loop never trims."
+/>
+
+No single failure path like this one is hard to fix. The problem is that there are a lot of them, they add up, and each one shows up in production, one incident at a time. As a result, you end up building a patched-together harness of your own. We believe that in most situations, this route means engineering time goes into the parts every agent shares, instead of the parts that set an agent apart. This is why many developers and their teams take a different route: instead of having the coding agent write a loop, they run the coding agent's own harness as their production agent.
+
+## Borrowing a coding agent's harness
+
+Today, most of the popular coding agents make it possible for you to use their harness in your own applications. To do so, you can run the agent in headless mode (e.g., Kiro CLI with `--no-interactive`), or call an SDK built on the same harness (e.g., the Claude Agent SDK). In comparison with the hand-rolled approach, the most immediate advantage is maturity. A large number of developers already run the harness on real work, so it has been through far more conversations, tools and edge cases than a loop written last week. Many of the failure paths have been found and handled along the way, and the ones that remain tend to surface fast. That makes this option appealing for many teams that want to get an agent into production quickly.
+
+The main tradeoff is the level of control. You can shape the harness through its settings, such as the system prompt, the tools the agent is allowed to use, and hooks that run around each tool call. Anything beyond those settings, including how the agent loop works, which models it supports and what it costs, is decided by the vendor. If something breaks inside the loop, the team can report it, but the fix and its timing are up to the vendor. Cost works the same way. How a harness manages context affects how many tokens each request uses, and when we [benchmarked agent harnesses](/blog/we-ran-94000-trials-to-measure-the-cost-of-harness-choice/), token usage varied by about 2x on the same models and tasks, often with little difference in accuracy. A team using the harness as it comes pays whatever its context strategy costs.
+
+<Diagram
+  name="harness-cost-spread"
+  alt="Estimated cost per trial for the lowest-cost harness and the highest-cost harness on the same models and the same tasks. Anthropic models: $0.74 against $1.57, 2.1 times apart. OpenAI models: $0.20 against $0.49, 2.4 times apart. Open-weight models: $0.62 against $1.96, 3.1 times apart. Source: Strands benchmark, about 94,000 trials, September 17, 2026. Dollar figures are estimates."
+/>
+
+If a vendor's model and defaults fit your agent, this is a sound place to stay. If you need more room to change it, there is a third option: an open harness.
+
+## Building on an open harness
+
+An open harness is general-purpose and comes from an open-source agent SDK, such as LangChain's Deep Agents or our own Strands harness. In our experience, developers and teams reach for one when they want both the stability of a mature loop and the flexibility to change it. For example, take a customer experience agent. Most tickets are routine, so a team might want to answer them with a cheaper model from a second provider and save the strongest model for escalations. Long conversations also need to be summarized in a way that keeps order numbers and earlier promises to the customer intact. A loop written from scratch would leave the team building all the pieces from the first section before it could get to that work. A coding agent's harness would get the agent running quickly, but its settings don't reach model choice beyond the vendor's list or the way the loop summarizes. On an open harness, the agent starts on the defaults, and the team replaces just those two pieces, the model routing and the summarizer, while the rest of the harness stays as it is.
+
+Strands came out of the same need inside AWS. Teams such as Amazon Q Developer, AWS Glue and VPC Reachability Analyzer were each building agents for production, and each needed a production-ready harness they could rely on with the flexibility to adapt it to their own products. Strands became that shared foundation and is running in production today across many of the teams here.
+
+Like the other two options, an open harness comes with tradeoffs. For one, it's likely not a great fit for simpler agents. If all you need is a simple loop with a handful of tools, the loop your coding agent writes, or a coding agent's harness, will do the job. In addition, like most software, the more you customize, the more you have to maintain. While an open harness provides a solid foundation, every new component you add needs its own testing and upkeep with each new release of the harness. The question is whether your agent needs enough customizing to make that worth it.
+
+## So, do you need an agent SDK?
+
+All three starting points we covered will get you a working agent. Where they differ is in how much of the harness you own once the agent is running, and how easy that harness is to change. Here is our guidance for what to reach for depending on your situation:
+
+| If the agent | Start with |
+| --- | --- |
+| Makes simple model calls, runs a fixed pipeline, or is a short script someone watches while it runs | The loop a coding agent writes, with no harness components |
+| Works within the models and settings a coding agent's harness offers | The coding agent's harness, in headless mode or through its SDK |
+| Runs unattended for other people, may change model providers, or needs its harness to work its own way | An open harness, from an open-source agent SDK |
+
+In every one of those cases, remember that the coding agent is still doing the building. What changes is what it builds on. We already make this choice everywhere else in our stack. A coding agent *could* write an HTTP server in minutes, but we still build on web frameworks, because a framework carries years of production use that a new codebase doesn't have. We think agent harnesses are no different.
+
+If you're interested in trying out an open harness, the quickest way is through Strands harness. Install it with `pip install strands-harness`, and one call to `create_harness()` gives you an agent running on the model you choose, with the defaults in place. From there, your coding agent can build the parts specific to your product. We also offer a helpful MCP server for your agents to write code against current APIs: the [Strands MCP server](https://github.com/strands-agents/harness-sdk/tree/main/strands-mcp).
