@@ -360,9 +360,9 @@ once here replaces a divergence record per parameter.
 
 ### Decision
 
-TypeScript is the reference format for data that crosses an SDK boundary: sessions, snapshots, the context archive and
-interrupt state. Every SDK uses it, with one exception: in Python 1.x, new features attempt to use the reference format,
-but matching it is not an explicit goal. Python 2.0 will use the reference format.
+TypeScript is the reference format for persisted data: sessions, snapshots, the context archive and interrupt state.
+Every SDK uses it, with one exception: in Python 1.x, new features attempt to use the reference format, but matching it
+is not an explicit goal. Python 2.0 will use the reference format.
 
 This is the Python 1.x exception to "Cross-SDK Parity Is Byte-Level Only Where It Is Observable".
 
