@@ -99,13 +99,12 @@ bidi = [
 ]
 bidi-io = ["prompt_toolkit>=3.0.0,<4.0.0", "rich>=15.0.0,<16.0.0"]
 bidi-google = ["google-genai>=2.0.0,<3.0.0"]
-bidi-openai = ["websockets>=16.0.0,<17.0.0"]
-# Live requires OpenAI 3.x; keep it separate from the aggregate extras.
-bidi-openai-live = ["openai[realtime]>=3.35.1,<4.0.0"]
+# Excluded from aggregate extras because it requires OpenAI 3.x.
+bidi-openai = ["openai[realtime]>=3.35.1,<4.0.0"]
 bidi-aec = ["pywebrtc-audio>=0.2.0,<0.3.0", "numpy>=2.0.0,<3.0.0"]
 # Excluded from aggregate extras because PyAudio requires PortAudio as a system level install.
 bidi-pyaudio = ["pyaudio>=0.2.0,<0.3.0"]
-bidi-all = ["strands-agents[a2a,bidi,bidi-aec,bidi-google,bidi-io,bidi-openai,docs,otel]"]
+bidi-all = ["strands-agents[a2a,bidi,bidi-aec,bidi-google,bidi-io,docs,otel]"]
 
 all = [
     "strands-agents[a2a,anthropic,bidi-all,cedar,cost-estimator,docs,dogwood,gemini,litellm,llamaapi,mistral,ollama,openai,programmatic-tool-caller,writer,sagemaker,otel,web-fetch]"
@@ -153,7 +152,7 @@ raw-options.git_describe_command = ["git", "describe", "--dirty", "--tags", "--l
 
 [tool.hatch.envs.hatch-static-analysis]
 installer = "uv"
-features = ["all"]
+features = ["all", "bidi-openai"]
 dependencies = [
   "mypy>=2.0.0,<3.0.0",
   "ruff>=0.16.0,<0.18.0",
@@ -183,7 +182,7 @@ lint-fix = [
 
 [tool.hatch.envs.hatch-test]
 installer = "uv"
-features = ["all"]
+features = ["all", "bidi-openai"]
 extra-args = ["-n", "auto", "-vv"]
 dependencies = [
     "pytest>=9.0.0,<10.0.0",
@@ -220,7 +219,7 @@ cov-report = []
 [tool.hatch.envs.default]
 installer = "uv"
 dev-mode = true
-features = ["all"]
+features = ["all", "bidi-openai"]
 dependencies = [
     "commitizen>=4.4.0,<5.0.0",
     "complexipy>=6.2.0,<7.0.0",
@@ -254,8 +253,6 @@ prepare = [
 
 [tool.mypy]
 python_version = "3.10"
-# TODO: Remove the Live exclusion and import override when CI supports OpenAI 3.x.
-exclude = ['src/strands/bidi/models/openai/live\.py$']
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -269,10 +266,6 @@ warn_no_return = true
 warn_unreachable = true
 follow_untyped_imports = true
 ignore_missing_imports = false
-
-[[tool.mypy.overrides]]
-module = "strands.bidi.models.openai.live"
-follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = [

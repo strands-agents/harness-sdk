@@ -1,28 +1,36 @@
-"""OpenAI Realtime API provider for Strands bidirectional streaming.
-
-Provides real-time audio and text communication through OpenAI's Realtime API
-with WebSocket connections, voice activity detection, and function calling.
-"""
+"""OpenAI Realtime model provider using the OpenAI Python client."""
 
 import asyncio
 import base64
-import copy
 import json
 import logging
 import os
 import time
-import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass, field
-from typing import Any, TypedDict, cast
+from typing import Any, cast
+from uuid import uuid4
 
-import websockets
+from openai import AsyncOpenAI, Omit
+from openai.resources.realtime.realtime import AsyncRealtimeConnection
+from openai.types.realtime import (
+    ConversationItem,
+    ConversationItemParam,
+    RealtimeError,
+    RealtimeResponse,
+    RealtimeResponseUsage,
+    RealtimeResponseUsageInputTokenDetails,
+    RealtimeResponseUsageOutputTokenDetails,
+    RealtimeServerEvent,
+    RealtimeSessionCreateRequestParam,
+    ResponseAudioTranscriptDeltaEvent,
+    ResponseTextDeltaEvent,
+)
 from typing_extensions import Unpack, override
-from websockets import ClientConnection
 
 from ....types.content import Messages, TextBlock
 from ....types.media import ImageBlock
-from ....types.tools import ToolResultBlock, ToolSpec, ToolUse
+from ....types.tools import ToolResultBlock, ToolResultContent, ToolSpec, ToolUse
 from ..._async import stop_all
 from ...types.content import BidiContentDelta, BidiMessage
 from ...types.events import (
@@ -46,21 +54,11 @@ from ...types.events import (
     TokenDetails,
 )
 from ...types.media import AudioDelta
-from ..configs import (
-    AudioConfig,
-    AudioStreamConfig,
-    ConnectionConfig,
-    ModelConfig,
-    ModelUpdateConfig,
-    _merge_config,
-    _validate_audio_config,
-    _validate_model_config,
-)
-from ..model import AudioCapable, BidiModel, ConnectionTimeoutError
+from ..configs import AudioConfig, ModelConfig, ModelUpdateConfig, _merge_config, _validate_model_config
+from ..model import AudioCapable, BidiModel, ConnectionTimeoutError, Restartable
 
 logger = logging.getLogger(__name__)
 
-# OpenAI Realtime API configuration
 OPENAI_MAX_TIMEOUT_S = 3000  # 50 minutes
 """Max timeout before closing connection.
 
@@ -69,147 +67,60 @@ OpenAI documents a 60 minute limit on realtime sessions
 not emit any warnings when approaching the limit. As a workaround, we configure a max timeout client side to gracefully
 handle the connection closure. We set the max to 50 minutes to provide enough buffer before hitting the real limit.
 """
-# Proactive restart fires this many seconds below the reader's reactive timeout, leaving room for
-# the turn-boundary alignment wait so a mid-turn swap stays graceful instead of being preempted by
-# the reactive timeout firing at the same instant.
-OPENAI_PROACTIVE_RESTART_MARGIN_S = 300
-OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime"
+
 DEFAULT_SAMPLE_RATE = 24000
 
-DEFAULT_SESSION_CONFIG = {
-    "type": "realtime",
-    "instructions": "You are a helpful assistant. Please speak in English and keep your responses clear and concise.",
-    "output_modalities": ["audio"],
-    "audio": {
-        "input": {
-            "format": {"type": "audio/pcm", "rate": DEFAULT_SAMPLE_RATE},
-            "turn_detection": {
-                "type": "server_vad",
-                "threshold": 0.5,
-                "prefix_padding_ms": 300,
-                "silence_duration_ms": 500,
-            },
-        },
-        "output": {"format": {"type": "audio/pcm", "rate": DEFAULT_SAMPLE_RATE}},
-    },
-}
+_DEFAULT_INSTRUCTIONS = (
+    "You are a helpful assistant. Please speak in English and keep your responses clear and concise."
+)
 
-# Sent as a system message after a restart. Replay restores the conversation text but not the
-# live audio state, so the fresh session can drift language or re-introduce itself; this steers it
-# to continue seamlessly.
+# Replay restores the conversation text but not the live audio state, so a restarted session can
+# drift language or greet again.
 _RESTART_INSTRUCTION = (
     "The connection was re-established mid-conversation. Continue seamlessly from the prior "
     "context: do not greet or re-introduce yourself, and keep replying in the language already in use."
 )
 
 
-def _format_input_image(block: ImageBlock) -> dict[str, Any]:
-    """Format an image block as a Realtime API input_image part.
-
-    Args:
-        block: Image block to format.
-
-    Returns:
-        Realtime API input_image part.
-
-    Raises:
-        ValueError: If the image source has no bytes.
-    """
-    image_bytes = block.source.get("bytes")
-    if image_bytes is None:
-        raise ValueError("image source must contain bytes for OpenAI Realtime")
-    image = base64.b64encode(image_bytes).decode("utf-8")
-    input_image: dict[str, Any] = {"type": "input_image", "image_url": f"data:image/{block.format};base64,{image}"}
-    if block.detail is not None:
-        input_image["detail"] = block.detail
-    return input_image
-
-
-class _SessionSnapshot(TypedDict):
-    """State preserved across connection restarts."""
-
-    pending_tools: set[str]
-
-
 @dataclass
-class _SessionState:
-    """Connection-local transcript identities and response creation state.
+class _RealtimeSessionState:
+    """Event and response state for one Realtime connection.
 
     Attributes:
-        pending_tools: Outstanding tool call IDs carried across connection restarts.
-        pending_input_ids: IDs of submitted inputs awaiting confirmation that they were added to the conversation.
-        input_audio_pending: Whether user speech has started but its audio has not yet been committed.
+        started_at: Monotonic time at which the connection opened.
+        transcription_enabled: Whether OpenAI transcribes user speech.
+        transcripts: Open transcript content IDs mapped to whether they have streamed a delta.
+        assistant_parts: Last streamed item ID and content index per open assistant text or transcript.
+        audio_ids: Open audio content IDs keyed by OpenAI response ID.
+        responses: OpenAI responses created and not yet done.
+        pending_tools: Tool call IDs awaiting results, retained across restarts.
+        unacknowledged_inputs: Submitted input item IDs that OpenAI has not yet added to the conversation.
+        speech_pending: Whether user speech started and OpenAI has not yet committed it.
+        response_owed: Whether submitted input still needs a response.
+        response_requested: Whether a response was requested and not yet created.
     """
 
-    # Open transcript IDs mapped to whether they have emitted deltas.
-    started_transcripts: dict[str, bool] = field(default_factory=dict)
+    started_at: float = field(default_factory=time.monotonic)
+    transcription_enabled: bool = False
+    transcripts: dict[str, bool] = field(default_factory=dict)
     assistant_parts: dict[str, tuple[str, int]] = field(default_factory=dict)
-    audio_content_ids: dict[str | None, str] = field(default_factory=dict)
-    active_responses: set[str] = field(default_factory=set)
+    audio_ids: dict[str, str] = field(default_factory=dict)
+    responses: set[str] = field(default_factory=set)
     pending_tools: set[str] = field(default_factory=set)
-    pending_input_ids: set[str] = field(default_factory=set)
-    input_audio_pending: bool = False
-    response_pending: bool = False
+    unacknowledged_inputs: set[str] = field(default_factory=set)
+    speech_pending: bool = False
+    response_owed: bool = False
     response_requested: bool = False
-    transcription_enabled: bool = True
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-    def take_snapshot(self) -> _SessionSnapshot:
-        """Capture state that survives a connection restart."""
-        return {"pending_tools": self.pending_tools.copy()}
-
-    def load_snapshot(self, snapshot: _SessionSnapshot) -> None:
-        """Restore state preserved across a connection restart."""
-        self.pending_tools = snapshot["pending_tools"].copy()
-
-    def start_audio(self, response_id: str | None) -> list[BidiOutputEvent]:
-        """Open an audio stream before its first chunk."""
-        if response_id in self.audio_content_ids:
-            return []
-        content_id = str(uuid.uuid4())
-        self.audio_content_ids[response_id] = content_id
-        return [BidiAudioStartEvent(content_id)]
-
-    def stop_audio(self, response_id: str | None) -> list[BidiOutputEvent]:
-        """Close an open audio stream once."""
-        content_id = self.audio_content_ids.pop(response_id, None)
-        if content_id is None:
-            return []
-        return [BidiAudioStopEvent(content_id)]
-
-    def start_transcript(self, role: Role, content_id: str) -> list[BidiOutputEvent]:
-        """Open a transcript once, when speech or its first text arrives."""
-        if content_id in self.started_transcripts:
-            return []
-        self.started_transcripts[content_id] = False
-        return [BidiTranscriptStartEvent(role, content_id=content_id)]
-
-    def transcript_events(self, event: BidiTranscriptDeltaEvent) -> list[BidiOutputEvent]:
-        """Ensure the transcript starts before emitting its delta."""
-        events = [*self.start_transcript(event.role, event.content_id), event]
-        self.started_transcripts[event.content_id] = True
-        return events
-
-    def stop_transcript(self, transcript: str, role: Role, content_id: str) -> list[BidiOutputEvent]:
-        """Close a transcript, emitting final-only text as a delta."""
-        events = self.start_transcript(role, content_id)
-        has_deltas = self.started_transcripts.pop(content_id)
-        if transcript and not has_deltas:
-            events.append(BidiTranscriptDeltaEvent(transcript, role, content_id))
-        events.append(BidiTranscriptStopEvent(role, content_id))
-        return events
 
 
-class OpenAIRealtimeModel(BidiModel, AudioCapable):
-    """OpenAI Realtime API implementation for bidirectional streaming.
+class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
+    """OpenAI Realtime provider using the OpenAI Python client.
 
-    Combines model configuration and connection state in a single class.
-    Manages WebSocket connection to OpenAI's Realtime API with automatic VAD,
-    function calling, and event conversion to Strands format.
+    OpenAI's server voice activity detection ends user turns, creates their responses, and handles
+    interruptions. The provider requests responses for messages and tool results, waiting while the
+    user speaks, another response is active, or tool calls are pending.
+    Restarts open a new session and replay conversation history.
     """
-
-    _websocket: ClientConnection
-    _start_time: int
 
     def __init__(
         self,
@@ -218,17 +129,22 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
         api_key: str | None = None,
         organization: str | None = None,
         project: str | None = None,
+        websocket_base_url: str | None = None,
+        auth_headers: dict[str, str] | None = None,
         timeout_s: int = OPENAI_MAX_TIMEOUT_S,
         voice: str = "alloy",
         **model_config: Unpack[ModelConfig],
     ) -> None:
-        """Initialize OpenAI Realtime bidirectional model.
+        """Initialize the provider and client without opening a connection.
 
         Args:
             transcription_model_id: Input transcription model identifier. Pass ``None`` to disable user transcription.
             api_key: OpenAI API key. Defaults to ``OPENAI_API_KEY``.
-            organization: OpenAI organization. Defaults to ``OPENAI_ORGANIZATION``.
-            project: OpenAI project. Defaults to ``OPENAI_PROJECT``.
+            organization: OpenAI organization. Defaults to ``OPENAI_ORGANIZATION``, then ``OPENAI_ORG_ID``.
+            project: OpenAI project. Defaults to ``OPENAI_PROJECT``, then ``OPENAI_PROJECT_ID``.
+            websocket_base_url: WebSocket base URL for ``openai.AsyncOpenAI``. Defaults to OpenAI's.
+            auth_headers: Headers that authenticate the connection instead of an OpenAI API key, organization,
+                and project.
             timeout_s: Maximum connection duration in seconds. Unless ``connection.restart_after_s`` is
                 set, the agent restarts the connection 5 minutes before this limit, so a value of 300 or
                 less disables the proactive restart.
@@ -240,52 +156,70 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
 
                 - Required model configuration fields are missing.
                 - ``model_id`` is not a non-empty string.
+                - ``auth_headers`` is combined with an API key, organization, or project.
                 - The API key is missing.
                 - ``timeout_s`` exceeds the maximum.
                 - The configured audio formats are unsupported.
         """
         _validate_model_config(model_config)
-        self._config = ModelConfig(**model_config)
-        self._config["params"] = dict(self._config.get("params") or {})
 
-        self.api_key = api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
-        if not self.api_key:
-            raise ValueError(
-                "OpenAI API key is required. Provide via api_key or set OPENAI_API_KEY environment variable."
-            )
+        if auth_headers is None:
+            self.api_key = api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
+            if not self.api_key:
+                raise ValueError(
+                    "OpenAI API key is required. Provide via api_key or set OPENAI_API_KEY environment variable."
+                )
 
-        self.organization = organization if organization is not None else os.getenv("OPENAI_ORGANIZATION")
-        self.project = project if project is not None else os.getenv("OPENAI_PROJECT")
-        self.timeout_s = timeout_s
+            env_organization = os.getenv("OPENAI_ORGANIZATION") or os.getenv("OPENAI_ORG_ID")
+            env_project = os.getenv("OPENAI_PROJECT") or os.getenv("OPENAI_PROJECT_ID")
+            self.organization = organization if organization is not None else env_organization
+            self.project = project if project is not None else env_project
+            self._headers: dict[str, str | Omit] = {}
+        else:
+            if api_key is not None or organization is not None or project is not None:
+                raise ValueError("auth_headers replaces api_key, organization, and project")
+
+            self.api_key = self.organization = self.project = None
+            self._headers = {
+                "Authorization": Omit(),
+                "OpenAI-Organization": Omit(),
+                "OpenAI-Project": Omit(),
+                **auth_headers,
+            }
+
         if timeout_s > OPENAI_MAX_TIMEOUT_S:
             raise ValueError(
                 f"timeout_s=<{timeout_s}>, max_timeout_s=<{OPENAI_MAX_TIMEOUT_S}> | timeout exceeds max limit"
             )
 
-        # OpenAI emits no approaching-limit warning, so restart proactively a margin below the
-        # reader's reactive timeout: the swap can then align to a turn boundary before the reactive
-        # path fires. Deriving from timeout_s keeps that headroom when a caller lowers it.
-        self._config["connection"] = ConnectionConfig(
-            **{
-                "restart_after_s": timeout_s - OPENAI_PROACTIVE_RESTART_MARGIN_S,
-                **self._config.get("connection", {}),
-            }
-        )
-
+        self.timeout_s = timeout_s
         self._transcription_model_id = transcription_model_id
         self._voice = voice
-        self._resolve_audio_config(self._config.get("params"))
+        self._config: ModelConfig = {
+            **model_config,
+            "params": dict(model_config.get("params") or {}),
+            "connection": {"restart_after_s": timeout_s - 300, **model_config.get("connection", {})},
+        }
+        self._validate_audio_params(self._config["params"])
+        self._audio_config: AudioConfig = {
+            "input": {"format": "pcm", "sample_rate": DEFAULT_SAMPLE_RATE, "channels": 1},
+            "output": {"format": "pcm", "sample_rate": DEFAULT_SAMPLE_RATE, "channels": 1},
+        }
 
-        # Connection state (initialized in start())
+        # The client requires an API key even when auth_headers omit it.
+        self._client = AsyncOpenAI(
+            api_key=self.api_key or "unused",
+            organization=self.organization or None,
+            project=self.project or None,
+            websocket_base_url=websocket_base_url,
+        )
+        self._connection: AsyncRealtimeConnection | None = None
         self._connection_id: str | None = None
-
-        self._session_state = _SessionState()
-
-        logger.debug("model=<%s> | openai realtime model initialized", self._config["model_id"])
+        self._state = _RealtimeSessionState()
 
     @override
     def update_config(self, **model_config: Unpack[ModelUpdateConfig]) -> None:  # type: ignore[override]
-        """Update the model configuration with the provided arguments.
+        """Update the model configuration, replacing each provided top-level setting.
 
         Args:
             **model_config: Configuration overrides.
@@ -299,7 +233,8 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
         """
         _validate_model_config(self._config | model_config)
         if "params" in model_config:
-            self._resolve_audio_config(model_config["params"])
+            self._validate_audio_params(model_config["params"])
+
         self._config.update(model_config)
 
     @override
@@ -309,15 +244,165 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
 
     @override
     def get_audio_config(self) -> AudioConfig:
-        """Get the resolved audio configuration."""
+        """Return the audio configuration for input and output."""
         return self._audio_config
 
-    def _resolve_audio_config(self, params: dict[str, Any] | None) -> None:
-        """Resolve audio settings and validate native format overrides."""
+    @override
+    async def start(
+        self,
+        system_prompt: str | None = None,
+        tools: list[ToolSpec] | None = None,
+        messages: Messages | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Open a Realtime session and replay conversation history.
+
+        Call ``stop()`` if startup fails or is cancelled after the connection opens.
+
+        Args:
+            system_prompt: System instructions for the model.
+            tools: Tool specifications available to the model.
+            messages: Conversation history to replay.
+            **kwargs: Unused.
+
+        Raises:
+            RuntimeError: If the model is already started or the session configuration is rejected.
+            ValueError: If turn detection, automatic responses, or interruption are disabled, or a history tool
+                result contains unsupported content.
+        """
+        if self._connection_id is not None:
+            raise RuntimeError("model already started | call stop before starting again")
+
+        session_config = self._to_openai_session_config(system_prompt, tools)
+        history = self._to_openai_history_items(messages)
+
+        # Recent openai releases turn off compression, which saves over a third of audio bandwidth.
+        self._connection = await self._client.realtime.connect(
+            model=self.model_id,
+            extra_headers=self._headers,
+            websocket_connection_options={"compression": "deflate"},
+        ).enter()
+        self._connection_id = str(uuid4())
+        self._state = _RealtimeSessionState(
+            transcription_enabled=session_config["audio"]["input"]["transcription"] is not None
+        )
+        logger.debug("connection_id=<%s> | openai realtime connection opened", self._connection_id)
+
+        await self._connection.session.update(session=cast(RealtimeSessionCreateRequestParam, session_config))
+        await self._receive_session_update(self._connection, self._state)
+        for item in history:
+            await self._connection.conversation.item.create(item=item)
+
+    @override
+    async def restart(
+        self,
+        system_prompt: str | None = None,
+        tools: list[ToolSpec] | None = None,
+        messages: Messages | None = None,
+        **restart_kwargs: Any,
+    ) -> None:
+        """Close the connection and open a new session that replays conversation history.
+
+        OpenAI Realtime cannot resume a session, so pending tool calls carry over and a system
+        message asks the new session to continue the conversation.
+
+        Args:
+            system_prompt: System instructions for the new connection.
+            tools: Tool specifications for the new connection.
+            messages: Conversation history to replay.
+            **restart_kwargs: Unused.
+
+        Raises:
+            RuntimeError: If closing the connection fails.
+            ValueError: If the new session configuration or history is invalid.
+        """
+        pending_tools = self._state.pending_tools.copy()
+        await self.stop()
+        await self.start(system_prompt, tools, messages, **restart_kwargs)
+        self._state.pending_tools = pending_tools
+
+        assert self._connection is not None
+        restart_item: ConversationItemParam = {
+            "type": "message",
+            "role": "system",
+            "content": [{"type": "input_text", "text": _RESTART_INSTRUCTION}],
+        }
+        try:
+            await self._connection.conversation.item.create(item=restart_item)
+        except Exception as error:
+            logger.warning("error=<%s> | failed to send openai realtime restart instruction | continuing", error)
+
+    @override
+    async def stop(self) -> None:
+        """Close the connection. Repeated calls are safe.
+
+        Raises:
+            RuntimeError: If closing the connection fails.
+        """
+
+        async def stop_connection() -> None:
+            try:
+                if self._connection is not None:
+                    await self._connection.close()
+            finally:
+                self._connection = None
+                self._connection_id = None
+
+        await stop_all(stop_connection)
+
+    @override
+    async def send(self, content: BidiMessage | BidiContentDelta) -> None:
+        """Send audio, user content, or tool results.
+
+        Args:
+            content: An audio delta or a message containing text, images, or tool results.
+
+        Raises:
+            RuntimeError: If the model is not started.
+            ValueError: If the content is unsupported.
+        """
+        if self._connection_id is None:
+            raise RuntimeError("model not started | call start before sending")
+
+        if isinstance(content, BidiMessage):
+            await self._send_blocks(content)
+        elif isinstance(content, AudioDelta):
+            await self._send_delta(content)
+        else:
+            raise ValueError(f"content_type={type(content)} | content not supported")
+
+    @override
+    async def receive(self) -> AsyncGenerator[BidiOutputEvent, None]:
+        """Receive Strands events until the connection closes, times out, or fails.
+
+        Each receiver stays on the connection it started with. After a restart or stop, it reads
+        only that closed connection and requests no responses.
+
+        Raises:
+            RuntimeError: If the model is not started or OpenAI fails to transcribe user speech.
+            ConnectionTimeoutError: If the connection reaches ``timeout_s``.
+            ValueError: If tool arguments contain invalid JSON.
+        """
+        if self._connection_id is None:
+            raise RuntimeError("model not started | call start before receiving")
+
+        assert self._connection is not None
+        connection, state = self._connection, self._state
+        yield BidiConnectionStartEvent(connection_id=self._connection_id, model=self.model_id)
+
+        while True:
+            event = await self._receive(connection, state)
+            for output_event in self._to_strands_events(state, event):
+                yield output_event
+
+            if event.type == "response.done" and connection is self._connection:
+                await self._request_response(state)
+
+    @staticmethod
+    def _validate_audio_params(params: dict[str, Any] | None) -> None:
         audio = (params or {}).get("audio", {})
         for direction in ("input", "output"):
-            stream = audio.get(direction, {})
-            audio_format = stream.get("format", {})
+            audio_format = audio.get(direction, {}).get("format", {})
 
             format_type = audio_format.get("type", "audio/pcm")
             if format_type != "audio/pcm":
@@ -327,83 +412,28 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
             if sample_rate != DEFAULT_SAMPLE_RATE:
                 raise ValueError(f"Unsupported sample rate: {sample_rate}. Expected {DEFAULT_SAMPLE_RATE}.")
 
-        self._audio_config = AudioConfig(
-            input=AudioStreamConfig(sample_rate=DEFAULT_SAMPLE_RATE, channels=1, format="pcm"),
-            output=AudioStreamConfig(sample_rate=DEFAULT_SAMPLE_RATE, channels=1, format="pcm"),
-        )
-        _validate_audio_config(self._audio_config)
+    def _to_openai_session_config(self, system_prompt: str | None, tools: list[ToolSpec] | None) -> dict[str, Any]:
+        """Merge ``params`` over the defaults and direct options."""
+        audio_format = {"type": "audio/pcm", "rate": DEFAULT_SAMPLE_RATE}
+        transcription = {"model": self._transcription_model_id} if self._transcription_model_id is not None else None
+        defaults = {
+            "type": "realtime",
+            "instructions": system_prompt or _DEFAULT_INSTRUCTIONS,
+            "output_modalities": ["audio"],
+            **({"tools": [self._to_openai_tool(tool) for tool in tools]} if tools else {}),
+            "audio": {
+                "input": {
+                    "format": audio_format,
+                    "transcription": transcription,
+                    # Server defaults fill in the rest, so params can switch the type without leftover fields.
+                    "turn_detection": {"type": "server_vad"},
+                },
+                "output": {"format": audio_format, "voice": self._voice},
+            },
+        }
+        session_config = _merge_config(defaults, self._config.get("params") or {})
 
-    async def start(
-        self,
-        system_prompt: str | None = None,
-        tools: list[ToolSpec] | None = None,
-        messages: Messages | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Establish bidirectional connection to OpenAI Realtime API.
-
-        Args:
-            system_prompt: System instructions for the model.
-            tools: List of tools available to the model.
-            messages: Conversation history to initialize with.
-            **kwargs: Reserved for provider-specific options; currently unused.
-
-        Raises:
-            RuntimeError: If the model has already been started.
-            ValueError: If turn detection, automatic responses, or interruption are disabled.
-        """
-        if self._connection_id:
-            raise RuntimeError("model already started | call stop before starting again")
-
-        session_config = self._build_session_config(system_prompt, tools)
-        logger.debug("openai realtime connection starting")
-
-        # Initialize connection state
-        self._connection_id = str(uuid.uuid4())
-        self._start_time = int(time.time())
-
-        self._session_state = _SessionState()
-
-        # Establish WebSocket connection
-        url = f"{OPENAI_REALTIME_URL}?model={self._config['model_id']}"
-
-        headers = [("Authorization", f"Bearer {self.api_key}")]
-        if self.organization:
-            headers.append(("OpenAI-Organization", self.organization))
-        if self.project:
-            headers.append(("OpenAI-Project", self.project))
-
-        self._websocket = await websockets.connect(url, additional_headers=headers)
-        logger.debug("connection_id=<%s> | websocket connected successfully", self._connection_id)
-
-        # Configure session
-        self._session_state.transcription_enabled = session_config["audio"]["input"].get("transcription") is not None
-        await self._send_event({"type": "session.update", "session": session_config})
-
-        # Add conversation history if provided
-        if messages:
-            await self._add_conversation_history(messages)
-
-    def _build_session_config(self, system_prompt: str | None, tools: list[ToolSpec] | None) -> dict[str, Any]:
-        """Build session configuration for OpenAI Realtime API.
-
-        Model params recursively override defaults and directly supplied options.
-        """
-        config: dict[str, Any] = copy.deepcopy(DEFAULT_SESSION_CONFIG)
-
-        if system_prompt:
-            config["instructions"] = system_prompt
-
-        if tools:
-            config["tools"] = self._convert_tools_to_openai_format(tools)
-
-        config["audio"]["input"]["transcription"] = (
-            {"model": self._transcription_model_id} if self._transcription_model_id is not None else None
-        )
-        config["audio"]["output"]["voice"] = self._voice
-
-        config = _merge_config(config, self._config.get("params") or {})
-        turn_detection = config["audio"]["input"]["turn_detection"]
+        turn_detection = session_config["audio"]["input"]["turn_detection"]
         if (
             turn_detection is None
             or not turn_detection.get("create_response", True)
@@ -412,408 +442,402 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
             raise ValueError(
                 "OpenAIRealtimeModel requires turn detection with create_response=True and interrupt_response=True."
             )
-        return config
 
-    def _convert_tools_to_openai_format(self, tools: list[ToolSpec]) -> list[dict]:
-        """Convert Strands tool specifications to OpenAI Realtime API format."""
-        openai_tools = []
+        return session_config
 
-        for tool in tools:
-            input_schema = tool["inputSchema"]
-            if "json" in input_schema:
-                schema = (
-                    json.loads(input_schema["json"]) if isinstance(input_schema["json"], str) else input_schema["json"]
-                )
-            else:
-                schema = input_schema
+    @staticmethod
+    def _to_openai_tool(tool: ToolSpec) -> dict[str, Any]:
+        schema = tool["inputSchema"].get("json", tool["inputSchema"])
+        return {
+            "type": "function",
+            "name": tool["name"],
+            "description": tool["description"],
+            "parameters": json.loads(schema) if isinstance(schema, str) else schema,
+        }
 
-            # OpenAI Realtime API expects flat structure, not nested under "function"
-            openai_tool = {
-                "type": "function",
-                "name": tool["name"],
-                "description": tool["description"],
-                "parameters": schema,
-            }
-            openai_tools.append(openai_tool)
+    def _to_openai_history_items(self, messages: Messages | None) -> list[ConversationItemParam]:
+        """Convert tool calls and results to their own items, followed by each message's text.
 
-        return openai_tools
-
-    async def _add_conversation_history(self, messages: Messages) -> None:
-        """Add conversation history to the session.
-
-        Converts agent message history to OpenAI Realtime API format using
-        conversation.item.create events for each message.
-
-        Note: OpenAI Realtime API has a 32-character limit on call_id, so we truncate
-        UUIDs consistently to ensure tool calls and their results match.
-
-        Args:
-            messages: List of conversation messages with role and content.
+        Call IDs are truncated to OpenAI's 32-character limit. Results without a call are skipped.
         """
-        # Track tool call IDs to ensure consistency between calls and results
-        call_id_map: dict[str, str] = {}
+        messages = messages or []
+        call_ids = {
+            block["toolUse"]["toolUseId"] for message in messages for block in message["content"] if "toolUse" in block
+        }
 
-        # First pass: collect all tool call IDs
+        items: list[dict[str, Any]] = []
         for message in messages:
-            for block in message.get("content", []):
-                if "toolUse" in block:
-                    tool_use = block["toolUse"]
-                    original_id = tool_use["toolUseId"]
-                    call_id = original_id[:32]
-                    call_id_map[original_id] = call_id
-
-        # Second pass: send messages
-        for message in messages:
-            role = message["role"]
-            content_blocks = message.get("content", [])
-
-            # Build content array for OpenAI format
-            openai_content = []
-
-            for block in content_blocks:
+            text_type = "input_text" if message["role"] == "user" else "output_text"
+            parts = []
+            for block in message["content"]:
                 if "text" in block:
-                    # Text content - use appropriate type based on role
-                    # User messages use "input_text", assistant messages use "output_text"
-                    if role == "user":
-                        openai_content.append({"type": "input_text", "text": block["text"]})
-                    else:  # assistant
-                        openai_content.append({"type": "output_text", "text": block["text"]})
+                    parts.append({"type": text_type, "text": block["text"]})
                 elif "toolUse" in block:
-                    # Tool use - create as function_call item
                     tool_use = block["toolUse"]
-                    original_id = tool_use["toolUseId"]
-                    # Use pre-mapped call_id
-                    call_id = call_id_map[original_id]
-
-                    tool_item = {
-                        "type": "conversation.item.create",
-                        "item": {
+                    items.append(
+                        {
                             "type": "function_call",
-                            "call_id": call_id,
+                            "call_id": tool_use["toolUseId"][:32],
                             "name": tool_use["name"],
                             "arguments": json.dumps(tool_use["input"]),
-                        },
-                    }
-                    await self._send_event(tool_item)
-                    continue  # Tool use is sent separately, not in message content
+                        }
+                    )
                 elif "toolResult" in block:
-                    # Tool result - create as function_call_output item
                     tool_result = block["toolResult"]
-                    original_id = tool_result["toolUseId"]
+                    output = self._to_openai_tool_output(tool_result["toolUseId"], tool_result["content"])
+                    if tool_result["toolUseId"] in call_ids:
+                        items.append(
+                            {"type": "function_call_output", "call_id": tool_result["toolUseId"][:32], "output": output}
+                        )
 
-                    # Validate content types and serialize, preserving structure
-                    result_output = ""
-                    if "content" in tool_result:
-                        # First validate all content types are supported
-                        for result_block in tool_result["content"]:
-                            if "text" not in result_block and "json" not in result_block:
-                                # Unsupported content type - raise error
-                                raise ValueError(
-                                    f"tool_use_id=<{original_id}>, content_types=<{list(result_block.keys())}> | "
-                                    f"Content type not supported by OpenAI Realtime API"
-                                )
+            if parts:
+                items.append({"type": "message", "role": message["role"], "content": parts})
 
-                        # Preserve structure by JSON-dumping the entire content array
-                        result_output = json.dumps(tool_result["content"])
+        return cast(list[ConversationItemParam], items)
 
-                    # Use mapped call_id if available, otherwise skip orphaned result
-                    if original_id not in call_id_map:
-                        continue  # Skip this tool result since we don't have the call
-
-                    call_id = call_id_map[original_id]
-
-                    result_item = {
-                        "type": "conversation.item.create",
-                        "item": {
-                            "type": "function_call_output",
-                            "call_id": call_id,
-                            "output": result_output,
-                        },
-                    }
-                    await self._send_event(result_item)
-                    continue  # Tool result is sent separately, not in message content
-
-            # Only create message item if there's text content
-            if openai_content:
-                conversation_item = {
-                    "type": "conversation.item.create",
-                    "item": {"type": "message", "role": role, "content": openai_content},
-                }
-                await self._send_event(conversation_item)
-
-        logger.debug("message_count=<%d> | conversation history added to openai session", len(messages))
-
-    async def receive(self) -> AsyncGenerator[BidiOutputEvent, None]:
-        """Receive OpenAI events and convert to Strands TypedEvent format."""
-        if not self._connection_id:
-            raise RuntimeError("model not started | call start before receiving")
-
-        yield BidiConnectionStartEvent(connection_id=self._connection_id, model=self._config["model_id"])
-
-        # Bind this reader to the connection it started on. After a restart swaps self._websocket,
-        # a still-draining superseded reader keeps reading its own (now-closed) socket rather than
-        # stealing messages from the connection that replaced it.
-        websocket = self._websocket
-        start_time = self._start_time
-        state = self._session_state
-
-        while True:
-            duration = time.time() - start_time
-            if duration >= self.timeout_s:
-                raise ConnectionTimeoutError(f"timeout_s=<{self.timeout_s}>")
-
-            try:
-                message = await asyncio.wait_for(websocket.recv(), timeout=10)
-            except asyncio.TimeoutError:
-                continue
-
-            openai_event = json.loads(message)
-            event_type = openai_event.get("type")
-            if event_type == "input_audio_buffer.speech_started":
-                state.input_audio_pending = True
-            elif event_type == "input_audio_buffer.committed":
-                state.input_audio_pending = False
-                # Let VAD create the response containing the committed utterance.
-                state.response_requested = True
-            elif event_type == "conversation.item.added":
-                state.pending_input_ids.discard(openai_event["item"]["id"])
-            elif event_type == "response.created":
-                response_id = openai_event["response"]["id"]
-                if response_id in state.active_responses:
-                    continue
-                state.active_responses.add(response_id)
-                state.response_requested = False
-                # A response includes acknowledged inputs; later inputs still need a continuation.
-                state.response_pending = bool(state.pending_input_ids)
-            elif event_type == "response.done":
-                response_id = openai_event["response"]["id"]
-                if response_id not in state.active_responses:
-                    continue
-                state.active_responses.remove(response_id)
-
-            if event_type == "error" and openai_event.get("error", {}).get("code") == (
-                "conversation_already_has_active_response"
-            ):
-                state.response_requested = False
-                state.response_pending = True
-                continue
-
-            for event in self._convert_openai_event(openai_event, state) or []:
-                if isinstance(event, BidiToolUseBlocksEvent):
-                    state.pending_tools.update(call["toolUseId"] for call in event.tool_uses)
-                yield event
-            if state is self._session_state and event_type == "response.done":
-                await self._flush_response_request(state)
-
-    def _convert_openai_event(
-        self, openai_event: dict[str, Any], state: _SessionState | None = None
-    ) -> list[BidiOutputEvent] | None:
-        """Convert OpenAI events to Strands TypedEvent format."""
-        event_type = openai_event.get("type")
-        state = state if state is not None else self._session_state
-
-        if event_type == "input_audio_buffer.speech_started":
-            events: list[BidiOutputEvent] = []
-            if state.transcription_enabled:
-                events.extend(state.start_transcript("user", openai_event["item_id"]))
-            return events
-
-        input_id = None
-        if event_type == "input_audio_buffer.committed" and state.transcription_enabled:
-            input_id = openai_event.get("item_id")
-        elif event_type == "conversation.item.added" and openai_event.get("item", {}).get("role") == "user":
-            item = openai_event["item"]
-            is_audio = any(content.get("type") == "input_audio" for content in item.get("content", []))
-            if state.transcription_enabled and is_audio:
-                input_id = item["id"]
-        if input_id is not None:
-            return state.start_transcript("user", input_id) or None
-
-        if event_type == "response.created":
-            response = openai_event.get("response", {})
-            response_id = response.get("id", str(uuid.uuid4()))
-            return [BidiResponseStartEvent(response_id=response_id)]
-
-        if event_type == "response.content_part.added" and openai_event.get("part", {}).get("type") == "audio":
-            return state.start_audio(openai_event.get("response_id")) or None
-
-        if event_type == "response.output_audio.delta":
-            response_id = openai_event.get("response_id")
-            return [
-                *state.start_audio(response_id),
-                BidiAudioDeltaEvent(
-                    audio=openai_event["delta"],
-                    content_id=state.audio_content_ids[response_id],
-                    **self._audio_config["output"],
-                ),
-            ]
-
-        if event_type == "response.output_audio.done":
-            return state.stop_audio(openai_event.get("response_id")) or None
-
-        if event_type in ("response.output_text.delta", "response.output_audio_transcript.delta"):
-            text = openai_event.get("delta", "")
-            if not text:
-                return None
-            response_id = openai_event["response_id"]
-            is_text = event_type == "response.output_text.delta"
-            content_id = f"{response_id}:text" if is_text else response_id
-            part_id = (openai_event["item_id"], openai_event["content_index"])
-            previous_part = state.assistant_parts.get(content_id)
-            if previous_part is not None and previous_part != part_id:
-                text = "\n\n" + text
-            state.assistant_parts[content_id] = part_id
-            if is_text:
-                events = []
-                if previous_part is None:
-                    events.append(BidiTextStartEvent(content_id))
-                events.append(BidiTextDeltaEvent(text, content_id))
-                return events
-            return state.transcript_events(BidiTranscriptDeltaEvent(text, "assistant", content_id=content_id))
-
-        if event_type in ("response.output_text.done", "response.output_audio_transcript.done"):
-            # Response completion closes the assistant's text and transcript streams.
-            return None
-
-        if event_type in (
-            "conversation.item.input_audio_transcription.delta",
-            "conversation.item.input_audio_transcription.segment",
-        ):
-            if event_type == "conversation.item.input_audio_transcription.segment":
-                segment = openai_event.get("segment", {})
-                text = segment.get("text", "")
-                role = cast(Role, segment.get("role", "user"))
+    def _to_openai_input_items(self, message: BidiMessage) -> list[dict[str, Any]]:
+        """Convert tool results to their own items, followed by one message with any text and images."""
+        items: list[dict[str, Any]] = []
+        parts: list[dict[str, Any]] = []
+        for block in message.content:
+            if isinstance(block, TextBlock):
+                parts.append({"type": "input_text", "text": block.text})
+            elif isinstance(block, ImageBlock):
+                parts.append(self._to_openai_image(block))
+            elif isinstance(block, ToolResultBlock):
+                output = self._to_openai_tool_output(block.tool_use_id, block.content)
+                items.append({"type": "function_call_output", "call_id": block.tool_use_id, "output": output})
             else:
-                text = openai_event.get("delta", "")
-                role = "user"
-            if not text:
-                return None
-            return state.transcript_events(BidiTranscriptDeltaEvent(text, role, content_id=openai_event["item_id"]))
+                raise ValueError(f"content_type={type(block)} | content not supported by OpenAI Realtime")
 
-        if event_type == "conversation.item.input_audio_transcription.completed":
-            return state.stop_transcript(openai_event["transcript"], "user", content_id=openai_event["item_id"])
+        if parts:
+            items.append({"type": "message", "role": "user", "content": parts})
 
-        if event_type == "conversation.item.input_audio_transcription.failed":
-            error_info = openai_event.get("error", {})
-            raise RuntimeError(error_info.get("message", "Transcription failed."))
+        return [{"id": uuid4().hex, **item} for item in items]
 
-        if event_type == "response.output_item.done":
-            item = openai_event["item"]
-            if item["type"] == "function_call" and item["status"] == "completed":
-                tool_use = ToolUse(toolUseId=item["call_id"], name=item["name"], input=json.loads(item["arguments"]))
-                return [BidiToolUseBlocksEvent([tool_use])]
-            return None
+    @staticmethod
+    def _to_openai_image(block: ImageBlock) -> dict[str, Any]:
+        image_bytes = block.source.get("bytes")
+        if image_bytes is None:
+            raise ValueError("image source must contain bytes for OpenAI Realtime")
 
-        if event_type == "response.done":
-            return self._complete_response(openai_event["response"], state)
+        encoded = base64.b64encode(image_bytes).decode("utf-8")
+        image: dict[str, Any] = {"type": "input_image", "image_url": f"data:image/{block.format};base64,{encoded}"}
+        if block.detail is not None:
+            image["detail"] = block.detail
+        return image
 
-        if event_type in ("conversation.item.retrieve", "conversation.item.added"):
-            item = openai_event.get("item", {})
-            action = "retrieved" if "retrieve" in event_type else "added"
-            logger.debug("action=<%s>, item_id=<%s> | openai conversation item event", action, item.get("id"))
-            return None
+    @staticmethod
+    def _to_openai_tool_output(tool_use_id: str, content: list[ToolResultContent]) -> str:
+        """Serialize text and JSON tool result content as a JSON array."""
+        for part in content:
+            if "text" not in part and "json" not in part:
+                raise ValueError(
+                    f"tool_use_id=<{tool_use_id}>, content_types=<{list(part)}> | "
+                    "Content type not supported by OpenAI Realtime API"
+                )
 
-        if event_type == "conversation.item.done":
-            logger.debug("item_id=<%s> | openai conversation item done", openai_event.get("item", {}).get("id"))
-            return None
+        return json.dumps(content)
 
-        if event_type in (
-            "response.output_item.added",
-            "response.content_part.added",
-            "response.content_part.done",
-        ):
-            item_data = openai_event.get("item") or openai_event.get("part")
-            logger.debug(
-                "event_type=<%s>, item_id=<%s> | openai output event",
-                event_type,
-                item_data.get("id") if item_data else "unknown",
-            )
+    async def _send_delta(self, content: AudioDelta) -> None:
+        assert self._connection is not None
 
-            return None
+        audio = content.source.get("bytes")
+        if audio is None:
+            raise ValueError("audio source must contain bytes for OpenAI Realtime")
 
-        if event_type in (
-            "input_audio_buffer.committed",
-            "input_audio_buffer.cleared",
-            "session.created",
-            "session.updated",
-            "response.function_call_arguments.delta",
-            "response.function_call_arguments.done",
-        ):
-            logger.debug("event_type=<%s> | openai event received", event_type)
-            return None
+        await self._connection.input_audio_buffer.append(audio=base64.b64encode(audio).decode("utf-8"))
 
-        if event_type == "error":
-            error_data = openai_event.get("error", {})
-            error_code = error_data.get("code", "")
+    async def _send_blocks(self, message: BidiMessage) -> None:
+        """Submit message items, then request a response once nothing else will produce one."""
+        assert self._connection is not None
 
-            # Suppress expected errors that don't affect session state
-            if error_code == "response_cancel_not_active":
-                # This happens when trying to cancel a response that's not active
-                # It's safe to ignore as the session remains functional
-                logger.debug("openai response cancel attempted when no response active")
-                return None
+        items = self._to_openai_input_items(message)
 
-            # Log other errors
-            logger.error("error=<%s> | openai realtime error", error_data)
-            return None
+        state = self._state
+        for item in items:
+            state.unacknowledged_inputs.add(item["id"])
+            state.response_owed = True
+            await self._connection.conversation.item.create(item=cast(ConversationItemParam, item))
+            if item["type"] == "function_call_output":
+                state.pending_tools.discard(item["call_id"])
 
-        logger.debug("event_type=<%s> | unhandled openai event type", event_type)
-        return None
+        await self._request_response(state)
 
-    def _complete_response(self, response: dict[str, Any], state: _SessionState) -> list[BidiOutputEvent]:
-        """Close audio, text, and transcripts before stopping the response."""
-        response_id = response.get("id", "unknown")
-        output = response.get("output", [])
-        events: list[BidiOutputEvent] = []
+    async def _request_response(self, state: _RealtimeSessionState) -> None:
+        """Request a response for submitted input unless speech, a response, or a tool call is pending."""
+        assert self._connection is not None
+
         if (
-            response.get("status") == "cancelled"
-            and (response.get("status_details") or {}).get("reason") == "turn_detected"
+            not state.response_owed
+            or state.speech_pending
+            or state.response_requested
+            or state.responses
+            or state.pending_tools
         ):
-            events.append(BidiBargeInEvent())
-        events.extend(state.stop_audio(response.get("id")))
-        transcript_parts = [
-            part.get("transcript", "")
-            for item in output
-            if item.get("type") == "message" and item.get("role") == "assistant"
-            for part in item.get("content", [])
-            if part.get("type") == "output_audio"
+            return
+
+        state.response_owed = False
+        state.response_requested = True
+        # WebSocket ordering includes every submitted input in the requested response.
+        state.unacknowledged_inputs.clear()
+        try:
+            await self._connection.response.create()
+        except BaseException:
+            state.response_owed = True
+            state.response_requested = False
+            raise
+
+    async def _receive(self, connection: AsyncRealtimeConnection, state: _RealtimeSessionState) -> RealtimeServerEvent:
+        """Receive one OpenAI event before the connection times out."""
+        timeout = state.started_at + self.timeout_s - time.monotonic()
+        try:
+            return await asyncio.wait_for(connection.recv(), timeout)
+        except asyncio.TimeoutError:
+            raise ConnectionTimeoutError(f"timeout_s=<{self.timeout_s}>") from None
+
+    async def _receive_session_update(self, connection: AsyncRealtimeConnection, state: _RealtimeSessionState) -> None:
+        """Wait for the session configuration to apply, raising if the server rejects it."""
+        while (event := await self._receive(connection, state)).type != "session.updated":
+            if event.type == "error":
+                raise RuntimeError(f"OpenAI Realtime rejected the session: {event.error.message}")
+
+    def _to_strands_events(self, state: _RealtimeSessionState, event: RealtimeServerEvent) -> Iterator[BidiOutputEvent]:
+        if event.type == "input_audio_buffer.speech_started":
+            yield from self._to_strands_speech_start_event(state, event.item_id)
+        elif event.type == "input_audio_buffer.committed":
+            yield from self._to_strands_speech_commit_event(state, event.item_id)
+        elif event.type == "conversation.item.added":
+            yield from self._to_strands_item_added_event(state, event.item)
+        elif event.type == "conversation.item.input_audio_transcription.delta":
+            if event.delta:
+                yield from self._to_strands_transcript_delta_events(state, "user", event.item_id, event.delta)
+        elif event.type == "conversation.item.input_audio_transcription.completed":
+            yield from self._to_strands_transcript_stop_events(state, "user", event.item_id, event.transcript)
+        elif event.type == "conversation.item.input_audio_transcription.failed":
+            raise RuntimeError(event.error.message or "Transcription failed.")
+        elif event.type == "response.created":
+            yield from self._to_strands_response_start_event(state, event.response)
+        elif event.type == "response.done":
+            yield from self._to_strands_response_stop_events(state, event.response)
+        elif event.type == "response.content_part.added":
+            if event.part.type == "audio":
+                yield from self._to_strands_audio_start_event(state, event.response_id)
+        elif event.type == "response.output_audio.delta":
+            yield from self._to_strands_audio_delta_events(state, event.response_id, event.delta)
+        elif event.type == "response.output_audio.done":
+            yield from self._to_strands_audio_stop_event(state, event.response_id)
+        elif event.type == "response.output_text.delta":
+            if event.delta:
+                yield from self._to_strands_text_delta_events(state, event)
+        elif event.type == "response.output_audio_transcript.delta":
+            if event.delta:
+                yield from self._to_strands_output_transcript_delta_events(state, event)
+        elif event.type == "response.output_item.done":
+            yield from self._to_strands_tool_use_event(state, event.item)
+        elif event.type == "error":
+            self._handle_openai_error(state, event.error)
+
+    def _to_strands_speech_start_event(self, state: _RealtimeSessionState, item_id: str) -> Iterator[BidiOutputEvent]:
+        state.speech_pending = True
+
+        if state.transcription_enabled:
+            yield from self._to_strands_transcript_start_event(state, "user", item_id)
+
+    def _to_strands_speech_commit_event(self, state: _RealtimeSessionState, item_id: str) -> Iterator[BidiOutputEvent]:
+        """Open the user transcript of committed speech, which OpenAI answers itself."""
+        state.speech_pending = False
+        state.response_requested = True
+
+        if state.transcription_enabled:
+            yield from self._to_strands_transcript_start_event(state, "user", item_id)
+
+    def _to_strands_item_added_event(
+        self, state: _RealtimeSessionState, item: ConversationItem
+    ) -> Iterator[BidiOutputEvent]:
+        """Acknowledge submitted input and open the user transcript of added speech."""
+        if item.id is None:
+            return
+
+        state.unacknowledged_inputs.discard(item.id)
+
+        is_speech = item.type == "message" and any(part.type == "input_audio" for part in item.content)
+        if state.transcription_enabled and is_speech:
+            yield from self._to_strands_transcript_start_event(state, "user", item.id)
+
+    def _to_strands_response_start_event(
+        self, state: _RealtimeSessionState, response: RealtimeResponse
+    ) -> Iterator[BidiOutputEvent]:
+        """Start a response, which includes the inputs OpenAI has acknowledged."""
+        if response.id is None or response.id in state.responses:
+            return
+
+        state.responses.add(response.id)
+        state.response_requested = False
+        state.response_owed = bool(state.unacknowledged_inputs)
+
+        yield BidiResponseStartEvent(response.id)
+
+    def _to_strands_response_stop_events(
+        self, state: _RealtimeSessionState, response: RealtimeResponse
+    ) -> Iterator[BidiOutputEvent]:
+        """Close the response's audio, transcript, and text, then report usage and stop the response."""
+        if response.id is None or response.id not in state.responses:
+            return
+
+        state.responses.remove(response.id)
+
+        details = response.status_details
+        if response.status == "cancelled" and details is not None and details.reason == "turn_detected":
+            yield BidiBargeInEvent()
+
+        yield from self._to_strands_audio_stop_event(state, response.id)
+
+        parts = [
+            part
+            for item in response.output or []
+            if item.type == "message" and item.role == "assistant"
+            for part in item.content
         ]
-        if transcript_parts or response_id in state.assistant_parts:
-            events.extend(state.stop_transcript("\n\n".join(transcript_parts), "assistant", content_id=response_id))
-        state.assistant_parts.pop(response_id, None)
+        transcripts = [part.transcript or "" for part in parts if part.type == "output_audio"]
+        texts = [part.text or "" for part in parts if part.type == "output_text"]
+        yield from self._to_strands_output_transcript_stop_events(state, response.id, transcripts)
+        yield from self._to_strands_text_stop_events(state, f"{response.id}:text", texts)
 
-        text_parts = [
-            part.get("text", "")
-            for item in output
-            if item.get("type") == "message" and item.get("role") == "assistant"
-            for part in item.get("content", [])
-            if part.get("type") == "output_text"
-        ]
-        content_id = f"{response_id}:text"
-        if text_parts or content_id in state.assistant_parts:
-            if content_id not in state.assistant_parts:
-                events.append(BidiTextStartEvent(content_id))
-                events.append(BidiTextDeltaEvent("\n\n".join(text_parts), content_id))
-            events.append(BidiTextStopEvent(content_id))
-        state.assistant_parts.pop(content_id, None)
+        if response.usage is not None:
+            yield self._to_strands_usage_event(response.usage)
 
-        if usage := response.get("usage"):
-            events.append(self._convert_usage_metadata(usage))
-        events.append(BidiResponseStopEvent(response_id=response_id))
-        return events
+        yield BidiResponseStopEvent(response.id)
 
-    def _convert_usage_metadata(self, usage: dict[str, Any]) -> BidiUsageEvent:
-        """Convert response token counts and their input and output breakdowns."""
+    def _to_strands_audio_start_event(
+        self, state: _RealtimeSessionState, response_id: str
+    ) -> Iterator[BidiOutputEvent]:
+        if response_id not in state.audio_ids:
+            state.audio_ids[response_id] = str(uuid4())
+            yield BidiAudioStartEvent(state.audio_ids[response_id])
+
+    def _to_strands_audio_delta_events(
+        self, state: _RealtimeSessionState, response_id: str, audio: str
+    ) -> Iterator[BidiOutputEvent]:
+        yield from self._to_strands_audio_start_event(state, response_id)
+
+        audio_config = self._audio_config["output"]
+        yield BidiAudioDeltaEvent(
+            audio=audio,
+            format=audio_config["format"],
+            sample_rate=audio_config["sample_rate"],
+            channels=audio_config["channels"],
+            content_id=state.audio_ids[response_id],
+        )
+
+    def _to_strands_audio_stop_event(self, state: _RealtimeSessionState, response_id: str) -> Iterator[BidiOutputEvent]:
+        audio_id = state.audio_ids.pop(response_id, None)
+        if audio_id is not None:
+            yield BidiAudioStopEvent(audio_id)
+
+    def _to_strands_text_delta_events(
+        self, state: _RealtimeSessionState, event: ResponseTextDeltaEvent
+    ) -> Iterator[BidiOutputEvent]:
+        content_id = f"{event.response_id}:text"
+        if content_id not in state.assistant_parts:
+            yield BidiTextStartEvent(content_id)
+
+        yield BidiTextDeltaEvent(self._to_strands_assistant_delta(state, content_id, event), content_id)
+
+    def _to_strands_text_stop_events(
+        self, state: _RealtimeSessionState, content_id: str, texts: list[str]
+    ) -> Iterator[BidiOutputEvent]:
+        """Close streamed text, or emit completed text that was not streamed."""
+        if state.assistant_parts.pop(content_id, None) is None:
+            if not texts:
+                return
+
+            yield BidiTextStartEvent(content_id)
+            if text := "\n\n".join(texts):
+                yield BidiTextDeltaEvent(text, content_id)
+
+        yield BidiTextStopEvent(content_id)
+
+    def _to_strands_output_transcript_delta_events(
+        self, state: _RealtimeSessionState, event: ResponseAudioTranscriptDeltaEvent
+    ) -> Iterator[BidiOutputEvent]:
+        content_id = event.response_id
+        delta = self._to_strands_assistant_delta(state, content_id, event)
+        yield from self._to_strands_transcript_delta_events(state, "assistant", content_id, delta)
+
+    def _to_strands_output_transcript_stop_events(
+        self, state: _RealtimeSessionState, content_id: str, transcripts: list[str]
+    ) -> Iterator[BidiOutputEvent]:
+        """Close the streamed transcript, or emit a completed transcript that was not streamed."""
+        if state.assistant_parts.pop(content_id, None) is None and not transcripts:
+            return
+
+        yield from self._to_strands_transcript_stop_events(state, "assistant", content_id, "\n\n".join(transcripts))
+
+    @staticmethod
+    def _to_strands_assistant_delta(
+        state: _RealtimeSessionState,
+        content_id: str,
+        event: ResponseTextDeltaEvent | ResponseAudioTranscriptDeltaEvent,
+    ) -> str:
+        """Record the streamed content part, separating a new part from the previous one."""
+        part = (event.item_id, event.content_index)
+        previous_part = state.assistant_parts.get(content_id, part)
+        state.assistant_parts[content_id] = part
+
+        return event.delta if previous_part == part else f"\n\n{event.delta}"
+
+    def _to_strands_transcript_start_event(
+        self, state: _RealtimeSessionState, role: Role, content_id: str
+    ) -> Iterator[BidiOutputEvent]:
+        if content_id not in state.transcripts:
+            state.transcripts[content_id] = False
+            yield BidiTranscriptStartEvent(role, content_id)
+
+    def _to_strands_transcript_delta_events(
+        self, state: _RealtimeSessionState, role: Role, content_id: str, delta: str
+    ) -> Iterator[BidiOutputEvent]:
+        yield from self._to_strands_transcript_start_event(state, role, content_id)
+
+        state.transcripts[content_id] = True
+        yield BidiTranscriptDeltaEvent(delta, role, content_id)
+
+    def _to_strands_transcript_stop_events(
+        self, state: _RealtimeSessionState, role: Role, content_id: str, transcript: str
+    ) -> Iterator[BidiOutputEvent]:
+        """Close a transcript, emitting the completed transcript if no deltas were streamed."""
+        yield from self._to_strands_transcript_start_event(state, role, content_id)
+
+        streamed = state.transcripts.pop(content_id)
+        if transcript and not streamed:
+            yield BidiTranscriptDeltaEvent(transcript, role, content_id)
+
+        yield BidiTranscriptStopEvent(role, content_id)
+
+    def _to_strands_tool_use_event(
+        self, state: _RealtimeSessionState, item: ConversationItem
+    ) -> Iterator[BidiOutputEvent]:
+        if item.type != "function_call" or item.status != "completed" or item.call_id is None:
+            return
+
+        tool_use: ToolUse = {"toolUseId": item.call_id, "name": item.name, "input": json.loads(item.arguments)}
+        state.pending_tools.add(tool_use["toolUseId"])
+        yield BidiToolUseBlocksEvent([tool_use])
+
+    def _to_strands_usage_event(self, usage: RealtimeResponseUsage) -> BidiUsageEvent:
         return BidiUsageEvent(
-            input_tokens=usage.get("input_tokens", 0),
-            output_tokens=usage.get("output_tokens", 0),
-            total_tokens=usage.get("total_tokens", 0),
-            input_token_details=self._convert_token_details(usage.get("input_token_details") or {}) or None,
-            output_token_details=self._convert_token_details(usage.get("output_token_details") or {}) or None,
+            input_tokens=usage.input_tokens or 0,
+            output_tokens=usage.output_tokens or 0,
+            total_tokens=usage.total_tokens or 0,
+            input_token_details=self._to_strands_token_details(usage.input_token_details),
+            output_token_details=self._to_strands_token_details(usage.output_token_details),
         )
 
     @staticmethod
-    def _convert_token_details(details: dict[str, Any]) -> TokenDetails:
+    def _to_strands_token_details(
+        details: RealtimeResponseUsageInputTokenDetails | RealtimeResponseUsageOutputTokenDetails | None,
+    ) -> TokenDetails | None:
+        """Map OpenAI's token counts, including ones the installed client does not declare."""
         names = {
             "text_tokens": "text",
             "audio_tokens": "audio",
@@ -822,171 +846,16 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
             "cached_tokens": "cache_read",
             "reasoning_tokens": "reasoning",
         }
-        return cast(TokenDetails, {name: details[key] for key, name in names.items() if details.get(key) is not None})
+        token_details = {
+            name: value for key, name in names.items() if (value := getattr(details, key, None)) is not None
+        }
+        return cast(TokenDetails, token_details) if token_details else None
 
-    async def send(
-        self,
-        content: BidiMessage | BidiContentDelta,
-    ) -> None:
-        """Unified send method for all content types. Sends the given content to OpenAI.
-
-        Dispatches to appropriate internal handler based on content type.
-
-        Args:
-            content: A complete BidiMessage or an individual AudioDelta.
-
-        Raises:
-            ValueError: If content type not supported.
-        """
-        if not self._connection_id:
-            raise RuntimeError("model not started | call start before sending")
-
-        if isinstance(content, BidiMessage):
-            await self._send_message(content)
-        elif isinstance(content, AudioDelta):
-            await self._send_audio_content(content)
+    @staticmethod
+    def _handle_openai_error(state: _RealtimeSessionState, error: RealtimeError) -> None:
+        """Retry a response request that raced a voice response, and log other errors without raising."""
+        if error.code == "conversation_already_has_active_response":
+            state.response_requested = False
+            state.response_owed = True
         else:
-            raise ValueError(f"content_type={type(content)} | content not supported")
-
-    async def _send_message(self, message: BidiMessage) -> None:
-        """Send one user message or tool results."""
-        content = []
-        for block in message.content:
-            if isinstance(block, TextBlock):
-                content.append({"type": "input_text", "text": block.text})
-            elif isinstance(block, ImageBlock):
-                content.append(_format_input_image(block))
-            elif isinstance(block, ToolResultBlock):
-                await self._send_tool_result(block)
-            else:
-                raise ValueError(f"content_type={type(block)} | content not supported by OpenAI Realtime")
-
-        if content:
-            await self._send_input_item({"type": "message", "role": "user", "content": content})
-
-    async def _send_audio_content(self, audio_input: AudioDelta) -> None:
-        """Internal: Send audio content to OpenAI for processing."""
-        audio_bytes = audio_input.source.get("bytes")
-        if audio_bytes is None:
-            raise ValueError("audio source must contain bytes for OpenAI Realtime")
-        audio = base64.b64encode(audio_bytes).decode("utf-8")
-        await self._send_event({"type": "input_audio_buffer.append", "audio": audio})
-
-    async def _send_tool_result(self, tool_result: ToolResultBlock) -> None:
-        """Internal: Send tool result back to OpenAI."""
-        tool_use_id = tool_result.tool_use_id
-
-        logger.debug("tool_use_id=<%s> | sending openai tool result", tool_use_id)
-
-        # Validate content types and serialize, preserving structure
-        for block in tool_result.content:
-            if "text" not in block and "json" not in block:
-                # Unsupported content type - raise error
-                raise ValueError(
-                    f"tool_use_id=<{tool_use_id}>, content_types=<{list(block.keys())}> | "
-                    f"Content type not supported by OpenAI Realtime API"
-                )
-
-        # Preserve structure by JSON-dumping the entire content array
-        result_output = json.dumps(tool_result.content)
-
-        item_data = {"type": "function_call_output", "call_id": tool_use_id, "output": result_output}
-        await self._send_input_item(item_data)
-
-    async def _send_input_item(self, item: dict[str, Any]) -> None:
-        """Send an input and track whether the next response includes it."""
-        state = self._session_state
-        item = {"id": uuid.uuid4().hex, **item}
-        state.pending_input_ids.add(item["id"])
-        state.response_pending = True
-        await self._send_event({"type": "conversation.item.create", "item": item})
-        if item["type"] == "function_call_output":
-            state.pending_tools.discard(item["call_id"])
-        await self._flush_response_request(state)
-
-    async def _flush_response_request(self, state: _SessionState) -> None:
-        """Create a response if needed, deferring while audio, another response, or tool calls are pending.
-
-        Args:
-            state: Response scheduling state for the current connection.
-        """
-        async with state.lock:
-            if state.input_audio_pending:
-                return
-            if not state.response_pending or state.response_requested or state.active_responses or state.pending_tools:
-                return
-            state.response_pending = False
-            state.response_requested = True
-            # WebSocket ordering includes all preceding inputs in this explicit request.
-            state.pending_input_ids.clear()
-            try:
-                await self._send_event({"type": "response.create"})
-            except BaseException:
-                state.response_requested = False
-                state.response_pending = True
-                raise
-
-    async def stop(self) -> None:
-        """Close session and cleanup resources."""
-        logger.debug("openai realtime connection cleanup starting")
-
-        async def stop_websocket() -> None:
-            if not hasattr(self, "_websocket"):
-                return
-
-            await self._websocket.close()
-
-        async def stop_connection() -> None:
-            self._connection_id = None
-
-        await stop_all(stop_websocket, stop_connection)
-
-        logger.debug("openai realtime connection closed")
-
-    async def restart(
-        self,
-        system_prompt: str | None = None,
-        tools: list[ToolSpec] | None = None,
-        messages: Messages | None = None,
-        **restart_kwargs: Any,
-    ) -> None:
-        """Restart by closing the connection and starting a new one, replaying history.
-
-        OpenAI's Realtime API exposes no server-side resume handle, so a restart re-establishes
-        the session and replays the accumulated conversation history to preserve context across the
-        swap.
-
-        Args:
-            system_prompt: System instructions for the new connection.
-            tools: Tool specifications for the new connection.
-            messages: Conversation history to replay into the new connection.
-            **restart_kwargs: Reserved for provider-specific restart options.
-        """
-        logger.debug("openai realtime restart starting")
-        snapshot = self._session_state.take_snapshot()
-        await self.stop()
-        await self.start(system_prompt, tools, messages, **restart_kwargs)
-        self._session_state.load_snapshot(snapshot)
-        # Re-anchor the fresh session so it continues the conversation rather than drifting. This is
-        # a best-effort nudge: if the send fails, the connection is still healthy, so log and move on
-        # rather than let a failed nudge tear down the session.
-        try:
-            await self._send_event(
-                {
-                    "type": "conversation.item.create",
-                    "item": {
-                        "type": "message",
-                        "role": "system",
-                        "content": [{"type": "input_text", "text": _RESTART_INSTRUCTION}],
-                    },
-                }
-            )
-        except Exception as error:
-            logger.warning("error=<%s> | failed to send restart re-anchor message | continuing", error)
-        logger.debug("connection_id=<%s> | openai realtime restart complete", self._connection_id)
-
-    async def _send_event(self, event: dict[str, Any]) -> None:
-        """Send event to OpenAI via WebSocket."""
-        message = json.dumps(event)
-        await self._websocket.send(message)
-        logger.debug("event_type=<%s> | openai event sent", event.get("type"))
+            logger.error("error=<%s> | openai realtime error", error)
