@@ -314,16 +314,17 @@ lets typed SDKs give interrupts their own type, so a generic error handler can't
 
 SDKs MUST produce byte-identical output where it crosses an SDK boundary: wire formats, persisted data (sessions,
 snapshots, the context archive, interrupt state), prompts and tool specs the SDK sends to models, and metric and
-attribute names. Python 1.x is the exception for persisted data; see "Persisted Data Follows TypeScript; Python 1.x
-Keeps Its Own Format". Everything else follows the idiom of the language, including string indexing, log text, error
+attribute names. Python 1.x is the exception for persisted data; see "Persisted Data Follows the TypeScript Format,
+Except in Python 1.x". Everything else follows the idiom of the language, including string indexing, log text, error
 messages and in-process event objects.
 
 ### Rationale
 
-Users mix SDKs on the same dashboards, and a session saved by one SDK should load in another, so data that crosses SDKs
-must match exactly. Beyond that boundary, copying another language's internals makes each SDK worse for its own users.
-For example, TypeScript slices strings by UTF-16 code unit and Rust by `char`; matching TypeScript there would make the
-Rust API surprising without helping anyone who shares data between the two.
+Data that leaves an SDK is read by things outside it: storage, dashboards and models. When it matches, tools built
+against one SDK work with all of them, and each port has one format to match. Beyond that boundary, copying another
+language's internals makes each SDK worse for its own users. For example, TypeScript slices strings by UTF-16 code unit
+and Rust by `char`; matching TypeScript there would make the Rust API surprising without helping anyone who shares data
+between the two.
 
 ## Timeouts Follow Each Language's Native Duration Idiom
 
@@ -353,35 +354,27 @@ not portable across SDKs because keys re-case per language. This entry extends "
 Where It Is Observable": a timeout in a per-SDK config file does not cross an SDK boundary. Documenting the convention
 once here replaces a divergence record per parameter.
 
-## Persisted Data Follows TypeScript; Python 1.x Keeps Its Own Format
+## Persisted Data Follows the TypeScript Format, Except in Python 1.x
 
 **Date**: Dec 21, 2026
 
 ### Decision
 
 TypeScript is the reference format for data that crosses an SDK boundary: sessions, snapshots, the context archive and
-interrupt state. Rust reads and writes the same format, and CI checks it against fixtures that TypeScript generates.
-
-The Python 1.x SDK keeps its own format. We don't add code to make it read or write the TypeScript format, such as key
-aliases or fallbacks to another SDK's folder layout, and we don't make TypeScript or Rust read Python 1.x data. If a
-Python 1.x change happens to match the TypeScript format at little cost, that's fine, but we don't promise it or test
-for it.
-
-Python 2.0 adopts the TypeScript format. Moving a Python 1.x session to 2.0 is a migration, done with a conversion tool
-rather than in each SDK's load and save paths.
+interrupt state. Every SDK uses it, with one exception: in Python 1.x, new features attempt to use the reference format,
+but matching it is not an explicit goal. Python 2.0 will use the reference format.
 
 This is the Python 1.x exception to "Cross-SDK Parity Is Byte-Level Only Where It Is Observable".
 
 ### Rationale
 
-TypeScript and Rust share a format because Rust was ported from TypeScript from the start. TypeScript was a rewrite of
-the Python SDK, so Python 1.x differs from both throughout.
+TypeScript and Rust share a format because Rust was ported from TypeScript from the start, and CI checks that they stay
+aligned. TypeScript was a rewrite of the Python SDK, so Python 1.x differs from both throughout.
 [#7169](https://github.com/strands-agents/harness-sdk/pull/7169) shows what retrofitting it takes: loading a Python
 session in TypeScript and Rust took a key table in each SDK for six renamed fields, shape fixes for interrupts, a
 fallback between the `default` and `agent` scope folders, and a Python-generated fixture in CI. Even then, the data
 inside a session still differs: interrupt ids are built differently, bytes are encoded differently, several content
 blocks and `agent.state` keys are spelled differently, and Graph and Swarm store unrelated execution state.
 
-That is a lot of effort for little gain over Python 2.0, which is already a breaking release and can adopt the
-TypeScript format once. Few users move a session between languages, and a conversion tool covers the move from Python
-1.x to 2.0 without adding code to every load path.
+That is a lot of effort for little gain over Python 2.0, which is already a breaking release and can use the reference
+format from the start.
