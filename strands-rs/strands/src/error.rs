@@ -37,6 +37,9 @@ pub enum Error {
     /// The network connection to the provider failed (`ModelNetworkError`).
     #[error(transparent)]
     ModelNetwork(#[from] ModelNetworkError),
+    /// The model stopped for tool use without a tool use block (`EmptyToolUseError`).
+    #[error(transparent)]
+    EmptyToolUse(#[from] EmptyToolUseError),
     /// A value could not be serialized to JSON (`JsonValidationError`).
     #[error(transparent)]
     JsonValidation(#[from] JsonValidationError),
@@ -116,6 +119,7 @@ impl Error {
             Self::MaxTokens(_) => MaxTokensError::NAME,
             Self::ModelThrottled(_) => ModelThrottledError::NAME,
             Self::ModelNetwork(_) => ModelNetworkError::NAME,
+            Self::EmptyToolUse(_) => EmptyToolUseError::NAME,
             Self::JsonValidation(_) => JsonValidationError::NAME,
             Self::ToolValidation(_) => ToolValidationError::NAME,
             Self::ToolNotFound(_) => ToolNotFoundError::NAME,
@@ -145,7 +149,14 @@ impl Error {
                 | Self::MaxTokens(_)
                 | Self::ModelThrottled(_)
                 | Self::ModelNetwork(_)
+                | Self::EmptyToolUse(_)
         )
+    }
+
+    /// Whether a retry of this error waits for the backoff first.
+    #[must_use]
+    pub fn should_backoff(&self) -> bool {
+        !matches!(self, Self::EmptyToolUse(_))
     }
 }
 
@@ -297,6 +308,27 @@ source_error!(
     /// Retrying the same request may succeed.
     ModelNetworkError
 );
+
+/// The model stopped for tool use but its reply has no tool use block (`EmptyToolUseError`).
+///
+/// The reply is discarded. A retry of it does not wait for the backoff.
+#[derive(Debug, Clone, Default, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "Model returned stopReason \"toolUse\" but the response contains no tool use block. The reply was discarded rather than reported as a completed turn."
+)]
+#[non_exhaustive]
+pub struct EmptyToolUseError;
+
+impl EmptyToolUseError {
+    /// The type name [`Error::name`] reports.
+    pub const NAME: &'static str = "EmptyToolUseError";
+
+    /// Creates the error.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+}
 
 message_error!(
     /// A value contains data that cannot be serialized to JSON (`JsonValidationError`).
@@ -635,6 +667,19 @@ mod tests {
             error.source().map(ToString::to_string).as_deref(),
             Some("Failed to fetch")
         );
+    }
+
+    #[test]
+    fn empty_tool_use_error_skips_the_backoff() {
+        let error = Error::from(EmptyToolUseError::new());
+        assert_eq!(
+            error.to_string(),
+            "Model returned stopReason \"toolUse\" but the response contains no tool use block. The reply was discarded rather than reported as a completed turn."
+        );
+        assert_eq!(error.name(), "EmptyToolUseError");
+        assert!(error.is_model_error());
+        assert!(!error.should_backoff());
+        assert!(Error::from(ModelThrottledError::new("x")).should_backoff());
     }
 
     #[test]
