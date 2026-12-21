@@ -265,7 +265,7 @@ def _error_detail(body: Any) -> str | None:
         return body
     if not isinstance(body, dict):
         return None
-    for key in ("error", "message", "detail"):
+    for key in ("error", "message", "Message", "detail"):
         value = body.get(key)
         if isinstance(value, str):
             return value

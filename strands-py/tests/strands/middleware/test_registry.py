@@ -197,6 +197,33 @@ async def test_wrap_retry_calls_next_multiple_times(registry, stage, alist):
 
 
 @pytest.mark.asyncio
+async def test_closing_chain_closes_terminal_when_handler_cleanup_raises(registry, stage):
+    terminal_closed = []
+
+    async def terminal(context: Any) -> AsyncGenerator[Any, None]:
+        try:
+            yield "e1"
+            yield _Done("done")
+        finally:
+            terminal_closed.append(True)
+
+    async def failing_cleanup(context, next_fn):
+        try:
+            async for event in next_fn(context):
+                yield event
+        except GeneratorExit:
+            raise ValueError("cleanup failed") from None
+
+    registry.add_middleware(stage, failing_cleanup)
+    events = registry.invoke(stage, {}, terminal)
+    assert await events.__anext__() == "e1"
+
+    with pytest.raises(ValueError, match="cleanup failed"):
+        await events.aclose()
+    assert terminal_closed == [True]
+
+
+@pytest.mark.asyncio
 async def test_first_registered_is_outermost(registry, stage, alist):
     order: list[str] = []
 

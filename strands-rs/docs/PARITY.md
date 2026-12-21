@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 309 (244 unit, 65 integ) |
+| TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5602 (5320 unit, 282 integ) |
-| Ported cases | 4617 (4569 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5575 |
+| TS cases in in-scope rows | 5644 (5362 unit, 282 integ) |
+| Ported cases | 4630 (4582 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -224,7 +224,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/bedrock/tests/` (`config`, `format`, `stream`, `cache`, `guardrail`, `count_tokens`,
   `transport`), `strands/src/models/thinking_binding.rs`
-- Ported / total: 318 / 357
+- Ported / total: 320 / 357
 - Gaps:
   - The TS suite mocks `client.send`; Rust swaps in a crate-internal `BedrockTransport` that records the Converse JSON
     and replays Converse JSON chunks (bytes as base64), and checks the real AWS SDK path against a local HTTP responder
@@ -266,10 +266,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     kept on a content filter error, the content filter exception frame through the real SDK transport
     (`bedrock/tests/transport.rs`), non-object json sent as text for Nova instead of wrapped, and `additional_args`
     overriding `request_metadata` and the option set through the model builder (`bedrock/tests/config.rs`).
-  - Not ported yet: "merges an additionalArgs inferenceConfig over the default maxTokens" and "lets additionalArgs
-    inferenceConfig keys win over the typed options" ([#5759](https://github.com/strands-agents/harness-sdk/pull/5759)),
-    "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with their own
-    signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
+  - Not ported yet: "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with
+    their own signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
     ModelThrottledError or ModelNetworkError", "places no fallback cache point after one dropped behind a leading
     document".
@@ -508,7 +506,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     pauses on later interrupts", "keeps a completed tool result whose toolUseId is a built-in property name".
   - The "restored interrupt state" session is stored through `InMemoryStorage` instead of `MockSnapshotStorage`.
   - Private `pendingToolExecution` checks are asserted through behaviour (re-runs, model calls, history).
-  - Rust adds an unknown-id resume and the per-tool `InterruptEvent` fan-out.
+  - Rust adds an unknown-id resume, a stale-response resume from an `AfterInvocationEvent` hook and the per-tool
+    `InterruptEvent` fan-out.
   - Not ported yet (Rust's `BeforeModelCallEvent` has no `interrupt`): "keeps waiting for the approval when invalid
     resume limits reject the invocation", "clears obsolete interrupts after resume: %s", "preserves a streamed
     interrupt through resume and model retries", "clears preemptive approvals after a request (model fails: %s)",
@@ -551,16 +550,18 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.invocation-context.test.ts`
 
 - Rust tests: `strands/tests/agent_invocation.rs`
-- Ported / total: 13 / 20
+- Ported / total: 17 / 20
 - Gaps:
   - Not ported: the frozen bag (JS-only), "rejects an invocation context the SDK did not create" (no public
     constructor), "folds an auxiliary call into the request total" (crate-internal `auxiliary`, covered in
     `agent/invocation_context.rs`).
   - Contexts come from earlier calls, so one turn count includes the setup call.
-  - Not ported yet: "records the usage streamed before a failure retried by %s, matching the streamed metadata",
-    "counts the usage streamed before a retried failure toward the token limits", "meters a finished call whose wrap
-    middleware throws, as the request does", "counts the usage of a call cancelled on its %s, in the request and the
-    metrics"
+  - The usage-on-failure cases of [#5881](https://github.com/strands-agents/harness-sdk/pull/5881) are ported; the
+    two `it.each` tables loop in one test each.
+  - Rust adds usage counted when the agent stream is dropped after the metadata or while a wrap middleware awaits
+    after `Done`, and when a wrap middleware drops the model stream after the metadata. TS loses the first and last of
+    these, a TS bug ([#7220](https://github.com/strands-agents/harness-sdk/issues/7220)).
+  - Rust adds tests for the model terminal's cancel and stream-ends-without-a-result branches
 
 ### `src/agent/__tests__/agent.model-retry.test.ts`
 
@@ -1061,8 +1062,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported: "sends and counts well-formed text and leaves the messages it was given unchanged" (lone surrogates, see
     DIVERGENCES).
   - Rust adds client-side `summarize` rendering through the proxy.
-  - Not ported yet: "closes the model stream when the consumer stops early"
-    ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)) and the three server tool block cases of
+  - Not ported: "closes the model stream when the consumer stops early"
+    ([#3993](https://github.com/strands-agents/harness-sdk/pull/3993)). Rust records usage in the agent's model
+    terminal, and dropping a Rust stream closes it.
+  - Not ported yet: the three server tool block cases of
     [#6404](https://github.com/strands-agents/harness-sdk/pull/6404) (Rust has no `ServerToolBlock`): "sends a block to
     a natively deferring model of the provider that wrote it", "sends the tools a block loaded as text to %s", "keeps a
     turn that held only a block that loaded nothing as blank text"
@@ -1722,7 +1725,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests:
   `strands/src/mcp/tests/{client,listing,annotations,progress,elicitation,tools_changed,tool,prompts,logging,transports,lifecycle,output_schema}.rs`,
   `strands/src/mcp/error.rs`
-- Ported / total: 130 / 138
+- Ported / total: 130 / 174
 - Gaps:
   - Driven against local servers (in-memory duplex, localhost streamable HTTP and SSE, OAuth metadata and token
     endpoints) instead of a mocked vendor client; `it.each` rows are one Rust test each.
@@ -1767,6 +1770,29 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     client does (`refuses_a_token_endpoint_that_is_neither_https_nor_loopback`).
   - Where its discovery differs (DIVERGENCES.md): it stays on the server's origin, redirects included, and a `5xx`
     answer or a document over 1 MiB stops the connect.
+  - Not ported yet: the 36 cases added by [#4984](https://github.com/strands-agents/harness-sdk/pull/4984): "gives a
+    stdio transport factory the probe timeout on its first connect", "loads the same tools as listTools", "warns once
+    when an agent loads an instance client nobody connected", "does not warn for an instance client the caller
+    connected", "does not warn for a factory client", "disconnects a connection that loadTools opened when the last
+    consumer leaves", "adds a repeated consumer id once and synchronously", "ignores a repeated removeConsumer call",
+    "leaves a connection opened through connect() open when the last consumer leaves", "leaves a connection still being
+    opened through connect() to the caller", "reconnects a transport factory client on a new transport for a later
+    consumer", "reconnects a url client on a new transport for a later consumer", "resets a failed continueOnError
+    connection when the last consumer leaves", "never disconnects a client given a transport instance", "does not
+    disconnect a failed continueOnError client given a transport instance", "connects the next consumer on a new
+    transport only after the previous close finishes", "does not let a pending SDK client close tear down the next
+    connection", "makes a direct connect wait for a running disconnect", "starts a new connect instead of joining one
+    that a disconnect cancelled", "leaves a newer connection open when a cancelled attempt reaches its startup timeout",
+    "lets a caller that awaited the cancelled connect see it closed", "closes a connection opened for an agent that left
+    while a cancelled attempt was pending", "closes through the public disconnect so an instance patch of it runs",
+    "builds a fresh transport and vendor client after a first attempt was cancelled", "calls the factory once per
+    connection attempt and never in the constructor", "disconnects a factory client that never connected", "fails the
+    state when the first factory call throws under continueOnError", "rejects connect with the error of a throwing first
+    factory call", "still rejects an invalid factory configuration in the constructor", "fails the state under
+    continueOnError", "rejects connect without continueOnError", "fails the state of a url client under
+    continueOnError", "keeps the connection of a user who reconnects after an agent opened it", "does not reconnect for
+    a tools refresh that fires after a disconnect", "retries a transport factory client on a fresh transport and
+    client", "rejects a transport factory combined with headers".
 
 ### `src/mcp/__tests__/client-annotations.test.ts`
 
@@ -1811,7 +1837,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/mcp/__tests__/config.test.node.ts`
 
 - Rust tests: `strands/src/mcp/tests/config.rs`, `strands/tests/mcp.rs` (file config with the stdio test server)
-- Ported / total: 49 / 52
+- Ported / total: 49 / 53
 - Gaps:
   - Not ported: the 3 `tasksConfig` cases (MCP tasks are out of v0.1).
   - The environment and home directory come through `LoadEnv` (no `process.env` mutation); transports are checked as the
@@ -1826,6 +1852,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `passes_startup_timeout_from_config_to_the_client_options`.
   - The `auth.issuer` cases of [#6264](https://github.com/strands-agents/harness-sdk/pull/6264) are
     `interpolates_the_auth_issuer_and_passes_it_to_the_provider` and `treats_a_null_auth_issuer_as_omitted`.
+  - Not ported yet: "connects a %s server on a new transport after its last consumer leaves" (added by
+    [#4984](https://github.com/strands-agents/harness-sdk/pull/4984)).
 
 ### `src/mcp/__tests__/config.test.browser.ts`
 
@@ -1966,16 +1994,16 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/vended-tools/web-fetch/__tests__/web-fetch.test.ts`
 
 - Rust tests: `strands/src/vended_tools/web_fetch/tests.rs`
-- Ported / total: 29 / 33
+- Ported / total: 34 / 38
 - Gaps:
   - Not ported: the two non-finite limit cases (`usize`), "aborts mid-body-read when the stream reader throws an
     AbortError" (no injectable reader; cancellation is raced with the whole fetch) and "requires a model when no context
     agent" (no Rust path).
   - Pages come from a local server and the analyst is a real agent on a `MockModel`, so results are the real markdown
     rather than the `md:` stub.
-  - Each binary content `it.each` table is one test.
-  - Rust adds charset, decoding and truncation unit tests, including a charset after non-ASCII header text, ASCII-only
-    case folding of `charset=` and every WHATWG label of Windows-1252 and UTF-16
+  - Each binary content `it.each` table and the out-of-range offset `it.each` table is one test.
+  - Rust adds charset, decoding and content-window unit tests, including a charset after non-ASCII header text,
+    ASCII-only case folding of `charset=` and every WHATWG label of Windows-1252 and UTF-16
 
 ### `src/vended-tools/web-fetch/__tests__/extract.test.ts`
 
@@ -2162,7 +2190,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.tracer.test.node.ts`
 
 - Rust tests: `strands/src/telemetry/tests/agent.rs`
-- Ported / total: 47 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
+- Ported / total: 49 / 50 (+1 / 2 `it.each`) (hand count, 51 call sites)
 - Gaps:
   - Real spans through the SDK layer; "defaults name" and "defaults id" are one test,
     `defaults_name_to_strands_agent_and_id_to_agent`; a per-layer filter disables one span name for the four "returns
@@ -2179,8 +2207,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     with either executor, content kept out of `fmt` span fields and concurrent tool traces in call order
     (`strands/src/telemetry/tests/agent_local.rs`), and `TracerGuard::try_init_subscriber`
     (`strands/tests/telemetry_subscriber.rs`).
-  - Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage", "keeps the
-    chat span active across every step of the model stream", "keeps the chat span active when the model stream throws"
+  - The probe model in the two "keeps the chat span active" cases also records the current span when `Model::stream`
+    creates the stream, which in TS runs lazily inside the first `next()`.
+  - Not ported yet: "passes the usage of each invocation to endAgentSpan alongside the accumulated usage"
 
 ### `src/interventions/__tests__/registry.test.ts`
 
