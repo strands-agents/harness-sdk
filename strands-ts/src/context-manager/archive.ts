@@ -73,12 +73,6 @@ export class Archive {
   /** Name of the base storage constructor, for diagnostic logging. */
   readonly storageTypeName: string
 
-  /**
-   * This agent's archive root as a searchable storage, keying results relative to itself. Separate from
-   * the storage every other method uses — see the constructor for why.
-   */
-  readonly searchStorage: Storage
-
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
     const prefix = `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
     this._baseStorage = storage
@@ -90,13 +84,22 @@ export class Archive {
     const callerScoped = options?.customArchiveNamespace === true && NAMESPACED in storage
     this._storage = callerScoped ? storage : namespaceStorage(storage, prefix)
 
-    // Search alone goes through the backend's own `namespace()`, an instance scoped to the prefix, so its
-    // `search` lists and reads only the entries in scope. The built-in view cannot: it delegates to the
-    // backend's unscoped `search` and filters after, so every entry gets read and a strategy that limits
-    // its own results fills them from the whole backend first.
-    this.searchStorage = callerScoped ? storage : (storage.namespace?.(prefix) ?? this._storage)
-
     this.storageTypeName = storage.constructor.name || 'unknown'
+  }
+
+  /**
+   * This agent's archive root, which the retrieval tool searches through the storage's own strategy.
+   *
+   * Reads, writes and search all go through this one view. A second view from the backend's own
+   * `namespace()` would scope a search to the prefix, but it is a second instance sharing one strategy:
+   * a strategy holding its own host index binds to the first directory it indexes, so searching the
+   * archive would claim the index a store on the same storage needs, and write its index files inside
+   * the archive's own namespace. See {@link SearchStrategy.index}.
+   *
+   * @internal
+   */
+  get searchStorage(): Storage {
+    return this._storage
   }
 
   /**

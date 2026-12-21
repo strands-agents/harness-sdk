@@ -123,25 +123,23 @@ describe('Archive', () => {
   describe('searchStorage', () => {
     const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 
-    /** Records the keys the strategy is given, so a test can assert what a search read. */
-    const recordingStrategy = (scanned: string[]): SearchStrategy<InMemoryStorage> => ({
+    /** Ranks every key the storage holds, so a test can assert which of them a search gives back. */
+    const everyKeyStrategy: SearchStrategy<InMemoryStorage> = {
       async search(storage) {
-        scanned.push(...(await storage.list('')))
-        return []
+        return (await storage.list('')).map((key) => ({ key, score: 1 }))
       },
-    })
+    }
 
-    it('reads only this agent entries', async () => {
-      const scanned: string[] = []
-      const storage = new InMemoryStorage({ searchStrategy: recordingStrategy(scanned) })
+    it('returns only this agent entries', async () => {
+      const storage = new InMemoryStorage({ searchStrategy: everyKeyStrategy })
       const mine = new Archive(storage, 'sess-1', 'agent-a')
       const theirs = new Archive(storage, 'sess-1', 'agent-b')
       await mine.store('tool-1', 0, bytes({ text: 'mine' }))
       await theirs.store('tool-2', 0, bytes({ text: 'theirs' }))
 
-      await searchOrScan(mine.searchStorage, 'anything')
+      const results = await searchOrScan(mine.searchStorage, 'anything')
 
-      expect(scanned).toStrictEqual(['tool-1_0'])
+      expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
     })
 
     it('returns keys relative to the archive root', async () => {
@@ -154,15 +152,29 @@ describe('Archive', () => {
     })
 
     it('searches the caller view when it is the archive root', async () => {
-      const scanned: string[] = []
-      const storage = new InMemoryStorage({ searchStrategy: recordingStrategy(scanned) })
+      const storage = new InMemoryStorage({ searchStrategy: everyKeyStrategy })
       const archive = new Archive(storage.namespace('team'), 'sess-1', 'agent-a', { customArchiveNamespace: true })
       await archive.store('tool-1', 0, bytes({ text: 'shared' }))
       await storage.write('elsewhere/tool-2_0', bytes({ text: 'outside' }))
 
-      await searchOrScan(archive.searchStorage, 'anything')
+      const results = await searchOrScan(archive.searchStorage, 'anything')
 
-      expect(scanned).toStrictEqual(['tool-1_0'])
+      expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
+    })
+
+    it('searches the root it reads and writes, not a second instance from the backend', async () => {
+      // A backend's own `namespace()` returns a second instance sharing one search strategy, and a
+      // strategy holding its own index binds to the first root it indexes, so searching through one
+      // would claim the index a store on the same storage needs.
+      const storage = new InMemoryStorage()
+      using namespaceSpy = vi.spyOn(storage, 'namespace')
+      const archive = new Archive(storage, 'sess-1', 'agent-a')
+      await archive.store('tool-1', 0, bytes({ type: 'text', text: 'connection pool exhausted' }))
+
+      const results = await searchOrScan(archive.searchStorage, 'connection pool exhausted')
+
+      expect(results.map((result) => result.key)).toStrictEqual(['tool-1_0'])
+      expect(namespaceSpy).not.toHaveBeenCalled()
     })
 
     it('falls back to a keyword scan of this agent entries when the strategy fails', async () => {
