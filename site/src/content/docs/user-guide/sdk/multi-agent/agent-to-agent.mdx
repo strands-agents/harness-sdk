@@ -83,7 +83,7 @@ part = Part(text="Hello")
 npm install @strands-agents/sdk @a2a-js/sdk express
 ```
 
-`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands works with `@a2a-js/sdk` 0.3 (`^0.3.10`) and 1.x (`^1.1.0`), and a fresh install gets 1.x. To stay on 0.3, install `"@a2a-js/sdk@^0.3.10"`. Code that only uses the Strands A2A API needs no change on either.
+`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands works with `@a2a-js/sdk` 0.3 (`^0.3.10`) and 1.x (`^1.1.0`), and a fresh install gets 1.x. To stay on 0.3, install `"@a2a-js/sdk@^0.3.10"`. vite cannot bundle the A2A module with 0.3 installed, so use 1.x with vite; esbuild works on both. Code that only uses the Strands A2A API needs no change on either.
 
 - With 1.x (Node.js 20 or later), Strands speaks A2A 1.0, and peers that still speak A2A 0.3 keep working: the server answers them on the same routes, and `A2AAgent` calls them.
 - With 0.3, Strands speaks A2A 0.3 only, so it cannot reach a peer that speaks A2A 1.0 only, such as a Rust agent.
