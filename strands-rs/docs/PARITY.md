@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 319 (253 unit, 66 integ) |
+| TS spec files | 320 (254 unit, 66 integ) |
 | In-scope spec files | 232 |
-| Out-of-scope spec files | 86 |
-| TS cases in in-scope rows | 5753 (5463 unit, 290 integ) |
+| Out-of-scope spec files | 87 |
+| TS cases in in-scope rows | 5757 (5467 unit, 290 integ) |
 | Ported cases | 4713 (4659 unit, 54 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5801 |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5805 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -2464,13 +2464,15 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/server.v1.test.ts`
 
 - Rust tests: none
-- Ported / total: 0 / 1
+- Ported / total: 0 / 2
 - Gaps:
   - One `it.each` table of 6 cases: a failing agent and a refused interrupt answer, each over a blocking send, a
     non-blocking send and a stream, end as a failed task under the task id with no JSON-RPC error.
   - Not ported: Rust ends a failing run with a JSON-RPC error and stores the failed task under the task id
     (`reports_an_agent_failure_as_an_error_and_a_failed_task` in `strands/src/a2a/server/tests.rs`); the refused-answer
-    rows wait on the interrupt round trip ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559))
+    rows wait on the interrupt round trip ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559)).
+  - Not ported: "ends a resubscribe with the stored task, as the 0.3 handler did" parks a task on an interrupt, which
+    also waits on the interrupt round trip ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559))
 
 ### `src/a2a/__tests__/server-skill.test-d.ts`
 
@@ -2483,14 +2485,19 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/a2a/__tests__/server.test.node.ts`
 
 - Rust tests: `strands/src/a2a/server/tests.rs`
-- Ported / total: 5 / 6
+- Ported / total: 5 / 9
 - Gaps:
   - `A2AExpressServer` is `A2AServer` in Rust, with `host`, `port`, `serve` and `router`: "builds agent card with
     default values" is `uses_default_values_when_optional_config_is_omitted`, "uses custom config values" is
     `serve_binds_the_configured_port_and_advertises_it`, "uses httpUrl override when provided" is
     `builds_agent_card_with_provided_values`, "accepts custom taskStore" is `accepts_custom_task_store` and
-    "createMiddleware" is `router_mounts_beside_your_own_routes_and_under_a_path`.
-  - Not ported: "is an instance of A2AServer" (one type in Rust)
+    "createMiddleware" is `router_mounts_beside_your_own_routes_and_under_a_path` (the 0.3 compat layer the TS case
+    also checks has no Rust counterpart).
+  - Not ported: "is an instance of A2AServer" (one type in Rust).
+  - Not ported: the `a 0.3 message/send without blocking` cases ("waits for the answer, as 0.3 servers did", the
+    "leaves %s as it is" `it.each` table and "hands the request to the configured user builder"), which test the user
+    builder that sets `blocking: true` on a 0.3 request: a2a-rs speaks A2A 1.0 only (DIVERGENCES.md), and Rust has no
+    user builder
 
 ### `src/a2a/__tests__/compat.test.node.ts`
 
@@ -2506,6 +2513,19 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     sends no version ..", "lists only its 0.3 interface when it speaks 0.3 only", and the `A2AAgent with a 0.3 peer`
     table): a2a-rs speaks A2A 1.0 only (DIVERGENCES.md).
   - `refuses_a_client_that_does_not_speak_a2a_1_0` checks a 0.3 request is refused instead
+
+### `src/a2a/__tests__/express-server.v1.test.node.ts`
+
+- Rust tests: none
+- Ported / total: out of scope
+- Gaps:
+  - A2A 0.3 (3 cases) through the `@a2a-js/sdk` 1.x JSON-RPC handler and its 0.3 compat layer: a 0.3 `message/send`
+    without `blocking` waits for the answer, one with `blocking: false` stays non-blocking, and a 0.3
+    `tasks/resubscribe` on a task parked for input ends.
+  - a2a-rs speaks A2A 1.0 only (DIVERGENCES.md); `refuses_a_client_that_does_not_speak_a2a_1_0` in
+    `strands/src/a2a/server/tests.rs` checks Rust refuses a 0.3 request. On 1.0, a `SendMessage` without
+    `returnImmediately` waits for the answer (`send_message_returns_the_completed_task_and_stores_it`); the parked-task
+    resubscribe waits on the interrupt round trip ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559))
 
 ### `src/a2a/__tests__/{a2a-agent.legacy-card.v1,a2a-agent.v0_3,executor.v0_3}.test.ts`, `v0-3.test-d.ts`, `src/vended-tools/a2a-client/__tests__/a2a-client.v0_3.test.ts`
 
