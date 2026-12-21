@@ -10,7 +10,9 @@ pub use backoff_strategy::{
     BackoffContext, BackoffStrategy, ConstantBackoff, ConstantBackoffOptions, ExponentialBackoff,
     ExponentialBackoffOptions, JitterKind, LinearBackoff, LinearBackoffOptions,
 };
-pub use default_model_retry_strategy::{DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, IsRetryable};
+pub use default_model_retry_strategy::{
+    DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, IsRetryable, ShouldBackoff,
+};
 #[allow(unused_imports, reason = "tests swap the sleeper")]
 pub(crate) use model_retry_strategy::Sleeper;
 pub(crate) use model_retry_strategy::TokioSleeper;

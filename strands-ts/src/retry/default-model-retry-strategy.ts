@@ -7,7 +7,7 @@
  */
 
 import type { AfterModelCallEvent } from '../hooks/events.js'
-import { ModelThrottledError, ModelNetworkError } from '../errors.js'
+import { RetryableModelError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import type { BackoffContext, BackoffStrategy } from './backoff-strategy.js'
 import { ExponentialBackoff } from './backoff-strategy.js'
@@ -37,9 +37,11 @@ export interface DefaultModelRetryStrategyOptions {
 /**
  * Retries failed model calls classified by the SDK as retryable.
  *
- * {@link ModelThrottledError} and {@link ModelNetworkError} are treated as
- * retryable — subclass and override {@link isRetryable} to expand or narrow
- * that set without reimplementing the rest of the retry policy.
+ * Every {@link RetryableModelError} is treated as retryable, which includes
+ * {@link ModelThrottledError}, {@link ModelNetworkError} and {@link EmptyToolUseError}.
+ * An error whose `shouldBackoff` is false is retried at once, without the backoff delay.
+ * Subclass and override {@link isRetryable} to expand or narrow that set without
+ * reimplementing the rest of the retry policy.
  *
  * State is per retry budget: timing state resets in {@link onFirstModelAttempt}, which the base class
  * calls when `event.attemptCount === 1`. A new turn and a router candidate switch each start a fresh
@@ -68,6 +70,8 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
   private readonly _maxAttempts: number
   private readonly _backoff: BackoffStrategy
 
+  // Backoff inputs advance only on retries that back off, so a no-backoff retry doesn't lengthen the next wait.
+  private _backoffAttempt = 0
   private _lastDelayMs: number | undefined
   private _firstFailureAt: number | undefined
 
@@ -87,7 +91,7 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
    * retryable set.
    */
   protected isRetryable(error: Error): boolean {
-    return error instanceof ModelThrottledError || error instanceof ModelNetworkError
+    return error instanceof RetryableModelError
   }
 
   protected override computeRetryDecision(event: AfterModelCallEvent): RetryDecision {
@@ -103,34 +107,32 @@ export class DefaultModelRetryStrategy extends ModelRetryStrategy {
       return { retry: false }
     }
 
-    if (this._firstFailureAt === undefined) {
-      this._firstFailureAt = Date.now()
-    }
-
-    const waitMs = this._backoff.nextDelay(this._buildContext(event.attemptCount))
+    const shouldBackoff = !(error instanceof RetryableModelError) || error.shouldBackoff
+    const waitMs = shouldBackoff ? this._nextBackoffDelay() : 0
 
     logger.debug(
       `retry_delay_ms=<${waitMs}> attempt_count=<${event.attemptCount}> max_attempts=<${this._maxAttempts}> ` +
         `| retryable model error, delaying before retry`
     )
 
-    this._lastDelayMs = waitMs
     return { retry: true, waitMs }
   }
 
   protected override onFirstModelAttempt(): void {
+    this._backoffAttempt = 0
     this._lastDelayMs = undefined
     this._firstFailureAt = undefined
   }
 
-  private _buildContext(attemptCount: number): BackoffContext {
-    const ctx: BackoffContext = {
-      attempt: attemptCount,
-      elapsedMs: this._firstFailureAt === undefined ? 0 : Date.now() - this._firstFailureAt,
-    }
+  private _nextBackoffDelay(): number {
+    const now = Date.now()
+    this._firstFailureAt ??= now
+    this._backoffAttempt += 1
+    const ctx: BackoffContext = { attempt: this._backoffAttempt, elapsedMs: now - this._firstFailureAt }
     if (this._lastDelayMs !== undefined) {
       ctx.lastDelayMs = this._lastDelayMs
     }
-    return ctx
+    this._lastDelayMs = this._backoff.nextDelay(ctx)
+    return this._lastDelayMs
   }
 }

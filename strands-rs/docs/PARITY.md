@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4510 (4463 unit, 47 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
+| TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
+| Ported cases | 4513 (4466 unit, 47 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -330,7 +330,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
 - Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
-- Ported / total: 16 / 17
+- Ported / total: 17 / 18
 - Gaps:
   - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
     duplicate-strategy warning (by strategy `name()`).
@@ -558,8 +558,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.model-retry.test.ts`
 
 - Rust tests: `strands/tests/agent_model_retry.rs`
-- Ported / total: 12 / 12
-- Gaps: Paused tokio time stands in for fake timers; `getTimerCount` becomes an elapsed-time check. Rust adds
+- Ported / total: 13 / 14
+- Gaps: "fails without retry when a hook strips the tool use from a reply" has no Rust form: `AfterModelCallEvent`
+  hooks read the reply but can't change it. Paused tokio time stands in for fake timers; `getTimerCount` becomes an
+  elapsed-time check. Rust adds
   re-attaching a strategy freed by its dropped agent
 
 ### `src/agent/__tests__/agent.stateful-model.test.ts`
@@ -637,7 +639,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported: the 19 `AgentStreamStage` cases and the 2 "stream final turn only" cases that use it (the stage is
     `@internal` in TS and not public in Rust), and "throws on unknown phase" (phases are an enum).
   - `context.agent` is the `ToolAgent` view, compared by id.
-  - Rust adds `AfterModelCallEvent` reporting the middleware-selected model, filtering and injecting stage events (hooks
+  - Rust adds metering each empty tool use reply a short-circuit returns, `AfterModelCallEvent` reporting the
+    middleware-selected model, filtering and injecting stage events (hooks
     fire on what comes out of the chain), and a tool middleware error becoming that tool's error result under the
     concurrent executor; `strands/tests/agent_pipeline_edge_cases.rs` covers the TS failure semantics (no
     `AfterToolCallEvent`, the sequential executor fails the invocation), a model middleware interrupt firing
@@ -2290,7 +2293,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.model-routing.test.ts`
 
 - Rust tests: `strands/tests/agent_model_routing.rs`, `strands/src/models/routing/router/tests.rs` (agent metadata)
-- Ported / total: 10 / 10
+- Ported / total: 11 / 11
 - Gaps: The plugin-rejection half of "honors maxSwitches zero and rejects plugin attachment" is a compile error. The
   agent-metadata case sets the metadata directly (no session manager on this branch). Rust adds `aux_model` and
   `set_model` rejecting a router

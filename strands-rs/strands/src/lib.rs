@@ -203,10 +203,10 @@ pub use async_trait::async_trait;
 pub use background_tasks::BackgroundTasksConfig;
 pub use cancel::{CancelHandle, CancelOptions, CancelSignal};
 pub use error::{
-    BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, Error, JsonValidationError, MaxTokensError,
-    ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError, SandboxIsADirectoryError,
-    SandboxPathNotFoundError, SandboxPermissionError, SandboxTimeoutError, SessionError, StorageError,
-    StructuredOutputError, ToolNotFoundError, ToolValidationError,
+    BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, EmptyToolUseError, Error, JsonValidationError,
+    MaxTokensError, ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError,
+    SandboxIsADirectoryError, SandboxPathNotFoundError, SandboxPermissionError, SandboxTimeoutError, SessionError,
+    StorageError, StructuredOutputError, ToolNotFoundError, ToolValidationError,
 };
 pub use hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,
@@ -261,6 +261,7 @@ pub use retry::{
     BackoffContext, BackoffStrategy, ConstantBackoff, ConstantBackoffOptions, DefaultModelRetryStrategy,
     DefaultModelRetryStrategyOptions, ExponentialBackoff, ExponentialBackoffOptions, IsRetryable, JitterKind,
     LinearBackoff, LinearBackoffOptions, ModelRetryContext, ModelRetryStrategy, RetryDecision, RetryStrategy,
+    ShouldBackoff,
 };
 pub use sandbox::{
     ExecuteOptions, ExecutionResult, ExecutionStream, ExecutionStreamItem, FileInfo, OutputFile, PosixShellSandbox,
