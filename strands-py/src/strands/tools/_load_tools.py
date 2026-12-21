@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ..types.tools import AgentTool, ToolContext, ToolResult
 from .decorator import DecoratedFunctionTool, tool
+from .executors._executor import _lookup_tool
 
 if TYPE_CHECKING:
     from ..types.agent import LocalAgent
@@ -71,9 +72,8 @@ def loadable_names(agent: "LocalAgent", deferred: Sequence[str], requested: Sequ
         ValueError: Naming each one that is no tool or is shown in full.
     """
     names = list(dict.fromkeys(requested))
-    registry = agent.tool_registry.registry
-    missing = [name for name in names if name not in registry]
-    shown = [name for name in names if name not in deferred and name in registry]
+    missing = [name for name in names if _lookup_tool(agent, name) is None]
+    shown = [name for name in names if name not in deferred and name not in missing]
     if missing or shown:
         raise ValueError(_nothing_loaded(missing, shown))
     return names

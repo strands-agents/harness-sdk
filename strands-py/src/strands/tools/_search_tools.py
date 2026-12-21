@@ -7,6 +7,7 @@ import logging
 import math
 import re
 import threading
+import unicodedata
 import warnings
 import weakref
 from collections.abc import Callable, Sequence
@@ -284,12 +285,16 @@ def _keyword_search(query: str, tools: Sequence[AgentTool], limit: int) -> list[
 def _words(text: str) -> list[str]:
     """The lowercase words of a text, with ``snake_case``, ``kebab-case`` and ``camelCase`` names split into theirs."""
     spaced = "".join(
-        f" {char}"
-        if index > 0 and char.isupper() and (text[index - 1].islower() or text[index - 1].isnumeric())
-        else char
-        for index, char in enumerate(text)
+        f" {char}" if index > 0 and _starts_word(text[index - 1], char) else char for index, char in enumerate(text)
     )
     return [word for word in re.split(r"[\W_]+", spaced.lower()) if len(word) > 1]
+
+
+def _starts_word(previous: str, char: str) -> bool:
+    """Whether an uppercase letter after a lowercase letter or a number starts a ``camelCase`` word."""
+    return unicodedata.category(char) == "Lu" and (
+        unicodedata.category(previous) == "Ll" or unicodedata.category(previous)[0] == "N"
+    )
 
 
 def _occurrences(field_words: Sequence[str], word: str) -> int:

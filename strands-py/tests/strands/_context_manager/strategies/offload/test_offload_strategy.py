@@ -1535,3 +1535,12 @@ class TestEagerHook:
 
         assert "eager hook failed, continuing" in caplog.text
         assert _result_methods([message]) == [None]
+
+
+def test_offload_package_resolves_the_deferral_names_and_no_other():
+    from strands._context_manager.strategies import offload
+    from strands._context_manager.strategies.deferred_tool_loading import DeferConfig
+
+    assert offload.DeferConfig is DeferConfig
+    with pytest.raises(AttributeError, match="has no attribute 'Nope'"):
+        offload.Nope  # noqa: B018

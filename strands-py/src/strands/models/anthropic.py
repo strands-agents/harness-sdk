@@ -313,7 +313,7 @@ def _is_tool_search_tool(server_tool: Mapping[str, Any]) -> bool:
 def _with_system_tool_listing(system: str | list[dict[str, Any]] | None, listing: str) -> str | list[dict[str, Any]]:
     """The system prompt with the listing of the deferred tools after it, for the provider's tool search to find."""
     text = f"Tools you can search for and load:\n{listing}"
-    if not system:
+    if system is None:
         return text
     blocks = [{"type": "text", "text": system}] if isinstance(system, str) else system
     return [*blocks, {"type": "text", "text": text}]
@@ -451,10 +451,10 @@ def _loaded_by_tool_search(block: dict[str, Any]) -> list[str] | None:
     )
     names = [reference["tool_name"] for reference in references or [] if isinstance(reference.get("tool_name"), str)]
     if references is None or len(names) < len(references):
-        warnings.warn(
-            f"provider=<anthropic>, content_type=<{content.get('type')}> | tool search result names tools in a shape "
-            "the sdk does not read | its loads are not tracked",
-            stacklevel=1,
+        logger.warning(
+            "provider=<anthropic>, content_type=<%s> | tool search result names tools in a shape the sdk does not read"
+            " | its loads are not tracked",
+            content.get("type"),
         )
     return None if references is None else names
 

@@ -7,6 +7,7 @@ from strands import tool
 from strands.tools._search_tools import (
     KeywordToolSearchStrategy,
     ToolSearchContext,
+    _words,
     create_search_tools,
     is_search_tools,
     loader_listing,
@@ -150,3 +151,21 @@ def test_search_tools_bounds_limit_from_1_to_20_in_its_input_schema():
     limit = create_search_tools(lambda agent: []).tool_spec["inputSchema"]["json"]["properties"]["limit"]
 
     assert (limit["type"], limit["minimum"], limit["maximum"]) == ("integer", 1, 20)
+
+
+def test_splits_names_into_words_as_strands_ts_does():
+    # Expected values are what strands-ts's `words` returns for the same text.
+    assert _words("getWeather HTTPServer2Go v2Api 一Abc aⅧb snake_case-kebab Straße") == [
+        "get",
+        "weather",
+        "httpserver2",
+        "go",
+        "v2",
+        "api",
+        "一abc",
+        "aⅷb",
+        "snake",
+        "case",
+        "kebab",
+        "straße",
+    ]

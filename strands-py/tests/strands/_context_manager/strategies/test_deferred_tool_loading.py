@@ -11,13 +11,14 @@ import pydantic
 import pytest
 
 from strands import Agent, tool
+from strands._context_manager.strategies.deferred_tool_loading import _json_tokens
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.types import ContextState
 from strands.context_manager import KeywordToolSearchStrategy, ToolSearchContext
 from strands.hooks import BeforeToolCallEvent
 from strands.models import ModelCapabilities, ModelInfo, ModelLimits, ModelRouter
 from strands.models._model_proxy import _count_request_tokens
-from strands.models.model import _heuristic_estimate_json
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types._snapshot import Snapshot
 from strands.vended_plugins.context_offloader import ContextOffloader
 from tests.fixtures.mocked_model_provider import ConfiguredModelProvider
@@ -34,7 +35,21 @@ def make_tool(name: str) -> Any:
 
 
 shell, read, write = make_tool("shell"), make_tool("read"), make_tool("write")
-SCHEMA_TOKENS = 3 * _heuristic_estimate_json(shell.tool_spec["inputSchema"]["json"])
+
+
+class Answer(pydantic.BaseModel):
+    text: str
+
+
+SCHEMA_TOKENS = 3 * _json_tokens(shell.tool_spec["inputSchema"]["json"])
+
+
+def test_estimates_schema_tokens_from_compact_json_in_utf16_units():
+    schema = {"type": "object", "properties": {"city": {"type": "string", "description": "Ville où 🌍"}}}
+
+    # JSON.stringify(schema).length is 85: compact separators, and the emoji is two UTF-16 units.
+    assert _json_tokens(schema) == 43
+    assert _json_tokens({"default": object()}) == 0
 
 
 def tool_use(name: str, tool_use_id: str, tool_input: Any) -> dict:
@@ -164,15 +179,17 @@ def test_defers_every_tool_spec_but_the_sdk_ones_on_a_native_model_keeps_the_too
     [
         (["shell", "nope"], "nope is not a tool"),
         (["shell", "retrieve_context"], "retrieve_context is shown in full, so call it directly"),
+        (["shell", "Answer"], "Answer is shown in full, so call it directly"),
         (
             ["nope", "retrieve_context", "other"],
             "retrieve_context is shown in full, so call it directly; nope, other are not tools",
         ),
     ],
-    ids=["a name that is not a tool", "a tool shown in full", "both"],
+    ids=["a name that is not a tool", "a tool shown in full", "a dynamic tool such as structured output", "both"],
 )
 def test_loads_nothing_when_the_call_asks_for(names, reason):
     agent, _ = make_agent("native", [tool_use("load_tools", "load-1", {"names": names}), text("done")])
+    agent.tool_registry.dynamic_tools["Answer"] = StructuredOutputTool(Answer)
 
     agent("List the files.")
 
@@ -1028,15 +1045,15 @@ class TestSearch:
             ),
             (
                 {"search": "client", "search_strategy": object()},
-                "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
+                "search_strategy is invalid: expected an object with an async search method",
             ),
             (
                 {"search": "client", "search_strategy": SimpleNamespace(search=lambda context: [])},
-                "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
+                "search_strategy is invalid: expected an object with an async search method",
             ),
             (
                 {"search": "client", "search_strategy": KeywordToolSearchStrategy},
-                "search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method",
+                "search_strategy is invalid: expected an object with an async search method",
             ),
         ],
         ids=[
@@ -1288,7 +1305,7 @@ class TestSearch:
             str(warning.message) for warning in caught if "search_strategy does not run" in str(warning.message)
         ] == [
             f"model_id=<{model_id}> | search_strategy does not run under search 'auto' on a model with its own tool "
-            "search | use search='client' to run it on every model"
+            "search | use search 'client' to run it on every model"
         ] * warned
 
     def test_keeps_the_config_when_when_sets_conditions(self):

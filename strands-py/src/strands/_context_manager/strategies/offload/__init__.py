@@ -2,16 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from ..deferred_tool_loading import (
-    DeferConditions,
-    DeferConfig,
-    DeferredToolLoadingStrategy,
-    DeferStrategy,
-    DeferTarget,
-    ToolSearchMode,
-)
 from .base import OffloadStrategy
 from .conditions import OffloadConditions
 from .drop import DropStrategy
@@ -21,7 +13,20 @@ from .truncate import TruncateStrategy
 
 if TYPE_CHECKING:
     from ...methods.truncate import TruncateConfig
+    from ..deferred_tool_loading import DeferConditions, DeferConfig, DeferStrategy, DeferTarget, ToolSearchMode
     from .summarize import SummarizeConfig
+
+_DEFER_NAMES = frozenset({"DeferConditions", "DeferConfig", "DeferStrategy", "DeferTarget", "ToolSearchMode"})
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve the deferral names on first use, since the deferral module imports this package's conditions."""
+    if name not in _DEFER_NAMES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from .. import deferred_tool_loading
+
+    return getattr(deferred_tool_loading, name)
+
 
 __all__ = [
     "DeferConditions",
@@ -139,6 +144,8 @@ class _OffloadNamespace:
                 invalid: an unknown key or ``search``, or a ``search_strategy`` without an async ``search`` method or
                 that never runs.
         """
+        from ..deferred_tool_loading import DeferredToolLoadingStrategy
+
         return DeferredToolLoadingStrategy(target, config=config)
 
 

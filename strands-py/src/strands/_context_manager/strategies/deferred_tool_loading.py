@@ -10,6 +10,7 @@ import dataclasses
 import inspect
 import json
 import logging
+import math
 import warnings
 import weakref
 from collections.abc import AsyncGenerator, Callable
@@ -25,12 +26,12 @@ from ...models._model_info import DeferredToolLoading, lookup_model
 from ...models._model_proxy import _call_tools_resolvers, _CallTools
 from ...models._provider_name import _model_key
 from ...models._tool_references import owns_server_tool
-from ...models.model import _heuristic_estimate_json
 from ...tools._load_tools import create_load_tools, is_load_tools
 from ...tools._search_tools import (
     SEARCH_TOOLS_TOOL_NAME,
     ToolSearchMode,
     ToolSearchStrategy,
+    _utf16_length,
     create_search_tools,
     is_search_tools,
     loader_for,
@@ -355,7 +356,7 @@ class DeferredToolLoadingStrategy:
         if self._schema_tokens is None:
             return False
         context_window = model.model_info.limits.context_window or DEFAULT_CONTEXT_WINDOW_LIMIT
-        schema_tokens = sum(_heuristic_estimate_json(_input_schema(spec)) for spec in candidates)
+        schema_tokens = sum(_json_tokens(_input_schema(spec)) for spec in candidates)
         return schema_tokens >= self._schema_tokens.of(context_window)
 
     @property
@@ -372,7 +373,7 @@ class DeferredToolLoadingStrategy:
             return
         warnings.warn(
             f"model_id=<{_model_key(model)[1]}> | search_strategy does not run under search 'auto' on a model with its "
-            "own tool search | use search='client' to run it on every model",
+            "own tool search | use search 'client' to run it on every model",
             stacklevel=1,
         )
 
@@ -476,9 +477,7 @@ def _check_search(search: Any, search_strategy: Any) -> None:
     if search_strategy is None:
         return
     if isinstance(search_strategy, type) or not inspect.iscoroutinefunction(getattr(search_strategy, "search", None)):
-        raise ValueError(
-            "Offload.defer search_strategy is invalid: expected a ToolSearchStrategy, an async search(context) method"
-        )
+        raise ValueError("Offload.defer search_strategy is invalid: expected an object with an async search method")
     if search in ("auto", "client"):
         return
     shown = "no search, where the model loads by name" if search is None else "search 'server'"
@@ -543,6 +542,15 @@ def _parse_tool_count(raw: Any) -> int | None:
         return raw
     shown = f'"{raw}"' if isinstance(raw, str) else raw
     raise ValueError(f"tool_count={shown} is invalid: expected a whole tool count above 0")
+
+
+def _json_tokens(obj: Any) -> int:
+    """Estimated tokens of a JSON value, as strands-ts estimates them: half its compact JSON's UTF-16 length."""
+    try:
+        text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return 0
+    return math.ceil(_utf16_length(text) / 2)
 
 
 def _input_schema(spec: ToolSpec) -> dict[str, Any]:

@@ -110,9 +110,7 @@ def without_server_tools(messages: Messages) -> Messages:
     return [without(message) for message in messages]
 
 
-def with_foreign_server_tool_loads(
-    messages: Messages, tool_specs: list[ToolSpec], model_info: ModelInfo | None
-) -> Messages:
+def with_foreign_server_tool_loads(messages: Messages, tool_specs: list[ToolSpec], model_info: ModelInfo) -> Messages:
     """Put the tools each server tool block a model doesn't own loaded in its place, as tool reference text.
 
     The model then gets those loads whichever provider made them. A block that loaded none is left out.
@@ -120,14 +118,14 @@ def with_foreign_server_tool_loads(
     Args:
         messages: The messages of a model call; never changed.
         tool_specs: The tool specs of the call.
-        model_info: The call's model info; None replaces every server tool block.
+        model_info: The call's model info.
 
     Returns:
         The messages to send.
     """
 
     def foreign(block: ContentBlock) -> bool:
-        return "serverTool" in block and (model_info is None or not owns_server_tool(block["serverTool"], model_info))
+        return "serverTool" in block and not owns_server_tool(block["serverTool"], model_info)
 
     if not any(foreign(block) for message in messages for block in message["content"]):
         return messages

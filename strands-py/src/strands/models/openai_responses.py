@@ -115,7 +115,6 @@ _CONTEXT_WINDOW_OVERFLOW_MSG = "OpenAI Responses API threw context window overfl
 _RATE_LIMIT_MSG = "OpenAI Responses API threw rate limit error"
 # Input content types that accept prompt_cache_breakpoint (gpt-5.6+).
 _CACHEABLE_INPUT_TYPES = frozenset({"input_text", "input_image", "input_file"})
-# The ``providerData.provider`` tag of the reasoning items this adapter captures: their format, not the endpoint.
 _REASONING_PROVIDER = "openai_responses"
 """The ``providerData.provider`` tag of the reasoning items and server tool blocks this provider captures."""
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"

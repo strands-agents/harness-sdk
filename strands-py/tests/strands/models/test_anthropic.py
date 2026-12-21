@@ -4867,16 +4867,15 @@ class TestToolSearch:
     )
     @pytest.mark.asyncio
     async def test_names_as_loaded(
-        self, model, anthropic_client, alist, agenerator, result_content, loaded_tools, warned
+        self, model, anthropic_client, alist, agenerator, caplog, result_content, loaded_tools, warned
     ):
         result = {"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_1", "content": result_content}
 
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        with caplog.at_level(logging.WARNING, logger="strands.models.anthropic"):
             content = await self.aggregated(model, anthropic_client, alist, agenerator, [(result, [])])
 
         assert content == [self.server_tool(result, loaded_tools)]
-        assert len([warning for warning in caught if "tool search result" in str(warning.message)]) == warned
+        assert caplog.text.count("tool search result names tools in a shape the sdk does not read") == warned
 
     @pytest.mark.asyncio
     async def test_names_no_loaded_tools_for_a_failed_search(self, model, anthropic_client, alist, agenerator):

@@ -108,7 +108,8 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
 ### Token counts of deferred tools
 
 - Difference: When the context manager counts a request that defers tools, `ModelProxy` passes the model's
-  `count_tokens` each deferred tool as its stub or its name and description. strands-ts passes the deferred tools to the
+  `count_tokens` each deferred tool as its stub, or as its name and description with an open input schema, which the
+  heuristic count includes (strands-ts counts only the name and description). strands-ts passes the deferred tools to the
   provider, so a native count (`AnthropicModel` with `use_native_token_count`) includes `defer_loading` and the
   provider's tool search, and `OpenAIModel` on Responses counts its stubs on a call that loads by name. A native
   Python count leaves the provider's own tool search blocks out of history and counts each tool they loaded once, as
