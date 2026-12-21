@@ -1080,7 +1080,7 @@ class Graph(MultiAgentBase):
                         # No timeout - stream normally
                         async for event in self._execute_node(node, invocation_state):
                             await event_queue.put(event)
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     batch_failed.set()
                     raise
         except asyncio.CancelledError as error:

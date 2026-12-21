@@ -4475,6 +4475,32 @@ async def test_graph_max_concurrency_node_failure_stops_scheduling_nodes(mock_st
 
 
 @pytest.mark.asyncio
+async def test_graph_max_concurrency_node_cancellation_stops_scheduling_nodes(mock_strands_tracer, mock_use_span):
+    cancelling = create_mock_agent("a")
+
+    async def cancelling_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        await asyncio.sleep(0.01)
+        raise asyncio.CancelledError()
+
+    cancelling.stream_async = Mock(side_effect=cancelling_stream)
+    agent_b = create_slow_mock_agent("b")
+
+    builder = GraphBuilder()
+    builder.add_node(cancelling, "a")
+    builder.add_node(agent_b, "b")
+    graph = builder.set_max_concurrency(1).build()
+    before_calls = []
+    graph.add_hook(lambda event: before_calls.append(event.node_id), BeforeNodeCallEvent)
+
+    with pytest.raises(asyncio.CancelledError):
+        await graph.invoke_async("go")
+
+    assert before_calls == ["a"]
+    assert agent_b.stream_async.call_count == 0
+
+
+@pytest.mark.asyncio
 async def test_graph_max_concurrency_launch_wait_not_charged_to_node_timeout(mock_strands_tracer, mock_use_span):
     def agent_sleeping(name, seconds):
         agent = create_mock_agent(name)
