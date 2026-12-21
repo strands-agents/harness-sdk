@@ -22,10 +22,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(feature = "strands-shell")]
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use serde_json::json;
 use strands::mcp::McpServersSource;
+#[cfg(feature = "strands-shell")]
+use strands::sandbox::{StrandsShellSandbox, strands_shell::Shell};
 use strands::{InterruptResponse, StopReason};
 use strands_harness::{
     BuiltinToolName, HarnessAgentOptions, MemoryOption, SessionConfig, SessionOption, SkillsOption, create_harness,
@@ -315,5 +319,53 @@ async fn live_serves_web_search_on_bedrock_from_agentcore() {
     // "Sources:" only comes from real InvokeWebSearch results; a failure returns "web_search failed: ...".
     let texts = tool_result_texts(&agent);
     assert!(texts.iter().any(|text| text.starts_with("Sources:")), "{texts:?}");
+    agent.shutdown().await.unwrap();
+}
+
+/// The harness's `shell` built-in runs in a `StrandsShellSandbox`, on strands-shell's own `jq`.
+#[cfg(all(feature = "bedrock", feature = "strands-shell"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live: needs provider credentials"]
+async fn live_shell_built_in_runs_in_a_strands_shell_sandbox() {
+    let model = "bedrock/global.anthropic.claude-opus-5-5";
+    if !credentials(model) {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("orders.json"),
+        r#"{"orders":[{"total":19},{"total":23}]}"#,
+    )
+    .unwrap();
+    let shell = Shell::builder().bind(project.path().to_string_lossy(), "/workspace");
+    let options = HarnessAgentOptions {
+        builtin_tools: Some([BuiltinToolName::Shell].into()),
+        sandbox: Some(Arc::new(StrandsShellSandbox::new(shell).await.unwrap())),
+        ..options(model)
+    };
+    let mut agent = create_harness(options).await.unwrap();
+    let result = agent
+        .invoke("Use the shell tool to run `jq '[.orders[].total] | add' /workspace/orders.json` and reply with the number it prints.")
+        .await
+        .unwrap();
+    let outputs: Vec<serde_json::Value> = agent
+        .messages()
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            strands::types::ContentBlock::ToolResult(result) => Some(result),
+            _ => None,
+        })
+        .flat_map(|result| result.content.iter())
+        .filter_map(|content| match content {
+            strands::types::ToolResultContent::Json(block) => Some(block.json.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        outputs.contains(&json!({"output": "42\n", "error": "", "exit_code": 0})),
+        "{outputs:?}"
+    );
+    assert!(result.to_string().contains("42"), "{result}");
     agent.shutdown().await.unwrap();
 }

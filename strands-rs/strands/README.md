@@ -96,16 +96,17 @@ model, and a region (`AWS_REGION`, `us-west-2` when unset). Profiles signed in w
 
 ### Cargo features
 
-| Feature     | Default | Adds                                                                                                                             |
-| ----------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `bedrock`   | yes     | `BedrockModel` (Amazon Bedrock Converse) and the default model                                                                   |
-| `anthropic` |         | `AnthropicModel` (Anthropic Messages API)                                                                                        |
-| `openai`    |         | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock`                                                       |
-| `mantle`    |         | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
-| `mcp`       |         | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool                                                       |
-| `otel`      |         | OpenTelemetry export of spans and metrics (OTLP and console)                                                                     |
-| `cedar`     |         | `CedarAuthorization`, Cedar policy authorization of tool calls                                                                   |
-| `dogwood`   |         | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls                       |
+| Feature         | Default | Adds                                                                                                                             |
+| --------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `bedrock`       | yes     | `BedrockModel` (Amazon Bedrock Converse) and the default model                                                                   |
+| `anthropic`     |         | `AnthropicModel` (Anthropic Messages API)                                                                                        |
+| `openai`        |         | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock`                                                       |
+| `mantle`        |         | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
+| `mcp`           |         | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool                                                       |
+| `otel`          |         | OpenTelemetry export of spans and metrics (OTLP and console)                                                                     |
+| `cedar`         |         | `CedarAuthorization`, Cedar policy authorization of tool calls                                                                   |
+| `dogwood`       |         | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls                       |
+| `strands-shell` |         | `StrandsShellSandbox`, which runs the shell and file tools in an in-process Strands Shell                                        |
 
 To leave out the AWS SDK, turn off the default features and pick a provider:
 
@@ -429,7 +430,9 @@ agent.invoke("Fetch https://strandsagents.com and save a one-paragraph summary t
 
 The `make_*` factories take options, for example to bind a sandbox or change a tool's name. Shell, read, write, edit,
 file editor and Python REPL run through a `Sandbox`; without one on the agent (`.sandbox(..)`) they run on the host with
-no isolation.
+no isolation. With the `strands-shell` feature, `sandbox::StrandsShellSandbox` runs the shell and file tools in an
+in-process [Strands Shell](https://github.com/strands-agents/shell) instead: its commands are Rust code, and they see
+only the host paths you bind.
 
 ### Structured output
 

@@ -67,11 +67,13 @@
 //! | `otel` | | OpenTelemetry export of the agent's spans and metrics (`telemetry::setup_tracer`, `telemetry::setup_meter`) |
 //! | `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
 //! | `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
+//! | `strands-shell` | | `sandbox::StrandsShellSandbox`, a sandbox that runs the shell and file tools in an in-process Strands Shell |
 //!
 //! Without `bedrock` an agent needs an explicit model; a Bedrock model id then fails with
 //! [`DefaultNotConfiguredError`]. The `otel` feature's `opentelemetry`, `opentelemetry_sdk`,
-//! `tracing-opentelemetry` and `tracing-subscriber` versions are part of the public API: moving
-//! one to a semver-incompatible version is a breaking strands release.
+//! `tracing-opentelemetry` and `tracing-subscriber` versions, and the `strands-shell` feature's
+//! `strands-shell` version, are part of the public API: moving one to a semver-incompatible
+//! version is a breaking strands release.
 //!
 //! # Modules
 //!
@@ -94,7 +96,7 @@
 //! | [`session`] | [`SessionManager`], saving and restoring agent snapshots in the layout shared with the other Strands SDKs |
 //! | [`memory`] | The [`MemoryManager`] plugin, the [`MemoryStore`] trait and extraction |
 //! | [`vended_memory_stores`] | `FileMemoryStore` and `TestMemoryStore` |
-//! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, and `NotASandboxLocalEnvironment` |
+//! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, `NotASandboxLocalEnvironment`, and `StrandsShellSandbox` (feature `strands-shell`) |
 //! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, and `mcp_router` (feature `mcp`) |
 //! | [`vended_plugins`] | The context injector and [`AgentSkills`](vended_plugins::skills::AgentSkills) |
 //! | [`multiagent`] | The authority-mode policies child agents are specified with |

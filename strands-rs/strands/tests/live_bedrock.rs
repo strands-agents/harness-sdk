@@ -26,7 +26,11 @@ use std::sync::Arc;
 use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
 use strands::models::bedrock::{BedrockModel, BedrockModelConfig, BedrockModelOptions};
 use strands::models::{CacheConfig, CacheStrategy, CountTokensOptions, Model, ModelRequest, StreamAggregatedResult};
+#[cfg(feature = "strands-shell")]
+use strands::sandbox::{Sandbox, StrandsShellSandbox, strands_shell::Shell};
 use strands::tools::FunctionTool;
+#[cfg(feature = "strands-shell")]
+use strands::vended_tools::{shell::make_shell, write::write};
 use strands::{
     Agent, AggregatedEvent, CachePointBlock, ContentBlock, ContentBlockDelta, Message, ModelStreamEvent, Role,
     StopReason, SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec, Usage,
@@ -612,4 +616,43 @@ async fn live_reads_the_cache_on_each_later_user_turn_with_nova() {
             usage(&result)
         );
     }
+}
+
+/// A Bedrock agent works a project through the shell and write tools in a `StrandsShellSandbox`:
+/// `grep` is strands-shell's own, and the copy bind keeps the agent's write off the host.
+#[cfg(feature = "strands-shell")]
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_agent_runs_shell_and_write_tools_in_a_strands_shell_sandbox() {
+    require_credentials!();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("notes.txt"),
+        "TODO: tests\ndone: parser\nTODO: docs\nTODO: release\n",
+    )
+    .unwrap();
+    let shell = Shell::builder().bind(project.path().to_string_lossy(), "/workspace");
+    let sandbox = Arc::new(StrandsShellSandbox::new(shell).await.unwrap());
+    let mut agent = Agent::builder()
+        .model(model(HAIKU, 1024))
+        .sandbox(sandbox.clone())
+        .tools([make_shell(Default::default()).unwrap(), write()])
+        .printer(false)
+        .build()
+        .unwrap();
+    let result = agent
+        .invoke(
+            "Run `grep -c TODO /workspace/notes.txt` with the shell tool, write the number it prints to \
+             /workspace/count.txt with the write tool, then reply with that number only.",
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+    assert!(
+        result.last_message().text().contains('3'),
+        "{}",
+        result.last_message().text()
+    );
+    assert_eq!(sandbox.read_text("/workspace/count.txt").await.unwrap().trim(), "3");
+    assert!(!project.path().join("count.txt").exists());
 }

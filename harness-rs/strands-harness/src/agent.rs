@@ -348,7 +348,8 @@ pub struct HarnessAgentOptions {
     /// See [`AgentConfig::baggage_attributes`].
     pub baggage_attributes: Option<BTreeMap<String, String>>,
     /// See [`AgentConfig::sandbox`]. The harness's built-ins route through it, so the tools the
-    /// sandbox vends are dropped once the agent initializes.
+    /// sandbox vends are dropped once the agent initializes. With the `strands-shell` feature,
+    /// `strands::sandbox::StrandsShellSandbox` runs them in an in-process Strands Shell.
     pub sandbox: Option<Arc<dyn Sandbox>>,
     /// See [`AgentConfig::storage`]. Backs the context manager's archive; defaults to the
     /// session's own folder when the harness builds the session.
