@@ -51,7 +51,9 @@ To use A2A functionality with Strands, install the package with the A2A dependen
 pip install 'strands-agents[a2a]'
 ```
 
-This installs the core Strands Harness SDK along with [`a2a-sdk`](https://github.com/a2aproject/a2a-python) 1.x. The `a2a` extra accepts `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`, so a project can stay on `a2a-sdk` 0.3 by pinning it:
+This installs the core Strands Harness SDK along with [`a2a-sdk`](https://github.com/a2aproject/a2a-python) 1.x. The
+`a2a` extra accepts `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`, which means 0.3, or 1.1 and later, so a project can stay on
+`a2a-sdk` 0.3 by pinning it:
 
 ```bash
 pip install 'strands-agents[a2a]' 'a2a-sdk<1'
