@@ -26,6 +26,8 @@ const smoke = {
 } satisfies Record<string, SmokeProvider>
 
 const rows: [SmokeProvider, string, number][] = [
+  [smoke.anthropic, 'claude-opus-5-6', 1_000_000],
+  [smoke.anthropic, 'claude-sonnet-5-6', 1_000_000],
   [smoke.anthropic, 'claude-opus-5-5', 1_000_000],
   [smoke.anthropic, 'claude-sonnet-5-5', 1_000_000],
   [smoke.anthropic, 'claude-haiku-5-5', 1_000_000],

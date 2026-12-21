@@ -12,6 +12,8 @@ from tests_integ.models import providers
 SMOKE_MODELS = [
     pytest.param(provider, model_id, expected_window, id=f"{provider.id}-{model_id}", marks=provider.mark)
     for provider, model_id, expected_window in [
+        (providers.anthropic, "claude-opus-5-6", 1_000_000),
+        (providers.anthropic, "claude-sonnet-5-6", 1_000_000),
         (providers.anthropic, "claude-opus-5-5", 1_000_000),
         (providers.anthropic, "claude-sonnet-5-5", 1_000_000),
         (providers.anthropic, "claude-haiku-5-5", 1_000_000),
