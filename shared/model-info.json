@@ -211,7 +211,32 @@
     },
     "claude-opus-5-6": {
       "limits": {
-        "contextWindow": 1000000
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "forcedToolChoice": false,
+        "nativeStructuredOutput": true,
+        "serverSideSummary": true,
+        "temporaryMessages": true,
+        "defaultEffort": "medium",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
       }
     },
     "claude-fable-5": {
@@ -360,7 +385,32 @@
     },
     "claude-sonnet-5-6": {
       "limits": {
-        "contextWindow": 1000000
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "forcedToolChoice": false,
+        "nativeStructuredOutput": true,
+        "serverSideSummary": true,
+        "temporaryMessages": true,
+        "defaultEffort": "medium",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
       }
     },
     "claude-haiku-5-5": {
