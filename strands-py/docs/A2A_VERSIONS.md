@@ -75,6 +75,12 @@ Behavior:
 - A refused interrupt answer comes back as a JSON-RPC error with code `-32602` on both lines, and the task stays
   `input-required`. On 1.x the task keeps its status message; on 0.3 the refused message moves that status message
   into the task's `history`, so keep the interrupt ids from the reply that parked the task.
+- Error codes for A2A 0.3 clients on `a2a-sdk` 1.1 and 1.2: the server's 0.3 JSON-RPC methods (`message/send`,
+  `message/stream`, `tasks/get`, `tasks/cancel` and the rest) answer every A2A error with `-32603` (internal error)
+  and keep its message. A refused interrupt answer comes back as `-32603` instead of `-32602`, and an unknown task as
+  `-32603` with `Task not found` instead of `-32001`. A client of the 0.3 `a2a-sdk` raises `A2AClientJSONRPCError`
+  with that code. The A2A 1.0 methods (`SendMessage`, `GetTask` and the rest) are not affected, and `a2a-sdk` 1.3.0
+  and later answer the 0.3 methods with the right codes.
 - Push notifications on 1.x: the webhook receives the A2A 1.0 `StreamResponse` JSON that the `a2a-sdk` 1.x push
   sender posts, with `task`, `statusUpdate` or `artifactUpdate` at the top, and not the 0.3 `Task` JSON, so a 0.3
   receiver that parses the body with `Task.model_validate` fails. The 0.3 server posts the 0.3 `Task`.
