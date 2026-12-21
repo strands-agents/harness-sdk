@@ -63,6 +63,10 @@ tests again. Locally, `STRANDS_TEST_A2A_V0=1` selects the 0.3 test files once 0.
   strings and parts with a `kind` field, which 1.x cannot read (it uses enum states and `content` parts), so start the
   new major with an empty store.
 
+**Bundling with vite.** vite cannot bundle the A2A module while `@a2a-js/sdk` 0.3 is installed. It fails to resolve
+`@a2a-js/sdk/errors`, a path only 1.x exports, even though Strands loads it only on 1.x. esbuild, and so CDK's
+`NodejsFunction`, builds and runs on both majors. With vite, use 1.x.
+
 **Raw file parts in browsers.** `@a2a-js/sdk` 1.x encodes bytes with the global `Buffer`, so a browser needs a `Buffer`
 polyfill to send or receive images, audio, video or documents as bytes. Strands throws an error that names the missing
 `Buffer`. 0.3 encodes bytes as base64 strings and needs no polyfill.
