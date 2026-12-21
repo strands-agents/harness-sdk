@@ -27,8 +27,8 @@ line changes.
 
 ## Choosing a version
 
-The dependency range is `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`. A fresh install resolves to the newest 1.x release in that
-range.
+The dependency range is `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`, which means 0.3, or 1.1 and later. A fresh install resolves to
+the newest 1.x release in that range.
 
 To stay on 0.3, pin it in your own project:
 
