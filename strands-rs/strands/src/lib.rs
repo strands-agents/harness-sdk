@@ -168,6 +168,7 @@ pub mod hooks;
 pub mod injection;
 pub mod interrupt;
 pub mod interventions;
+mod js;
 mod logging;
 #[cfg(feature = "mcp")]
 pub mod mcp;

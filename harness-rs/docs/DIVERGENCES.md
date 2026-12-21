@@ -10,12 +10,11 @@ compile-time rejection of concurrent invocation) are not listed.
 
 ### model strings
 
-- `google/`, `ollama/` and `litellm/` fail with `model provider "<p>" is not supported in Rust yet`; the
-  unknown-provider message lists the four Rust providers; a provider whose cargo feature is off fails with
-  `model '<spec>' requires the strands-harness feature "<f>"` (the harness features share the `strands` names)
-  - Reason: These providers come later
-    ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers)); cargo features replace peer
-    dependencies
+- `google/` fails with `model provider "google" is not supported in Rust yet`; a provider whose cargo feature is off
+  fails with `model '<spec>' requires the strands-harness feature "<f>"` (the harness features share the `strands`
+  names; `ollama/` and `litellm/` need `openai`)
+  - Reason: Google comes later ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers));
+    cargo features replace peer dependencies
   - Wire impact: None
 
 ### Cedar interventions

@@ -232,7 +232,8 @@ pub struct BedrockModelConfig {
     pub request_metadata: Option<BTreeMap<String, String>>,
     /// Extra top-level Converse request fields, merged over the formatted request (for example
     /// `performanceConfig`, `serviceTier` or `promptVariables`). Keys the
-    /// Converse API does not define are ignored with a warning.
+    /// Converse API does not define are ignored with a warning. An `inferenceConfig` here is
+    /// merged per key over the one built from the typed options, so the caller's keys win.
     pub additional_args: Option<JsonValue>,
     /// Use ConverseStream (`true`, the default) or Converse (`false`).
     pub stream: Option<bool>,

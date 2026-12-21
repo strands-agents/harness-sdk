@@ -16,7 +16,7 @@ mod enabled {
     /// A refreshed tool list and the index of the client that reported it.
     type Change = (usize, Vec<McpTool>);
 
-    /// The agent's MCP clients and the tool-list changes they reported since the last model call.
+    /// The agent's MCP clients and the tool-list changes they reported since the agent last applied them.
     ///
     /// The clients' callbacks hold the change queue weakly: queued changes hold tools, and tools
     /// hold their client, so a strong reference would keep the client and its transport alive.

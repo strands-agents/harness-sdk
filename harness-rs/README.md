@@ -116,7 +116,7 @@ Cargo features select the providers and integrations. Everything except `otel` i
 |---|---|
 | `bedrock` | `bedrock/` model strings, the default model (Claude on Bedrock also turns on `strands/anthropic`) and the AgentCore-backed `web_search` |
 | `anthropic` | `anthropic/` model strings |
-| `openai` | `openai/` model strings |
+| `openai` | `openai/`, `ollama/` and `litellm/` model strings |
 | `mantle` | `bedrock-mantle/` model strings and the AgentCore-backed `web_search`; turns on `openai` |
 | `mcp` | `mcp_servers` and the Exa-backed `web_search` |
 | `cedar` | `.cedar` interventions |

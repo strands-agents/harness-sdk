@@ -1,6 +1,6 @@
 # Testing guidelines - Strands Rust SDK
 
-The TS test suites (`strands-ts/src/**/__tests__`, `harness-ts/test`) at the pinned baseline are the behavioural spec.
+The TS test suites (`strands-ts/src/**/__tests__`, `harness-ts/test`) in this checkout are the behavioural spec.
 Every in-scope TS `it(...)` has a Rust test with the same intent; [PARITY.md](PARITY.md) holds the map.
 
 ## Layout
@@ -61,11 +61,27 @@ python3 strands-rs/docs/parity-sweep.py --write    # check PARITY.md against the
 
 ## Parity map
 
-[PARITY.md](PARITY.md) has one section per strands-ts spec file at the pin, unit (`src/**/__tests__/`) and
+[PARITY.md](PARITY.md) has one section per strands-ts spec file, unit (`src/**/__tests__/`) and
 integration (`test/integ/`). A section's heading names its specs in backticks, and its `Ported / total` bullet either
 counts `ported / total` TS cases (an `it.each` table counts once unless the section says otherwise), with the reasons
 for each case not ported under `Gaps`, or says `out of scope` with the reason, linking the RFC decision
 (`team/designs/0022-rust-sdk.md`) where there is one. Write a long `Gaps` value as nested bullets, one per sentence.
-`parity-sweep.py` (Python 3, no network, reads a strands-ts tree at the pin, default `/tmp/ts-spec/strands-ts` or
-`$STRANDS_TS_ROOT`) fails when a spec has no section or two sections, and `--write` refreshes the totals at the top of
-the file.
+Counts follow strands-ts in the same checkout; there is no pinned TS commit. After porting, run the sweep from the repo
+root:
+
+```bash
+python3 strands-rs/docs/parity-sweep.py --write
+```
+
+It needs only Python 3 and reads `strands-ts` in this checkout (or `--ts-root`/`$STRANDS_TS_ROOT`). For each section
+it prints a `stale:` line when the section's total differs from the TS case count, and a `warning:` line for a TS spec
+with no section. Recount the sections your change touches, so TS cases added since they were last counted go into the
+total and the ones still missing are listed under `Gaps` as `Not ported yet`. Leave the other listed sections to
+whoever next ports them. Don't add notes about cases being "not counted". When a total deliberately differs from the
+sweep's count (`it.each` rows counted one by one, a looped case counted per run), add
+` (hand count, N call sites)` after it, with N the count the sweep reports, and say why under `Gaps`; the sweep then
+lists the section as stale when N changes.
+
+The sweep exits 1 on mistakes in PARITY.md: a spec with two sections, a malformed count, ported above total, or an
+out-of-scope section with no reason. CI runs it on PRs that touch `strands-rs/docs/` or the strands-ts specs. `--write`
+refreshes the totals at the top of the file.

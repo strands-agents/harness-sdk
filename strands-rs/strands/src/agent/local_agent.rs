@@ -78,7 +78,7 @@ impl LocalAgent {
             cancel_signal: cancel_handle.signal(),
             cancel_handle,
             meter: Arc::new(Mutex::new(Meter::new())),
-            tracer: Arc::new(Tracer::default()),
+            tracer: Arc::new(Tracer::unconfigured()),
             hooks: Arc::new(HookRegistry::new()),
             middleware: Arc::new(MiddlewareRegistry::new()),
             interrupt_state: InterruptState::new(),
