@@ -4,11 +4,14 @@
  * Leads with the current product/section slug (e.g. "/harness") as a plain-text
  * title linking to the product hub, sitting just above the sidebar search box.
  * The slug is short enough for the rail; the full product name lives in the hub
- * hero (PageTitle.astro).
+ * hero (PageTitle.astro). A caret beside the slug opens a menu of every product's
+ * docs home (docsHref), not its landing page.
  */
 import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter'
+import { Icon } from '@astrojs/starlight/components'
 import SidebarPersister from '@astrojs/starlight/components/SidebarPersister.astro'
 import SidebarSublist from './SidebarSublist.astro'
+import { products } from '../../config/navbar'
 import { currentProduct } from '../../util/current-product'
 import { isSampleGuidePath, sampleGuideLanguageFromPath } from '../../util/sample-guides'
 import { SDK_LANGUAGE_LABELS } from '../../config/languages'
@@ -81,21 +84,36 @@ const staticSlug = isLearning
 </script>
 
 {
-  staticSlug && (
+  (product || staticSlug) && (
     <div class="product-switcher">
-      <div class="product-switcher__btn">
-        <span class="product-switcher__slug">{staticSlug}</span>
-      </div>
-    </div>
-  )
-}
-
-{
-  product && (
-    <div class="product-switcher">
-      <a class="product-switcher__btn" href={product.href}>
-        <span class="product-switcher__slug">{product.slug}</span>
-      </a>
+      {product ? (
+        <a class="product-switcher__btn" href={product.href}>
+          <span class="product-switcher__slug">{product.slug}</span>
+        </a>
+      ) : (
+        <div class="product-switcher__btn">
+          <span class="product-switcher__slug">{staticSlug}</span>
+        </div>
+      )}
+      <details class="product-switcher__menu">
+        <summary class="product-switcher__toggle" aria-label="Switch to another product's docs">
+          <Icon name="down-caret" class="product-switcher__caret" size="1.25rem" />
+        </summary>
+        <ul class="product-switcher__list">
+          {products.map((p) => (
+            <li>
+              <a
+                class="product-switcher__item"
+                href={p.docsHref ?? p.href}
+                aria-current={p.label === product?.label ? 'true' : undefined}
+                style={p.accent ? `--item-accent: var(--card-accent-${p.accent})` : undefined}
+              >
+                {p.slug}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </details>
     </div>
   )
 }
@@ -121,19 +139,115 @@ const staticSlug = isLearning
 <style>
   /* Product/section slug: plain-text title sitting tight above the search box. */
   .product-switcher {
+    position: relative;
+    display: flex;
+    align-items: center;
     margin-bottom: 0.25rem;
+  }
+
+  /* Pinned to the rail's right edge (in line with the search box) so it stays put
+     whatever the slug's length. */
+  .product-switcher__menu {
+    margin-left: auto;
+    margin-right: 0.5rem;
+  }
+
+  .product-switcher__toggle {
+    display: flex;
+    align-items: center;
+    padding: 0.25rem;
+    color: var(--sl-color-gray-3);
+    cursor: pointer;
+    list-style: none;
+    transition: color 0.15s;
+  }
+
+  .product-switcher__toggle::-webkit-details-marker {
+    display: none;
+  }
+
+  .product-switcher__toggle::marker {
+    content: '';
+  }
+
+  .product-switcher__toggle:hover,
+  .product-switcher__menu[open] .product-switcher__toggle {
+    color: var(--accent-green);
+  }
+
+  .product-switcher__caret {
+    transition: transform 0.2s;
+  }
+
+  .product-switcher__menu[open] .product-switcher__caret {
+    transform: rotate(180deg);
+  }
+
+  /* Matches the header Docs menu (NavMenu.astro): page background, green rule,
+     square corners, accent-colored slugs that dim on hover. */
+  .product-switcher__list {
+    position: absolute;
+    top: 100%;
+    right: 0.5rem;
+    z-index: var(--sl-z-index-menu);
+    display: flex;
+    flex-direction: column;
+    min-width: 12rem;
+    margin: 0.25rem 0 0;
+    padding: 0.75rem 0;
+    list-style: none;
+    background: var(--bg);
+    border: 1px solid var(--accent-green);
+  }
+
+  .product-switcher__list li {
+    margin: 0;
+  }
+
+  /* Spacing lives in the link's padding, not a list gap, so the pointer never
+     falls between items. */
+  .product-switcher__item {
+    display: block;
+    padding: 0.25rem 1.25rem;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--item-accent, var(--fg));
+    text-decoration: none;
+  }
+
+  /* Repeat the color: the global a:hover rule would otherwise turn it link-green. */
+  .product-switcher__item:hover,
+  .product-switcher__item:focus-visible {
+    color: var(--item-accent, var(--fg));
+    opacity: 0.8;
+  }
+
+  /* Unlike the header menu, this one opens inside a product's docs, so mark where you are. */
+  .product-switcher__item[aria-current='true'] {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .product-switcher__caret {
+      transition: none;
+    }
   }
 
   .product-switcher__btn {
     display: flex;
     align-items: center;
-    /* Horizontal padding aligns the slug with the search box's inner edge. */
-    padding: 0 12px;
+    /* Left padding aligns the slug with the search box's inner edge; no right
+       padding, so /harness-sdk and the caret fit on one line beside a classic scrollbar. */
+    padding: 0 0 0 12px;
     text-decoration: none;
     font-family: 'JetBrains Mono', ui-monospace, monospace;
   }
 
   .product-switcher__slug {
+    white-space: nowrap;
     font-size: 1.75rem;
     font-weight: 600;
     color: var(--accent-green);
@@ -213,6 +327,21 @@ const staticSlug = isLearning
     display: none;
   }
 </style>
+
+<script>
+  const productMenu = document.querySelector<HTMLDetailsElement>('.product-switcher__menu')
+  if (productMenu) {
+    document.addEventListener('click', (e) => {
+      if (productMenu.open && !productMenu.contains(e.target as Node)) productMenu.open = false
+    })
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !productMenu.open) return
+      const hadFocus = productMenu.contains(document.activeElement)
+      productMenu.open = false
+      if (hadFocus) productMenu.querySelector('summary')?.focus()
+    })
+  }
+</script>
 
 <script>
   // Catalog pages (integrations, examples) and changelog pages own the input

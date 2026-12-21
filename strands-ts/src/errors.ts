@@ -245,13 +245,31 @@ export class ToolValidationError extends Error {
 }
 
 /**
+ * Error thrown when a decision provider returns a response the SDK cannot parse.
+ *
+ * Signals a provider-contract violation at the HTTP layer -- a malformed 2xx payload, an
+ * unexpected envelope, or an answer that does not match the requested question shape. Distinct
+ * from transport failures and non-2xx responses, which surface as plain {@link ModelError} (or
+ * {@link ModelThrottledError} / {@link ContextWindowOverflowError}), and from LLM
+ * structured-output failures ({@link StructuredOutputError}).
+ *
+ * Extends {@link ModelError} so existing `catch (error instanceof ModelError)` still matches.
+ */
+export class DecisionProviderResponseError extends ModelError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'DecisionProviderResponseError'
+  }
+}
+
+/**
  * Thrown when the model fails to produce structured output.
  * This occurs when the LLM refuses to use the structured output tool
  * even after being forced via toolChoice.
  */
 export class StructuredOutputError extends Error {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'StructuredOutputError'
   }
 }

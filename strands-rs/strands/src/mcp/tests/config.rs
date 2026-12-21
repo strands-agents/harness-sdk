@@ -107,6 +107,47 @@ async fn creates_stdio_client_transport_when_command_is_present() {
 }
 
 #[tokio::test]
+async fn passes_startup_timeout_from_config_to_the_client_options() {
+    let servers = resolve(json_source(
+        json!({"server": {"url": "https://example.com/mcp", "startupTimeout": 5000}}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        servers[0].options.startup_timeout,
+        Some(std::time::Duration::from_millis(5000))
+    );
+}
+
+// The builder field is a Duration so a bare number cannot be mistaken for seconds; only the
+// serialized form is milliseconds.
+#[test]
+fn startup_timeout_builder_takes_a_duration() {
+    let server = McpServerConfig::builder()
+        .startup_timeout(std::time::Duration::from_secs(30))
+        .build();
+    assert_eq!(server.startup_timeout, Some(std::time::Duration::from_secs(30)));
+}
+
+#[tokio::test]
+async fn rejects_a_zero_or_over_cap_startup_timeout() {
+    for value in [0u64, 2_147_483_648] {
+        let text = error_text(
+            resolve(json_source(
+                json!({"server": {"command": "node", "startupTimeout": value}}),
+            ))
+            .await,
+        );
+        assert!(
+            text.contains(
+                "server 'server' \"startupTimeout\" must be a positive safe integer no greater than 2147483647"
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn creates_mcp_client_with_url_when_url_is_present() {
     let servers = resolve(json_source(
         json!({"remote-server": {"url": "https://example.com/mcp"}}),
@@ -398,6 +439,29 @@ async fn per_server_continue_on_error_overrides_defaults() {
         .unwrap();
     assert!(!servers[0].options.continue_on_error);
     assert!(servers[1].options.continue_on_error);
+}
+
+#[tokio::test]
+async fn passes_auto_reconnect_from_a_server_entry_over_the_defaults() {
+    let defaults = McpClientOptions {
+        auto_reconnect: true,
+        ..McpClientOptions::default()
+    };
+    let source = json_source(json!({
+        "enabled": {"command": "node", "autoReconnect": true},
+        "disabled": {"command": "node", "autoReconnect": false},
+        "inherited": {"command": "node"}
+    }));
+    let servers = resolve_with(source, defaults, McpLoadServersOptions::default(), &Env::new(&[]))
+        .await
+        .unwrap();
+    let flags: Vec<_> = servers.iter().map(|server| server.options.auto_reconnect).collect();
+    assert_eq!(flags, [true, false, true]);
+
+    let servers = resolve(json_source(json!({"server": {"command": "node"}})))
+        .await
+        .unwrap();
+    assert!(!servers[0].options.auto_reconnect);
 }
 
 #[tokio::test]

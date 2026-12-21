@@ -15,7 +15,7 @@ use crate::types::{ContentBlock, JsonObject, JsonValue, Message, ToolResultBlock
 pub(crate) const ARCHIVE_PREFIX: &str = "context";
 
 /// An archive key, `<id>_<index>` (`ArchiveKey`). The id is a tool result's `toolUseId`, a message's
-/// `trackingId`, or `removed-<trackingId>` for messages removed together.
+/// `trackingId`, or `removed-<uuid>` for messages removed together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArchiveKey {
     /// Owner of the entry.
@@ -174,12 +174,17 @@ impl Archive {
     /// Stores messages removed from the context window as one entry and returns the reference the
     /// placeholder left in their place carries (`storeRemoved`).
     ///
+    /// The reference is fresh for every removal rather than derived from the messages, because two
+    /// removals can begin at the same message: a later pass removes the message an earlier marker
+    /// was folded into, and a server-side summary always stands for the messages after message 0.
+    /// Deriving it would have the second removal overwrite the first, leaving the earlier content
+    /// unretrievable.
+    ///
     /// # Errors
     ///
     /// The storage's write error.
     pub(crate) async fn store_removed(&self, removed: &[Message]) -> Result<String> {
-        let first = removed.first().map_or("", Message::tracking_id);
-        let id = format!("removed-{first}");
+        let id = format!("removed-{}", uuid::Uuid::new_v4());
         self.store(&id, 0, &encode(&removed)?).await?;
         Ok(id)
     }

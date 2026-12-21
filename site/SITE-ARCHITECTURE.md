@@ -29,7 +29,7 @@ normal scoped sidebar.
 
 **Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Box, Stash, Evals SDK, and Decider) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Site-owned product sidebars follow Get started → Build guides → Run guides → Components → Reference. Federated products use the bands from their manifests; Stash uses Get started, Capabilities, Guides, Sources, Integrations, and Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, Box, Stash, Evals SDK, and Decider each scope to their own product pages.
 
-**Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher** (the current product slug, e.g. `/harness`, opening the full product list) so you can jump products without leaving the rail. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
+**Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher**: the current product slug (e.g. `/harness`) links to the product landing page, and a caret beside it opens a menu of every product's docs home (`docsHref`) so you can jump products without leaving the rail. Non-product sections (`/learn`, `/examples`, `/integrations`, `/changelog`, `/labs`, `/contribute`) show their plain slug with the same menu. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
 
 **Right table of contents:** Disabled globally via `tableOfContents: false` in `astro.config.mjs`, so no page renders the right "On this page" rail.
 
@@ -85,7 +85,7 @@ Docs CI and pull request previews check out `strands-agents/samples@main` once. 
 deploys do the same by default, but an emergency `content_ref_overrides` input can select an exact
 Samples commit. `samples:sync` reads only that checkout for the rest of the build. Production
 records the resolved Samples revision alongside the external documentation revisions in the
-workflow summary and resulting `gh-pages` commit. Samples commits and merges do not trigger site
+workflow summary. Samples commits and merges do not trigger site
 rebuilds, but the next website build picks them up.
 
 The importer warns when a guide links to a missing file and fails when a guide references a missing image.
@@ -257,15 +257,15 @@ Samples uses the `SAMPLES_SOURCE_DIR` behavior described above.
 If a documentation source's `main` revision breaks sample import, external documentation
 generation, or redirect validation:
 
-1. Copy the last known-good source revision from a successful deployment summary or `gh-pages`
-   commit message.
+1. Copy the last known-good source revision from the summary of a successful
+   `Docs: Deploy to GitHub Pages` run.
 2. Dispatch `Docs: Deploy to GitHub Pages` with that source and revision in
    `content_ref_overrides`.
 3. Repair the upstream repository, then leave the input empty on the next production deploy.
 
 External product revisions are recorded in generated page provenance and generated navigation. The
-production deployment summary and resulting `gh-pages` commit record those revisions together with
-the resolved Samples revision. These are per-build records, not committed inputs. They also keep
+production deployment summary records those revisions together with the resolved Samples
+revision. These are per-build records, not committed inputs. They also keep
 source and asset links internally consistent if a branch advances while a build is running.
 Upstream product commits do not trigger site rebuilds, but the next website build picks them up.
 
@@ -363,6 +363,25 @@ for every configured product, as above, to start the development server offline.
 - **Centring:** `.sl-markdown-content` is an inline-size container (which stops its first child's top margin collapsing through it, so that margin is set to 0), and each element is moved by `translateX(min(0px, 50cqw - 50%))`. That is 0 for an element no wider than the column and half its overhang for a wider one.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
 - **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level tables and images the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code blocks keep the column width.
+
+### 11. Site Search (`src/components/SiteSearch.astro`)
+
+**What it does:** One search dialog on every page, opened from the nav's search buttons or with Ctrl+K / Cmd+K. With no query it shows only the search box, like Starlight's dialog did. Once there's a query, a sidebar beside the results lets readers pick one entry: All, Harness + SDK (both Harness products, which are one stack, as a single entry), each other navbar product, or Blog. While Harness + SDK is selected, it also offers an SDK language. The language starts as the one the header's language toggle shows, until the reader picks one in the dialog. Each entry shows its hit count for the current query; Harness + SDK's comes from a second, product-only search, since Pagefind counts each product separately. On phones the filters are one swipeable row above the results. Search box, results and sizes follow the Starlight dialog it replaces.
+
+**Defaults:** The dialog starts on the current page's product. On a Harness or Harness SDK page it starts on Harness + SDK, on a blog page on Blog, and on a page without a product (home, community) on All. Nothing is saved between pages.
+
+**How pages are tagged:** Starlight still builds the Pagefind index. `src/components/SearchFacets.astro` adds hidden `data-pagefind-filter` tags for `product` and `language`, from `src/util/search-facets.ts`:
+
+- **Product:** the navbar product whose `basePath` holds the page (the rule `currentProduct()` uses), a product landing page's own product, a changelog stream's product (`PRODUCT_RELEASE_STREAM`), or Blog plus the navbar products in a post's `product:` frontmatter. Course lessons (`/docs/learning/`), integrations (`/docs/integrations/`) and examples (`/examples/`) count as Harness SDK. Other pages outside every product (contribute, community) get no tag and show only under All.
+- **Language:** the language in the path (`quickstart/python`, `/docs/api/typescript/`, `/changelog/sdk/rust/`), else the languages the page documents (`languages` / `unsupportedLanguages`). Pages that don't vary by language get every language, so a language filter keeps them.
+
+`MarkdownContent.astro` renders the tags on every Starlight page (docs, blog, changelog), and `ProductLandingLayout.astro` on product landing pages. `BlogPostLayout.astro` passes the post's product keys through `Astro.locals.blogPostProducts`.
+
+**Why its own dialog:** The dialog's element lives in `src/util/site-search-element.ts`, with Pagefind passed in so `test/site-search-dialog.test.ts` can drive it against a fake index. It calls Pagefind's search API (`pagefind.js`) and renders the results itself, so neither Pagefind's UI nor its stylesheet loads. Its styles are scoped to the component and use the site's tokens from `fonts.css`, so they can't leak into the pages around it. Pagefind's default UI ANDs values of the same filter (two products return nothing) and can't start with a selection.
+
+**No load-in shift:** The filters and the starting selection are in the page HTML, and the language filter sits in the sidebar, so showing it never moves the results. Counts have reserved width, the desktop dialog keeps one width and, once there's a query, one height. Results render once per query with the filters already applied, and earlier results stay dimmed until then. A newer keystroke or filter click supersedes an older search. The index loads when a nav search button is hovered or focused, or when the dialog opens.
+
+**Analytics:** After each search the dialog dispatches a `strands:search` event (`{ term, resultCount, filters }`, with filters as `product:Box` / `language:Python` labels) on `document`, which `Analytics.astro` reports as the search's `searchFilter`.
 
 ## Configuration (`astro.config.mjs`)
 
@@ -475,14 +494,18 @@ languageToggle: false
 ---
 ```
 
-Most pages don't need it. `src/util/language-toggle-visibility.ts` already hides
-the toggle on pages that read the same in every SDK language: the blog, the
-changelog (which has its own language filter), the FAQ, the single-example
-product pages, and the imported Box, Decider, and Stash docs. Two kinds of page
-keep it anyway: docs routes written for one SDK (a path segment such as
-`python/`), and blog posts with SDK language tabs. Set the field only when a page
-differs from its section. Hiding drops the visible control only; the language
-preference script still runs.
+Most pages don't need it. Only multi-language products have an SDK language:
+`MULTI_LANGUAGE_PRODUCTS` in `src/util/multi-language-pages.ts` (Harness, Harness SDK, Shell, Evals,
+by their navbar `basePath`), with their landing pages, plus the homepage,
+examples, integrations, learning, and contribute. There a path segment such as
+`quickstart/python/` sets the page language, and the toggle shows. Everywhere
+else (Box, Stash, Decider, the blog, the changelog, standalone pages) there is
+no page language, the toggle is hidden, and no stored language hides the page
+body, even when a segment such as Box's `reference/python/` names a language.
+`languages` and `unsupportedLanguages` frontmatter has no effect there.
+Blog posts with SDK language tabs keep the toggle. Set the field only when a
+page differs from its section. Hiding drops the visible control only; the
+language preference script still runs.
 
 ### `community`
 
@@ -1246,7 +1269,7 @@ blog post visible.
 
 **`BlogLayout.astro`** — Base layout for all blog pages. Uses Starlight's `<StarlightPage>` component to get the full page shell (head, styles, theme, header) for free. Passes `hasSidebar={false}` and `template: 'splash'` to suppress sidebar and doc-page chrome. Passes `hero: { actions: [] }` to collapse Starlight's two-panel layout into a single content panel (suppressing the auto-generated `PageTitle`). Extra head tags (canonical URL, OG/Twitter meta, RSS autodiscovery) are injected via the `frontmatter.head` array. A named `<slot name="head" />` is forwarded for page-specific head content (e.g. JSON-LD). The `Hero` component override (`src/components/overrides/Hero.astro`) suppresses the hero on `/blog/` paths so the dummy hero value has no visual effect.
 
-**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: product labels that link to the blog index filtered by that product, title, date, reading time, description, author byline, and the cover image or, without one, a dot band in the lead product's color. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
+**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: product labels that link to the blog index filtered by that product, title, date, reading time, description, author byline, and the cover image or, without one, a full-width hero: a tint and dot field in the lead product's color behind the whole header, with the product labels in large type. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
 
 ### Components (`src/components/blog/`)
 

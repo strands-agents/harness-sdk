@@ -367,17 +367,84 @@ async fn preserves_an_existing_additional_properties_true() {
 }
 
 #[tokio::test]
-async fn warns_with_the_tool_name_and_keywords_when_a_schema_uses_bounds() {
-    let warning = "tool=<calc>, keywords=<maximum,minimum> | tool schema uses keywords bedrock strict mode rejects, request may fail";
+async fn moves_bounds_into_the_description_without_warning_and_leaves_them_when_strict_tools_is_off() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"n": {"type": "integer", "minimum": 1, "maximum": 9_007_199_254_740_991_i64}}
+    });
+    let (logs, _guard) = crate::test_support::record_logs();
+
+    let tools = last_tools(strict(Some(true)), vec![calc(schema.clone())]).await;
+    assert_eq!(
+        tools[0]["toolSpec"]["inputSchema"]["json"],
+        json!({
+            "type": "object",
+            "properties": {"n": {"type": "integer", "description": "{minimum: 1}"}},
+            "additionalProperties": false
+        })
+    );
+    assert!(!logs.text().contains("strict mode rejects"), "{}", logs.text());
+
+    let tools = last_tools(strict(None), vec![calc(schema.clone())]).await;
+    assert_eq!(tools[0]["toolSpec"]["inputSchema"]["json"], schema);
+}
+
+#[tokio::test]
+async fn warns_with_the_tool_name_and_keyword_when_a_schema_keeps_an_open_additional_properties() {
+    // A tool name of its own: warn_once dedupes by message, and another test warns for `calc`.
+    let warning = "tool=<labels>, keywords=<additionalProperties> | tool schema uses keywords bedrock strict mode rejects, request may fail";
     crate::logging::forget_warning(warning);
     let (logs, _guard) = crate::test_support::record_logs();
     last_tools(
         strict(Some(true)),
-        vec![calc(
-            json!({"type": "object", "properties": {"n": {"type": "integer", "minimum": 0, "maximum": 9}}}),
-        )],
+        vec![ToolSpec::new("labels", "Labels").with_input_schema(json!({
+            "type": "object",
+            "properties": {"m": {"type": "object", "additionalProperties": {"type": "string"}}}
+        }))],
     )
     .await;
+    assert!(logs.text().contains(warning), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn sends_the_sdks_own_zod_integer_tools_without_bounds_or_a_warning() {
+    let archive =
+        crate::context_manager::Archive::new(Arc::new(crate::storage::InMemoryStorage::new()), "session", "agent")
+            .unwrap();
+    let mut tools = vec![crate::context_manager::create_retrieval_tool(archive)];
+    tools.extend(crate::context_manager::modes::agentic::AgenticContext::default().tools());
+    let (logs, _guard) = crate::test_support::record_logs();
+
+    let sent = last_tools(strict(Some(true)), tools.iter().map(|tool| tool.tool_spec()).collect()).await;
+
+    assert_eq!(sent.as_array().unwrap().len(), 4);
+    let sent = sent.to_string();
+    for keyword in [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+    ] {
+        assert!(!sent.contains(&format!("\"{keyword}\":")), "{keyword} in {sent}");
+    }
+    assert!(!logs.text().contains("strict mode rejects"), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn warns_about_prefix_items_for_a_zod_tuple_tool() {
+    #[derive(schemars::JsonSchema)]
+    #[allow(dead_code, reason = "only the schema is used")]
+    struct Input {
+        range: (f64, f64),
+    }
+    let warning =
+        "tool=<calc>, keywords=<prefixItems> | tool schema uses keywords bedrock strict mode rejects, request may fail";
+    crate::logging::forget_warning(warning);
+    let (logs, _guard) = crate::test_support::record_logs();
+    last_tools(strict(Some(true)), vec![calc(crate::tools::schema_for::<Input>())]).await;
     assert!(logs.text().contains(warning), "{}", logs.text());
 }
 
@@ -642,6 +709,55 @@ async fn sends_guardrail_and_additional_args_keys_in_ts_order() {
     assert_eq!(transport.last()["modelId"], "override");
 }
 
+fn metadata(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn sends_request_metadata_when_configured() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    model
+        .update_config(BedrockModelConfig {
+            request_metadata: Some(metadata(&[("team", "orchestrator"), ("environment", "prod")])),
+            ..BedrockModelConfig::default()
+        })
+        .unwrap();
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(
+        transport.last()["requestMetadata"],
+        json!({"team": "orchestrator", "environment": "prod"})
+    );
+}
+
+#[tokio::test]
+async fn omits_request_metadata_when_unset_or_empty() {
+    for request_metadata in [None, Some(metadata(&[]))] {
+        let (model, transport) = provider(BedrockModelConfig {
+            request_metadata: request_metadata.clone(),
+            ..BedrockModelConfig::default()
+        });
+        run(&model, request(hello(), Options::default())).await;
+        assert!(
+            transport.last().get("requestMetadata").is_none(),
+            "{request_metadata:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lets_additional_args_override_request_metadata() {
+    let (model, transport) = provider(BedrockModelConfig {
+        request_metadata: Some(metadata(&[("team", "a")])),
+        additional_args: Some(json!({"requestMetadata": {"team": "b"}})),
+        ..with_model_id("unknown.model-v1:0")
+    });
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(transport.last()["requestMetadata"], json!({"team": "b"}));
+}
+
 mod blocks {
     //! Guard content, media blocks in messages and tool results, citations content blocks and the
     //! tool result status setting.
@@ -650,6 +766,7 @@ mod blocks {
 
     use super::super::*;
     use crate::models::bedrock::IncludeToolResultStatus;
+    use crate::models::model_proxy::prepare_request_for;
     use crate::types::{
         AudioBlock, AudioFormat, AudioSource, Citation, CitationGeneratedContent, CitationSourceContent,
         CitationsBlock, DocumentBlock, DocumentCharLocation, DocumentChunkLocation, DocumentFormat,
@@ -729,13 +846,47 @@ mod blocks {
     }
 
     #[tokio::test]
-    async fn formats_document_block_in_tool_result() {
-        let document = DocumentBlock::new("report.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![7, 8, 9]));
+    async fn keeps_pdf_and_sends_xml_as_txt_in_a_tool_result() {
+        let pdf = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![7, 8, 9]));
+        let xml = DocumentBlock::new(
+            "city",
+            DocumentFormat::Xml,
+            DocumentSource::Bytes("<city>東京</city>".as_bytes().to_vec()),
+        );
         assert_eq!(
-            default_messages(vec![tool_result(vec![ToolResultContent::Document(document)])]).await,
-            tool_result_json(
-                &json!([{"document": {"name": "report.pdf", "format": "pdf", "source": {"bytes": "BwgJ"}}}])
+            default_messages(vec![tool_result(vec![
+                ToolResultContent::Document(pdf),
+                ToolResultContent::Document(xml),
+            ])])
+            .await,
+            tool_result_json(&json!([
+                {"document": {"name": "report", "format": "pdf", "source": {"bytes": "BwgJ"}}},
+                {"document": {"name": "city", "format": "txt", "source": {"bytes": "PGNpdHk+5p2x5LqsPC9jaXR5Pg=="}}}
+            ]))
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_a_json_document_in_a_tool_result_as_txt_with_its_s3_location() {
+        let source = DocumentSource::Location(
+            S3Location::new("s3://example-bucket/data.json").with_bucket_owner("123456789012"),
+        );
+        let document = DocumentBlock::new("data", DocumentFormat::Json, source);
+
+        assert_eq!(
+            messages_json(
+                with_model_id("amazon.nova-pro-v1:0"),
+                vec![tool_result(vec![ToolResultContent::Document(document)])],
             )
+            .await,
+            tool_result_json(&json!([{"document": {
+                "name": "data",
+                "format": "txt",
+                "source": {"s3Location": {
+                    "uri": "s3://example-bucket/data.json",
+                    "bucketOwner": "123456789012"
+                }}
+            }}]))
         );
     }
 
@@ -839,6 +990,89 @@ mod blocks {
         assert_eq!(
             single_block(block).await,
             json!({"video": {"format": "mp4", "source": {"s3Location": {"uri": "s3://bucket/clip.mp4"}}}})
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_json_and_xml_attachments_as_txt_in_streaming_and_non_streaming_requests() {
+        for streaming in [true, false] {
+            let (model, transport) = provider(BedrockModelConfig {
+                stream: Some(streaming),
+                ..with_model_id("us.anthropic.claude-sonnet-4-6")
+            });
+            let json = ContentBlock::Document(
+                DocumentBlock::new(
+                    "record",
+                    DocumentFormat::Json,
+                    DocumentSource::Text("{\n  \"name\": \"東京\"\n}".into()),
+                )
+                .with_citations(crate::types::DocumentCitations::new(true))
+                .with_context("Customer data"),
+            );
+            let xml = ContentBlock::Document(DocumentBlock::new(
+                "name",
+                DocumentFormat::Xml,
+                DocumentSource::Bytes("<name>東京</name>".as_bytes().to_vec()),
+            ));
+            let messages = vec![user(vec![ContentBlock::text("Read the attachments"), json, xml])];
+            let prepared = prepare_request_for(&model, request(messages, Options::default()));
+
+            run(&model, prepared).await;
+
+            let command = if streaming {
+                Command::ConverseStream
+            } else {
+                Command::Converse
+            };
+            let sent = transport.requests(command).pop().expect("a Converse request");
+            assert_eq!(
+                sent["messages"][0]["content"],
+                json!([
+                    {"text": "Read the attachments"},
+                    {"document": {
+                        "name": "record",
+                        "format": "txt",
+                        "source": {"bytes": "ewogICJuYW1lIjogIuadseS6rCIKfQ=="},
+                        "citations": {"enabled": true},
+                        "context": "Customer data"
+                    }},
+                    {"document": {
+                        "name": "name",
+                        "format": "txt",
+                        "source": {"bytes": "PG5hbWU+5p2x5LqsPC9uYW1lPg=="}
+                    }}
+                ]),
+                "streaming={streaming}"
+            );
+        }
+    }
+
+    #[test]
+    fn omits_json_and_xml_attachments_for_a_text_only_model() {
+        let (model, _) = provider(with_model_id("amazon.nova-micro-v1:0"));
+        let messages = vec![user(vec![
+            ContentBlock::text("Read the attachments"),
+            ContentBlock::Document(DocumentBlock::new(
+                "record",
+                DocumentFormat::Json,
+                DocumentSource::Text("{\"city\":\"Tokyo\"}".into()),
+            )),
+            ContentBlock::Document(DocumentBlock::new(
+                "city",
+                DocumentFormat::Xml,
+                DocumentSource::Text("<city>Tokyo</city>".into()),
+            )),
+        ])];
+
+        let prepared = prepare_request_for(&model, request(messages, Options::default()));
+
+        assert_eq!(
+            prepared.messages[0].content,
+            vec![
+                ContentBlock::text("Read the attachments"),
+                ContentBlock::text("[document \"record\" omitted: this model can't read application/json]"),
+                ContentBlock::text("[document \"city\" omitted: this model can't read application/xml]")
+            ]
         );
     }
 
@@ -1063,6 +1297,164 @@ mod blocks {
                     "modelId": model_id
                 }),
                 "{model_id}"
+            );
+        }
+    }
+}
+
+mod tool_json {
+    //! Tool use input and tool-result json as Converse takes them: json sent as text for Nova
+    //! (#1095), blank keys stripped (#5667) and non-object json wrapped under `$value` (#4923).
+
+    use serde_json::json;
+
+    use super::super::*;
+    use crate::types::{ToolResultBlock, ToolResultContent, ToolUseBlock};
+
+    async fn first_block(config: BedrockModelConfig, message: Message) -> JsonValue {
+        let (model, transport) = provider(config);
+        run(&model, request(vec![message], Options::default())).await;
+        transport.last()["messages"][0]["content"][0].clone()
+    }
+
+    async fn tool_result_content(config: BedrockModelConfig, content: Vec<ToolResultContent>) -> JsonValue {
+        let message = user(vec![ContentBlock::ToolResult(ToolResultBlock::success(
+            "tool-123", content,
+        ))]);
+        first_block(config, message).await["toolResult"]["content"].clone()
+    }
+
+    #[tokio::test]
+    async fn converts_json_blocks_for_nova_while_preserving_text_blocks() {
+        let content = vec![
+            ToolResultContent::text("Some text output"),
+            ToolResultContent::json(json!({"status": "ok"})),
+        ];
+        assert_eq!(
+            tool_result_content(with_model_id("amazon.nova-lite-v1:0"), content).await,
+            json!([{"text": "Some text output"}, {"text": "{\"status\":\"ok\"}"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn round_trips_nested_json_through_text_for_nova() {
+        let nested = json!({
+            "results": [{"id": 1, "data": {"nested": true}}, {"id": 2, "data": {"nested": false}}],
+            "metadata": {"total": 2},
+        });
+        let content = tool_result_content(
+            with_model_id("us.amazon.nova-pro-v1:0"),
+            vec![ToolResultContent::json(nested.clone())],
+        )
+        .await;
+        let text = content[0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<JsonValue>(text).unwrap(), nested);
+    }
+
+    #[tokio::test]
+    async fn converts_json_to_text_for_nova_variants_only() {
+        for model_id in [
+            "amazon.nova-pro-v1:0",
+            "us.amazon.nova-pro-v1:0",
+            "amazon.nova-lite-v1:0",
+            "amazon.nova-micro-v1:0",
+        ] {
+            assert_eq!(
+                tool_result_content(with_model_id(model_id), vec![ToolResultContent::json(json!({"a": 1}))]).await,
+                json!([{"text": "{\"a\":1}"}]),
+                "{model_id}"
+            );
+        }
+        for model_id in [
+            "global.anthropic.claude-sonnet-4-6",
+            "amazon.titan-text-v1",
+            "us.meta.llama3-1-70b-instruct-v1:0",
+        ] {
+            assert_eq!(
+                tool_result_content(with_model_id(model_id), vec![ToolResultContent::json(json!({"a": 1}))]).await,
+                json!([{"json": {"a": 1}}]),
+                "{model_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sends_non_object_json_as_text_for_nova_instead_of_wrapping_it() {
+        assert_eq!(
+            tool_result_content(
+                with_model_id("us.amazon.nova-pro-v1:0"),
+                vec![ToolResultContent::json(json!([1, 2]))]
+            )
+            .await,
+            json!([{"text": "[1,2]"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn strips_blank_keys_from_tool_use_input() {
+        let cases = [
+            (json!({"sql": "SELECT 1", "": null}), json!({"sql": "SELECT 1"})),
+            (
+                json!({"email": {"content": "<p>Hi</p>", "": null}}),
+                json!({"email": {"content": "<p>Hi</p>"}}),
+            ),
+            (json!({"a": 1, " ": "x", "\t": "y"}), json!({"a": 1})),
+            (
+                json!({"keep": {"nested": {"ok": true, "": false}}}),
+                json!({"keep": {"nested": {"ok": true}}}),
+            ),
+            (
+                json!({"list": [{"": 1, "v": 2}, {"  ": 3}]}),
+                json!({"list": [{"v": 2}, {}]}),
+            ),
+        ];
+        for (input, expected) in cases {
+            let message = assistant(vec![ContentBlock::ToolUse(ToolUseBlock::new(
+                "send_message",
+                "tool_001",
+                input.clone(),
+            ))]);
+            assert_eq!(
+                first_block(BedrockModelConfig::default(), message).await,
+                json!({"toolUse": {"toolUseId": "tool_001", "name": "send_message", "input": expected}}),
+                "{input}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strips_blank_keys_from_tool_result_json() {
+        let content = vec![ToolResultContent::json(
+            json!({"name": "widget", "": "x", "items": [{" ": 1, "id": 2}]}),
+        )];
+        assert_eq!(
+            tool_result_content(BedrockModelConfig::default(), content).await,
+            json!([{"json": {"name": "widget", "items": [{"id": 2}]}}])
+        );
+    }
+
+    #[tokio::test]
+    async fn wraps_non_object_tool_result_json_under_value() {
+        let cases = [
+            (json!([{"id": 1}, {"id": 2}]), json!({"$value": [{"id": 1}, {"id": 2}]})),
+            (json!([]), json!({"$value": []})),
+            (json!([{"id": 1, " ": "x"}]), json!({"$value": [{"id": 1}]})),
+            (json!(5), json!({"$value": 5})),
+            (json!(2.5), json!({"$value": 2.5})),
+            (json!("x"), json!({"$value": "x"})),
+            (json!(null), json!({"$value": null})),
+            (json!(true), json!({"$value": true})),
+            (json!({"key": "value"}), json!({"key": "value"})),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(
+                tool_result_content(
+                    BedrockModelConfig::default(),
+                    vec![ToolResultContent::json(value.clone())]
+                )
+                .await,
+                json!([{"json": expected}]),
+                "{value}"
             );
         }
     }

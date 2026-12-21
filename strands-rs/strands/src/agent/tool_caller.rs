@@ -54,6 +54,8 @@ pub struct ToolHandle<'a> {
 impl Agent {
     /// A handle that calls the named tool directly (`agent.tool.<name>`).
     pub fn tool(&mut self, name: impl Into<String>) -> ToolHandle<'_> {
+        // `&mut self` means no invocation is running, so a pending MCP refresh can land now.
+        self.mcp.apply_changes(self.local.tool_registry_mut());
         ToolHandle {
             agent: self,
             name: name.into(),

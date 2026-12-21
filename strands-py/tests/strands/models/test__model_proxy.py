@@ -292,6 +292,8 @@ def _accepting(*accepted_mime_types: str) -> unittest.mock.MagicMock:
 _PNG = {"image": {"format": "png", "source": {"bytes": b"1"}}}
 _GIF = {"image": {"format": "gif", "source": {"bytes": b"1"}}}
 _DOCX = {"document": {"name": "report", "format": "docx", "source": {"bytes": b"1"}}}
+_JSON = {"document": {"name": "record", "format": "json", "source": {"bytes": b"{}"}}}
+_XML = {"document": {"name": "record", "format": "xml", "source": {"bytes": b"<record/>"}}}
 _MP4 = {"video": {"format": "mp4", "source": {"bytes": b"1"}}}
 _THREE_GP = {"video": {"format": "three_gp", "source": {"bytes": b"1"}}}
 
@@ -321,6 +323,17 @@ def test_prepare_sends_a_text_in_place_of_each_media_block_the_model_does_not_ac
         ),
     ]
     assert messages == original
+
+
+@pytest.mark.parametrize(
+    ("document", "mime_type"),
+    [(_JSON, "application/json"), (_XML, "application/xml")],
+    ids=["json", "xml"],
+)
+def test_prepare_reads_json_and_xml_document_mime_types(document, mime_type):
+    sent, _ = ModelProxy(_accepting("text/plain"))._prepare([user(document)])
+
+    assert sent == [user({"text": f'[document "record" omitted: this model can\'t read {mime_type}]'})]
 
 
 def test_prepare_passes_a_message_through_when_the_model_accepts_all_of_its_media():
