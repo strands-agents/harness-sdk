@@ -694,6 +694,11 @@ The server rejects an answer it cannot bind, before the agent runs, so a refused
 
 The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required`. With `a2a-sdk` 1.x, the task keeps its status message, so `GetTask` still returns the interrupts it waits on, and the client raises the refusal as `InvalidParamsError` from `a2a.utils.errors`. With 0.3, the client raises `A2AClientJSONRPCError`, and the refused message moves the status message into the task's `history`, so keep the interrupt ids from the reply that parked the task.
 
+A server on `a2a-sdk` 1.1 or 1.2 answers A2A 0.3 clients with code `-32603` (internal error) instead of `-32602`, with
+the same message. Its 0.3 JSON-RPC methods (`message/send`, `message/stream` and the rest) give every A2A error that
+code, so an unknown task also comes back as `-32603` instead of `-32001`. Clients that call the A2A 1.0 methods get the
+right codes, and `a2a-sdk` 1.3.0 and later answer 0.3 clients with them too.
+
 </Tab>
 <Tab label="TypeScript">
 
