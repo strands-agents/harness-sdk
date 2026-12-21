@@ -22,9 +22,10 @@ class TypeSafeDecisionModel(DecisionModel):
     exceeds the provider's size limit (HTTP 413) or context window (HTTP 400 with
     ``max_tokens_exceeded``, with the ``httpx.HTTPStatusError`` as ``__cause__``), ``ValueError`` for
     request-level violations (too many choices, binary content, state that is not JSON-serializable
-    or contains NaN/infinity), ``httpx.HTTPStatusError`` for any other non-2xx response, and
-    ``StructuredOutputException`` for a malformed provider response. Transport errors from the HTTP
-    client (e.g. ``httpx.TimeoutException``, ``httpx.ConnectError``) propagate unchanged.
+    or contains NaN/infinity), ``DecisionProviderResponseException`` for a malformed provider
+    response, and ``httpx.HTTPStatusError`` for any other non-2xx response.
+    Transport errors from the HTTP client (e.g. ``httpx.TimeoutException``, ``httpx.ConnectError``)
+    propagate unchanged.
 
     Example:
         ```python

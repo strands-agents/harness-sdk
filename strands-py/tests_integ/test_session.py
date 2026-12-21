@@ -28,12 +28,14 @@ def temp_dir():
 @pytest.fixture
 def bucket_name():
     bucket_name = f"test-strands-session-bucket-{boto3.client('sts').get_caller_identity()['Account']}"
-    s3_client = boto3.resource("s3", region_name="us-west-2")
+    s3_client = boto3.client("s3", region_name="us-west-2")
     try:
         s3_client.create_bucket(Bucket=bucket_name, CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
     except ClientError as e:
-        if "BucketAlreadyOwnedByYou" not in str(e):
-            raise e
+        # Parallel workers/runs race to create the shared bucket; the loser gets OperationAborted.
+        if e.response["Error"]["Code"] not in ("BucketAlreadyOwnedByYou", "OperationAborted"):
+            raise
+        s3_client.get_waiter("bucket_exists").wait(Bucket=bucket_name)
     yield bucket_name
 
 

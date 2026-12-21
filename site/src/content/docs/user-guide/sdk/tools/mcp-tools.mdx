@@ -98,6 +98,13 @@ agent = Agent(tools=[mcp_client])
 response = agent("What is AWS Lambda?")
 ```
 
+When the server announces that its tool list changed, the agent swaps in the new tools at once, in the same position
+in its tool list. During an invocation it waits until just before the next model call, or until the invocation ends,
+so one model call's hooks, request and tool calls all see the same tools. A direct call such as `agent.tool.my_tool()`
+also keeps the current tools until it returns. A `BidiAgent` keeps the tools it started with until it stops. If the
+server never confirms the tool-list subscription, the agent stops waiting after half of `startup_timeout`, logs a
+warning and continues without refreshes.
+
 **Manual Context Management**
 
 For cases requiring explicit control over the MCP session lifecycle, use context managers:
@@ -108,6 +115,8 @@ with mcp_client:
     agent = Agent(tools=tools)
     agent("What is AWS Lambda?")  # Must be within context
 ```
+
+Tools listed this way are a fixed snapshot: the agent does not see later changes to the server's tool list.
 
 </Tab>
 <Tab label="TypeScript">
@@ -120,10 +129,24 @@ with mcp_client:
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:direct_integration"
 ```
 
+When the server announces that its tool list changed, the agent swaps in the new tools at once, in the same position
+in its tool list. During an invocation it waits until just before the next model call, or until the invocation ends,
+so one model call's hooks, request and tool calls all see the same tools.
+
 Tools can also be listed explicitly if needed:
 
 ```typescript
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:explicit_tools"
+```
+
+Tools listed this way are a fixed snapshot: the agent does not see later changes to the server's tool list.
+
+**Connection lifecycle**
+
+An agent's `shutdown()` (or `await using`) closes the clients it connected, once no other agent uses them. This applies to clients configured with a `url` or a transport factory. A client built on a transport instance (deprecated), or one you `connect()` yourself, stays open until you call `disconnect()`. Shut down every agent that shares a managed client. An agent that is never shut down keeps the client open until the agent is garbage collected, which happens late or not at all, and then logs a warning. If you create an agent per request, each `shutdown()` closes the client, so the next request reconnects or starts the stdio server again. To keep one connection across requests, call `await client.connect()` before you create the agents, and call `disconnect()` when you are done. Pass a factory, a function that returns a new transport, to let agents manage the connection:
+
+```typescript
+--8<-- "user-guide/sdk/tools/mcp-tools.ts:transport_factory"
 ```
 
 </Tab>
@@ -138,6 +161,12 @@ or list its tools first when you need to inspect them:
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:integration_approaches"
 ```
+
+When the server announces that its tool list changed, the agent picks up the new tools in the same position in its
+tool list: before its next model call, when an invocation ends, or at the next direct tool call or
+`tool_registry_mut()`. While the agent is idle, `tools()` shows the old list until one of those.
+Tools you list yourself and pass to the agent are a fixed snapshot: the agent does not see later changes to the
+server's tool list.
 
 </Tab>
 </Tabs>
@@ -415,6 +444,16 @@ const client = new McpClient({
 
 `McpClient.loadServers()` config accepts `startupTimeout` too.
 
+**Reconnecting Dropped Sessions**
+
+Long-running agents talking to remote servers over streamable HTTP routinely lose the session between tool calls (idle timeouts, server restarts). By default a dropped session makes the tool call fail. Set `autoReconnect: true` to have a tool call that hits a dropped session open a fresh connection and retry once:
+
+```typescript
+--8<-- "user-guide/sdk/tools/mcp-tools.ts:auto_reconnect"
+```
+
+If the server is still restarting and refuses the connection, the client retries it with exponential backoff (0.5s, 1s, 2s) before giving up on that call; the whole rebuild shares one `startupTimeout` budget, so an attempt that waits the server out is not followed by another. The retry re-sends the tool call, so a call that already reached the server may run twice, and with `tasksConfig` a call re-sent while its task was running starts a second task. Leave this off for servers whose tools are not safe to repeat or that keep per-session state. This covers streamable HTTP. A stdio server process that exits is not restarted and a dropped SSE connection is not reconnected; call `connect(true)` to restart a stdio server. A client configured with `url` or a transport factory reconnects on a new transport. A client given a `transport` instance restarts that instance, which fails when it cannot start again (a `StreamableHTTPClientTransport` cannot), so use `url` or a factory for remote servers. With `continueOnError`, a reconnect that fails is logged and the call fails with a generic connection error; the next tool call tries again. In `McpClient.loadServers()` config, set `"autoReconnect": true` on the server entry.
+
 </Tab>
 <Tab label="Rust">
 
@@ -435,6 +474,16 @@ dropped and connect fails with `McpError::StartupTimeout`:
 
 In `load_servers` config the key is `startupTimeout` and the JSON value is
 milliseconds, like TypeScript.
+
+**Reconnecting Dropped Sessions**
+
+Set `auto_reconnect: true` to have a tool call that hits a dropped session open a fresh connection and retry once:
+
+```rust
+--8<-- "user-guide/sdk/tools/mcp-tools.rs:auto_reconnect"
+```
+
+If the server is still restarting and refuses the connection, the client retries it with exponential backoff (0.5s, 1s, 2s) before giving up on that call; the whole rebuild shares one `startup_timeout` budget, so an attempt that waits the server out is not followed by another. The retry re-sends the tool call, so a call that already reached the server may run twice. Leave this off for servers whose tools are not safe to repeat or that keep per-session state. This covers streamable HTTP and `McpTransport::from_fn`. A stdio server process that exits or a dropped SSE connection is not reconnected; call `connect(true)` to bring it back. A one-shot `McpTransport::new` cannot start again, so its reconnect fails; use `McpTransport::from_fn` instead. With `continue_on_error`, a reconnect that fails is logged and the call fails with a generic connection error; the next tool call tries again. In `load_servers` config, set `"autoReconnect": true` on the server entry.
 
 </Tab>
 </Tabs>

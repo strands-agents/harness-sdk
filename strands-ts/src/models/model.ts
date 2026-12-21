@@ -3,9 +3,11 @@ import {
   Message,
   type MessageMetadata,
   ReasoningBlock,
+  type ProviderData,
   type ReasoningProviderData,
   type Role,
   type StopReason,
+  ServerToolBlock,
   type SystemPrompt,
   TextBlock,
   ToolUseBlock,
@@ -25,12 +27,14 @@ import {
   ModelMetadataEvent,
   ModelRedactionEvent,
   type ModelStreamEvent,
+  type ServerToolDelta,
 } from './streaming.js'
 import { MaxTokensError, ModelError, normalizeError } from '../errors.js'
 import type { Redaction } from '../hooks/events.js'
 import { logger } from '../logging/logger.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from './defaults.js'
 import { lookupModelInfo, ModelInfo } from './model-info.js'
+import { ownsServerTool } from './tool-references.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { summarizeWithStream, type SummarizeResult } from './summarize.js'
 
@@ -460,6 +464,16 @@ export interface StreamOptions {
    * @internal
    */
   deferredTools?: ReadonlySet<string>
+
+  /**
+   * The `Offload.defer` config's `search`, on a call that defers tools. Unset, the call's loader in `toolSpecs` is
+   * `load_tools`; set, it is `search_tools`, and a provider whose model defers tools natively searches with its own
+   * tool search in its place under `'auto'` or `'server'`. A provider treats only the call's loader as the loader, so a
+   * tool with the other name is an ordinary tool.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -476,6 +490,21 @@ export interface CountTokensOptions {
    * Array of tool specifications to include in the count.
    */
   toolSpecs?: ToolSpec[]
+
+  /**
+   * Names of the tools in `toolSpecs` the request defers, as in {@link StreamOptions.deferredTools}, so the count
+   * measures them as the request sends them.
+   *
+   * @internal
+   */
+  deferredTools?: ReadonlySet<string>
+
+  /**
+   * How the request's deferred tools are searched, as in {@link StreamOptions.toolSearch}.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -515,6 +544,13 @@ export interface SummarizeOptions {
    * @internal
    */
   deferredTools?: ReadonlySet<string>
+
+  /**
+   * How the request's deferred tools are searched, as in {@link StreamOptions.toolSearch}.
+   *
+   * @internal
+   */
+  toolSearch?: 'auto' | 'client' | 'server'
 }
 
 /**
@@ -644,7 +680,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
    * @returns Total input token count
    */
   async countTokens(messages: Message[], options?: CountTokensOptions): Promise<number> {
-    return estimateTokensHeuristic(messages, options)
+    return estimateTokensHeuristic(messages, options, this.modelInfo)
   }
 
   /**
@@ -763,6 +799,8 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let toolName = ''
       let toolUseId = ''
       let toolReasoningSignature = ''
+      let toolProviderData: ProviderData | undefined
+      let serverTool: ServerToolDelta | undefined
       let accumulatedReasoning: {
         text?: string
         signature?: string
@@ -782,8 +820,10 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
         toolName = ''
         toolUseId = ''
         toolReasoningSignature = ''
+        toolProviderData = undefined
         accumulatedReasoning = {}
         accumulatedCitations.reset()
+        serverTool = undefined
       }
 
       for await (const event_data of this.stream(messages, options)) {
@@ -817,6 +857,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               toolName = event.start.name
               toolUseId = event.start.toolUseId
               toolReasoningSignature = event.start.reasoningSignature ?? ''
+              toolProviderData = event.start.providerData
             }
             break
 
@@ -837,6 +878,9 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               case 'citationsDelta':
                 accumulatedCitations.push(event.delta.citations, event.delta.content)
                 break
+              case 'serverToolDelta':
+                serverTool = event.delta
+                break
             }
             break
           }
@@ -851,7 +895,10 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                   toolUseId: toolUseId,
                   input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
                   ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  ...(toolProviderData && { providerData: toolProviderData }),
                 })
+              } else if (serverTool) {
+                block = new ServerToolBlock(serverTool)
               } else if (Object.keys(accumulatedReasoning).length > 0) {
                 block = new ReasoningBlock({
                   ...accumulatedReasoning,
@@ -1026,6 +1073,9 @@ function estimateContentBlockTokens(block: ContentBlock): number {
     case 'summaryBlock':
       total += heuristicText(block.text)
       break
+    case 'serverToolBlock':
+      total += heuristicJson(block.providerData.data)
+      break
     default:
       break
   }
@@ -1037,7 +1087,11 @@ function estimateContentBlockTokens(block: ContentBlock): number {
  * Estimate token count using character-based heuristics (text: chars/4, JSON: chars/2).
  * Dependency-free fallback used by the base Model class.
  */
-function estimateTokensHeuristic(messages: Message[], options?: CountTokensOptions): number {
+function estimateTokensHeuristic(
+  messages: Message[],
+  options: CountTokensOptions | undefined,
+  modelInfo: ModelInfo
+): number {
   let total = 0
 
   if (options?.systemPrompt) {
@@ -1053,13 +1107,32 @@ function estimateTokensHeuristic(messages: Message[], options?: CountTokensOptio
 
   total += estimateMessageTokens(messages)
 
-  if (options?.toolSpecs) {
-    for (const spec of options.toolSpecs) {
-      total += heuristicJson(spec)
-    }
-  }
+  return total + estimateToolTokens(messages, options, modelInfo)
+}
 
-  return total
+/** Counts the tool specs, each deferred one by its name and description until a block this model owns loads it. */
+function estimateToolTokens(
+  messages: Message[],
+  options: CountTokensOptions | undefined,
+  modelInfo: ModelInfo
+): number {
+  const deferred = options?.deferredTools
+  const loaded = deferred?.size ? searchedTools(messages, modelInfo) : new Set<string>()
+  return (options?.toolSpecs ?? []).reduce((total, spec) => {
+    const unloaded = deferred?.has(spec.name) && !loaded.has(spec.name)
+    return total + heuristicJson(unloaded ? { name: spec.name, description: spec.description } : spec)
+  }, 0)
+}
+
+/** The tools the provider's tool search loaded in blocks this model owns, which it has in full. */
+function searchedTools(messages: Message[], modelInfo: ModelInfo): Set<string> {
+  return new Set(
+    messages.flatMap((message) =>
+      message.content.flatMap((block) =>
+        block.type === 'serverToolBlock' && ownsServerTool(block, modelInfo) ? block.loadedTools : []
+      )
+    )
+  )
 }
 
 /** Counts the messages, with only the latest user message's injected blocks, the ones a model reads. */
