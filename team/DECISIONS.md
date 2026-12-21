@@ -314,15 +314,16 @@ lets typed SDKs give interrupts their own type, so a generic error handler can't
 
 SDKs MUST produce byte-identical output where it crosses an SDK boundary: wire formats, persisted data (sessions,
 snapshots, the context archive, interrupt state), prompts and tool specs the SDK sends to models, and metric and
-attribute names. Everything else follows the idiom of the language, including string indexing, log text, error messages
-and in-process event objects.
+attribute names. Python 1.x is the exception for persisted data; see "Persisted Data Follows TypeScript; Python 1.x
+Keeps Its Own Format". Everything else follows the idiom of the language, including string indexing, log text, error
+messages and in-process event objects.
 
 ### Rationale
 
-Users mix SDKs on the same sessions and dashboards, so data that crosses SDKs must match exactly. Beyond that boundary,
-copying another language's internals makes each SDK worse for its own users. For example, TypeScript slices strings by
-UTF-16 code unit and Rust by `char`; matching TypeScript there would make the Rust API surprising without helping anyone
-who shares data between the two.
+Users mix SDKs on the same dashboards, and a session saved by one SDK should load in another, so data that crosses SDKs
+must match exactly. Beyond that boundary, copying another language's internals makes each SDK worse for its own users.
+For example, TypeScript slices strings by UTF-16 code unit and Rust by `char`; matching TypeScript there would make the
+Rust API surprising without helping anyone who shares data between the two.
 
 ## Timeouts Follow Each Language's Native Duration Idiom
 
@@ -351,3 +352,36 @@ defaulting option that disagreed with its field's units would be the worse trap.
 not portable across SDKs because keys re-case per language. This entry extends "Cross-SDK Parity Is Byte-Level Only
 Where It Is Observable": a timeout in a per-SDK config file does not cross an SDK boundary. Documenting the convention
 once here replaces a divergence record per parameter.
+
+## Persisted Data Follows TypeScript; Python 1.x Keeps Its Own Format
+
+**Date**: Dec 21, 2026
+
+### Decision
+
+TypeScript is the reference format for data that crosses an SDK boundary: sessions, snapshots, the context archive and
+interrupt state. Rust reads and writes the same format, and CI checks it against fixtures that TypeScript generates.
+
+The Python 1.x SDK keeps its own format. We don't add code to make it read or write the TypeScript format, such as key
+aliases or fallbacks to another SDK's folder layout, and we don't make TypeScript or Rust read Python 1.x data. If a
+Python 1.x change happens to match the TypeScript format at little cost, that's fine, but we don't promise it or test
+for it.
+
+Python 2.0 adopts the TypeScript format. Moving a Python 1.x session to 2.0 is a migration, done with a conversion tool
+rather than in each SDK's load and save paths.
+
+This is the Python 1.x exception to "Cross-SDK Parity Is Byte-Level Only Where It Is Observable".
+
+### Rationale
+
+TypeScript and Rust share a format because Rust was ported from TypeScript from the start. TypeScript was a rewrite of
+the Python SDK, so Python 1.x differs from both throughout.
+[#7169](https://github.com/strands-agents/harness-sdk/pull/7169) shows what retrofitting it takes: loading a Python
+session in TypeScript and Rust took a key table in each SDK for six renamed fields, shape fixes for interrupts, a
+fallback between the `default` and `agent` scope folders, and a Python-generated fixture in CI. Even then, the data
+inside a session still differs: interrupt ids are built differently, bytes are encoded differently, several content
+blocks and `agent.state` keys are spelled differently, and Graph and Swarm store unrelated execution state.
+
+That is a lot of effort for little gain over Python 2.0, which is already a breaking release and can adopt the
+TypeScript format once. Few users move a session between languages, and a conversion tool covers the move from Python
+1.x to 2.0 without adding code to every load path.
