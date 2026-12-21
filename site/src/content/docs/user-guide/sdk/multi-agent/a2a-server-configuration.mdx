@@ -233,7 +233,7 @@ a2a_server = A2AServer(
 
 Custom implementations must follow these interfaces:
 
-- `task_store`: Must implement `TaskStore` interface from `a2a.server.tasks`
+- `task_store`: Must implement `TaskStore` interface from `a2a.server.tasks`. A `DatabaseTaskStore` database written on `a2a-sdk` 0.3 must be migrated before a 1.x server opens it; see [Upgrading a database task store](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/docs/A2A_VERSIONS.md#upgrading-a-database-task-store).
 - `queue_manager`: Must implement `QueueManager` interface from `a2a.server.events`
 - `push_config_store`: Must implement `PushNotificationConfigStore` interface from `a2a.server.tasks`
 - `push_sender`: Must implement `PushNotificationSender` interface from `a2a.server.tasks`
