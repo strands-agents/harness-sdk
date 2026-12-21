@@ -68,7 +68,7 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.ts:server_config"
 ```
 
-The server's `agentCard` property is an A2A 1.0 agent card. The endpoint is in `supportedInterfaces`, which lists the JSON-RPC endpoint twice, for protocol `1.0` and for `0.3`. `serve()` rewrites the interface URLs to the address it bound, which matters when `port` is `0`. With `@a2a-js/sdk` 1.x, `createMiddleware()` and `serve()` also answer A2A 0.3 clients on the same routes, through the SDK's compat layer (`legacyCompat`), so there is no option to set. With `@a2a-js/sdk` 0.3, the server speaks A2A 0.3 only, and the card it serves also carries the top-level `url`, `protocolVersion` and `preferredTransport` that a 0.3 client reads.
+The server's `agentCard` property is an A2A 1.0 agent card, complete as soon as the server is constructed. The endpoint is in `supportedInterfaces`, which lists the JSON-RPC endpoint twice, for protocol `1.0` and for `0.3`. `serve()` rewrites the interface URLs to the address it bound, which matters when `port` is `0`. With `@a2a-js/sdk` 1.x, `createMiddleware()` and `serve()` also answer A2A 0.3 clients on the same routes, through the SDK's compat layer (`legacyCompat`), so there is no option to set. With `@a2a-js/sdk` 0.3, the server speaks A2A 0.3 only, and the `agentCard` property keeps only the `0.3` entry in `supportedInterfaces` and also carries the top-level `url`, `protocolVersion` and `preferredTransport` that a 0.3 client reads.
 
 </Tab>
 <Tab label="Rust">
