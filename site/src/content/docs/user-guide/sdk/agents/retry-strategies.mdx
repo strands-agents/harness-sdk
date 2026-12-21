@@ -109,11 +109,12 @@ cargo add tokio --features time
 
 `DefaultModelRetryStrategyOptions` accepts:
 
-| Parameter      | Type                       | Default                                       | Description                                                           |
-| -------------- | -------------------------- | --------------------------------------------- | --------------------------------------------------------------------- |
-| `max_attempts` | `u32`                      | `6`                                           | Total attempts, including the initial call.                           |
-| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter               | Computes delay.                                                       |
-| `is_retryable` | `IsRetryable`              | Throttling, network and empty tool use errors | Replaces the default error classifier; call the default to extend it. |
+| Parameter        | Type                       | Default                                       | Description                                                           |
+| ---------------- | -------------------------- | --------------------------------------------- | --------------------------------------------------------------------- |
+| `max_attempts`   | `u32`                      | `6`                                           | Total attempts, including the initial call.                           |
+| `backoff`        | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter               | Computes delay.                                                       |
+| `is_retryable`   | `IsRetryable`              | Throttling, network and empty tool use errors | Replaces the default error classifier; call the default to extend it. |
+| `should_backoff` | `ShouldBackoff`            | `Error::should_backoff`                       | Replaces the backoff check; call `error.should_backoff()` to extend it. |
 
 </Tab>
 </Tabs>
@@ -144,7 +145,7 @@ agent = Agent(
 )
 ```
 
-For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. Unlike TypeScript, `attempt` counts only the failures the strategy itself retries with backoff, so retries requested by other hooks and retries of an exception whose `should_backoff` is `False` do not advance it:
+For delay math outside the built-in strategies, implement the `BackoffStrategy` protocol. `next_delay` receives a `BackoffContext` with the 1-based `attempt`, the seconds `elapsed` since the first retryable failure, and the `last_delay`. `attempt` counts only the failures the strategy itself retries with backoff, so retries requested by other hooks and retries of an exception whose `should_backoff` is `False` do not advance it:
 
 ```python
 from strands.retry import BackoffContext
@@ -241,6 +242,11 @@ from strands.types.exceptions import RetryableModelException
 
 class GatewayBusyException(RetryableModelException):
     pass  # retried by the default strategy, with backoff
+
+class GatewayRetryNowException(RetryableModelException):
+    @property
+    def should_backoff(self) -> bool:
+        return False  # retried at once
 ```
 
 </Tab>
@@ -249,15 +255,17 @@ class GatewayBusyException(RetryableModelException):
 The default strategy retries any `RetryableModelError`: `ModelThrottledError`, `ModelNetworkError`, and
 `EmptyToolUseError`, which the agent throws when a reply stops for tool use but contains no tool use block.
 `EmptyToolUseError` is retried at once, because its `shouldBackoff` is `false`. To make your own error
-retryable, extend `RetryableModelError`. Other errors propagate immediately unless you expand the retryable set.
+retryable, extend `RetryableModelError`. To retry it without waiting, override `shouldBackoff` as a field:
+`override readonly shouldBackoff = false`. A getter doesn't work, because the base class sets `shouldBackoff` as a
+field on each instance. Other errors propagate immediately unless you expand the retryable set.
 
 </Tab>
 <Tab label="Rust">
 
 The default strategy retries `ModelThrottledError`, `ModelNetworkError`, and `EmptyToolUseError`, which the
 agent returns when a reply stops for tool use but contains no tool use block. `EmptyToolUseError` is retried
-at once, because `Error::should_backoff()` is `false` for it. Other errors propagate immediately unless you
-expand the retryable set.
+at once, because `Error::should_backoff()` is `false` for it. Set the `should_backoff` option to change which
+errors skip the wait; call `error.should_backoff()` inside it to keep `EmptyToolUseError` retrying at once. Other errors propagate immediately unless you expand the retryable set.
 
 </Tab>
 </Tabs>

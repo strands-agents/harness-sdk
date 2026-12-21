@@ -2,7 +2,7 @@ use std::future::pending;
 
 use super::*;
 use crate::cancel::{CancelHandle, CancelOptions};
-use crate::error::{ModelNetworkError, ModelThrottledError};
+use crate::error::{EmptyToolUseError, ModelNetworkError, ModelThrottledError};
 use crate::retry::backoff_strategy::{ConstantBackoff, ConstantBackoffOptions};
 use crate::retry::model_retry_strategy::{ModelAttempt, Sleeper, TokioSleeper, retry_model};
 
@@ -157,6 +157,21 @@ async fn sets_retry_true_on_model_network_error() {
 }
 
 #[tokio::test]
+async fn retries_an_error_without_backoff_at_once_counting_it_toward_max_attempts() {
+    let (backoff, strategy) = recording(4);
+    let sleeper = RecordingSleeper::default();
+    let empty = EmptyToolUseError::new().into();
+    let throttle = throttled("x");
+    assert!(run(&strategy, failed(&throttle, 1), &sleeper).await);
+    assert!(run(&strategy, failed(&empty, 2), &sleeper).await);
+    assert!(run(&strategy, failed(&throttle, 3), &sleeper).await);
+    assert!(!run(&strategy, failed(&empty, 4), &sleeper).await);
+    assert_eq!(sleeper.calls(), [ms(5), Duration::ZERO, ms(5)]);
+    // The immediate retry advances neither the backoff attempt nor the last delay.
+    assert_eq!(contexts(&backoff), [(1, None), (2, Some(ms(5)))]);
+}
+
+#[tokio::test]
 async fn does_not_schedule_a_backoff_timer_when_cancellation_was_already_requested() {
     let strategy = constant(3, ms(500));
     let sleeper = RecordingSleeper::default();
@@ -271,7 +286,8 @@ async fn clears_per_turn_state_on_attempt_1_even_when_a_prior_hook_already_set_e
     };
     run(&strategy, already, &sleeper).await;
     run(&strategy, failed(&error, 2), &sleeper).await;
-    assert_eq!(contexts(&backoff)[1], (2, None));
+    // The other hook's retry does not advance the backoff attempt.
+    assert_eq!(contexts(&backoff)[1], (1, None));
 }
 
 #[tokio::test]
@@ -284,6 +300,7 @@ async fn lets_the_retryable_classifier_expand_the_retryable_set() {
             .max_attempts(3)
             .backoff(Arc::new(ConstantBackoff::new(ConstantBackoffOptions { delay: ms(10) })))
             .is_retryable(classify)
+            .should_backoff(ShouldBackoff::new(|error: &Error| error.to_string() != "custom"))
             .build(),
     )
     .unwrap();
@@ -292,6 +309,8 @@ async fn lets_the_retryable_classifier_expand_the_retryable_set() {
     assert!(run(&strategy, failed(&error, 1), &sleeper).await);
     let throttle = throttled("x");
     assert!(run(&strategy, failed(&throttle, 1), &sleeper).await);
+    // The should_backoff option lets the custom error skip the wait.
+    assert_eq!(sleeper.calls(), [Duration::ZERO, ms(10)]);
 }
 
 struct PickyStrategy(DefaultModelRetryStrategy);
