@@ -8,8 +8,8 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4625 (4577 unit, 48 integ) |
+| TS cases in in-scope rows | 5644 (5362 unit, 282 integ) |
+| Ported cases | 4630 (4582 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -1725,7 +1725,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 - Rust tests:
   `strands/src/mcp/tests/{client,listing,annotations,progress,elicitation,tools_changed,tool,prompts,logging,transports,lifecycle,output_schema}.rs`,
   `strands/src/mcp/error.rs`
-- Ported / total: 127 / 138
+- Ported / total: 130 / 174
 - Gaps:
   - Driven against local servers (in-memory duplex, localhost streamable HTTP and SSE, OAuth metadata and token
     endpoints) instead of a mocked vendor client; `it.each` rows are one Rust test each.
@@ -1757,9 +1757,42 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     timeout", "gives a url-configured client no probe timeout"), "waits for the abandoned vendor connect to settle
     before failing" and "clears the startup timer after a successful connect" (rmcp runs no version-negotiation probe,
     and the Rust teardown is dropping the single timeout future).
-  - Not ported yet: "passes issuer as expectedIssuer without warning", "warns once per host when auth has no issuer",
-    "throws when issuer is %j".
-  - The Rust client-credentials auth has no `issuer` option yet.
+  - The issuer cases of [#6264](https://github.com/strands-agents/harness-sdk/pull/6264) are
+    `passes_issuer_as_expected_issuer_without_warning` and `warns_once_per_host_when_auth_has_no_issuer` in
+    `transports.rs` and `throws_when_issuer_is_not_http_or_https` in `client.rs` (one test for the `it.each` table); the
+    first checks the token grant succeeds against the local authorization server (TS checks the vendor provider
+    options).
+  - Rust adds what the vendor provider does with the issuer: another authorization server or metadata issuer (or none)
+    is refused before any token request (also when the server names a metadata URL that claims the issuer), an issuer
+    without metadata gets the credentials at its `/token`, one trailing `/` is tolerated and a re-grant goes to the
+    issuer.
+  - A token endpoint that is neither `https` nor on a loopback host is refused with or without the issuer, as the vendor
+    client does (`refuses_a_token_endpoint_that_is_neither_https_nor_loopback`).
+  - Where its discovery differs (DIVERGENCES.md): it stays on the server's origin, redirects included, and a `5xx`
+    answer or a document over 1 MiB stops the connect.
+  - Not ported yet: the 36 cases added by [#4984](https://github.com/strands-agents/harness-sdk/pull/4984): "gives a
+    stdio transport factory the probe timeout on its first connect", "loads the same tools as listTools", "warns once
+    when an agent loads an instance client nobody connected", "does not warn for an instance client the caller
+    connected", "does not warn for a factory client", "disconnects a connection that loadTools opened when the last
+    consumer leaves", "adds a repeated consumer id once and synchronously", "ignores a repeated removeConsumer call",
+    "leaves a connection opened through connect() open when the last consumer leaves", "leaves a connection still being
+    opened through connect() to the caller", "reconnects a transport factory client on a new transport for a later
+    consumer", "reconnects a url client on a new transport for a later consumer", "resets a failed continueOnError
+    connection when the last consumer leaves", "never disconnects a client given a transport instance", "does not
+    disconnect a failed continueOnError client given a transport instance", "connects the next consumer on a new
+    transport only after the previous close finishes", "does not let a pending SDK client close tear down the next
+    connection", "makes a direct connect wait for a running disconnect", "starts a new connect instead of joining one
+    that a disconnect cancelled", "leaves a newer connection open when a cancelled attempt reaches its startup timeout",
+    "lets a caller that awaited the cancelled connect see it closed", "closes a connection opened for an agent that left
+    while a cancelled attempt was pending", "closes through the public disconnect so an instance patch of it runs",
+    "builds a fresh transport and vendor client after a first attempt was cancelled", "calls the factory once per
+    connection attempt and never in the constructor", "disconnects a factory client that never connected", "fails the
+    state when the first factory call throws under continueOnError", "rejects connect with the error of a throwing first
+    factory call", "still rejects an invalid factory configuration in the constructor", "fails the state under
+    continueOnError", "rejects connect without continueOnError", "fails the state of a url client under
+    continueOnError", "keeps the connection of a user who reconnects after an agent opened it", "does not reconnect for
+    a tools refresh that fires after a disconnect", "retries a transport factory client on a fresh transport and
+    client", "rejects a transport factory combined with headers".
 
 ### `src/mcp/__tests__/client-annotations.test.ts`
 
@@ -1804,7 +1837,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/mcp/__tests__/config.test.node.ts`
 
 - Rust tests: `strands/src/mcp/tests/config.rs`, `strands/tests/mcp.rs` (file config with the stdio test server)
-- Ported / total: 47 / 52
+- Ported / total: 49 / 53
 - Gaps:
   - Not ported: the 3 `tasksConfig` cases (MCP tasks are out of v0.1).
   - The environment and home directory come through `LoadEnv` (no `process.env` mutation); transports are checked as the
@@ -1817,9 +1850,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `passes_auto_reconnect_from_a_server_entry_over_the_defaults`.
   - "passes startupTimeout from config through to the client options" is
     `passes_startup_timeout_from_config_to_the_client_options`.
-  - Not ported yet: "interpolates the auth issuer and passes it to the provider", "treats a null auth issuer as
-    omitted".
-  - The Rust client-credentials auth has no `issuer` option yet.
+  - The `auth.issuer` cases of [#6264](https://github.com/strands-agents/harness-sdk/pull/6264) are
+    `interpolates_the_auth_issuer_and_passes_it_to_the_provider` and `treats_a_null_auth_issuer_as_omitted`.
+  - Not ported yet: "connects a %s server on a new transport after its last consumer leaves" (added by
+    [#4984](https://github.com/strands-agents/harness-sdk/pull/4984)).
 
 ### `src/mcp/__tests__/config.test.browser.ts`
 

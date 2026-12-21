@@ -220,6 +220,49 @@ async fn interpolates_auth_credentials_for_streamable_http() {
 }
 
 #[tokio::test]
+async fn interpolates_the_auth_issuer_and_passes_it_to_the_provider() {
+    let env = Env::new(&[("AUTH_ISSUER", "https://auth.example.com")]);
+    let source = json_source(json!({"server": {
+        "url": "https://example.com/mcp",
+        "auth": {"clientId": "id", "clientSecret": "secret", "issuer": "${AUTH_ISSUER}"}
+    }}));
+    let servers = resolve_with(
+        source,
+        McpClientOptions::default(),
+        McpLoadServersOptions::default(),
+        &env,
+    )
+    .await
+    .unwrap();
+    let ResolvedTransport::StreamableHttp { auth: Some(auth), .. } = &servers[0].transport else {
+        panic!("no auth");
+    };
+    assert_eq!(
+        (
+            auth.client_id.as_str(),
+            auth.client_secret.as_str(),
+            auth.issuer.as_deref()
+        ),
+        ("id", "secret", Some("https://auth.example.com"))
+    );
+    assert_eq!(clients_from(servers).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn treats_a_null_auth_issuer_as_omitted() {
+    let source = json_source(json!({"server": {
+        "url": "https://example.com/mcp",
+        "auth": {"clientId": "id", "clientSecret": "secret", "issuer": null}
+    }}));
+    let servers = resolve(source).await.unwrap();
+    let ResolvedTransport::StreamableHttp { auth: Some(auth), .. } = &servers[0].transport else {
+        panic!("no auth");
+    };
+    assert_eq!(auth.issuer, None);
+    assert_eq!(clients_from(servers).unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn throws_when_auth_credential_references_missing_env_var() {
     let source = json_source(json!({"server": {
         "url": "https://example.com/mcp",

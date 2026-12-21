@@ -743,8 +743,22 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Difference: Protected-resource and authorization-server metadata that names a private address is refused unless the
   server URL is of the same class or `McpClientCredentials::allow_private_addresses` is set; strands-ts follows any
   address
-- Reason: rmcp's SSRF guard on discovered URLs, kept as the default
+- Reason: rmcp's SSRF guard on discovered URLs, kept as the default. With `McpClientCredentials::issuer` set, the guard
+  covers only the token request (see MCP client-credentials issuer discovery)
 - Wire impact: None: `allowPrivateAddresses` is an extra config key TS ignores
+
+### MCP client-credentials issuer discovery
+
+- Difference: With `McpClientCredentials::issuer` set, discovery reads only the MCP server's origin and the issuer's: a
+  `resource_metadata` challenge on another origin is ignored and a redirect off the origin is not followed, not even to
+  its `https` form; strands-ts ([#6264](https://github.com/strands-agents/harness-sdk/pull/6264)) reads any advertised
+  URL and follows the `https` form. Protected resource metadata that answers `5xx` or is not JSON stops the connect,
+  where strands-ts takes the server's origin as the authorization server, and so does a metadata document over 1 MiB,
+  where strands-ts has no limit. These reads do not apply `allow_private_addresses`; the token request does
+- Reason: These requests are made outside rmcp's SSRF guard, so they stay on the two configured origins and fail closed
+- Wire impact: None on the wire. A server whose protected resource metadata is unavailable (`5xx`), not JSON (an HTML
+  catch-all page), over 1 MiB, or advertised on another origin connects in strands-ts and fails here with `MCP
+  authorization failed: …`; unset `issuer` or fix the server
 
 ### MCP legacy SSE reopen
 
