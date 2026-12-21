@@ -20,15 +20,19 @@ use crate::models::strict_schema::{ensure_strict_json_schema, find_unsupported_s
 use crate::models::thinking_binding::{THINKING_BINDING_BETA, thinking_with_drop_block};
 use crate::tools::{NOOP_TOOL_SPEC, STRUCTURED_OUTPUT_TOOL_NAME};
 use crate::types::{
-    AudioSource, Citation, CitationLocation, CitationsBlock, ContentBlock, DocumentBlock, DocumentSource,
-    GuardContentBlock, ImageSource, JsonObject, JsonSchema, JsonValue, Message, ReasoningBlock, Role, S3Location,
-    SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec, VideoFormat,
-    VideoSource,
+    AudioSource, Citation, CitationLocation, CitationsBlock, ContentBlock, DocumentBlock, DocumentFormat,
+    DocumentSource, GuardContentBlock, ImageSource, JsonObject, JsonSchema, JsonValue, Message, ReasoningBlock, Role,
+    S3Location, SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec,
+    VideoFormat, VideoSource,
 };
 
 /// Models Bedrock documents as accepting `status` in tool results (`MODELS_INCLUDE_STATUS`).
 /// An allow-list: undocumented models may accept it or reject it with a validation error.
 const MODELS_INCLUDE_STATUS: [&str; 2] = ["amazon.nova", "anthropic.claude"];
+
+/// Models that hallucinate on `json` tool-result blocks, so their JSON is sent as text
+/// (`MODELS_CONVERT_JSON_TO_TEXT`, issue #1095).
+const MODELS_CONVERT_JSON_TO_TEXT: [&str; 1] = ["amazon.nova"];
 
 /// Models that reject any reasoning text replayed in history (`MODELS_REJECT_REASONING_TEXT`).
 const MODELS_REJECT_REASONING_TEXT: [&str; 16] = [
@@ -142,8 +146,17 @@ impl<'a> Formatter<'a> {
         if let Some(paths) = &self.config.additional_response_field_paths {
             request.insert("additionalModelResponseFieldPaths".to_owned(), json!(paths));
         }
+        if let Some(metadata) = self
+            .config
+            .request_metadata
+            .as_ref()
+            .filter(|metadata| !metadata.is_empty())
+        {
+            request.insert("requestMetadata".to_owned(), json!(metadata));
+        }
         if let Some(JsonValue::Object(args)) = &self.config.additional_args {
-            request.extend(args.iter().map(|(key, value)| (key.clone(), value.clone())));
+            let rest = args.iter().filter(|(key, _)| key.as_str() != "inferenceConfig");
+            request.extend(rest.map(|(key, value)| (key.clone(), value.clone())));
         }
         if let Some(guardrail) = &self.config.guardrail_config {
             let mut config = JsonObject::new();
@@ -198,6 +211,8 @@ impl<'a> Formatter<'a> {
         Ok(Some(tool_config))
     }
 
+    /// The inference config from the typed options, with an `inferenceConfig` object in
+    /// `additional_args` merged over it per key.
     fn inference_config(&self) -> Option<JsonObject> {
         let mut config = JsonObject::new();
         let base = self.config.to_base();
@@ -212,6 +227,15 @@ impl<'a> Formatter<'a> {
         }
         if let Some(stop_sequences) = &self.config.stop_sequences {
             config.insert("stopSequences".to_owned(), json!(stop_sequences));
+        }
+        if let Some(JsonValue::Object(args)) = &self.config.additional_args {
+            match args.get("inferenceConfig") {
+                Some(JsonValue::Object(overrides)) => {
+                    config.extend(overrides.iter().map(|(key, value)| (key.clone(), value.clone())));
+                }
+                Some(JsonValue::Null) | None => {}
+                Some(_) => tracing::warn!("key=<inferenceConfig> | additional_args value is not an object | ignoring"),
+            }
         }
         (!config.is_empty()).then_some(config)
     }
@@ -511,7 +535,11 @@ impl<'a> Formatter<'a> {
         let formatted = match block {
             ContentBlock::Text(text) => json!({"text": text.text}),
             ContentBlock::ToolUse(tool_use) => json!({
-                "toolUse": {"toolUseId": tool_use.tool_use_id, "name": tool_use.name, "input": tool_use.input}
+                "toolUse": {
+                    "toolUseId": tool_use.tool_use_id,
+                    "name": tool_use.name,
+                    "input": strip_blank_json_keys(&tool_use.input),
+                }
             }),
             ContentBlock::ToolResult(result) => self.format_tool_result(result)?,
             ContentBlock::Reasoning(reasoning) => format_reasoning(reasoning)?,
@@ -536,13 +564,23 @@ impl<'a> Formatter<'a> {
         Ok(Some(formatted))
     }
 
+    /// Whether `json` tool-result blocks are sent as text.
+    fn should_convert_json_to_text(&self) -> bool {
+        let model_id = self.model_id();
+        MODELS_CONVERT_JSON_TO_TEXT
+            .iter()
+            .any(|pattern| model_id.contains(pattern))
+    }
+
     fn format_tool_result(&self, result: &ToolResultBlock) -> Result<JsonValue> {
+        let json_as_text = self.should_convert_json_to_text();
         let content: Vec<JsonValue> = result
             .content
             .iter()
             .filter_map(|content| match content {
                 ToolResultContent::Text(text) => Some(json!({"text": text.text})),
-                ToolResultContent::Json(json) => Some(json!({"json": json.json})),
+                ToolResultContent::Json(json) if json_as_text => Some(json!({"text": json.json.to_string()})),
+                ToolResultContent::Json(json) => Some(json!({"json": format_tool_result_json(&json.json)})),
                 ToolResultContent::Image(image) => Some(format_image(image)),
                 ToolResultContent::Video(video) => Some(format_video(video)),
                 ToolResultContent::Document(document) => Some(format_document(document)),
@@ -562,6 +600,31 @@ impl<'a> Formatter<'a> {
             tool_result.insert("status".to_owned(), json!(result.status));
         }
         Ok(json!({"toolResult": tool_result}))
+    }
+}
+
+/// A copy of `value` without blank or whitespace-only object keys at any depth, which Converse
+/// rejects in toolUse input and tool-result json.
+fn strip_blank_json_keys(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Array(items) => JsonValue::Array(items.iter().map(strip_blank_json_keys).collect()),
+        JsonValue::Object(object) => JsonValue::Object(
+            object
+                .iter()
+                .filter(|(key, _)| !key.trim().is_empty())
+                .map(|(key, child)| (key.clone(), strip_blank_json_keys(child)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+/// Tool-result json as Converse takes it: without blank keys, and an object. Converse requires an
+/// object, so anything else is wrapped under the `$value` key `FunctionTool` uses for array results.
+fn format_tool_result_json(value: &JsonValue) -> JsonValue {
+    match strip_blank_json_keys(value) {
+        object @ JsonValue::Object(_) => object,
+        other => json!({"$value": other}),
     }
 }
 
@@ -720,7 +783,11 @@ fn format_document_source(source: &DocumentSource) -> JsonValue {
 fn format_document(document: &DocumentBlock) -> JsonValue {
     let mut body = JsonObject::new();
     body.insert("name".to_owned(), json!(document.name));
-    body.insert("format".to_owned(), json!(document.format));
+    let format = match document.format {
+        DocumentFormat::Json | DocumentFormat::Xml => DocumentFormat::Txt,
+        format => format,
+    };
+    body.insert("format".to_owned(), json!(format));
     body.insert("source".to_owned(), format_document_source(&document.source));
     if let Some(citations) = &document.citations {
         body.insert("citations".to_owned(), json!({"enabled": citations.enabled}));

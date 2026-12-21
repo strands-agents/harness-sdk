@@ -83,7 +83,7 @@ function buildStdioConfig(server: McpServerConfig): McpClientConfig {
   if (server.env) opts.env = { ...getDefaultEnvironment(), ...interpolateRecord(server.env) }
   if (server.cwd) opts.cwd = interpolateEnv(server.cwd)
 
-  return { transport: new StdioClientTransport(opts) as McpTransport }
+  return { transport: () => new StdioClientTransport(opts) as McpTransport }
 }
 
 function buildHttpConfig(server: McpServerConfig): McpClientConfig {
@@ -109,11 +109,10 @@ function buildSseConfig(server: McpServerConfig): McpClientConfig {
 
   const headers = server.headers ? interpolateRecord(server.headers) : undefined
 
+  const url = new URL(interpolateEnv(server.url))
+
   return {
-    transport: new SSEClientTransport(
-      new URL(interpolateEnv(server.url)),
-      headers ? { requestInit: { headers } } : undefined
-    ) as McpTransport,
+    transport: () => new SSEClientTransport(url, headers ? { requestInit: { headers } } : undefined) as McpTransport,
   }
 }
 
@@ -129,6 +128,7 @@ function baseOptions(
   if (options?.prefixWithServerName) opts.prefix = name.replace(/[^A-Za-z0-9_-]/g, '_')
   if (server.continueOnError != null) opts.continueOnError = server.continueOnError
   if (server.startupTimeout != null) opts.startupTimeout = server.startupTimeout
+  if (server.autoReconnect != null) opts.autoReconnect = server.autoReconnect
   if (server.tasksConfig != null) opts.tasksConfig = server.tasksConfig
   if (server.prefix !== undefined) opts.prefix = interpolateEnv(server.prefix)
   if (server.toolFilters !== undefined) opts.toolFilters = compileToolFilters(name, server.toolFilters)

@@ -116,7 +116,7 @@ Cargo features select the providers and integrations. Everything except `otel` i
 |---|---|
 | `bedrock` | `bedrock/` model strings, the default model (Claude on Bedrock also turns on `strands/anthropic`) and the AgentCore-backed `web_search` |
 | `anthropic` | `anthropic/` model strings |
-| `openai` | `openai/` model strings |
+| `openai` | `openai/`, `ollama/` and `litellm/` model strings |
 | `mantle` | `bedrock-mantle/` model strings and the AgentCore-backed `web_search`; turns on `openai` |
 | `mcp` | `mcp_servers` and the Exa-backed `web_search` |
 | `cedar` | `.cedar` interventions |
@@ -598,7 +598,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318  # where your collector
 Set headers, protocol, and the rest through the other `OTEL_EXPORTER_OTLP_*` variables. With `OTEL_TRACES_EXPORTER`
 unset (or `none`), the harness touches telemetry not at all: no exporter, no cost. Without the `otel` feature, a set
 selector logs a warning and tracing stays off. Setup runs once per process, and a tracer provider the program already
-registered through `strands::telemetry::setup_tracer` is reused.
+registered through `strands::telemetry::setup_tracer` is reused. Disable with `OTEL_SDK_DISABLED=true`.
 
 The spans reach the exporter through a `tracing` subscriber that carries the SDK's OpenTelemetry layer. When the
 program has no global subscriber, the harness installs one with only that layer. A program that installs its own

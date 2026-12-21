@@ -32,9 +32,9 @@ You pick a model by passing `model`, which accepts three forms: a
     `google`, `ollama`, and `litellm`.
   </Tab>
   <Tab label="Rust">
-    Provider aliases include `bedrock`, `bedrock-mantle`, `anthropic`, and `openai`.
-    The default Cargo features enable all four providers, plus MCP, Cedar, and the
-    Monty worker.
+    Provider aliases include `bedrock`, `bedrock-mantle`, `anthropic`, `openai`,
+    `ollama`, and `litellm`. The default Cargo features enable every provider, plus
+    MCP, Cedar, and the Monty worker.
 
     Keep default features unless you are deliberately removing optional capabilities.
     If you disable them, enable the provider and every harness capability your
@@ -46,7 +46,8 @@ You pick a model by passing `model`, which accepts three forms: a
     ```
 
     A model string whose provider feature is disabled fails during harness construction
-    and names the feature to enable. The `mantle` feature also enables `openai`.
+    and names the feature to enable. The `mantle` feature also enables `openai`, and
+    `ollama` and `litellm` need `openai`.
   </Tab>
 </Tabs>
 
@@ -234,8 +235,9 @@ Two model-level features follow from the provider you pick.
   </Tab>
   <Tab label="Rust">
     Native `web_search` works on OpenAI, Anthropic, and supported models on
-    `bedrock-mantle`. The harness configures prompt caching for every supported
-    provider.
+    `bedrock-mantle`. The harness configures prompt caching on Amazon Bedrock,
+    Anthropic, OpenAI, and `bedrock-mantle`. LiteLLM caches automatically; Ollama
+    does not support prompt caching.
   </Tab>
 </Tabs>
 

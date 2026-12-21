@@ -12,17 +12,18 @@ import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, Protocol, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast, get_args
 
 import openai
 from openai.types.chat.parsed_chat_completion import ParsedChatCompletion
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from typing_extensions import Unpack, override
 
 from ..agent.agent_metadata import AgentMetadata
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
+from ..types.media import DocumentFormat
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._defaults import resolve_config_metadata
@@ -48,10 +49,8 @@ class Client(Protocol):
         ...
 
 
-# DocumentFormat plus json and xml (TypeScript SDK document formats) and pptx, which Mantle accepts.
-_DOCUMENT_EXTENSIONS = frozenset(
-    {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx"}
-)
+# pptx is not a DocumentFormat, but Mantle accepts it and A2A file parts can carry it.
+_DOCUMENT_EXTENSIONS = frozenset(get_args(DocumentFormat)) | {"pptx"}
 
 
 def _format_document_filename(name: str, document_format: str) -> str:
@@ -98,6 +97,67 @@ def _apply_chat_completions_tools(client: Any, request: dict[str, Any]) -> ChatC
     return limit
 
 
+_JSON_WHITESPACE = " \t\n\r"
+
+
+def _repeated_json_document(content: str) -> tuple[str, int] | None:
+    """Return the first document and the count if content is one JSON document repeated, else None.
+
+    Chat Completions occasionally returns the structured output repeated.
+    """
+    decoder = json.JSONDecoder()
+    documents: list[Any] = []
+    first = ""
+    remaining = content.strip(_JSON_WHITESPACE)
+    while remaining:
+        try:
+            document, end = decoder.raw_decode(remaining)
+        except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
+            return None
+        first = first or remaining[:end]
+        documents.append(document)
+        remaining = remaining[end:].lstrip(_JSON_WHITESPACE)
+
+    try:
+        repeated = len(documents) > 1 and all(document == documents[0] for document in documents)
+    except RecursionError:
+        return None
+    return (first, len(documents)) if repeated else None
+
+
+def _load_json_allowing_repeats(content: str) -> tuple[Any, int]:
+    """Return json.loads(content) and 1, or one copy and the count if content is one document repeated.
+
+    Raises the original JSONDecodeError otherwise.
+    """
+    try:
+        return json.loads(content), 1
+    except json.JSONDecodeError:
+        repeated = _repeated_json_document(content)
+        if repeated is None:
+            raise
+        document, document_count = repeated
+        return json.loads(document), document_count
+
+
+def _parse_repeated_json(output_model: type[T], error: ValidationError) -> T:
+    """Parse the content behind a top-level ``json_invalid`` error if it is one document repeated.
+
+    Raises the original error for anything else.
+    """
+    errors = error.errors()
+    content = errors[0].get("input") if len(errors) == 1 else None
+    if not isinstance(content, str) or errors[0]["type"] != "json_invalid" or errors[0]["loc"] != ():
+        raise error
+    repeated = _repeated_json_document(content)
+    if repeated is None:
+        raise error
+    document, document_count = repeated
+    parsed = output_model.model_validate_json(document)
+    logger.warning("document_count=<%d> | OpenAI returned the structured output repeated", document_count)
+    return parsed
+
+
 def _with_responses_hint(error: openai.BadRequestError, model_id: str) -> openai.BadRequestError:
     """Add the way out to OpenAI's rejection of tools for a model that accepts none on Chat Completions."""
     return openai.BadRequestError(
@@ -122,6 +182,11 @@ class OpenAIModel(Model):
             params: Model parameters (e.g., max_tokens).
                 For a complete list of supported parameters, see
                 https://platform.openai.com/docs/api-reference/chat/create.
+                A streaming request sends ``stream_options={"include_usage": True}`` unless ``params`` sets it.
+                A key set to ``None`` is left out of the request, such as ``stream_options=None`` for
+                compatible endpoints that reject the field; a ``None`` ``model``, ``messages``, ``stream``,
+                ``tools`` or ``tool_choice`` keeps the SDK's value. Without ``include_usage``, the endpoint may
+                not report usage.
             stream: Whether to use OpenAI chat completion streaming. Defaults to True.
             cache_config: Prompt-caching configuration. OpenAI routes cache reads on
                 ``cache_key`` (mapped to ``prompt_cache_key``) and honors ``ttl`` only when it names
@@ -616,6 +681,10 @@ class OpenAIModel(Model):
                 format.
         """
         params = dict(cast(dict[str, Any], self.config.get("params") or {}))
+        # None cannot remove a field the SDK sets itself; it keeps the SDK's value.
+        for key in ("model", "messages", "stream", "tools", "tool_choice"):
+            if key in params and params[key] is None:
+                del params[key]
         stream = bool(self.config.get("stream", params.pop("stream", True)))
         stream_options = params.pop("stream_options", {"include_usage": True})
 
@@ -645,7 +714,8 @@ class OpenAIModel(Model):
 
         apply_cache_config(request, self._routing_cache_config(), agent_metadata)
 
-        return request
+        # A None left by params omits the field, for endpoints that reject it (such as stream_options).
+        return {key: value for key, value in request.items() if value is not None}
 
     def _routing_cache_config(self) -> CacheConfig | None:
         """The cache config the OpenAI routing fields are built from.
@@ -1108,6 +1178,9 @@ class OpenAIModel(Model):
                     logger.warning("OpenAI threw context window overflow error")
                     raise ContextWindowOverflowException(str(error)) from error
                 raise
+            except ValidationError as error:
+                yield {"output": _parse_repeated_json(output_model, error)}
+                return
 
         parsed: T | None = None
         # Find the first choice with tool_calls

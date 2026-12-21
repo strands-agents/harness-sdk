@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import pytest
 from mcp.types import ElicitResult
 
+from strands import Agent
 from strands.tools.mcp import MCPClient
 from strands.tools.mcp._compat import MCP_V2, streamable_http_transport
 
@@ -367,3 +368,29 @@ async def test_on_tools_changed_refreshes_from_listen_stream(server_url):
     assert "echo" in seen["previous"]
     assert grown_name not in seen["previous"]
     assert grown_name in seen["refreshed"]
+
+
+def test_agent_picks_up_a_grown_tool_while_idle_without_a_callback(server_url):
+    """Test that an agent turns the refresh on by default, so a tool the server adds is callable while idle.
+
+    No `on_tools_changed` is set: passing the client to `Agent` registers the listener that opens the
+    `subscriptions/listen` stream, and the refreshed tools reach the agent without a model call.
+    """
+    client = _make_client(server_url)
+    agent = Agent(tools=[client], callback_handler=None)
+    try:
+        result = agent.tool.grow(record_direct_tool_call=False)
+        assert result["status"] == "success"
+        grown_name = result["content"][0]["text"]
+
+        deadline = time.time() + 10
+        while grown_name not in agent.tool_names:
+            assert time.time() < deadline, f"{grown_name} never reached the agent: {agent.tool_names}"
+            time.sleep(0.1)
+
+        echoed = getattr(agent.tool, grown_name)(to_echo="hello", record_direct_tool_call=False)
+    finally:
+        agent.cleanup()
+
+    assert echoed["status"] == "success"
+    assert echoed["content"][0]["text"] == "hello"

@@ -38,6 +38,12 @@ impl StateStore {
         Arc::downgrade(&self.state)
     }
 
+    /// Re-attaches a weak handle from [`Self::downgrade`]; `None` when the store is gone.
+    #[cfg(feature = "cedar")]
+    pub(crate) fn upgrade(weak: &std::sync::Weak<RwLock<JsonObject>>) -> Option<Self> {
+        weak.upgrade().map(|state| Self { state })
+    }
+
     /// Reads a value and deserializes it into `T`; `Ok(None)` when the key is absent.
     ///
     /// # Errors
