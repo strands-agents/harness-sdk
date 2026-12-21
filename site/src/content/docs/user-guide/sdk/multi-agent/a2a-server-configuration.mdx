@@ -256,6 +256,8 @@ const server = new A2AExpressServer({
 })
 ```
 
+Tasks stored on one `@a2a-js/sdk` major cannot be read on the other: 0.3 stores task states as strings and parts with a `kind` field, and 1.x uses enum states and `content` parts. Start a persistent store empty when you switch majors. See [A2A versions](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/docs/A2A_VERSIONS.md).
+
 </Tab>
 <Tab label="Rust">
 
