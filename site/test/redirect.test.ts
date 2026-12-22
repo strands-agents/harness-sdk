@@ -158,6 +158,21 @@ const urlCases: Array<{ description: string; path: string; expected: string | nu
     expected: 'docs/user-guide/sdk/agents/state',
   },
   {
+    description: 'published versioned SDK blog link without the docs segment',
+    path: '/latest/user-guide/sdk/deploy/deploy_to_amazon_ec2/',
+    expected: 'docs/user-guide/sdk/deploy/deploy_to_amazon_ec2/',
+  },
+  {
+    description: 'published versioned evaluation blog link resolves to the Evals SDK',
+    path: '/latest/user-guide/sdk/observability-evaluation/evals/',
+    expected: 'docs/user-guide/evals-sdk/quickstart/',
+  },
+  {
+    description: 'old Hooks events API link resolves to the generated reference',
+    path: '/latest/documentation/docs/api-reference/python/hooks/events/',
+    expected: 'docs/api/python/strands.hooks.events/',
+  },
+  {
     description: 'unrecognised path with trailing slash passes through',
     path: '/latest/some/other/path/',
     expected: 'some/other/path/',
