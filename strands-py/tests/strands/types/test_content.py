@@ -1,6 +1,9 @@
 import json
+import logging
 
-from strands.types.content import ContentBlock, InjectedBlock, TextBlock
+import pytest
+
+from strands.types.content import ContentBlock, InjectedBlock, TextBlock, _is_unknown_block, _warn_unknown_blocks
 
 
 def test_text_block_to_dict():
@@ -16,3 +19,52 @@ def test_injected_content_is_kept_under_injected_and_round_trips_through_json():
 
     assert block == {"injected": {"text": "reminder", "source": "test"}}
     assert json.loads(json.dumps(block)) == block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"text": "hi"},
+        {"cachePoint": {"type": "default"}},
+        {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"json": {"ok": True}}]}},
+    ],
+    ids=["text", "cache_point", "tool_result"],
+)
+def test_a_block_of_a_type_this_version_has_is_recognized(block):
+    assert not _is_unknown_block(block)
+
+
+def test_a_block_of_a_type_this_version_does_not_have_is_unknown():
+    assert _is_unknown_block({"futureBlock": {"id": "1"}})
+
+
+def test_a_tool_result_item_of_a_type_only_a_content_block_has_is_recognized():
+    assert not _is_unknown_block({"toolUse": {"toolUseId": "t1", "name": "calc", "input": {}}}, in_tool_result=True)
+
+
+def test_restoring_messages_with_an_unrecognized_block_warns_once_naming_its_keys(caplog):
+    messages = [
+        {"role": "user", "content": [{"text": "go"}, {"futureBlock": {"id": "1"}}]},
+        {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"futureContent": {"id": "2"}}]}}
+            ],
+        },
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="strands.types.content"):
+        _warn_unknown_blocks(messages)
+
+    assert len(caplog.records) == 1
+    assert "block_keys=<futureBlock,futureContent>" in caplog.text
+    assert "if a newer sdk version saved it, upgrade to use it" in caplog.text
+
+
+def test_restoring_messages_this_version_recognizes_does_not_warn(caplog):
+    messages = [{"role": "user", "content": [{"text": "go"}]}]
+
+    with caplog.at_level(logging.WARNING, logger="strands.types.content"):
+        _warn_unknown_blocks(messages)
+
+    assert caplog.records == []

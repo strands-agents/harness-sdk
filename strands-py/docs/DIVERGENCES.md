@@ -177,3 +177,13 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559),
   [#7083](https://github.com/strands-agents/harness-sdk/issues/7083))
 - Wire impact: The A2A text part differs. The `interrupts` data part is the same
+
+## Multi-agent
+
+### Graph `max_concurrency`
+
+- Difference: The limit applies to how many nodes of one batch run at once; the next batch starts only after the whole
+  batch finishes. strands-ts launches each node as soon as it is ready, up to `maxConcurrency`
+- Reason: Python keeps its batch/OR-join scheduler ([#3156](https://github.com/strands-agents/harness-sdk/issues/3156),
+  [#7287](https://github.com/strands-agents/harness-sdk/pull/7287))
+- Wire impact: None
