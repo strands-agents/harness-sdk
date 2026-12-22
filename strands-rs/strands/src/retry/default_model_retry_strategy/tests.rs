@@ -353,3 +353,23 @@ async fn the_default_backoff_grows_from_four_seconds() {
     };
     assert!(wait <= Duration::from_secs(4));
 }
+
+#[tokio::test]
+async fn does_not_retry_connection_refused_model_network_error() {
+    let refused: Error = ModelNetworkError::new("Connection error (http://127.0.0.1:9/v1): connection refused.")
+        .with_source(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+        .into();
+    assert!(!DefaultModelRetryStrategy::is_default_retryable(&refused));
+    let strategy = DefaultModelRetryStrategy::default();
+    let context = ModelRetryContext::new(&refused, 1);
+    assert_eq!(
+        strategy.compute_retry_decision(&context).await.unwrap(),
+        RetryDecision::NoRetry
+    );
+
+    // Transient network errors (e.g. connection reset) remain retryable.
+    let reset: Error = ModelNetworkError::new("Connection error (http://127.0.0.1:8080/v1).")
+        .with_source(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        .into();
+    assert!(DefaultModelRetryStrategy::is_default_retryable(&reset));
+}
