@@ -7,7 +7,7 @@ sourceLinks:
   - path: strands-ts/src/telemetry/tracer.ts
   - path: strands-rs/strands/src/telemetry/mod.rs
   - path: strands-rs/strands/src/telemetry/config.rs
-  - path: strands-rs/strands/src/telemetry/tracer.rs
+  - path: strands-rs/strands/src/telemetgry/tracer.rs
 ---
 
 To see exactly what your agent did on a request, trace its execution end to end: every model interaction, retriever call, tool call, and event loop cycle. Strands builds these traces on the OpenTelemetry standard, so they capture the full path of a request through your agent.
@@ -195,6 +195,16 @@ export OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental,gen_ai_tool_def
 # (see "Token usage across spans" below):
 # export OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental,gen_ai_usage_on_model_spans_only"
 
+```
+
+To turn telemetry off in Python or TypeScript, set one of these before creating your first agent:
+
+```bash
+# Silence only Strands' spans and metrics
+export STRANDS_OTEL_DISABLED="true"
+
+# Standard OpenTelemetry flag: also affects your app's own telemetry
+export OTEL_SDK_DISABLED="true"
 ```
 
 ### Code Configuration
