@@ -179,6 +179,14 @@ mod normalize_helpers {
             blank.to_string(),
             "Input prompt is blank. Provide non-blank text or at least one non-text content block."
         );
+        let tool_use = ContentBlock::from(ToolUseBlock::new("probe", "t1", json!({})));
+        let user_tool_use = normalize_input(&vec![tool_use.clone()].into()).unwrap_err();
+        assert_eq!(
+            user_tool_use.to_string(),
+            "User messages cannot contain 'toolUse' content blocks."
+        );
+        let assistant_tool_use = normalize_input(&vec![Message::new(Role::Assistant, vec![tool_use])].into()).unwrap();
+        assert_eq!(assistant_tool_use.len(), 1);
         let assistant_only = normalize_input(&vec![Message::new(Role::Assistant, Vec::new())].into()).unwrap();
         assert_eq!(assistant_only.len(), 1);
     }

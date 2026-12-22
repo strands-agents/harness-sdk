@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import unittest.mock
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import openai
@@ -1822,6 +1824,110 @@ async def test_structured_output_forwards_request_params(openai_client, model_id
         temperature=0.5,
         response_format=test_output_model_cls,
     )
+
+
+def _validation_error(output_model_cls, content):
+    try:
+        output_model_cls.model_validate_json(content)
+    except pydantic.ValidationError as error:
+        return error
+    raise AssertionError("content is valid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(
+    openai_client, model, messages, test_output_model_cls, alist, caplog, content, document_count
+):
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with caplog.at_level("WARNING", logger="strands.models.openai"):
+        events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | OpenAI returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John"}',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+        pytest.param('{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000, id="deeply-nested"),
+        pytest.param('{"name":"John","age":30}\n' + "1" * 4301, id="int-too-long"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(openai_client, model, messages, test_output_model_cls, content):
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_document_too_deep_to_compare_raises(
+    openai_client, model, messages, test_output_model_cls
+):
+    class TooDeep(dict):
+        def __eq__(self, other):
+            raise RecursionError
+
+    content = '{"name":"John","age":30}\n{"name":"John","age":30}'
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 24)]):
+        with pytest.raises(pydantic.ValidationError) as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_json_field_raises(openai_client, model, messages):
+    class Report(pydantic.BaseModel):
+        name: str = "default"
+        payload: pydantic.Json[Any] = None
+
+    error = _validation_error(Report, '{"name":"real","payload":"{\\"name\\":\\"x\\"}{\\"name\\":\\"x\\"}"}')
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(Report, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(
+    openai_client, model, messages, test_output_model_cls, caplog
+):
+    content = '{"name":"John","age":"thirty"}\n{"name":"John","age":"thirty"}'
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with caplog.at_level("WARNING", logger="strands.models.openai"):
+        with pytest.raises(pydantic.ValidationError) as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    expected = _validation_error(test_output_model_cls, '{"name":"John","age":"thirty"}')
+    assert raised.value.errors() == expected.errors()
+    assert caplog.records == []
 
 
 def test_config_validation_warns_on_unknown_keys(openai_client, captured_warnings):

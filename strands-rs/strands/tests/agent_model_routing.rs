@@ -19,7 +19,8 @@ use strands::models::routing::{ModelRouter, ModelRouterOptions, RoutingCandidate
 use strands::testing::{MockModel, MockTurn};
 use strands::{
     Agent, BoxError, ConstantBackoff, ConstantBackoffOptions, ContentBlock, DefaultModelRetryStrategy,
-    DefaultModelRetryStrategyOptions, Error, InvocationState, InvokeOptions, Model, RetryStrategy, async_trait,
+    DefaultModelRetryStrategyOptions, Error, InvocationState, InvokeOptions, Model, RetryStrategy, StopReason,
+    async_trait,
 };
 
 #[derive(Clone, Default)]
@@ -171,6 +172,28 @@ async fn lets_the_normal_retry_strategy_retry_before_routing() {
         ContentBlock::text("primary recovered")
     );
     assert_eq!((primary.requests().len(), backup.requests().len()), (2, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn falls_back_only_once_the_retry_strategy_gives_up_on_empty_tool_use_replies() {
+    let empty = || MockTurn::text("no tool").with_stop_reason(StopReason::ToolUse);
+    let primary = MockModel::new().with_turn(empty()).with_turn(empty());
+    let backup = response("backup");
+    let retry =
+        DefaultModelRetryStrategy::new(DefaultModelRetryStrategyOptions::builder().max_attempts(2).build()).unwrap();
+    let mut agent = Agent::builder()
+        .model(router(vec![shared(&primary), shared(&backup)], None, None))
+        .retry_strategy(vec![RetryStrategy::model(retry)])
+        .printer(false)
+        .build()
+        .unwrap();
+    let started = tokio::time::Instant::now();
+
+    let result = agent.invoke("hello").await.unwrap();
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(result.last_message().content[0], ContentBlock::text("backup"));
+    assert_eq!((primary.requests().len(), backup.requests().len()), (2, 1));
 }
 
 fn replace_model(replacement: Arc<dyn Model>) -> strands::middleware::Middleware<InvokeModelStage> {

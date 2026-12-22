@@ -66,6 +66,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('gpt-oss-120b')).toBe(131_072)
     expect(getContextWindowLimit('gpt-oss-20b')).toBe(131_072)
     // Gemini
+    expect(getContextWindowLimit('gemini-helium')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-neon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-hydrogen')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-carbon')).toBe(1_048_576)

@@ -125,6 +125,23 @@ mod startup_timeout {
     // --8<-- [end:startup_timeout]
 }
 
+mod auto_reconnect {
+    // --8<-- [start:auto_reconnect]
+    use strands::mcp::{McpClient, McpClientConfig, McpClientOptions};
+
+    fn remote_client() -> strands::Result<McpClient> {
+        McpClient::new(McpClientConfig {
+            url: Some("https://example.com/mcp".to_owned()),
+            options: McpClientOptions {
+                auto_reconnect: true,
+                ..McpClientOptions::default()
+            },
+            ..McpClientConfig::default()
+        })
+    }
+    // --8<-- [end:auto_reconnect]
+}
+
 mod direct_invocation {
     // --8<-- [start:direct_invocation]
     use serde_json::json;

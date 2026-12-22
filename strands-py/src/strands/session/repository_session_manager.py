@@ -10,7 +10,7 @@ from typing_extensions import deprecated
 from ..agent.state import AgentState
 from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..types.agent import LocalAgent
-from ..types.content import ContentBlock, Message, _generate_tracking_id
+from ..types.content import ContentBlock, Message, _generate_tracking_id, _warn_unknown_blocks
 from ..types.exceptions import SessionException
 from ..types.session import (
     Session,
@@ -340,6 +340,8 @@ class RepositorySessionManager(SessionManager[LocalAgent]):
 
                 # Fix broken session histories: https://github.com/strands-agents/harness-sdk/issues/859
                 agent.messages = self._fix_broken_tool_use(agent.messages)
+
+                _warn_unknown_blocks(agent.messages)
 
         self._is_new_session = False
 

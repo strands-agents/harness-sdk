@@ -105,6 +105,15 @@ fn does_not_include_api_key_in_model_config() {
 }
 
 #[test]
+fn takes_request_metadata_from_the_model_builder() {
+    let request_metadata = std::collections::BTreeMap::from([("team".to_owned(), "a".to_owned())]);
+    let options = BedrockModel::builder()
+        .request_metadata(request_metadata.clone())
+        .build_options();
+    assert_eq!(options.to_config().request_metadata, Some(request_metadata));
+}
+
+#[test]
 fn includes_context_window_limit_in_config_when_provided() {
     let (model, _) = provider(config("anthropic.claude-sonnet-4-6", None, Some(200_000)));
     assert_eq!(
@@ -475,6 +484,43 @@ async fn leaves_max_tokens_unset_for_a_model_the_shared_model_info_does_not_list
 #[tokio::test]
 async fn sends_an_explicit_max_tokens_over_the_model_info_output_ceiling() {
     let config = config("anthropic.claude-sonnet-4-6", Some(1), None);
+    assert_eq!(sent_inference_config(config).await, json!({"maxTokens": 1}));
+}
+
+#[tokio::test]
+async fn merges_an_additional_args_inference_config_over_the_default_max_tokens() {
+    let config = BedrockModelConfig {
+        additional_args: Some(json!({"inferenceConfig": {"stopSequences": ["ZZQXJ"]}})),
+        ..with_model_id("anthropic.claude-sonnet-4-6")
+    };
+    assert_eq!(
+        sent_inference_config(config).await,
+        json!({"maxTokens": 128_000, "stopSequences": ["ZZQXJ"]})
+    );
+}
+
+#[tokio::test]
+async fn lets_additional_args_inference_config_keys_win_over_the_typed_options() {
+    let (model, transport) = provider(BedrockModelConfig {
+        temperature: Some(0.5),
+        additional_args: Some(json!({
+            "inferenceConfig": {"maxTokens": 2},
+            "performanceConfig": {"latency": "optimized"}
+        })),
+        ..config("anthropic.claude-sonnet-4-6", Some(1), None)
+    });
+    run(&model, request(hello(), Options::default())).await;
+    let request = transport.last();
+    assert_eq!(request["inferenceConfig"], json!({"maxTokens": 2, "temperature": 0.5}));
+    assert_eq!(request["performanceConfig"], json!({"latency": "optimized"}));
+}
+
+#[tokio::test]
+async fn ignores_a_non_object_additional_args_inference_config() {
+    let config = BedrockModelConfig {
+        additional_args: Some(json!({"inferenceConfig": "x"})),
+        ..config("anthropic.claude-sonnet-4-6", Some(1), None)
+    };
     assert_eq!(sent_inference_config(config).await, json!({"maxTokens": 1}));
 }
 
