@@ -141,7 +141,11 @@ const PAGES_WITH_NON_DEFAULT_RUST_PREREQUISITES = [
   },
   {
     page: 'user-guide/sdk/tools/vended-tools/programmatic-tool-caller',
-    sourceMarkers: ['use strands::vended_tools::programmatic_tool_caller::', 'use futures::StreamExt;', 'serde_json::from_value'],
+    sourceMarkers: [
+      'use strands::vended_tools::programmatic_tool_caller::',
+      'use futures::StreamExt;',
+      'serde_json::from_value',
+    ],
     setupCommands: ['cargo add strands --features programmatic-tool-caller,monty-pool', 'cargo add futures serde_json'],
   },
   {
