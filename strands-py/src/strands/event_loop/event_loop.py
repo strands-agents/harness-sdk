@@ -75,6 +75,7 @@ if TYPE_CHECKING:
 
     from ..agent import Agent
     from ..interrupt import Interrupt
+    from ..models.model import Model
 
 logger = logging.getLogger(__name__)
 
@@ -936,7 +937,7 @@ async def _handle_model_execution(
         raise EventLoopException(e, invocation_state["request_state"]) from e
 
 
-def _make_tool_use_ids_unique(message: Message, model: Any) -> None:
+def _make_tool_use_ids_unique(message: Message, model: "Model") -> None:
     """Give each toolUse that repeats an earlier toolUse's id in the message a fresh id, in place."""
     tool_uses = [block["toolUse"] for block in message["content"] if "toolUse" in block]
     ids = {tool_use["toolUseId"] for tool_use in tool_uses}
@@ -979,7 +980,7 @@ class _FinishedCall:
     """The call the terminal finished in one retry-loop pass, metered by the loop if something above it raises."""
 
     stop_event: ModelStopReason | None = None
-    model: Any = None
+    model: "Model | None" = None
 
     def meter(self, agent: "Agent") -> None:
         if self.stop_event is not None:
