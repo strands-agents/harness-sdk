@@ -1541,19 +1541,104 @@ def test_agent_replay_preserves_multiple_executable_code_signatures(gemini_clien
     agent = strands.Agent(model=model, callback_handler=None)
     agent("turn 1")
 
-    assistant_content = agent.messages[1]["content"]
-    assert [
-        block["reasoningContent"]["reasoningText"]["signature"]
-        for block in assistant_content
-        if "reasoningContent" in block
-    ] == ["AQI=", "AwQFBg=="]
+    assert agent.messages[1]["content"] == [
+        {
+            "reasoningContent": {
+                "reasoningText": {"text": "", "signature": "AQI="},
+                "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+            }
+        },
+        {
+            "reasoningContent": {
+                "reasoningText": {"text": "", "signature": "AwQFBg=="},
+                "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+            }
+        },
+        {"text": "done"},
+    ]
 
     agent("turn 2")
-    replayed_model_parts = seen_contents[1][1]["parts"]
-    assert [part["thought_signature"] for part in replayed_model_parts if "thought_signature" in part] == [
-        "AQI=",
-        "AwQFBg==",
+    assert seen_contents[1][1] == {
+        "role": "model",
+        "parts": [
+            {"text": "", "thought": True, "thought_signature": "AQI="},
+            {"text": "", "thought": True, "thought_signature": "AwQFBg=="},
+            {"text": "done"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_stream_response_signed_thought_followed_by_thought_text(
+    gemini_client, model, messages, agenerator, alist
+):
+    gemini_client.aio.models.generate_content_stream.return_value = agenerator(
+        [
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[
+                                genai.types.Part(
+                                    text="think A ",
+                                    thought=True,
+                                    thought_signature=b"sig1",
+                                ),
+                                genai.types.Part(
+                                    text="think B",
+                                    thought=True,
+                                ),
+                            ],
+                        )
+                    )
+                ]
+            ),
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[genai.types.Part(text="answer", thought=False)],
+                        ),
+                        finish_reason="STOP",
+                    )
+                ],
+                usage_metadata=genai.types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=1,
+                    candidates_token_count=1,
+                    total_token_count=2,
+                ),
+            ),
+        ]
+    )
+
+    tru_chunks = await alist(model.stream(messages))
+    exp_chunks = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "think A "}}}},
+        {
+            "contentBlockDelta": {
+                "delta": {
+                    "reasoningContent": {
+                        "signature": "c2lnMQ==",
+                        "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+                    }
+                }
+            }
+        },
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "think B"}}}},
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "answer"}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "end_turn"}},
+        {"metadata": {"usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}, "metrics": {"latencyMs": 0}}},
     ]
+    assert tru_chunks == exp_chunks
 
 
 @pytest.mark.asyncio
