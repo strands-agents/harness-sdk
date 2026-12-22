@@ -219,6 +219,7 @@ def test_input_and_max_tokens_exceed_context_limit(quiet_strands_logging):
 def test_cache_config_earns_a_read_on_the_second_turn():
     """Automatic cache-point placement produces a reusable prefix rather than rewriting it every turn."""
     # Salted so a rerun cannot read an entry an earlier run wrote, and sized past the model's cache minimum.
+    # Keep the salt and Agent inside the test so each retry starts with a new cache key.
     prefix = f"Dossier {uuid.uuid4()}. " + ("The subject prefers concise written answers. " * 600)
     model = AnthropicModel(
         client_args={"api_key": os.getenv("ANTHROPIC_API_KEY")},
@@ -239,9 +240,14 @@ def test_cache_config_earns_a_read_on_the_second_turn():
     )
 
 
+@retry_on_flaky(
+    "Anthropic may occasionally rewrite a just-written prompt-cache entry",
+    retry_on=["second turn rewrote the tool block instead of reading it"],
+)
 def test_cache_tools_earns_a_read_on_the_second_turn():
     """A cached tool block is accepted by the API and read back on a later turn."""
-    # Salted so a rerun within the TTL cannot read the block an earlier run wrote
+    # Salted so a rerun within the TTL cannot read the block an earlier run wrote.
+    # Keep the salt and Agent inside the test so each retry starts with a new cache key.
     long_description = f"Look up a reference entry {uuid.uuid4()}. " + (
         "The catalog is exhaustive and stable across requests. " * 600
     )
