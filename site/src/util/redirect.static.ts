@@ -122,7 +122,9 @@ function resolveDestination(target: string, source: string, validSlugs: Set<stri
   if (/^https?:\/\//.test(target)) return target
 
   const targetSlug = target.replace(/^\/+|\/+$/g, '')
-  if (!validSlugs.has(targetSlug)) {
+  // SDK API pages may be generated after config loads. The redirect writer checks their rendered files.
+  const generatedApiTarget = /^docs\/api\/(python|typescript)\//.test(targetSlug)
+  if (!validSlugs.has(targetSlug) && !generatedApiTarget) {
     throw new Error(`[redirect.static] redirect target "${target}" (from "${source}") has no page`)
   }
   return toUrlPath(targetSlug, base)
