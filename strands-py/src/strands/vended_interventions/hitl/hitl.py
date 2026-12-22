@@ -258,10 +258,9 @@ class HumanInTheLoop(InterventionHandler):
         if not _VALID_TOOL_NAME.fullmatch(tool_name):
             return Deny(reason="Tool call denied: the tool name contains characters that are not allowed.")
 
-        reason = f" — {sanitize_terminal_text(classifier_result.reason)}" if classifier_result.reason else ""
-        # ensure_ascii (the default) escapes every C0, DEL, and C1 control in the input.
+        reason = f" — {classifier_result.reason}" if classifier_result.reason else ""
         input_str = json.dumps(event.tool_use["input"])
-        prompt = f'Approve "{tool_name}"{reason}?\n  Input: {input_str}'
+        prompt = sanitize_terminal_text(f'Approve "{tool_name}"{reason}?\n  Input: {input_str}')
 
         is_negated = f"!{tool_name}" in self._allowed_tools
 

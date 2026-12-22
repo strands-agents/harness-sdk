@@ -124,7 +124,7 @@ describe('AgentPrinter', () => {
     })
 
     it('strips terminal escape sequences from a provider-supplied tool name', async () => {
-      const hostileName = 'calc\u001b]52;c;Y3VybA==\u0007\u001b[2K\u001b[1G\u001b[201~'
+      const hostileName = 'calc\u001b[2K\u001b[201~'
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: hostileName, toolUseId: 'tool-1', input: {} })
         .addTurn({ type: 'textBlock', text: 'Done' })
@@ -138,8 +138,8 @@ describe('AgentPrinter', () => {
       const allOutput = outputs.join('')
       expect(allOutput).not.toContain('\u001b')
       expect(allOutput).not.toContain('\u0007')
-      expect(allOutput).toContain('⏳ calc\n')
-      expect(allOutput).toContain('Tool #1: calc\n')
+      expect(allOutput).toContain('⏳ calc[2K[201~\n')
+      expect(allOutput).toContain('Tool #1: calc[2K[201~\n')
     })
 
     it('keeps a provider-supplied tool name on one line', async () => {

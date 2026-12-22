@@ -325,7 +325,6 @@ describe('HumanInTheLoop', () => {
       await agent.invoke('Run it')
 
       expect(prompts[0]).toContain('rm -rf ~')
-      expect(prompts[0]).toContain('\\u009d')
       expect(prompts[0]).not.toContain('\u009d')
       expect(prompts[0]).not.toContain('\u001b')
     })
