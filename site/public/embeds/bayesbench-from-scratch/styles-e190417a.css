@@ -7395,3 +7395,5 @@ body.nb2page-lab { margin: 0; background: var(--jp-layout-color2); color: var(--
 .cm-editor.cm-s-jupyter .highlight pre { padding: 4px 6px; line-height: 1.4; }
 .jp-MarkdownOutput { padding-left: 6px; }
 .nb2page-notebook .jp-Cell::before { display: none; }
+.celltag_hide-input .jp-Cell-inputWrapper { display: none; }
+.celltag_hide-input .jp-OutputPrompt { visibility: hidden; }
