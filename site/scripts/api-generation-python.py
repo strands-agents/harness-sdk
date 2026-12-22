@@ -46,6 +46,13 @@ def _read_module_tree(source_root: Path, module_name: str) -> ast.Module:
     return ast.parse(module_path.read_text(encoding="utf-8"), filename=str(module_path))
 
 
+def _package_name(source_root: Path, module_name: str) -> str:
+    """Return the package that relative imports in the module resolve against."""
+    if source_root.joinpath(*module_name.split("."), "__init__.py").exists():
+        return module_name
+    return module_name.rpartition(".")[0]
+
+
 def _read_all_exports(module_tree: ast.Module, module_name: str) -> list[str]:
     for statement in module_tree.body:
         if not isinstance(statement, ast.Assign):
@@ -87,21 +94,21 @@ def _read_lazy_exports(module_tree: ast.Module) -> set[str]:
     return exports
 
 
-def _resolve_import(module_name: str, imported_module: ast.ImportFrom) -> str:
+def _resolve_import(package: str, imported_module: ast.ImportFrom) -> str:
     if imported_module.level:
         relative_name = "." * imported_module.level + (imported_module.module or "")
-        return importlib.util.resolve_name(relative_name, module_name)
+        return importlib.util.resolve_name(relative_name, package)
     if imported_module.module:
         return imported_module.module
-    raise ValueError(f"{module_name} contains an unsupported import")
+    raise ValueError(f"{package} contains an unsupported import")
 
 
-def _read_imports(module_tree: ast.Module, module_name: str) -> dict[str, tuple[str, str]]:
+def _read_imports(module_tree: ast.Module, package: str) -> dict[str, tuple[str, str]]:
     imports = {}
     for node in ast.walk(module_tree):
         if not isinstance(node, ast.ImportFrom):
             continue
-        source_module = _resolve_import(module_name, node)
+        source_module = _resolve_import(package, node)
         for imported_name in node.names:
             if imported_name.name == "*":
                 continue
@@ -114,7 +121,7 @@ def _resolve_definition(source_root: Path, module_name: str, symbol_name: str) -
     visited = set()
     while (module_name, symbol_name) not in visited:
         visited.add((module_name, symbol_name))
-        imports = _read_imports(_read_module_tree(source_root, module_name), module_name)
+        imports = _read_imports(_read_module_tree(source_root, module_name), _package_name(source_root, module_name))
         if symbol_name not in imports:
             return module_name, DOCUMENTED_DEFINITIONS.get(symbol_name, symbol_name)
         module_name, symbol_name = imports[symbol_name]
@@ -125,7 +132,7 @@ def _read_public_sources(source_root: Path, module_name: str) -> dict[str, dict[
     """Map each defining module to the names it defines, keyed by definition name and valued by exported name."""
     module_tree = _read_module_tree(source_root, module_name)
     public_names = set(_read_all_exports(module_tree, module_name)) | _read_lazy_exports(module_tree)
-    imports = _read_imports(module_tree, module_name)
+    imports = _read_imports(module_tree, _package_name(source_root, module_name))
 
     missing_names = public_names - imports.keys()
     if missing_names:
