@@ -13,7 +13,7 @@ tags:
   - Deployment
 product:
   - decider
-draft: true
+draft: false
 ---
 
 Builders of agentic systems often ask us how to make their systems faster. One common slowdown is simple decisions, like labeling a ticket, that an LLM still works through by writing out a full response. System one models are built for these decisions. They decide faster than an LLM by producing a single output instead of generating a response token by token, which cuts both model-server cost and the latency of the service that calls them. In a recent post, [a team at Amazon saved millions by replacing Claude Sonnet with Strands Decider](/blog/amazon-saves-millions-replacing-sonnet-with-strands-decider/) for ticket labeling, cutting cost by 98% and making each call 78% faster. The next question customers face is where to run one. Cost per decision and end-to-end latency are the two metrics that matter most, and both depend on how you deploy the model.
