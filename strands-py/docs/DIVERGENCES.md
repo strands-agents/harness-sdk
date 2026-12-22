@@ -52,6 +52,21 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
     defaults to the agent's model
 - Wire impact: None
 
+## Decision models
+
+### `HttpDecisionModel` `auth` and `AWSSigV4Auth`
+
+- Difference: `auth` takes only an `httpx.Auth`, custom or pre-built (including multi-step flows such as
+  `httpx.DigestAuth`), and SigV4 is the `AWSSigV4Auth` class, an `httpx.Auth` that an httpx client calling a standard
+  SigV4 service can use too. Without `auth`, the `http_client`'s own `auth` runs. The model checks the endpoint at
+  construction but not the requests an auth flow sends, so a flow may send to plain http or set a header value that
+  httpx then quotes in its error. strands-ts takes a function over a `Request`, named `HttpDecisionModelAuth`, checks
+  the request it returns, and has a `sigV4Auth` function
+- Reason: `httpx.Auth` is how httpx clients authenticate, so a custom scheme is a small subclass and a pre-built one,
+  or SigV4 for another httpx client, needs no adapter. The caller writes or picks the auth, so the model leaves what
+  it sends to it ([#7313](https://github.com/strands-agents/harness-sdk/pull/7313))
+- Wire impact: None
+
 ## Errors
 
 ### No `ModelError` base class
@@ -61,7 +76,7 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   `botocore.ClientError`, provider-SDK errors) propagate as-is, and the SDK's own typed exceptions
   (`ContextWindowOverflowException`, `ModelThrottledException`, `ModelNetworkException`,
   `DecisionProviderResponseException`) are siblings with no shared parent. For the HTTP decision providers (TypeSafe,
-  Decisions API), catch every failure in one clause with `except (DecisionProviderResponseException,
+  Decisions API, `HttpDecisionModel`), catch every failure in one clause with `except (DecisionProviderResponseException,
   ModelThrottledException, ContextWindowOverflowException, httpx.HTTPError)`; `SageMakerDecisionModel` additionally
   propagates `botocore.exceptions.ClientError` and `BotoCoreError` (see its error table)
 - Reason: Python chose to let vendor exceptions propagate from day one; retro-fitting a base would either reparent live
@@ -81,6 +96,22 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   - If a plugin can't do it today, the plugin interface should fill that gap
     ([#3163](https://github.com/strands-agents/harness-sdk/issues/3163#issuecomment-7783032737))
 - Wire impact: None
+
+## Interrupts
+
+### Interrupt id format
+
+- Difference: SDK-generated interrupt ids start with a `v1:` version prefix and use snake_case names, often with a
+  uuid5 (for example `v1:before_tool_call:<toolUseId>:<uuid5>`). strands-ts and strands-rs use camelCase names and the
+  raw interrupt name with no version prefix (`hook:beforeToolCall:<toolUseId>:<name>`). This includes the namespaces
+  that sub-agent tools add to a child's interrupts on the parent: `v1:agent_as_tool`, `v1:subagent`, `v1:swarm` and
+  `v1:graph` here; `agent_as_tool`, `subagent`, `swarm` and `graph` in strands-ts. The swarm and graph tools' child
+  ids differ the same way (`v1:swarm:<toolUseId>` here, `swarm:<toolUseId>` in strands-ts)
+- Reason: Each SDK shipped its own id scheme, and the ids are stored in sessions. Changing either side leaves
+  interrupts saved by existing sessions unmatched on resume
+  ([#5578](https://github.com/strands-agents/harness-sdk/issues/5578)). No way to get the strands-ts ids
+- Wire impact: Interrupt ids in saved sessions and in `AgentResult.interrupts` differ, so a session saved at an
+  interrupt by one SDK cannot be resumed by the other
 
 ## MCP
 
@@ -107,3 +138,13 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   ([#6559](https://github.com/strands-agents/harness-sdk/pull/6559),
   [#7083](https://github.com/strands-agents/harness-sdk/issues/7083))
 - Wire impact: The A2A text part differs. The `interrupts` data part is the same
+
+## Multi-agent
+
+### Graph `max_concurrency`
+
+- Difference: The limit applies to how many nodes of one batch run at once; the next batch starts only after the whole
+  batch finishes. strands-ts launches each node as soon as it is ready, up to `maxConcurrency`
+- Reason: Python keeps its batch/OR-join scheduler ([#3156](https://github.com/strands-agents/harness-sdk/issues/3156),
+  [#7287](https://github.com/strands-agents/harness-sdk/pull/7287))
+- Wire impact: None

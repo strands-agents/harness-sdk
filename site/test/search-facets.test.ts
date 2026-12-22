@@ -87,6 +87,14 @@ describe('pageSearchLanguages', () => {
       'Rust',
     ])
   })
+
+  it('tags pages outside the multi-language products with every language', () => {
+    expect(pageSearchLanguages('/docs/user-guide/box/reference/python/', ['python'])).toEqual([
+      'Python',
+      'TypeScript',
+      'Rust',
+    ])
+  })
 })
 
 describe('defaultSearchOption', () => {
@@ -120,7 +128,7 @@ describe('under a non-root site base', () => {
     expect(pageSearchProducts('/pr-cms-42/blog/launch/', ['box'])).toEqual([BLOG_SEARCH_PRODUCT, 'Box'])
   })
 
-  it('reads SDK-specific routes and topic routes under the site base', () => {
+  it('reads SDK routes and ignores language segments outside the multi-language products', () => {
     vi.stubEnv('BASE_URL', '/pr-cms-42/')
     expect(pageSearchLanguages('/pr-cms-42/docs/user-guide/sdk/quickstart/python/')).toEqual(['Python'])
     expect(pageSearchLanguages('/pr-cms-42/examples/typescript/workshop/')).toEqual(['TypeScript'])

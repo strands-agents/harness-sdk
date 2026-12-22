@@ -1,11 +1,15 @@
 """Tests for LocalFileStorage."""
 
+import errno
 import os
+import stat
+import warnings
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from strands.storage import LocalFileStorage
+from strands.storage import LocalFileStorage, local_file_storage
 from strands.types.exceptions import StorageError
 
 
@@ -360,3 +364,336 @@ class TestLocalFileStorage:
         assert bound._search_strategy is None
         assert len(caught) == 1
         assert "requires host filesystem access" in str(caught[0].message)
+
+
+# Regression: https://github.com/strands-agents/harness-sdk/issues/6294
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX modes and symbolic links")
+
+
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+@pytest.fixture
+def umask_022():
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@pytest.fixture
+def root_dir(tmp_path):
+    return str(tmp_path / "parent" / "root")
+
+
+@pytest.fixture
+def outside_dir(tmp_path):
+    directory = tmp_path / "outside"
+    directory.mkdir()
+    (directory / "secret.txt").write_text("outside")
+    return str(directory)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_write_creates_root_directories_and_files_private(root_dir, umask_022):
+    await LocalFileStorage(root_dir).write("a/b/key.txt", b"stored")
+
+    tru_modes = {path: _mode(path) for path in (root_dir, f"{root_dir}/a", f"{root_dir}/a/b")}
+    exp_modes = {path: 0o700 for path in (root_dir, f"{root_dir}/a", f"{root_dir}/a/b")}
+    assert tru_modes == exp_modes
+    assert _mode(f"{root_dir}/a/b/key.txt") == 0o600
+    assert _mode(os.path.dirname(root_dir)) == 0o755
+
+
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "create",
+    [
+        lambda root: LocalFileStorage(root).namespace("a").namespace("b"),
+        lambda root: LocalFileStorage(f"{root}/."),
+    ],
+    ids=["namespaced first write", "base dir ends in a dot segment"],
+)
+async def test_write_creates_root_private(root_dir, umask_022, create):
+    await create(root_dir).write("key.txt", b"stored")
+
+    assert _mode(root_dir) == 0o700
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_write_keeps_existing_root_mode_and_makes_rewritten_file_private(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+    with open(f"{root_dir}/key.txt", "wb") as f:
+        f.write(b"old")
+    os.chmod(f"{root_dir}/key.txt", 0o644)
+
+    with pytest.warns(UserWarning, match="accessible by group or others"):
+        await LocalFileStorage(root_dir).write("key.txt", b"new")
+
+    assert _mode(root_dir) == 0o755
+    assert _mode(f"{root_dir}/key.txt") == 0o600
+
+
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [0o750, 0o705], ids=["group", "others"])
+async def test_first_write_warns_once_when_existing_root_is_open_to_group_or_others(root_dir, mode):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, mode)
+    storage = LocalFileStorage(root_dir)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        await storage.read("missing.txt")
+        await storage.write("a.txt", b"stored")
+        await storage.write("b.txt", b"stored")
+        await storage.namespace("ns").write("c.txt", b"stored")
+
+    assert [str(w.message) for w in caught] == [
+        f"Storage directory {root_dir} is accessible by group or others (mode {mode:o}); restrict it with chmod 700"
+    ]
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_namespaced_first_write_checks_the_original_root(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+
+    with pytest.warns(UserWarning, match=f"Storage directory {root_dir} is accessible"):
+        await LocalFileStorage(root_dir).namespace("a").write("key.txt", b"stored")
+
+
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["private", "missing", "sandbox-bound", "file"])
+async def test_no_root_permission_warning(root_dir, root):
+    sandbox = None
+    if root == "file":
+        os.makedirs(os.path.dirname(root_dir))
+        with open(root_dir, "w") as f:
+            f.write("not a directory")
+        os.chmod(root_dir, 0o644)
+    elif root != "missing":
+        os.makedirs(root_dir)
+        os.chmod(root_dir, 0o700 if root == "private" else 0o755)
+    if root == "sandbox-bound":
+        sandbox = MagicMock(write_file=AsyncMock())
+    storage = LocalFileStorage(root_dir, sandbox=sandbox)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        if root == "file":
+            with pytest.raises(StorageError):
+                await storage.write("key.txt", b"stored")
+        else:
+            await storage.write("key.txt", b"stored")
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_open_root_warning_raised_as_error_does_not_fail_a_write(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+    storage = LocalFileStorage(root_dir)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning, match="accessible by group or others"):
+            await storage.write("first.txt", b"stored")
+        await storage.write("second.txt", b"stored")
+
+    assert os.listdir(root_dir) == ["second.txt"]
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_views_created_before_the_first_write_share_one_root_check(root_dir):
+    os.makedirs(root_dir)
+    os.chmod(root_dir, 0o755)
+    storage = LocalFileStorage(root_dir)
+    views = [storage.namespace("a"), storage.namespace("b")]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for view in views:
+            await view.write("key.txt", b"stored")
+        await storage.write("key.txt", b"stored")
+
+    assert len(caught) == 1
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_read_refuses_directory_key_and_closes_it(root_dir):
+    storage = LocalFileStorage(root_dir)
+    await storage.write("d/x.txt", b"stored")
+    open_fds = len(os.listdir("/dev/fd"))
+
+    for _ in range(20):
+        with pytest.raises(StorageError, match="not a regular file"):
+            await storage.read("d")
+
+    assert len(os.listdir("/dev/fd")) == open_fds
+
+
+@pytest.mark.parametrize(
+    ("base_dir", "prefix", "expected"),
+    [(".", "a", "a"), ("r", "./a", os.path.join("r", "a")), ("r/", "a/b/", os.path.join("r", "a", "b"))],
+)
+def test_namespace_base_dir_is_normalized(base_dir, prefix, expected):
+    assert LocalFileStorage(base_dir).namespace(prefix).base_dir == expected
+
+
+def _link_at_key(root_dir, outside_dir):
+    os.symlink(f"{outside_dir}/secret.txt", f"{root_dir}/ns/key.txt")
+    return "ns/key.txt"
+
+
+def _link_on_directory(root_dir, outside_dir):
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    return "ns/linked/secret.txt"
+
+
+link_cases = pytest.mark.parametrize(
+    "plant", [_link_at_key, _link_on_directory], ids=["at the key", "on a directory below the root"]
+)
+
+
+@posix_only
+@pytest.mark.asyncio
+@link_cases
+async def test_read_refuses_symbolic_link(root_dir, outside_dir, plant, caplog):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    key = plant(root_dir, outside_dir)
+
+    with caplog.at_level("WARNING", logger="strands.storage.local_file_storage"):
+        with pytest.raises(StorageError, match="Refusing to read .* through a symbolic link") as caught:
+            await LocalFileStorage(root_dir).read(key)
+
+    assert caught.value.__cause__ is None
+    assert caplog.messages == [f"path=<{root_dir}/{key}> | refusing to read symbolic link in local storage"]
+
+
+@posix_only
+@pytest.mark.asyncio
+@link_cases
+async def test_write_refuses_symbolic_link(root_dir, outside_dir, plant):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    key = plant(root_dir, outside_dir)
+
+    with pytest.raises(StorageError, match="Refusing to write .* through a symbolic link"):
+        await LocalFileStorage(root_dir).write(key, b"stored")
+
+    assert os.listdir(outside_dir) == ["secret.txt"]
+    with open(f"{outside_dir}/secret.txt") as f:
+        assert f.read() == "outside"
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_write_refuses_dangling_link_at_key_and_keeps_existing_directory_modes(root_dir, umask_022):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.chmod(f"{root_dir}/ns", 0o755)
+    os.symlink(f"{root_dir}/missing", f"{root_dir}/ns/key.txt")
+    storage = LocalFileStorage(root_dir)
+
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await storage.write("ns/key.txt", b"stored")
+    await storage.write("ns/sub/key.txt", b"stored")
+
+    assert not os.path.lexists(f"{root_dir}/missing")
+    assert (_mode(f"{root_dir}/ns"), _mode(f"{root_dir}/ns/sub")) == (0o755, 0o700)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_namespace_refuses_linked_directory(root_dir, outside_dir):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    namespaced = LocalFileStorage(root_dir).namespace("ns").namespace("linked")
+
+    with pytest.raises(StorageError):
+        await namespaced.read("secret.txt")
+    with pytest.raises(StorageError):
+        await namespaced.write("pwn.txt", b"stored")
+    assert os.listdir(outside_dir) == ["secret.txt"]
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_delete_refuses_linked_directory_and_removes_link_at_key(root_dir, outside_dir):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    os.symlink(f"{outside_dir}/secret.txt", f"{root_dir}/ns/key.txt")
+    storage = LocalFileStorage(root_dir)
+
+    with pytest.raises(StorageError, match="Refusing to delete"):
+        await storage.delete("ns/linked/secret.txt")
+    await storage.delete("ns/key.txt")
+
+    assert not os.path.lexists(f"{root_dir}/ns/key.txt")
+    assert os.listdir(outside_dir) == ["secret.txt"]
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_read_refuses_symbolic_link_swapped_in_after_check(root_dir, outside_dir, monkeypatch):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    key = _link_at_key(root_dir, outside_dir)
+    monkeypatch.setattr(local_file_storage, "_has_link_below", lambda root, path: False)
+
+    with pytest.raises(StorageError, match="through a symbolic link") as caught:
+        await LocalFileStorage(root_dir).read(key)
+
+    assert caught.value.__cause__.errno in (errno.ELOOP, errno.EMLINK)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_write_does_not_follow_link_planted_at_temp_path(root_dir, outside_dir, monkeypatch):
+    os.makedirs(root_dir, mode=0o700)
+    monkeypatch.setattr(local_file_storage.uuid, "uuid4", lambda: SimpleNamespace(hex="planted"))
+    tmp_path = f"{root_dir}/.__strands_tmp_planted"
+    os.symlink(f"{outside_dir}/secret.txt", tmp_path)
+
+    with pytest.raises(StorageError) as caught:
+        await LocalFileStorage(root_dir).write("key.txt", b"stored")
+
+    assert isinstance(caught.value.__cause__, FileExistsError)
+    assert os.path.islink(tmp_path)
+    with open(f"{outside_dir}/secret.txt") as f:
+        assert f.read() == "outside"
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_write_and_read_through_root_that_is_symbolic_link(tmp_path):
+    (tmp_path / "real").mkdir(mode=0o700)
+    os.symlink(tmp_path / "real", tmp_path / "link")
+    storage = LocalFileStorage(str(tmp_path / "link"))
+
+    await storage.write("a/key.txt", b"stored")
+
+    assert await storage.read("a/key.txt") == b"stored"
+    assert (tmp_path / "real" / "a" / "key.txt").read_bytes() == b"stored"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.asyncio
+async def test_read_refuses_named_pipe_without_blocking(root_dir):
+    os.makedirs(root_dir, mode=0o700)
+    os.mkfifo(f"{root_dir}/pipe")
+
+    with pytest.raises(StorageError, match="not a regular file"):
+        await LocalFileStorage(root_dir).read("pipe")

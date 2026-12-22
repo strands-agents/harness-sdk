@@ -12,12 +12,12 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use strands::hooks::AfterModelCallEvent;
+use strands::hooks::{AfterModelCallEvent, ModelMessageEvent};
 use strands::testing::{MockModel, MockTurn};
 use strands::{
     Agent, CancelHandle, CancelOptions, ConstantBackoff, ConstantBackoffOptions, ContentBlock,
     DefaultModelRetryStrategy, DefaultModelRetryStrategyOptions, Error, InvokeOptions, ModelNetworkError,
-    ModelRetryContext, ModelRetryStrategy, RetryDecision, RetryStrategy, StopReason,
+    ModelRetryContext, ModelRetryStrategy, RetryDecision, RetryStrategy, Role, StopReason, Usage,
 };
 
 fn throttled(message: &'static str) -> MockTurn {
@@ -43,6 +43,10 @@ fn agent(model: MockModel, retry_strategy: Option<Vec<RetryStrategy>>) -> Agent 
 
 fn first_text(result: &strands::AgentResult) -> ContentBlock {
     result.last_message().content[0].clone()
+}
+
+fn empty_tool_use(text: &str) -> MockTurn {
+    MockTurn::text(text).with_stop_reason(StopReason::ToolUse)
 }
 
 #[tokio::test(start_paused = true)]
@@ -111,23 +115,72 @@ async fn retries_model_calls_that_throw_model_network_error_with_the_default_str
 }
 
 #[tokio::test(start_paused = true)]
-async fn gives_up_once_max_attempts_is_exceeded() {
+async fn retries_an_empty_tool_use_reply_at_once_and_discards_it() {
     let model = MockModel::new()
-        .with_turn(throttled("throttled 1"))
-        .with_turn(throttled("throttled 2"))
-        .with_turn(throttled("throttled 3"));
-    let mut agent = agent(model.clone(), Some(vec![strategy(2, Duration::from_millis(1))]));
-    let error = agent.invoke("hi").await.unwrap_err();
-    assert!(matches!(error, Error::ModelThrottled(_)), "{error:?}");
+        .with_turn(empty_tool_use("let me call a tool").with_usage(Usage::new(10, 5, 15)))
+        .with_turn(MockTurn::text("ok").with_usage(Usage::new(20, 5, 25)));
+    let mut agent = agent(model.clone(), None);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let after = seen.clone();
+    agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
+        let error = event.error().map(Error::name);
+        after
+            .lock()
+            .unwrap()
+            .push(format!("after:{}:{error:?}", event.attempt_count()));
+    });
+    let message = seen.clone();
+    agent.add_hook(move |event: &mut ModelMessageEvent<'_>| {
+        message
+            .lock()
+            .unwrap()
+            .push(format!("message:{:?}", event.stop_reason()));
+    });
+    let started = tokio::time::Instant::now();
+    let result = agent.invoke("hi").await.unwrap();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(first_text(&result), ContentBlock::text("ok"));
     assert_eq!(model.call_count(), 2);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["after:1:Some(\"EmptyToolUseError\")", "message:EndTurn", "after:2:None"]
+    );
+    let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+    assert_eq!(roles, [Role::User, Role::Assistant]);
+    assert_eq!(result.metrics().unwrap().accumulated_usage, Usage::new(30, 10, 40));
 }
 
 #[tokio::test(start_paused = true)]
-async fn disables_retries_when_retry_strategy_is_null() {
-    let model = MockModel::new().with_turn(throttled("throttled"));
-    let mut agent = agent(model, Some(Vec::new()));
-    let error = agent.invoke("hi").await.unwrap_err();
-    assert!(matches!(error, Error::ModelThrottled(_)), "{error:?}");
+async fn gives_up_on_name_once_max_attempts_is_exceeded() {
+    for (name, turn) in [
+        ("ModelThrottledError", throttled as fn(&'static str) -> MockTurn),
+        ("EmptyToolUseError", |text| empty_tool_use(text)),
+    ] {
+        let model = MockModel::new()
+            .with_turn(turn("attempt 1"))
+            .with_turn(turn("attempt 2"))
+            .with_turn("unreachable");
+        let mut agent = agent(model.clone(), Some(vec![strategy(2, Duration::from_millis(1))]));
+        let error = agent.invoke("hi").await.unwrap_err();
+        assert_eq!(error.name(), name);
+        assert_eq!(model.call_count(), 2, "{name}");
+        let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
+        assert_eq!(roles, [Role::User], "{name}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn disables_retries_of_name_when_retry_strategy_is_null() {
+    for (name, turn) in [
+        ("ModelThrottledError", throttled("throttled")),
+        ("EmptyToolUseError", empty_tool_use("no tool")),
+    ] {
+        let model = MockModel::new().with_turn(turn).with_turn("unreachable");
+        let mut agent = agent(model.clone(), Some(Vec::new()));
+        let error = agent.invoke("hi").await.unwrap_err();
+        assert_eq!(error.name(), name);
+        assert_eq!(model.call_count(), 1, "{name}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
