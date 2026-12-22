@@ -74,6 +74,9 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: [&str; 9] = [
     "image inputs but this model supports at most",
 ];
 
+/// Bedrock's generic rejection, which it also returns for an oversized Claude request.
+const BEDROCK_INVALID_REQUEST_MESSAGE: &str = "The provided request is not valid";
+
 /// Default per-attempt and stream inactivity timeout (`DEFAULT_REQUEST_TIMEOUT_MS`). The AWS SDK
 /// has none, so a stuck connection would otherwise hang forever.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -1031,12 +1034,14 @@ fn record_rejected_mechanism(
         && handle_rejected_mechanism("bedrock", model_id, mechanism, schema, &error.message)
 }
 
-/// Turns any error whose message names a context overflow into a [`ContextWindowOverflowError`].
-fn map_stream_error(error: Error) -> Error {
+/// Turns an error whose message names a context overflow, or the generic rejection of a request
+/// larger than the context window, into a [`ContextWindowOverflowError`].
+fn map_stream_error(error: Error, over_context_window: bool) -> Error {
     let message = error.to_string();
     if BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES
         .iter()
         .any(|pattern| message.contains(pattern))
+        || (over_context_window && message.contains(BEDROCK_INVALID_REQUEST_MESSAGE))
     {
         return ContextWindowOverflowError::new(message).into();
     }
@@ -1066,6 +1071,13 @@ fn remember_skip_count_tokens(model_id: &str) {
 impl Model for BedrockModel {
     fn stream(&self, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
         let cancel_signal = request.cancel_signal.clone();
+        let over_context_window = self.model_info().limits.context_window.is_some_and(|window| {
+            let options = CountTokensOptions {
+                system_prompt: request.system_prompt.clone(),
+                tool_specs: request.tool_specs.clone(),
+            };
+            estimate_tokens(&request.messages, &options) > window
+        });
         let mut events = self.call().events(request);
         Box::pin(async_stream::stream! {
             loop {
@@ -1086,7 +1098,7 @@ impl Model for BedrockModel {
                     Some(Ok(event)) => yield Ok(event),
                     Some(Err(error)) => {
                         drop(events);
-                        yield Err(map_stream_error(error));
+                        yield Err(map_stream_error(error, over_context_window));
                         return;
                     }
                     None => return,

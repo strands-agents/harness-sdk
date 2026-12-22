@@ -277,6 +277,24 @@ async fn throws_error_mapping_cases() {
 }
 
 #[tokio::test]
+async fn treats_the_generic_invalid_request_error_as_an_overflow_only_past_the_context_window() {
+    for (text, expected) in [
+        ("x".repeat(400), "ContextWindowOverflowError"),
+        ("hi".to_owned(), "ModelError"),
+    ] {
+        let (model, transport) = provider(BedrockModelConfig {
+            context_window_limit: Some(50),
+            ..BedrockModelConfig::default()
+        });
+        transport.reject(validation(
+            "The model returned the following errors: The provided request is not valid",
+        ));
+        let error = run_error(&model, request(vec![Message::user(text)], Options::default())).await;
+        assert_eq!(error.name(), expected, "{error}");
+    }
+}
+
+#[tokio::test]
 async fn keeps_the_bedrock_exception_as_the_source() {
     let (model, transport) = provider(BedrockModelConfig::default());
     transport.reject(validation("The provided model identifier is invalid."));

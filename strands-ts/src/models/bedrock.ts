@@ -167,6 +167,11 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
 ]
 
 /**
+ * Bedrock's generic rejection, which it also returns for an oversized Claude request.
+ */
+const BEDROCK_INVALID_REQUEST_MESSAGE = 'The provided request is not valid'
+
+/**
  * Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
  */
 const BEDROCK_CONTENT_FILTER_STREAM_ERROR_MESSAGE = 'Output blocked by content filtering policy'
@@ -1186,7 +1191,16 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
       }
     } catch (unknownError) {
-      throw translateBedrockError(unknownError)
+      const error = translateBedrockError(unknownError)
+      const contextWindow = this.modelInfo.limits?.contextWindow
+      if (
+        error.message.includes(BEDROCK_INVALID_REQUEST_MESSAGE) &&
+        contextWindow !== undefined &&
+        (await super.countTokens(messages, options)) > contextWindow
+      ) {
+        throw new ContextWindowOverflowError(error.message, { cause: unknownError })
+      }
+      throw error
     }
   }
 

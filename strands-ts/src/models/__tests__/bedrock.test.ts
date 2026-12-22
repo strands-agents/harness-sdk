@@ -2013,6 +2013,25 @@ describe('BedrockModel', () => {
         await expect(collectIterator(provider.stream(messages))).rejects.toThrow(expected)
       })
 
+      it.each([
+        { text: 'x'.repeat(400), expected: ContextWindowOverflowError },
+        { text: 'hi', expected: ValidationException },
+      ])(
+        'treats the generic invalid-request error as an overflow only past the context window: $expected.name',
+        async ({ text, expected }) => {
+          const cause = new ValidationException({
+            message: 'The model returned the following errors: The provided request is not valid',
+            $metadata: {},
+          })
+          mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
+
+          const provider = new BedrockModel({ contextWindowLimit: 50 })
+          const messages = [new Message({ role: 'user', content: [new TextBlock(text)] })]
+
+          await expect(collectIterator(provider.stream(messages))).rejects.toThrow(expected)
+        }
+      )
+
       it('preserves the Bedrock error as the cause of ContextWindowOverflowError', async () => {
         const cause = new ValidationException({ message: 'Input is too long for requested model', $metadata: {} })
         mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
