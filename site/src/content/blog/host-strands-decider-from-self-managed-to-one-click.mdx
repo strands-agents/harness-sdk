@@ -65,24 +65,7 @@ Decision models can run on AWS in three main ways: serverless with AWS Lambda, m
 
 With all of this in mind, here is how to choose a combination that fits your application. It helps to work through the choices in order: traffic pattern, then instance (which your budget caps), then model, then fine-tuning, then hosting target. The flowchart below sketches the path, and the steps that follow explain each decision.
 
-```mermaid
-flowchart TD
-    A{"1. What's your<br/>traffic pattern?"}
-    A -->|"Bursty, and can wait<br/>seconds per decision"| L(["AWS Lambda on CPU"])
-    A -->|"Steady, or needs<br/>fast decisions"| B["2. Pick a GPU instance that fits<br/>your budget and largest input"]
-    B --> D{"3. Does the model size<br/>you want fit in memory?"}
-    D -->|"No"| Q["Try a quantized version"]
-    D -->|"Yes"| R{"Does it meet your<br/>quality bar?"}
-    Q --> R
-    R -->|"No"| F["4. Fine-tune it on<br/>your own decisions"]
-    F -->|"Re-evaluate"| R
-    R -->|"Yes"| E{"5. How do you want<br/>to run it?"}
-    E -->|"One click"| JS(["SageMaker JumpStart"])
-    E -->|"Managed endpoint<br/>as code"| CDK(["SageMaker via CDK"])
-    E -->|"Event triggers,<br/>scale to zero"| LG(["Lambda with GPUs"])
-    E -->|"Already on EKS"| EK(["EKS pod"])
-    E -->|"None of the above"| EC(["EC2 with Terraform"])
-```
+![Decision flowchart: start at traffic pattern, split into CPU and GPU instance paths, rejoin at sizing to fit your budget and largest input, check if the model fits in memory (quantize if not), check if it meets your quality bar (fine-tune if not), then pick one of SageMaker JumpStart, SageMaker via CDK, Lambda with GPUs, EKS pod, or EC2 with Terraform.](./resources/strands-decider/decision-flowchart.svg)
 
 Here is how each step maps to your application:
 
