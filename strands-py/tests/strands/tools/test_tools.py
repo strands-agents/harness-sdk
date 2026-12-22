@@ -83,6 +83,12 @@ def test_validate_tool_use_name_missing():
         validate_tool_use_name(tool)
 
 
+def test_validate_tool_use_name_rejects_trailing_newline():
+    tool = {"name": "calc\n", "toolUseId": "123"}
+    with pytest.raises(InvalidToolUseNameException, match="invalid tool name pattern"):
+        validate_tool_use_name(tool)
+
+
 def test_validate_tool_use_name_invalid_pattern():
     tool = {"name": "+123_invalid", "toolUseId": "123"}
     with pytest.raises(InvalidToolUseNameException, match="invalid tool name pattern"):

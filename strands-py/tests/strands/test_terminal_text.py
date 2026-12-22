@@ -1,6 +1,6 @@
 import pytest
 
-from strands._terminal_text import sanitize_terminal_text
+from strands._terminal_text import sanitize_terminal_label, sanitize_terminal_text
 
 
 @pytest.mark.parametrize(
@@ -22,3 +22,7 @@ def test_removes_control_sequences(raw, expected):
 
 def test_keeps_newlines_tabs_and_non_ascii_text():
     assert sanitize_terminal_text("line\n\tcafé 🐸") == "line\n\tcafé 🐸"
+
+
+def test_label_replaces_newlines_and_tabs_with_spaces():
+    assert sanitize_terminal_label("calc\n✓ done\t\x1b[2Kx") == "calc ✓ done x"

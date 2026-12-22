@@ -12,7 +12,7 @@ import threading
 from collections.abc import Awaitable
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from ..._terminal_text import sanitize_terminal_text
+from ..._terminal_text import sanitize_terminal_label, sanitize_terminal_text
 from ...decisions import DecisionModel
 from ...hooks.events import BeforeToolCallEvent
 from ...interventions.actions import Confirm, Deny, InterventionAction, Proceed, default_evaluate
@@ -258,9 +258,10 @@ class HumanInTheLoop(InterventionHandler):
         if not _VALID_TOOL_NAME.fullmatch(tool_name):
             return Deny(reason="Tool call denied: the tool name contains characters that are not allowed.")
 
-        reason = f" — {classifier_result.reason}" if classifier_result.reason else ""
+        reason = f" — {sanitize_terminal_text(classifier_result.reason)}" if classifier_result.reason else ""
+        # ensure_ascii (the default) escapes every C0, DEL, and C1 control in the input.
         input_str = json.dumps(event.tool_use["input"])
-        prompt = sanitize_terminal_text(f'Approve "{tool_name}"{reason}?\n  Input: {input_str}')
+        prompt = f'Approve "{tool_name}"{reason}?\n  Input: {input_str}'
 
         is_negated = f"!{tool_name}" in self._allowed_tools
 
@@ -352,7 +353,7 @@ class HumanInTheLoop(InterventionHandler):
                 if not isinstance(raw_result, ClassifierResult):
                     logger.warning(
                         "tool=<%s> | classifier returned malformed result, defaulting to approval required",
-                        tool_name,
+                        sanitize_terminal_label(tool_name),
                     )
                     self._classified_verdicts[tool_use_id] = True
                     return ClassifierResult(requires_human_in_the_loop=True)
@@ -360,7 +361,7 @@ class HumanInTheLoop(InterventionHandler):
                 if not isinstance(decision, bool):
                     logger.warning(
                         "tool=<%s> | classifier returned a non-boolean decision (%r), defaulting to approval required",
-                        tool_name,
+                        sanitize_terminal_label(tool_name),
                         decision,
                     )
                     self._classified_verdicts[tool_use_id] = True
@@ -370,7 +371,7 @@ class HumanInTheLoop(InterventionHandler):
             except Exception as error:
                 logger.warning(
                     "tool=<%s> | classifier failed, defaulting to approval required",
-                    tool_name,
+                    sanitize_terminal_label(tool_name),
                     exc_info=error,
                 )
                 self._classified_verdicts[tool_use_id] = True

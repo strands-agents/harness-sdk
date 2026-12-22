@@ -296,6 +296,40 @@ describe('HumanInTheLoop', () => {
       expect(prompts[0]).not.toContain('\u0007')
     })
 
+    it('keeps the full input visible when the reason or input opens an unterminated escape string', async () => {
+      const prompts: string[] = []
+      const model = new MockMessageModel()
+        .addTurn({
+          type: 'toolUseBlock',
+          name: 'shell',
+          toolUseId: 'tool-1',
+          input: { note: '\u009d', command: 'rm -rf ~' },
+        })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      const agent = new Agent({
+        model,
+        tools: [createMockTool('shell', () => 'ran')],
+        interventions: [
+          new HumanInTheLoop({
+            classifier: async () => ({ requiresHumanInTheLoop: true, reason: 'risky\u001b]52;c;' }),
+            ask: async (prompt) => {
+              prompts.push(prompt)
+              return 'no'
+            },
+          }),
+        ],
+        printer: false,
+      })
+
+      await agent.invoke('Run it')
+
+      expect(prompts[0]).toContain('rm -rf ~')
+      expect(prompts[0]).toContain('\\u009d')
+      expect(prompts[0]).not.toContain('\u009d')
+      expect(prompts[0]).not.toContain('\u001b')
+    })
+
     it('supports custom evaluate function', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'myTool', toolUseId: 'tool-1', input: {} })

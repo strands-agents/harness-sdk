@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeTerminalText } from '../terminal-text.js'
+import { sanitizeTerminalLabel, sanitizeTerminalText } from '../terminal-text.js'
 
 describe('sanitizeTerminalText', () => {
   it.each([
@@ -18,5 +18,9 @@ describe('sanitizeTerminalText', () => {
 
   it('keeps newlines, tabs, and non-ASCII text', () => {
     expect(sanitizeTerminalText('Approve "é工具"?\n\tInput: {}')).toBe('Approve "é工具"?\n\tInput: {}')
+  })
+
+  it('replaces newlines and tabs with spaces in a label', () => {
+    expect(sanitizeTerminalLabel('calc\n✓ done\t\u001b[2Kx')).toBe('calc ✓ done x')
   })
 })

@@ -56,3 +56,15 @@ def sanitize_terminal_text(text: str) -> str:
             result.append(character)
 
     return "".join(result)
+
+
+def sanitize_terminal_label(text: str) -> str:
+    """Sanitize text for a single-line label such as a tool name, so it cannot add lines to terminal output.
+
+    Args:
+        text: Text that may come from an untrusted source such as a model provider or MCP server.
+
+    Returns:
+        The sanitized text with newlines and tabs replaced by spaces.
+    """
+    return sanitize_terminal_text(text).replace("\n", " ").replace("\t", " ")

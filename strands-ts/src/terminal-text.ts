@@ -49,3 +49,14 @@ export function sanitizeTerminalText(text: string): string {
   }
   return result
 }
+
+/**
+ * Sanitizes text for a single-line label such as a tool name, so it cannot add lines to terminal output.
+ *
+ * @param text - Text that may come from an untrusted source such as a model provider or MCP server
+ * @returns The sanitized text with newlines and tabs replaced by spaces
+ * @internal
+ */
+export function sanitizeTerminalLabel(text: string): string {
+  return sanitizeTerminalText(text).replace(/[\n\t]/g, ' ')
+}

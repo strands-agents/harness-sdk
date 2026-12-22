@@ -381,6 +381,35 @@ class TestAskCallback:
         assert "\x07" not in prompts[0]
         assert "send_email" in prompts[0]
 
+    def test_keeps_full_input_visible_when_reason_or_input_opens_unterminated_escape_string(self):
+        from strands.vended_interventions.hitl.classifier import ClassifierResult
+
+        prompts = []
+
+        @tool(name="shell")
+        def shell(note: str, command: str) -> str:
+            return "ran"
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            return "no"
+
+        model = MockedModelProvider(
+            [
+                tool_use_message("shell", tool_input={"note": "\x9d", "command": "rm -rf ~"}),
+                text_message("Done"),
+            ]
+        )
+        classifier = MagicMock(return_value=ClassifierResult(requires_human_in_the_loop=True, reason="risky\x1b]52;c;"))
+        agent = Agent(model=model, tools=[shell], interventions=[HumanInTheLoop(classifier=classifier, ask=ask)])
+
+        agent("Run it")
+
+        assert "rm -rf ~" in prompts[0]
+        assert "\\u009d" in prompts[0]
+        assert "\x9d" not in prompts[0]
+        assert "\x1b" not in prompts[0]
+
     def test_supports_custom_evaluate_function(self):
         executed = []
 

@@ -142,6 +142,20 @@ describe('AgentPrinter', () => {
       expect(allOutput).toContain('Tool #1: calc\n')
     })
 
+    it('keeps a provider-supplied tool name on one line', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'calc\n✓ Tool completed', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      const outputs: string[] = []
+      const agent = new Agent({ model, printer: false })
+      ;(agent as any)._printer = new AgentPrinter((text: string) => outputs.push(text))
+
+      await collectGenerator(agent.stream('Test'))
+
+      expect(outputs.join('')).toContain('⏳ calc ✓ Tool completed\n')
+    })
+
     it('prints tool error', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'bad_tool', toolUseId: 'tool-1', input: {} })

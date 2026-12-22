@@ -64,9 +64,9 @@ def validate_tool_use_name(tool: ToolUse) -> None:
         raise InvalidToolUseNameException(message)
 
     tool_name = tool["name"]
-    tool_name_pattern = r"^[a-zA-Z0-9_\-]{1,}$"
+    tool_name_pattern = r"[a-zA-Z0-9_\-]{1,}"
     tool_name_max_length = 64
-    valid_name_pattern = bool(re.match(tool_name_pattern, tool_name))
+    valid_name_pattern = bool(re.fullmatch(tool_name_pattern, tool_name))
     tool_name_len = len(tool_name)
 
     if not valid_name_pattern:
@@ -75,7 +75,10 @@ def validate_tool_use_name(tool: ToolUse) -> None:
         raise InvalidToolUseNameException(message)
 
     if tool_name_len > tool_name_max_length:
-        message = f"tool_name=<{tool_name}>, tool_name_max_length=<{tool_name_max_length}> | invalid tool name length"
+        message = (
+            f"tool_name=<{sanitize_terminal_text(tool_name)}>, tool_name_max_length=<{tool_name_max_length}>"
+            " | invalid tool name length"
+        )
         logger.warning(message)
         raise InvalidToolUseNameException(message)
 
