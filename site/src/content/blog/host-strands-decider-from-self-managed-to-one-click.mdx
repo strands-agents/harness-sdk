@@ -1,6 +1,6 @@
 ---
 title: 'From Self Managed to One-Click: Decide the best way to host Strands Decider Models'
-date: 2026-11-22
+date: 2026-12-22
 description: 'Run Strands Decider v2 on an Amazon SageMaker AI endpoint, AWS Lambda on CPU or GPU, your own containers, or your laptop, and find where each option fits on cost, latency, and GPU capacity.'
 authors:
   - spencer-romo
@@ -16,18 +16,9 @@ product:
 draft: true
 ---
 
-# From Self Managed to One-Click: Decide the best way to host Strands Decider Models
+Builders of agentic systems often ask us how to make their systems faster. One common slowdown is simple decisions, like labeling a ticket, that an LLM still works through by writing out a full response. System one models are built for these decisions. They decide faster than an LLM by producing a single output instead of generating a response token by token, which cuts both model-server cost and the latency of the service that calls them. In a recent post, [a team at Amazon saved millions by replacing Claude Sonnet with Strands Decider](/blog/amazon-saves-millions-replacing-sonnet-with-strands-decider/) for ticket labeling, cutting cost by 98% and making each call 78% faster. The next question customers face is where to run one. Cost per decision and end-to-end latency are the two metrics that matter most, and both depend on how you deploy the model.
 
-Authors:
-
-- Spencer Romo
-- Joshua Samuel
-- Nicholas Clegg
-- Jonathan Buck
-
-Builders of agentic systems often ask us how to make their systems faster. One common slowdown is simple decisions, like labeling a ticket, that an LLM still works through by writing out a full response. System one models are built for these decisions. They decide faster than an LLM by producing a single output instead of generating a response token by token, which cuts both model-server cost and the latency of the service that calls them. In a recent post, [a team at Amazon saved millions by replacing Claude Sonnet with Strands Decider](https://strandsagents.com/blog/amazon-saves-millions-replacing-sonnet-with-strands-decider/) for ticket labeling, cutting cost by 98% and making each call 78% faster. The next question customers face is where to run one. Cost per decision and end-to-end latency are the two metrics that matter most, and both depend on how you deploy the model.
-
-In this post, we show how to host [Strands Decider v2](https://strandsagents.com/blog/introducing-strands-decider-v2/) on AWS. We start with what drives cost and latency: how you structure requests, which model size you pick, and what hardware you run it on. Then we compare four ways to deploy it (Amazon SageMaker AI, AWS Lambda, Amazon EKS, and Amazon EC2) and end with a step-by-step guide to picking the right setup for your application.
+In this post, we show how to host [Strands Decider v2](/blog/introducing-strands-decider-v2/) on AWS. We start with what drives cost and latency: how you structure requests, which model size you pick, and what hardware you run it on. Then we compare four ways to deploy it (Amazon SageMaker AI, AWS Lambda, Amazon EKS, and Amazon EC2) and end with a step-by-step guide to picking the right setup for your application.
 
 ## What drives cost and latency
 
@@ -51,7 +42,7 @@ Request shape is the only factor that lowers cost regardless of your compute or 
 
 Sometimes no model size gives you both the speed and the accuracy you need. A model that is fast enough may not be accurate enough for your task, and a model that is accurate enough may not fit on the GPU you have. Fine-tuning addresses the first problem, and quantization addresses the second.
 
-Because the Strands Decider training recipes are open source as well as the weights, you can fine-tune a smaller model on decisions from your own application. This can raise its accuracy on your task while keeping the speed of the smaller model. [See the Strands Decider training docs to get started](https://strandsagents.com/docs/labs/strands-decider/training/).
+Because the Strands Decider training recipes are open source as well as the weights, you can fine-tune a smaller model on decisions from your own application. This can raise its accuracy on your task while keeping the speed of the smaller model. [See the Strands Decider training docs to get started](/docs/labs/strands-decider/training/).
 
 A quantized model stores its weights with fewer bits, which makes it smaller in memory at some cost to accuracy. Quantization does not speed up a response. Instead, it lets you fit a larger model on an instance with less memory, often a cheaper one. Which brings us to hardware.
 
@@ -63,16 +54,16 @@ Decision models can run on AWS in three main ways: serverless with AWS Lambda, m
 
 #### AWS deployment targets
 
-- [**Amazon SageMaker AI**](https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/): The most straightforward way to host a Decider model. You can deploy with [one click from SageMaker JumpStart](https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/#jumpstart), or deploy a SageMaker real-time endpoint using our CDK example. SageMaker uses instances from its own capacity pool (prefixed with `ml`, see [available instance types](https://docs.aws.amazon.com/sagemaker/latest/dg/notebooks-available-instance-types.html)), so which instance type you end up on depends on what's available to your account.
-- [**AWS Lambda**](https://strandsagents.com/docs/labs/strands-decider/deployment/lambda/): Lambda charges for each request and its duration instead of by the hour, and you pay nothing while no requests arrive. On CPU, Lambda runs on Graviton, so each decision takes seconds, but throughput scales with the number of concurrent functions. If your traffic is bursty and latency isn't critical, Lambda on CPU is a good fit.
+- [**Amazon SageMaker AI**](/docs/labs/strands-decider/deployment/sagemaker/): The most straightforward way to host a Decider model. You can deploy with [one click from SageMaker JumpStart](/docs/labs/strands-decider/deployment/sagemaker/#jumpstart), or deploy a SageMaker real-time endpoint using our CDK example. SageMaker uses instances from its own capacity pool (prefixed with `ml`, see [available instance types](https://docs.aws.amazon.com/sagemaker/latest/dg/notebooks-available-instance-types.html)), so which instance type you end up on depends on what's available to your account.
+- [**AWS Lambda**](/docs/labs/strands-decider/deployment/lambda/): Lambda charges for each request and its duration instead of by the hour, and you pay nothing while no requests arrive. On CPU, Lambda runs on Graviton, so each decision takes seconds, but throughput scales with the number of concurrent functions. If your traffic is bursty and latency isn't critical, Lambda on CPU is a good fit.
 
-  - [**Lambda with GPUs**](https://strandsagents.com/docs/labs/strands-decider/deployment/lambda/#lambda-managed-instances-gpu): [GPU support for Lambda launched in November 2026](https://aws.amazon.com/blogs/aws/aws-lambda-now-supports-gpu-instances-for-event-functions-on-lambda-managed-instances/). Compared with SageMaker, this option gives up one-click setup and the largest GPUs. In return, it draws from a different capacity pool, uses a different pricing model, and works with native Lambda event triggers. Lambda can scale based on GPU utilization and can scale to zero to cut idle costs.
-- [**Amazon EKS**](https://strandsagents.com/docs/labs/strands-decider/deployment/eks/): Many customers already run their applications on Amazon EKS, AWS's managed Kubernetes service. Deploying to EKS puts the model in a pod alongside the application that calls it, so you deploy, scale, and monitor it with the tools your team already uses. You choose the nodes the pod runs on, so you know what performance to expect. The tradeoff is that the GPU nodes are yours to manage. If you run more than one replica, routing is yours to configure too: send requests about the same state to the same pod, or each pod will encode that state again.
-- [**Self-hosted (Amazon EC2)**](https://strandsagents.com/docs/labs/strands-decider/deployment/terraform/): If none of the managed options fit, you can deploy and serve the model from an EC2 instance using the example Terraform in our docs. You're free to use any compute you can get, at the cost of managing it yourself.
+  - [**Lambda with GPUs**](/docs/labs/strands-decider/deployment/lambda/#lambda-managed-instances-gpu): [GPU support for Lambda launched in November 2026](https://aws.amazon.com/blogs/aws/aws-lambda-now-supports-gpu-instances-for-event-functions-on-lambda-managed-instances/). Compared with SageMaker, this option gives up one-click setup and the largest GPUs. In return, it draws from a different capacity pool, uses a different pricing model, and works with native Lambda event triggers. Lambda can scale based on GPU utilization and can scale to zero to cut idle costs.
+- [**Amazon EKS**](/docs/labs/strands-decider/deployment/eks/): Many customers already run their applications on Amazon EKS, AWS's managed Kubernetes service. Deploying to EKS puts the model in a pod alongside the application that calls it, so you deploy, scale, and monitor it with the tools your team already uses. You choose the nodes the pod runs on, so you know what performance to expect. The tradeoff is that the GPU nodes are yours to manage. If you run more than one replica, routing is yours to configure too: send requests about the same state to the same pod, or each pod will encode that state again.
+- [**Self-hosted (Amazon EC2)**](/docs/labs/strands-decider/deployment/terraform/): If none of the managed options fit, you can deploy and serve the model from an EC2 instance using the example Terraform in our docs. You're free to use any compute you can get, at the cost of managing it yourself.
 
 ### Bringing it all together
 
-With all of this in mind, here is how to choose a combination that fits your application. It helps to work through the choices in order: traffic pattern first, then budget, then instance, then model. The flowchart below sketches the path, and the steps that follow explain each decision.
+With all of this in mind, here is how to choose a combination that fits your application. It helps to work through the choices in order: traffic pattern, then instance (which your budget caps), then model, then fine-tuning, then hosting target. The flowchart below sketches the path, and the steps that follow explain each decision.
 
 ```mermaid
 flowchart TD
@@ -103,4 +94,4 @@ Here is how each step maps to your application:
 
 ## Start hosting Strands Decider
 
-With the information above, you can choose how to host Strands Decider for your use case. Try hosting the model yourself today. Detailed instructions are in our [deployment documentation](https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/), and code samples for both deployment and inference are in our [source repository](https://github.com/strands-labs/strands-decider). If you run into a problem or have a question, [open an issue](https://github.com/strands-labs/strands-decider/issues/new/choose) on our public GitHub repository, or join our [Discord](https://discord.com/invite/strands) to chat with the team behind the project. Strands Decider is open source. If you have a bug fix or an idea, discuss it with us on Discord, or experiment in your own fork before contributing back.
+With the information above, you can choose how to host Strands Decider for your use case. Try hosting the model yourself today. Detailed instructions are in our [deployment documentation](/docs/labs/strands-decider/deployment/sagemaker/), and code samples for both deployment and inference are in our [source repository](https://github.com/strands-labs/strands-decider). If you run into a problem or have a question, [open an issue](https://github.com/strands-labs/strands-decider/issues/new/choose) on our public GitHub repository, or join our [Discord](https://discord.com/invite/strands) to chat with the team behind the project. Strands Decider is open source. If you have a bug fix or an idea, discuss it with us on Discord, or experiment in your own fork before contributing back.
