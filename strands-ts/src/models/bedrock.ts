@@ -1192,6 +1192,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
     } catch (unknownError) {
       const error = translateBedrockError(unknownError)
+      // The chars/4 estimate can miss a real overflow, which then keeps the original error.
       const contextWindow = this.modelInfo.limits?.contextWindow
       if (
         error.message.includes(BEDROCK_INVALID_REQUEST_MESSAGE) &&

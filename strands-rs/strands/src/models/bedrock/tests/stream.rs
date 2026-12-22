@@ -278,14 +278,16 @@ async fn throws_error_mapping_cases() {
 
 #[tokio::test]
 async fn treats_the_generic_invalid_request_error_as_an_overflow_only_past_the_context_window() {
-    for (text, expected) in [
-        ("x".repeat(400), "ContextWindowOverflowError"),
-        ("hi".to_owned(), "ModelError"),
+    let window = |limit| BedrockModelConfig {
+        context_window_limit: Some(limit),
+        ..BedrockModelConfig::default()
+    };
+    for (text, config, expected) in [
+        ("x".repeat(400), window(50), "ContextWindowOverflowError"),
+        ("hi".to_owned(), window(50), "ModelError"),
+        ("x".repeat(400), with_model_id("unknown.model-v1:0"), "ModelError"),
     ] {
-        let (model, transport) = provider(BedrockModelConfig {
-            context_window_limit: Some(50),
-            ..BedrockModelConfig::default()
-        });
+        let (model, transport) = provider(config);
         transport.reject(validation(
             "The model returned the following errors: The provided request is not valid",
         ));

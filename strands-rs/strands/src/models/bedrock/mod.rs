@@ -850,7 +850,25 @@ impl Call {
         Box::pin(async_stream::try_stream! {
             let model_id = self.config.model_id_or_default().to_owned();
             let api = if self.config.stream == Some(false) { Api::Converse } else { Api::ConverseStream };
-            match self.send_request(&request, api).await.map_err(Error::from)? {
+            let response = self.send_request(&request, api).await.map_err(|error| {
+                let error = Error::from(error);
+                let message = error.to_string();
+                // The chars/4 estimate can miss a real overflow, which then keeps the original error.
+                if message.contains(BEDROCK_INVALID_REQUEST_MESSAGE)
+                    && self.model_info.limits.context_window.is_some_and(|window| {
+                        let options = CountTokensOptions {
+                            system_prompt: request.system_prompt.clone(),
+                            tool_specs: request.tool_specs.clone(),
+                        };
+                        estimate_tokens(&request.messages, &options) > window
+                    })
+                {
+                    ContextWindowOverflowError::new(message).into()
+                } else {
+                    error
+                }
+            })?;
+            match response {
                 Response::Stream(mut chunks) => {
                     let mut state = StreamState::new(self.config.guardrail_config.as_ref());
                     while let Some(chunk) = chunks.next().await {
@@ -1034,14 +1052,12 @@ fn record_rejected_mechanism(
         && handle_rejected_mechanism("bedrock", model_id, mechanism, schema, &error.message)
 }
 
-/// Turns an error whose message names a context overflow, or the generic rejection of a request
-/// larger than the context window, into a [`ContextWindowOverflowError`].
-fn map_stream_error(error: Error, over_context_window: bool) -> Error {
+/// Turns any error whose message names a context overflow into a [`ContextWindowOverflowError`].
+fn map_stream_error(error: Error) -> Error {
     let message = error.to_string();
     if BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES
         .iter()
         .any(|pattern| message.contains(pattern))
-        || (over_context_window && message.contains(BEDROCK_INVALID_REQUEST_MESSAGE))
     {
         return ContextWindowOverflowError::new(message).into();
     }
@@ -1071,13 +1087,6 @@ fn remember_skip_count_tokens(model_id: &str) {
 impl Model for BedrockModel {
     fn stream(&self, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
         let cancel_signal = request.cancel_signal.clone();
-        let over_context_window = self.model_info().limits.context_window.is_some_and(|window| {
-            let options = CountTokensOptions {
-                system_prompt: request.system_prompt.clone(),
-                tool_specs: request.tool_specs.clone(),
-            };
-            estimate_tokens(&request.messages, &options) > window
-        });
         let mut events = self.call().events(request);
         Box::pin(async_stream::stream! {
             loop {
@@ -1098,7 +1107,7 @@ impl Model for BedrockModel {
                     Some(Ok(event)) => yield Ok(event),
                     Some(Err(error)) => {
                         drop(events);
-                        yield Err(map_stream_error(error, over_context_window));
+                        yield Err(map_stream_error(error));
                         return;
                     }
                     None => return,

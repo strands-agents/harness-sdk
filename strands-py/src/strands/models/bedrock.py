@@ -2283,6 +2283,7 @@ class BedrockModel(Model):
             ):
                 raise ModelThrottledException(error_message) from e
 
+            # The chars/4 estimate can miss a real overflow, which then keeps the original error.
             context_window = self.context_window_limit
             if any(
                 overflow_message in error_message for overflow_message in BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES
