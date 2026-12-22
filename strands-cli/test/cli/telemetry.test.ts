@@ -53,6 +53,10 @@ describe('telemetryEnabled', () => {
     expect(telemetryEnabled({ telemetry: true }, { DO_NOT_TRACK: '0' })).toBe(true)
   })
 
+  it('is off in the test environment, so no test sends a usage event', () => {
+    expect(telemetryEnabled(DEFAULT_CHAT_SETTINGS)).toBe(false)
+  })
+
   it('parses the telemetry setting and its toggle update', () => {
     expect(parseSettings({ telemetry: false }).telemetry).toBe(false)
     expect(parseSettings(undefined).telemetry).toBe(true)
