@@ -167,6 +167,38 @@ describe('PluginRegistry', () => {
       expect(mockAgent.toolRegistry.get(mockTool.name)).toBe(mockTool)
     })
 
+    it('takes _toolsFor over getTools so a shared plugin can vend a tool per agent', async () => {
+      const seen: LocalAgent[] = []
+
+      class PerAgentToolPlugin implements Plugin {
+        get name(): string {
+          return 'per-agent-tool-plugin'
+        }
+
+        initAgent(_agent: LocalAgent): void {}
+
+        getTools(): Tool[] {
+          return [createRandomTool('shared-tool')]
+        }
+
+        _toolsFor(agent: LocalAgent): Tool[] {
+          seen.push(agent)
+          return [createRandomTool(`tool-${agent.id}`)]
+        }
+      }
+
+      const plugin = new PerAgentToolPlugin()
+      const otherAgent = createMockAgent({ extra: { id: 'other-agent' } })
+
+      await new PluginRegistry([plugin]).initialize(mockAgent)
+      await new PluginRegistry([plugin]).initialize(otherAgent)
+
+      expect(seen).toStrictEqual([mockAgent, otherAgent])
+      expect(otherAgent.toolRegistry.get('tool-other-agent')).toBeDefined()
+      expect(mockAgent.toolRegistry.get('tool-other-agent')).toBeUndefined()
+      expect(mockAgent.toolRegistry.get('shared-tool')).toBeUndefined()
+    })
+
     it('handles async initAgent', async () => {
       class AsyncPlugin implements Plugin {
         public initialized = false

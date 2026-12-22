@@ -51,6 +51,7 @@ describe('getContextWindowLimit', () => {
     // OpenAI
     expect(getContextWindowLimit('chat-latest')).toBe(272_000)
     expect(getContextWindowLimit('gpt-6.2-astra')).toBe(1_050_000)
+    expect(getContextWindowLimit('gpt-6.3-astra')).toBe(1_050_000)
     expect(getContextWindowLimit('gpt-6.2-sol')).toBe(1_050_000)
     expect(getContextWindowLimit('gpt-6-astra')).toBe(1_050_000)
     expect(getContextWindowLimit('gpt-6.1-sol')).toBe(1_050_000)
@@ -65,6 +66,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('gpt-oss-120b')).toBe(131_072)
     expect(getContextWindowLimit('gpt-oss-20b')).toBe(131_072)
     // Gemini
+    expect(getContextWindowLimit('gemini-helium')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-neon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-hydrogen')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-carbon')).toBe(1_048_576)
@@ -128,6 +130,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('global.openai.gpt-6.1-sol')).toBe(1_000_000)
     expect(getContextWindowLimit('us.openai.gpt-6.1-terra')).toBe(1_050_000)
     expect(getContextWindowLimit('us.openai.gpt-6.2-astra')).toBe(1_050_000)
+    expect(getContextWindowLimit('global.openai.gpt-6.3-astra')).toBe(1_050_000)
     expect(getContextWindowLimit('global.openai.gpt-6.2-sol')).toBe(1_050_000)
     expect(getContextWindowLimit('in.openai.gpt-5.6-luna')).toBe(1_050_000)
   })

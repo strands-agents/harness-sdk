@@ -1,14 +1,20 @@
+import asyncio
 import collections
+import importlib
 import logging
+import re
+import sys
+import threading
 import unittest.mock
 
+import httpx
 import pydantic
 import pytest
 from google import genai
 
 import strands
 from strands.models.gemini import GeminiModel
-from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
+from strands.types.exceptions import ContextWindowOverflowException, ModelNetworkException, ModelThrottledException
 
 
 @pytest.fixture
@@ -30,11 +36,6 @@ def model(gemini_client, model_id):
     _ = gemini_client
 
     return GeminiModel(model_id=model_id)
-
-
-@pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
 
 
 @pytest.fixture
@@ -1456,6 +1457,109 @@ async def test_stream_response_empty_stream(gemini_client, model, messages, agen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "network_error",
+    [
+        httpx.ConnectError("[Errno 111] Connection refused"),
+        httpx.ReadError("connection reset"),
+        httpx.RemoteProtocolError("peer closed connection without sending complete message body"),
+        httpx.ConnectTimeout("connect timed out"),
+    ],
+)
+async def test_stream_network_error_raises_model_network_exception(gemini_client, model, messages, network_error):
+    gemini_client.aio.models.generate_content_stream.side_effect = network_error
+
+    with pytest.raises(ModelNetworkException, match=re.escape(str(network_error))) as exc_info:
+        await anext(model.stream(messages))
+
+    assert exc_info.value.__cause__ is network_error
+
+
+@pytest.mark.asyncio
+async def test_stream_network_error_while_reading_raises_model_network_exception(gemini_client, model, messages):
+    network_error = httpx.ReadError("")
+
+    async def dropped_stream():
+        yield genai.types.GenerateContentResponse(
+            candidates=[genai.types.Candidate(content=genai.types.Content(parts=[genai.types.Part(text="Hel")]))]
+        )
+        raise network_error
+
+    gemini_client.aio.models.generate_content_stream.return_value = dropped_stream()
+
+    events = []
+    with pytest.raises(ModelNetworkException, match="^ReadError$") as exc_info:
+        async for event in model.stream(messages):
+            events.append(event)
+
+    assert events == [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "Hel"}}},
+    ]
+    assert exc_info.value.__cause__ is network_error
+
+
+@pytest.mark.asyncio
+async def test_stream_aiohttp_network_error_raises_model_network_exception(gemini_client, model, messages):
+    aiohttp = pytest.importorskip("aiohttp")
+    network_error = aiohttp.ServerDisconnectedError()
+    gemini_client.aio.models.generate_content_stream.side_effect = network_error
+
+    with pytest.raises(ModelNetworkException) as exc_info:
+        await anext(model.stream(messages))
+
+    assert exc_info.value.__cause__ is network_error
+
+
+@pytest.mark.asyncio
+async def test_stream_httpx2_network_error_raises_model_network_exception(gemini_client, model, messages):
+    httpx2 = pytest.importorskip("httpx2")
+    gemini_client.aio.models.generate_content_stream.side_effect = httpx2.ConnectError("Connection refused")
+
+    with pytest.raises(ModelNetworkException, match="Connection refused"):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_aiohttp_timeouts(gemini_client, model, messages):
+    aiohttp = pytest.importorskip("aiohttp")
+    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.ConnectionTimeoutError("Connection timeout")
+    with pytest.raises(ModelNetworkException, match="Connection timeout"):
+        await anext(model.stream(messages))
+
+    gemini_client.aio.models.generate_content_stream.side_effect = aiohttp.SocketTimeoutError("Timeout on reading data")
+    with pytest.raises(aiohttp.SocketTimeoutError):
+        await anext(model.stream(messages))
+
+
+def test_network_errors_without_optional_transports():
+    gemini_module = sys.modules["strands.models.gemini"]
+    try:
+        with unittest.mock.patch.dict(sys.modules, {"httpx2": None, "aiohttp": None}):
+            importlib.reload(gemini_module)
+            assert gemini_module._NETWORK_ERRORS == (
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+                httpx.ConnectTimeout,
+            )
+            assert gemini_module._CONNECT_TIMEOUTS == ()
+    finally:
+        importlib.reload(gemini_module)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport_error", [httpx.ReadTimeout("timed out"), httpx.UnsupportedProtocol("unsupported scheme")]
+)
+async def test_stream_non_network_transport_error_propagates(gemini_client, model, messages, transport_error):
+    gemini_client.aio.models.generate_content_stream.side_effect = transport_error
+
+    with pytest.raises(type(transport_error)):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
 async def test_stream_response_throttled_exception(gemini_client, model, messages):
     """Regression test for https://github.com/strands-agents/harness-sdk/issues/3226.
 
@@ -1556,6 +1660,16 @@ async def test_structured_output(gemini_client, model, messages, model_id, weath
 
 
 @pytest.mark.asyncio
+async def test_structured_output_network_error_raises_model_network_exception(
+    gemini_client, model, messages, weather_output
+):
+    gemini_client.aio.models.generate_content.side_effect = httpx.ConnectError("Connection refused")
+
+    with pytest.raises(ModelNetworkException, match="Connection refused"):
+        await anext(model.structured_output(type(weather_output), messages))
+
+
+@pytest.mark.asyncio
 async def test_structured_output_throttled_exception(gemini_client, model, messages, weather_output):
     """Regression test for https://github.com/strands-agents/harness-sdk/issues/5980.
 
@@ -1652,7 +1766,6 @@ async def test_stream_request_with_gemini_tools(gemini_client, messages, model_i
     exp_request = {
         "config": {
             "tools": [
-                {"function_declarations": []},
                 {"google_search": {}},
             ]
         },
@@ -1660,6 +1773,43 @@ async def test_stream_request_with_gemini_tools(gemini_client, messages, model_i
         "model": model_id,
     }
     gemini_client.aio.models.generate_content_stream.assert_called_with(**exp_request)
+
+
+@pytest.mark.parametrize(
+    "gemini_tool",
+    [
+        genai.types.Tool(google_search=genai.types.GoogleSearch()),
+        genai.types.Tool(code_execution=genai.types.ToolCodeExecution()),
+    ],
+)
+@pytest.mark.parametrize("tool_specs", [None, []])
+def test_format_request_tools_gemini_tools_only_has_no_empty_function_declarations(model_id, gemini_tool, tool_specs):
+    model = GeminiModel(model_id=model_id, gemini_tools=[gemini_tool])
+
+    tools = model._format_request_tools(tool_specs)
+
+    assert tools == [gemini_tool]
+
+
+def test_format_request_tools_function_tools_only(model, tool_spec):
+    tools = model._format_request_tools([tool_spec])
+
+    assert tools == [
+        genai.types.Tool(
+            function_declarations=[
+                genai.types.FunctionDeclaration(
+                    description=tool_spec["description"],
+                    name=tool_spec["name"],
+                    parameters_json_schema=tool_spec["inputSchema"]["json"],
+                )
+            ]
+        )
+    ]
+
+
+def test_format_request_tools_no_tools(model):
+    assert model._format_request_tools(None) is None
+    assert model._format_request_tools([]) is None
 
 
 @pytest.mark.asyncio
@@ -2383,3 +2533,80 @@ def test_format_request_keeps_a_turn_of_only_function_responses_whole(model):
     request = model._format_request([{"role": "user", "content": results}], None, None, None)
 
     assert [len(content["parts"]) for content in request["contents"]] == [2]
+
+
+def _text_response(text="hi"):
+    return genai.types.GenerateContentResponse(
+        candidates=[
+            genai.types.Candidate(
+                content=genai.types.Content(parts=[genai.types.Part(text=text)]),
+                finish_reason="STOP",
+            ),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_already_cancelled_sends_no_request(gemini_client, model, messages, alist):
+    signal = threading.Event()
+    signal.set()
+
+    assert await alist(model.stream(messages, cancel_signal=signal)) == []
+    gemini_client.aio.models.generate_content_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_while_opening_ends_without_events(gemini_client, model, messages):
+    started = asyncio.Event()
+
+    async def open_stream(**_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the request should have been cancelled")
+
+    gemini_client.aio.models.generate_content_stream = open_stream
+    signal = threading.Event()
+
+    async def collect():
+        return [event async for event in model.stream(messages, cancel_signal=signal)]
+
+    pending = asyncio.create_task(collect())
+    await started.wait()
+    signal.set()
+
+    assert await asyncio.wait_for(pending, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_between_chunks_closes_the_response(gemini_client, model, messages):
+    closed = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def chunks():
+        try:
+            yield _text_response()
+            blocked.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async def open_stream(**_kwargs):
+        return chunks()
+
+    gemini_client.aio.models.generate_content_stream = open_stream
+    signal = threading.Event()
+
+    async def collect():
+        return [event async for event in model.stream(messages, cancel_signal=signal)]
+
+    pending = asyncio.create_task(collect())
+    await blocked.wait()
+    signal.set()
+    events = await asyncio.wait_for(pending, 1)
+
+    assert events == [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "hi"}}},
+    ]
+    assert closed.is_set()

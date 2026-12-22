@@ -92,7 +92,7 @@ For structured output, or tool parameters of your own types, also add `serde` (w
 
 The default model is Claude Sonnet 4.6 on Amazon Bedrock (`global.anthropic.claude-sonnet-4-6`). It needs AWS
 credentials from the default chain (environment variables, `~/.aws` profiles, SSO or an instance role), access to the
-model, and a region (`AWS_REGION`, `us-west-2` when unset).
+model, and a region (`AWS_REGION`, `us-west-2` when unset). Profiles signed in with `aws login` work too.
 
 ### Cargo features
 
@@ -261,6 +261,29 @@ let model = OpenAIModel::bedrock_mantle(
     OpenAIModelOptions::builder().model_id("openai.gpt-oss-120b").build_options(),
     BedrockMantleConfig::builder().region("us-east-1").build(),
 )?;
+
+let mut agent = Agent::builder().model(model).build()?;
+# Ok(())
+# }
+```
+
+**Local models** (feature `openai`)
+
+Ollama, LiteLLM and other OpenAI-compatible servers work through `OpenAIModel` on `OpenAIApi::Chat`, pointed at the
+server's `/v1` base URL. Ollama ignores the key; a LiteLLM proxy with auth enabled needs one of its keys.
+
+```rust,no_run
+# #[cfg(feature = "openai")]
+# async fn example() -> strands::Result<()> {
+use strands::Agent;
+use strands::models::openai::{OpenAIApi, OpenAIClientConfig, OpenAIModel};
+
+let model = OpenAIModel::builder()
+    .api(OpenAIApi::Chat)
+    .model_id("llama3.1")
+    .api_key("ollama")
+    .client_config(OpenAIClientConfig::builder().base_url("http://localhost:11434/v1").build())
+    .build()?;
 
 let mut agent = Agent::builder().model(model).build()?;
 # Ok(())

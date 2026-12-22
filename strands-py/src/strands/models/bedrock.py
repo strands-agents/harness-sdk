@@ -26,10 +26,10 @@ from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
 from ..tools._tool_helpers import noop_tool
 from ..tools.structured_output._structured_output_context import json_object_from_message
+from ..tools.structured_output.structured_output_utils import _output_json_schema
 from ..types.content import (
     CachePoint,
     ContentBlock,
-    Message,
     Messages,
     ReasoningContentBlock,
     ReasoningProviderData,
@@ -47,11 +47,13 @@ from ._cache_points import (
     SectionTTLs,
     cache_point,
     check_section_ttls,
+    defaults_tools_point,
+    limit_cache_points,
     section_ttls,
     step_back_over_documents,
 )
 from ._defaults import resolve_config_metadata, resolve_max_tokens
-from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo, _accepts_mime_type
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
@@ -59,7 +61,7 @@ from ._native_output import (
     to_native_output_schema,
     unsupported_mechanisms,
 )
-from ._strict_schema import ensure_strict_json_schema
+from ._strict_schema import ensure_strict_json_schema, find_unsupported_strict_keywords
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
@@ -69,7 +71,7 @@ from ._thinking_binding import (
     thinking_with_drop_block,
 )
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
+from .model import _CANCEL_POLL_INTERVAL, BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +100,10 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
 
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
+
+# Bedrock reports this substring when a model rejects tool use over streaming Converse
+# but accepts it over unary Converse (e.g. Llama), tracked in #4857 / #5445.
+_STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE = "doesn't support tool use in streaming mode"
 
 # Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
 _CONTENT_FILTER_STREAM_ERROR_MESSAGE = "Output blocked by content filtering policy"
@@ -272,7 +278,7 @@ def _clear_skip_count_tokens_cache() -> None:
 
 def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str, Any]:
     """Build the Converse outputConfig that constrains the response to the output model's schema."""
-    schema = to_native_output_schema(structured_output_model.model_json_schema())
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     return {
         "textFormat": {
             "type": "json_schema",
@@ -368,9 +374,6 @@ T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_READ_TIMEOUT = 120
 
-# How often the consumer side checks a cancellation signal while waiting for the next event.
-_CANCEL_POLL_INTERVAL = 0.05
-
 
 def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:
     """Return the request with stale thinking blocks dropped, or None if it cannot change."""
@@ -383,6 +386,20 @@ def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:
     if THINKING_BINDING_BETA not in betas:
         betas.append(THINKING_BINDING_BETA)
     return {**request, "additionalModelRequestFields": {**fields, "anthropic_beta": betas, "thinking": thinking}}
+
+
+def _strict_input_schema(tool_name: str, input_schema: dict[str, Any]) -> dict[str, Any]:
+    """Return the strict-mode copy of a tool's input schema, warning when it keeps keywords strict mode rejects."""
+    strict_schema = ensure_strict_json_schema(input_schema)
+    unsupported = find_unsupported_strict_keywords(strict_schema)
+    if unsupported:
+        # Caller depth varies, so stacklevel=1 pins dedup to this line (once per tool and keyword set).
+        warnings.warn(
+            f"tool=<{tool_name}>, keywords=<{','.join(unsupported)}> | tool schema uses keywords bedrock strict mode"
+            " rejects, request may fail",
+            stacklevel=1,
+        )
+    return strict_schema
 
 
 def _is_cache_points_refusal(error: ClientError) -> bool:
@@ -417,6 +434,32 @@ def _request_without_cache_points(request: dict[str, Any]) -> dict[str, Any] | N
     if tools is not None:
         stripped["toolConfig"] = {**tool_config, "tools": [tool for tool in tools if "cachePoint" not in tool]}
     return stripped
+
+
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
+    """Drop cache point blocks over the request's limit, the earliest first.
+
+    Each point is a block of its own, so dropping one removes the block. The lists are replaced, never changed.
+    """
+    tool_config = request.get("toolConfig") or {}
+    messages = request["messages"]
+    limited = limit_cache_points(
+        [list(tool_config.get("tools") or []), list(request.get("system") or []), *(m["content"] for m in messages)],
+        2,
+        lambda block: "cachePoint" in block,
+        lambda block: block["cachePoint"].get("ttl"),
+        lambda block: None,
+        default_tools_point=default_tools_point,
+    )
+    if limited is None:
+        return
+    if tool_config.get("tools"):
+        request["toolConfig"] = {**tool_config, "tools": limited[0]}
+    if request.get("system"):
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} for message, content in zip(messages, limited[2:], strict=True)
+    ]
 
 
 class BedrockModel(Model):
@@ -465,6 +508,9 @@ class BedrockModel(Model):
             model_id: The Bedrock model ID (e.g., "global.anthropic.claude-sonnet-4-6")
             include_tool_result_status: Flag to include status field in tool results.
                 True includes status, False removes status, "auto" determines based on model_id. Defaults to "auto".
+            request_metadata: Key-value metadata to attach to the request for cost tracking and attribution.
+                Appears in model invocation logs when invocation logging is enabled.
+                See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
             service_tier: Service tier for the request, controlling the trade-off between latency and cost.
                 Valid values: "default" (standard), "priority" (faster, premium), "flex" (cheaper, slower).
                 Please check https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html for
@@ -474,11 +520,17 @@ class BedrockModel(Model):
             strict_tools: Flag to enable structured output enforcement on tool definitions.
                 When True, adds strict: true to each tool spec and automatically injects
                 "additionalProperties": false into all object types in tool input schemas.
+                Numeric, length and array size bounds (minimum/maximum, exclusiveMinimum/exclusiveMaximum,
+                multipleOf, minLength/maxLength, maxItems, minItems above 1) are moved into the
+                field's description in the copy sent to Bedrock. A @tool function still enforces the bounds
+                declared with Field(...), on a parameter or inside a Pydantic model it takes, when it validates
+                its input. Bounds that only a JSON schema carries, such as a tool's explicit inputSchema or an
+                MCP tool's schema, are not validated by the SDK, so for those they become a hint to the model.
                 Bedrock's strict mode compiles tool schemas into a constrained-decoding grammar and
-                restricts which JSON Schema features tool input schemas may use (for example, "oneOf"
-                is unsupported and optional parameters are capped across all tools in the request).
-                A schema that uses an unsupported feature fails at request time with a
-                ValidationException.
+                restricts which other JSON Schema features tool input schemas may use (for example, "oneOf"
+                and tuples via "prefixItems" are unsupported and optional parameters are capped across all
+                tools in the request). A schema that uses an unsupported feature fails at request time with a
+                ValidationException; the SDK warns first for "prefixItems" or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)
@@ -505,6 +557,7 @@ class BedrockModel(Model):
         max_tokens: int | None
         model_id: str
         include_tool_result_status: Literal["auto"] | bool | None
+        request_metadata: dict[str, str] | None
         service_tier: str | None
         stop_sequences: list[str] | None
         streaming: bool | None
@@ -528,6 +581,7 @@ class BedrockModel(Model):
         Args:
             boto_session: Boto Session to use when calling the Bedrock Model.
             boto_client_config: Configuration to use when creating the Bedrock-Runtime Boto Client.
+                A `read_timeout` left unset falls back to the SDK default of 120 seconds.
             region_name: AWS region to use for the Bedrock service.
                 Defaults to the AWS_REGION environment variable if set, or "us-west-2" if not set.
             endpoint_url: Custom endpoint URL for VPC endpoints (PrivateLink)
@@ -545,6 +599,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
+        self._streaming_tool_use_unsupported_model_id: str | None = None
         self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
@@ -560,10 +615,15 @@ class BedrockModel(Model):
             else:
                 new_user_agent = "strands-agents"
 
-            client_config = boto_client_config.merge(
-                BotocoreConfig(
-                    user_agent_extra=new_user_agent,
-                    **({"signature_version": UNSIGNED} if api_key else {}),
+            # merge() only carries over options the caller set, so an explicit read_timeout (None included) wins.
+            client_config = (
+                BotocoreConfig(read_timeout=DEFAULT_READ_TIMEOUT)
+                .merge(boto_client_config)
+                .merge(
+                    BotocoreConfig(
+                        user_agent_extra=new_user_agent,
+                        **({"signature_version": UNSIGNED} if api_key else {}),
+                    )
                 )
             )
         else:
@@ -592,26 +652,34 @@ class BedrockModel(Model):
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Reports server-side summary as off, how Converse caches the model, and the reasoning it takes back.
+        """Reports server-side summary as off, Converse caching, reasoning, and text document aliases.
 
         Claude-signed reasoning is taken back on a Claude model id, and on a model id that names no vendor, such as an
         application inference profile ARN. Reasoning produced through such an id is not tagged, so it is not kept from
-        other vendors. A ``model_info`` override still wins over all of these.
+        other vendors. JSON and XML documents are accepted whenever the model accepts plain text because Converse
+        receives them with the ``txt`` format. A ``model_info`` override still wins over all of these.
         """
         # A foundation-model or system profile ARN ends in a vendor-qualified id; an application profile's does not.
         model_id = self.config.get("model_id")
         names_no_vendor = isinstance(model_id, str) and "." not in model_id.rsplit("/", 1)[-1]
-        reasoning = ModelCapabilities(
-            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None
-        )
         info = super().model_info
+        accepted_mime_types = info.capabilities.accepted_mime_types
+        accepted_mime_types_with_text_aliases = (
+            tuple(dict.fromkeys((*accepted_mime_types, "application/json", "application/xml")))
+            if accepted_mime_types is not None and _accepts_mime_type(info, "text/plain")
+            else None
+        )
+        capabilities = ModelCapabilities(
+            reasoning_provider="anthropic" if self._names_anthropic() or names_no_vendor else None,
+            accepted_mime_types=accepted_mime_types_with_text_aliases,
+        )
         return ModelInfo.merge(
             info,
             SERVER_SIDE_SUMMARY_OFF,
             None
             if self._takes_gpt_cache_points(info)
             else _converse_cache_model_info(str(self.config.get("model_id", ""))),
-            ModelInfo(capabilities=reasoning),
+            ModelInfo(capabilities=capabilities),
             self.config.get("model_info"),
         )
 
@@ -773,6 +841,7 @@ class BedrockModel(Model):
             "messages": formatted_messages,
             "system": self._apply_system_cache_ttl(system_blocks),
             **({"serviceTier": {"type": self.config["service_tier"]}} if self.config.get("service_tier") else {}),
+            **({"requestMetadata": self.config["request_metadata"]} if self.config.get("request_metadata") else {}),
             **(
                 {
                     "toolConfig": {
@@ -783,7 +852,11 @@ class BedrockModel(Model):
                                         "name": tool_spec["name"],
                                         "description": tool_spec["description"],
                                         "inputSchema": (
-                                            {"json": ensure_strict_json_schema(tool_spec["inputSchema"]["json"])}
+                                            {
+                                                "json": _strict_input_schema(
+                                                    tool_spec["name"], tool_spec["inputSchema"]["json"]
+                                                )
+                                            }
                                             if self.config.get("strict_tools")
                                             else tool_spec["inputSchema"]
                                         ),
@@ -824,6 +897,12 @@ class BedrockModel(Model):
             ),
             "inferenceConfig": inference_config,
         }
+        # Before additional_args, whose objects belong to the caller and are sent as written.
+        _limit_cache_points(
+            request,
+            bool(tools_cache_point)
+            and defaults_tools_point(self.config.get("cache_config"), self.config.get("cache_tools")),
+        )
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
         return request
@@ -892,6 +971,17 @@ class BedrockModel(Model):
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
         record_stale_thinking(self._stale_thinking, replayed)
         return response
+
+    def _send_request(
+        self,
+        converse_method: Callable[..., Any],
+        request: dict[str, Any],
+        structured_output_model: type[BaseModel] | None,
+    ) -> Any:
+        """Send the request, routing structured output through its mechanism fallback."""
+        if structured_output_model is None:
+            return self._converse(converse_method, request)
+        return self._converse_structured_output(converse_method, request, structured_output_model)
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Send the request, resending it once without cache points when Converse refuses every cache point.
@@ -1000,8 +1090,8 @@ class BedrockModel(Model):
         An explicitly set ``cache_config.tools_ttl`` drives the point, mirroring ``system_prompt_ttl`` - a TTL
         string sets the tools section's own duration, True derives it from ``cache_config.ttl``, and False
         disables it; a section that carries no TTL of its own inherits ``cache_config.ttl``. When ``tools_ttl``
-        is left unset (None), the deprecated model-level ``cache_tools`` drives the point instead so existing
-        configurations keep working unchanged.
+        is left unset (None), the deprecated model-level ``cache_tools`` drives the point if it is set, so existing
+        configurations keep working unchanged; otherwise the tools are cached as with True.
 
         Returns:
             A single-element list containing the cache point block, or an empty list when tool caching is off.
@@ -1021,11 +1111,10 @@ class BedrockModel(Model):
                 )
             return []
 
-        if cache_config is None or cache_config.tools_ttl is None:
+        if cache_config is None or (cache_config.tools_ttl is None and self.config.get("cache_tools")):
             return self._build_deprecated_cache_tools_point(cache_config)
 
-        tools_ttl = cache_config.tools_ttl
-        if tools_ttl is False or self._cache_strategy != "anthropic":
+        if cache_config.tools_ttl is False or self._cache_strategy != "anthropic":
             return []
 
         return [{"cachePoint": cache_point(self._section_ttls().tools)}]
@@ -1033,7 +1122,7 @@ class BedrockModel(Model):
     def _build_deprecated_cache_tools_point(self, cache_config: CacheConfig | None) -> list[dict[str, Any]]:
         """Build the tools cache point from the deprecated model-level ``cache_tools`` option.
 
-        Reached only when ``cache_config.tools_ttl`` is unset; an explicit ``tools_ttl`` supersedes this path.
+        Reached when ``cache_tools`` stands in for an unset ``cache_config.tools_ttl``, or without a ``cache_config``.
 
         Returns:
             A single-element list containing the cache point block, or an empty list when ``cache_tools`` is off.
@@ -1265,9 +1354,8 @@ class BedrockModel(Model):
         Returns:
             Index of the last user message with text/image content, or None if not found
         """
-        idx: int
-        msg: Message
-        for idx, msg in reversed(list(enumerate(messages))):
+        for idx in reversed(range(len(messages))):
+            msg = messages[idx]
             if msg["role"] == "user" and any("text" in cb or "image" in cb for cb in msg.get("content", [])):
                 return idx
         return None
@@ -1610,7 +1698,7 @@ class BedrockModel(Model):
             if "name" in document:
                 result["name"] = document["name"]
             if "format" in document:
-                result["format"] = document["format"]
+                result["format"] = "txt" if document["format"] in ("json", "xml") else document["format"]
 
             # Handle source - supports bytes or location
             if "source" in document:
@@ -1707,7 +1795,12 @@ class BedrockModel(Model):
                         formatted_content.append({"text": json.dumps(tool_result_content["json"])})
                     else:
                         # Handle json field since not in ContentBlock but valid in ToolResultContent
-                        formatted_content.append({"json": _strip_blank_json_keys(tool_result_content["json"])})
+                        json_value = _strip_blank_json_keys(tool_result_content["json"])
+                        # Bedrock's ToolResultContentBlock.json must be an object; wrap anything else
+                        # under the same "$value" key the TypeScript SDK uses for array results.
+                        if not isinstance(json_value, dict):
+                            json_value = {"$value": json_value}
+                        formatted_content.append({"json": json_value})
                 else:
                     formatted_message_content = self._format_request_message_content(
                         cast(ContentBlock, tool_result_content)
@@ -2063,12 +2156,35 @@ class BedrockModel(Model):
 
             logger.debug("invoking model")
             streaming = self.config.get("streaming", True)
-            converse_method = self.client.converse_stream if streaming else self.client.converse
+            if streaming and self._streaming_tool_use_unsupported_model_id == model_id:
+                logger.debug(
+                    "model_id=<%s> | streaming tool use previously rejected, using unary converse",
+                    model_id,
+                )
+                streaming = False
 
             def send(request: dict[str, Any]) -> Any:
-                if structured_output_model is None:
-                    return self._converse(converse_method, request)
-                return self._converse_structured_output(converse_method, request, structured_output_model)
+                nonlocal streaming
+                converse_method = self.client.converse_stream if streaming else self.client.converse
+                try:
+                    return self._send_request(converse_method, request, structured_output_model)
+                except ClientError as error:
+                    error_details = error.response.get("Error", {})
+                    if not (
+                        streaming
+                        and error_details.get("Code") == "ValidationException"
+                        and _STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE in error_details.get("Message", "")
+                    ):
+                        raise
+
+                logger.warning(
+                    "model_id=<%s> | streaming tool use unsupported, falling back to unary converse",
+                    model_id,
+                )
+                # The rejection itself shows streaming tool use is unsupported, so remember it before the retry.
+                self._streaming_tool_use_unsupported_model_id = model_id
+                streaming = False
+                return self._send_request(self.client.converse, request, structured_output_model)
 
             try:
                 response = send(request)

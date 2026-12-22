@@ -14,6 +14,7 @@ export {
   type TasksConfig,
   type McpConnectionState,
   McpClient,
+  McpStartupTimeoutError,
   McpTaskCancelledError,
   McpTaskFailedError,
 } from './client.js'

@@ -1,17 +1,19 @@
 import os
 import tempfile
-import time
 import uuid
+import warnings
 from urllib.parse import urlparse
 
 import openai as openai_sdk
 import pydantic
 import pytest
+from tenacity import Retrying, retry_if_exception_type, retry_if_result, stop_after_delay, wait_fixed
 
 import strands
 from strands import Agent, tool
 from strands.models.openai import OpenAIModel
 from strands.types.exceptions import ContextWindowOverflowException
+from tests_integ.conftest import retry_on_flaky
 from tests_integ.models import providers
 from tests_integ.models.providers import _openai_responses_available
 
@@ -94,21 +96,41 @@ def openai_vector_store():
         f.flush()
         file_obj = client.files.create(file=open(f.name, "rb"), purpose="assistants")
 
-    vector_store = client.vector_stores.create(name="test-builtin-tools")
+    vector_store_id = None
     try:
-        client.vector_stores.files.create(vector_store_id=vector_store.id, file_id=file_obj.id)
+        vector_store_id = client.vector_stores.create(name="test-builtin-tools").id
+        # A just-created store can briefly 404 when a file is attached to it.
+        retry_not_found = Retrying(
+            retry=retry_if_exception_type(openai_sdk.NotFoundError),
+            stop=stop_after_delay(30),
+            wait=wait_fixed(1),
+            reraise=True,
+        )
+        retry_not_found(client.vector_stores.files.create, vector_store_id=vector_store_id, file_id=file_obj.id)
 
-        for _ in range(30):
-            if client.vector_stores.retrieve(vector_store.id).file_counts.completed > 0:
-                break
-            time.sleep(1)
-        else:
-            pytest.fail("vector store file did not finish indexing within 30s")
+        wait_until_indexed = Retrying(
+            retry=retry_if_exception_type(openai_sdk.NotFoundError)
+            | retry_if_result(lambda vs_file: vs_file.status == "in_progress"),
+            stop=stop_after_delay(120),
+            wait=wait_fixed(1),
+            retry_error_callback=lambda state: state.outcome.result(),
+        )
+        vs_file = wait_until_indexed(client.vector_stores.files.retrieve, file_obj.id, vector_store_id=vector_store_id)
+        assert vs_file.status != "in_progress", "vector store file indexing timed out after 120s"
+        assert vs_file.status == "completed", (
+            f"vector store file indexing ended as {vs_file.status!r}, last_error={vs_file.last_error!r}"
+        )
 
-        yield vector_store.id
+        yield vector_store_id
     finally:
-        client.vector_stores.delete(vector_store.id)
-        client.files.delete(file_obj.id)
+        # Delete each resource on its own so one failure can't leak the other or mask a setup error.
+        for delete, resource_id in [(client.vector_stores.delete, vector_store_id), (client.files.delete, file_obj.id)]:
+            if resource_id is None:
+                continue
+            try:
+                delete(resource_id)
+            except openai_sdk.OpenAIError as e:
+                warnings.warn(f"failed to delete OpenAI test resource {resource_id}: {e!r}", stacklevel=1)
 
 
 @pytest.fixture(scope="module")
@@ -340,6 +362,11 @@ def test_responses_caches_the_system_prompt_on_gpt_6_2():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+@retry_on_flaky(
+    "OpenAI web_search occasionally leaks raw internal citation markers in text without emitting "
+    "url_citation annotations, or cites only pages other than strandsagents.com.",
+    retry_on=["citationsContent", "web_search cited no strandsagents.com URL"],
+)
 def test_responses_builtin_tool_web_search():
     """Test that web_search produces text with citation content."""
     model = OpenAIResponsesModel(
@@ -352,17 +379,20 @@ def test_responses_builtin_tool_web_search():
     result = agent("Search https://strandsagents.com/ and tell me what Strands Agents is.")
     content = result.message["content"][0]
 
-    assert "citationsContent" in content
+    assert "citationsContent" in content, f"expected citationsContent in response block, got keys {list(content)}"
     citations = content["citationsContent"]["citations"]
 
     def _is_strands_host(url: str) -> bool:
         host = urlparse(url).hostname or ""
         return host == "strandsagents.com" or host.endswith(".strandsagents.com")
 
-    assert any(_is_strands_host(c["location"]["web"]["url"]) for c in citations)
+    urls = [c["location"]["web"]["url"] for c in citations]
+    assert urls and all(urlparse(url).scheme in ("http", "https") for url in urls), f"malformed citation URLs: {urls}"
+    assert any(_is_strands_host(url) for url in urls), f"web_search cited no strandsagents.com URL: {urls}"
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+@pytest.mark.timeout(300)
 def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
     model = OpenAIResponsesModel(
@@ -378,7 +408,7 @@ def test_responses_builtin_tool_file_search(openai_vector_store):
 
     result = agent("What is the secret code?")
     text = result.message["content"][0]["text"]
-    assert "ALPHA-7742" in text
+    assert "ALPHA-7742" in text, f"file_search answer missing ALPHA-7742: {text!r}"
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")

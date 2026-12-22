@@ -19,6 +19,7 @@ import { createMockAgent } from '../../../__fixtures__/agent-helpers.js'
 import { collectGenerator } from '../../../__fixtures__/model-test-helpers.js'
 import { NotASandboxLocalEnvironment } from '../../../sandbox/not-a-sandbox-local-environment.js'
 import type { Sandbox } from '../../../sandbox/base.js'
+import { ensureStrictJsonSchema } from '../../../models/strict-schema.js'
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
@@ -59,7 +60,9 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'alpha\nbeta\n')
       const out = await reader.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\talpha\n     2\tbeta\n     3\t')
+      expect(out).toBe('     1\talpha\n     2\tbeta')
+      writeFileSync(filePath, 'a\n\nb\n\n')
+      expect(await reader.invoke({ path: filePath }, ctx)).toBe('     1\ta\n     2\t\n     3\tb\n     4\t')
     })
 
     it('offset and limit page through the file', async () => {
@@ -73,7 +76,24 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'one\ntwo\n')
       const out = await reader.invoke({ path: filePath, offset: 100 }, ctx)
-      expect(out).toBe('[File has 3 lines; offset 100 is past the end.]')
+      expect(out).toBe('[File has 2 lines; offset 100 is past the end.]')
+    })
+
+    it('limit reaching the last line has no notice', async () => {
+      // guards against a trailing newline counting as a line left to read (#6097)
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, 'alpha\nbeta\n')
+      const out = await reader.invoke({ path: filePath, limit: 2 }, ctx)
+      expect(out).toBe('     1\talpha\n     2\tbeta')
+      writeFileSync(filePath, 'x\n'.repeat(2000))
+      expect(await reader.invoke({ path: filePath }, ctx)).toMatch(/\n {2}2000\tx$/)
+    })
+
+    it('empty file reports empty', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, '')
+      const out = await reader.invoke({ path: filePath }, ctx)
+      expect(out).toBe(`[File ${filePath} is empty.]`)
     })
   })
 
@@ -172,7 +192,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'data.csv')
       writeFileSync(filePath, 'a,b\n1,2\n')
       const out = await reader.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\ta,b\n     2\t1,2\n     3\t')
+      expect(out).toBe('     1\ta,b\n     2\t1,2')
     })
 
     it.each([
@@ -214,7 +234,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'alpha\nbeta\n')
       const out = await readerTextOnly.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\talpha\n     2\tbeta\n     3\t')
+      expect(out).toBe('     1\talpha\n     2\tbeta')
     })
   })
 
@@ -232,7 +252,13 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
     it('rejects a window exceeding maxBytes', async () => {
       const filePath = join(tmpPath, 'big.txt')
       writeFileSync(filePath, 'x'.repeat(1_048_576 + 1))
-      await expect(reader.invoke({ path: filePath }, ctx)).rejects.toThrow('exceeding the 1048576-byte limit')
+      await expect(reader.invoke({ path: filePath }, ctx)).rejects.toThrow(
+        /^Line 1 of .* exceeding the 1048576-byte limit, so read cannot return/
+      )
+      writeFileSync(filePath, ('x'.repeat(600_000) + '\n').repeat(2))
+      await expect(reader.invoke({ path: filePath }, ctx)).rejects.toThrow(
+        '(2 lines), exceeding the 1048576-byte limit. Reduce `limit`'
+      )
     })
 
     it('rejects an oversize image', async () => {
@@ -292,7 +318,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'bom.txt')
       writeFileSync(filePath, concat(new Uint8Array([0xef, 0xbb, 0xbf]), text('hello\n')))
       const out = await reader.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\t\uFEFFhello\n     2\t')
+      expect(out).toBe('     1\t\uFEFFhello')
     })
 
     it('raises a clear error', async () => {
@@ -333,14 +359,14 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'hello\n')
       const out = await read.invoke({ path: filePath }, toolContext())
-      expect(out).toBe('     1\thello\n     2\t')
+      expect(out).toBe('     1\thello')
     })
 
     it('bound sandbox does not require context', async () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'hello\n')
       const out = await reader.invoke({ path: filePath })
-      expect(out).toBe('     1\thello\n     2\t')
+      expect(out).toBe('     1\thello')
     })
 
     it('unbound sandbox requires context', async () => {
@@ -366,5 +392,22 @@ describe('makeRead description', () => {
 
   it('explicit description wins', () => {
     expect(makeRead({ media: false, description: 'Custom.' }).toolSpec.description).toBe('Custom.')
+  })
+})
+
+describe('read strict schema', () => {
+  it('moves the offset and limit bounds into their descriptions', () => {
+    const strict = ensureStrictJsonSchema(read.toolSpec.inputSchema!) as {
+      properties: Record<string, unknown>
+    }
+
+    expect(strict.properties['offset']).toStrictEqual({
+      type: 'integer',
+      description: '1-indexed line to start from. Defaults to the first line. Text files only.\n\n{minimum: 1}',
+    })
+    expect(strict.properties['limit']).toStrictEqual({
+      type: 'integer',
+      description: 'Maximum number of lines to return. Defaults to 2000. Text files only.\n\n{minimum: 1}',
+    })
   })
 })

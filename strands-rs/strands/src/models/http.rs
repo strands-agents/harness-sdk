@@ -26,13 +26,32 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eventsource_stream::{EventStreamError, Eventsource};
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use super::model::BoxStream;
+use crate::cancel::CancelSignal;
 use crate::error::{BoxError, is_connection_refused};
 use crate::retry::{Sleeper, TokioSleeper};
 use crate::types::JsonValue;
+
+/// The next item from `events`, or `None` once `cancel` fires.
+///
+/// `None` means the caller should drop `events`, which closes the request. `Some(None)` means the
+/// stream ended. A caller with no signal gets the next item unchanged.
+pub(crate) async fn next_or_cancelled<S>(events: &mut S, cancel: Option<&CancelSignal>) -> Option<Option<S::Item>>
+where
+    S: Stream + Unpin,
+{
+    let Some(cancel) = cancel else {
+        return Some(events.next().await);
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        event = events.next() => Some(event),
+    }
+}
 
 /// Retries after the first attempt when the provider config sets none (the SDK default).
 pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;

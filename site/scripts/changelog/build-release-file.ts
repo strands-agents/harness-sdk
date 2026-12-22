@@ -19,9 +19,8 @@ function fileNameFor(sdk: string, language: string | undefined, version: string)
 }
 
 /**
- * Path of a release's changelog file relative to a changelog root
- * (`site/src/content` on main, or a `data/changelog` checkout), or null if the
- * tag is out of scope.
+ * Path of a release's changelog file relative to the root of a
+ * `data/changelog` checkout, or null if the tag is out of scope.
  */
 export function releaseFilePath(repo: string, tag: string): string | null {
   const meta = tagToMeta(repo, tag)

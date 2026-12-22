@@ -133,6 +133,11 @@ It does **not** cover an `"auto"` that states a fact rather than selecting an im
 `ModelCapabilities.prompt_caching="auto"` describes how a given model caches; it is a property of that model, not a
 choice the SDK re-makes between releases.
 
+It also does **not** cover snapshot presets (`take_snapshot(preset="session")`). A snapshot preset's documented
+contract is its field list: callers rely on it to know what `load_snapshot` overwrites, and SDK code such as the A2A
+executor loads it on the user's behalf. Adding or removing a field is a breaking change. The Python `session` preset
+leaves out `system_prompt` on purpose; see [strands-py/docs/DIVERGENCES.md](../strands-py/docs/DIVERGENCES.md).
+
 ### Policy
 
 The SDK may change what a preset or `"auto"` setting expands to in a **minor** release. Patch releases may only fix the

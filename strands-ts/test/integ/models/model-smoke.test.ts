@@ -32,7 +32,6 @@ const rows: [SmokeProvider, string, number][] = [
   [smoke.gemini, 'gemini-4-neon', 1_048_576],
   [smoke.gemini, 'gemini-4-hydrogen', 1_048_576],
   [smoke.gemini, 'gemini-4-carbon', 1_048_576],
-  [smoke.gemini, 'gemini-4-argon', 1_048_576],
   [smoke.gemini, 'gemini-3.8-flash', 1_048_576],
   [smoke.bedrock, 'us.xai.grok-4.7', 524_288],
   [smoke.bedrock, 'mistral.mistral-large-3-675b-instruct', 256_000],

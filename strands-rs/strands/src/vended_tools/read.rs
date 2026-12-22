@@ -198,7 +198,10 @@ fn numbered_window(
     limit: Option<u64>,
     max_bytes: usize,
 ) -> Result<String, ToolError> {
-    let lines: Vec<&str> = content.split('\n').collect();
+    let lines: Vec<&str> = content.split_terminator('\n').collect();
+    if lines.is_empty() {
+        return Ok(format!("[File {path} is empty.]"));
+    }
     let start = offset.map_or(0, |offset| usize::try_from(offset - 1).unwrap_or(usize::MAX));
     let count = usize::try_from(limit.unwrap_or(READ_DEFAULT_LIMIT)).unwrap_or(usize::MAX);
     let end = start.saturating_add(count).min(lines.len());
@@ -211,6 +214,12 @@ fn numbered_window(
         ));
     }
     let window_bytes = window.iter().map(|line| line.len()).sum::<usize>() + window.len() - 1;
+    if window_bytes > max_bytes && window.len() == 1 {
+        return Err(ToolError::msg(format!(
+            "Line {} of {path} is {window_bytes} bytes, exceeding the {max_bytes}-byte limit, so read cannot return it. If a shell tool is available, use it to read part of the line.",
+            start + 1
+        )));
+    }
     if window_bytes > max_bytes {
         return Err(ToolError::msg(format!(
             "Read window from {path} is {window_bytes} bytes ({} lines), exceeding the {max_bytes}-byte limit. Reduce `limit` or shift `offset` to read a smaller slice.",
