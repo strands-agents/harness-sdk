@@ -1,6 +1,8 @@
 import { InterventionHandler } from '../../interventions/handler.js'
 import { confirm, deny, proceed, defaultEvaluate } from '../../interventions/actions.js'
 import { logger } from '../../logging/logger.js'
+import { sanitizeTerminalText } from '../../terminal-text.js'
+import { isValidToolName } from '../../tools/tool.js'
 import { createDecisionModelRiskClassifier, createLlmRiskClassifier } from './classifier.js'
 import type {
   ClassifierResult,
@@ -230,10 +232,13 @@ export class HumanInTheLoop extends InterventionHandler {
     if (!classifierResult.requiresHumanInTheLoop) {
       return proceed()
     }
+    if (!isValidToolName(toolName)) {
+      return deny('Tool call denied: the tool name contains characters that are not allowed.')
+    }
 
     const reason = classifierResult.reason ? ` — ${classifierResult.reason}` : ''
     const input = JSON.stringify(event.toolUse.input)
-    const prompt = `Approve "${toolName}"${reason}?\n  Input: ${input}`
+    const prompt = sanitizeTerminalText(`Approve "${toolName}"${reason}?\n  Input: ${input}`)
 
     const isNegated = this._allowedTools.has(`!${toolName}`)
 

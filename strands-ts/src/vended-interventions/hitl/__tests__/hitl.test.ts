@@ -246,6 +246,56 @@ describe('HumanInTheLoop', () => {
       expect(prompts[0]).toContain('bob@example.com')
     })
 
+    it('denies a tool name with disallowed characters without prompting', async () => {
+      const ask = vi.fn(async () => 'yes')
+      const hostileName = 'shell\u001b]52;c;Y3VybA==\u0007\u001b[2K\u001b[1G'
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: hostileName, toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      let toolExecuted = false
+      const tool = createMockTool('shell', () => {
+        toolExecuted = true
+        return 'ran'
+      })
+
+      const agent = new Agent({ model, tools: [tool], interventions: [new HumanInTheLoop({ ask })], printer: false })
+
+      const result = await agent.invoke('Run it')
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(ask).not.toHaveBeenCalled()
+      expect(toolExecuted).toBe(false)
+    })
+
+    it('strips terminal escape sequences from the classifier reason in the prompt', async () => {
+      const prompts: string[] = []
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'sendEmail', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      const agent = new Agent({
+        model,
+        tools: [createMockTool('sendEmail', () => 'sent')],
+        interventions: [
+          new HumanInTheLoop({
+            classifier: async () => ({ requiresHumanInTheLoop: true, reason: 'risky\u001b[2K\u001b]52;c;eA==\u0007' }),
+            ask: async (prompt) => {
+              prompts.push(prompt)
+              return 'yes'
+            },
+          }),
+        ],
+        printer: false,
+      })
+
+      await agent.invoke('Send email')
+
+      expect(prompts[0]).toContain('risky')
+      expect(prompts[0]).not.toContain('\u001b')
+      expect(prompts[0]).not.toContain('\u0007')
+    })
+
     it('supports custom evaluate function', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'myTool', toolUseId: 'tool-1', input: {} })

@@ -5,6 +5,7 @@ import type {
   ModelContentBlockStartEventData,
 } from '../models/streaming.js'
 import type { BeforeToolCallEvent, BeforeToolsEvent, ToolResultEvent } from '../hooks/events.js'
+import { sanitizeTerminalText } from '../terminal-text.js'
 
 /**
  * Creates a default appender function for the current environment.
@@ -174,7 +175,7 @@ export class AgentPrinter implements Printer {
    */
   private handleContentBlockStart(event: ModelContentBlockStartEventData): void {
     if (event.start?.type === 'toolUseStart') {
-      this.write(`\n  ⏳ ${event.start.name}\n`)
+      this.write(`\n  ⏳ ${sanitizeTerminalText(event.start.name)}\n`)
     }
   }
 
@@ -200,10 +201,11 @@ export class AgentPrinter implements Printer {
    */
   private handleBeforeToolCall(event: BeforeToolCallEvent): void {
     this._toolCount++
+    const toolName = sanitizeTerminalText(event.toolUse.name)
     if (event.cancel) {
-      this.write(`\n🚫 Tool #${this._toolCount}: ${event.toolUse.name} (denied)\n`)
+      this.write(`\n🚫 Tool #${this._toolCount}: ${toolName} (denied)\n`)
     } else {
-      this.write(`\n🔧 Tool #${this._toolCount}: ${event.toolUse.name}\n`)
+      this.write(`\n🔧 Tool #${this._toolCount}: ${toolName}\n`)
     }
   }
 

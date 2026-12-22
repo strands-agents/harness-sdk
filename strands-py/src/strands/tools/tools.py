@@ -12,6 +12,7 @@ from typing import Any
 
 from typing_extensions import override
 
+from .._terminal_text import sanitize_terminal_text
 from ..types._events import ToolResultEvent
 from ..types.tools import AgentTool, ToolFunc, ToolGenerator, ToolSpec, ToolUse
 
@@ -69,7 +70,7 @@ def validate_tool_use_name(tool: ToolUse) -> None:
     tool_name_len = len(tool_name)
 
     if not valid_name_pattern:
-        message = f"tool_name=<{tool_name}> | invalid tool name pattern"
+        message = f"tool_name=<{sanitize_terminal_text(tool_name)}> | invalid tool name pattern"
         logger.warning(message)
         raise InvalidToolUseNameException(message)
 
