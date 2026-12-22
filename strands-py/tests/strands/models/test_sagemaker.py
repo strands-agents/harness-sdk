@@ -153,6 +153,83 @@ def test_format_request_omits_empty_content_beside_tool_calls(model):
     assert [call["function"]["name"] for call in message["tool_calls"]] == ["lookup"]
 
 
+_IMAGE = {"image": {"format": "png", "source": {"bytes": b"image"}}}
+_IMAGE_PART = {
+    "type": "image_url",
+    "image_url": {"detail": "auto", "format": "image/png", "url": "data:image/png;base64,aW1hZ2U="},
+}
+_DOCUMENT = {"document": {"name": "report", "format": "pdf", "source": {"bytes": b"document"}}}
+_DOCUMENT_PART = {
+    "type": "file",
+    "file": {"file_data": "data:application/pdf;base64,ZG9jdW1lbnQ=", "filename": "report.pdf"},
+}
+_VIDEO = {"video": {"format": "mp4", "source": {"bytes": b"video"}}}
+_VIDEO_PART = {"type": "video_url", "video_url": {"detail": "auto", "url": "data:video/mp4;base64,dmlkZW8="}}
+
+
+@pytest.mark.parametrize(
+    ("content", "exp_content"),
+    [
+        (
+            [{"text": "Report."}, {"text": "Summarize it."}],
+            [{"type": "text", "text": "Report."}, {"type": "text", "text": "Summarize it."}],
+        ),
+        ([{"text": "Describe it."}, _IMAGE], [{"type": "text", "text": "Describe it."}, _IMAGE_PART]),
+        ([_IMAGE, {"text": "Describe it."}], [_IMAGE_PART, {"type": "text", "text": "Describe it."}]),
+        ([{"text": "Describe it."}, _DOCUMENT], [{"type": "text", "text": "Describe it."}, _DOCUMENT_PART]),
+        ([{"text": "Describe it."}, _VIDEO], [{"type": "text", "text": "Describe it."}, _VIDEO_PART]),
+    ],
+    ids=["text-text", "text-image", "image-text", "text-document", "text-video"],
+)
+def test_format_request_sends_every_content_block(model, content, exp_content):
+    """Every content block of a user message reaches the endpoint, in order.
+
+    Regression test for https://github.com/strands-agents/harness-sdk/issues/7463.
+    """
+    request = model.format_request([{"role": "user", "content": content}])
+
+    tru_messages = json.loads(request["Body"])["messages"]
+    exp_messages = [{"role": "user", "content": exp_content}]
+    assert tru_messages == exp_messages
+
+
+@pytest.mark.parametrize(
+    ("video", "exp_url"),
+    [
+        ({"format": "mp4", "source": {"bytes": b"video"}}, "data:video/mp4;base64,dmlkZW8="),
+        ({"format": "three_gp", "source": {"bytes": b"video"}}, "data:video/3gpp;base64,dmlkZW8="),
+        ({"format": "mp4", "source": {"bytes": "https://example.com/v.mp4"}}, "https://example.com/v.mp4"),
+    ],
+    ids=["bytes", "bytes-three-gp", "url-string"],
+)
+def test_format_request_message_content_video(video, exp_url):
+    """Video bytes become a base64 data URL and a URL string is sent unchanged."""
+    tru_part = SageMakerAIModel.format_request_message_content({"video": video})
+    exp_part = {"type": "video_url", "video_url": {"detail": "auto", "url": exp_url}}
+    assert tru_part == exp_part
+
+
+def test_format_request_omits_reasoning_beside_text(model):
+    """Reasoning is left out of the request while the text blocks beside it are all sent.
+
+    Regression test for https://github.com/strands-agents/harness-sdk/issues/7463.
+    """
+    tru_message = _assistant_payload(
+        model,
+        [
+            {"reasoningContent": {"reasoningText": {"text": "Thinking.", "signature": "sig"}}},
+            {"text": "First."},
+            {"text": "Second."},
+        ],
+    )
+
+    exp_message = {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "First."}, {"type": "text", "text": "Second."}],
+    }
+    assert tru_message == exp_message
+
+
 def _payload_parts(*chunks: str) -> list[dict[str, dict[str, bytes]]]:
     """Build the PayloadPart shape returned by SageMaker streaming responses."""
     return [{"PayloadPart": {"Bytes": chunk.encode("utf-8")}} for chunk in chunks]
