@@ -13,6 +13,7 @@ from strands.models.anthropic import AnthropicModel
 from strands.types.content import ContentBlock, Message
 from strands.types.exceptions import ContextWindowOverflowException
 from strands.vended_plugins.context_injector import ContextInjector
+from tests_integ.conftest import retry_on_flaky
 from tests_integ.models import providers
 
 # these tests only run if we have the anthropic api key
@@ -211,6 +212,10 @@ def test_input_and_max_tokens_exceed_context_limit(quiet_strands_logging):
         agent(messages)
 
 
+@retry_on_flaky(
+    "Anthropic may occasionally rewrite a just-written prompt-cache entry",
+    retry_on=["second turn rewrote the prefix instead of reading it"],
+)
 def test_cache_config_earns_a_read_on_the_second_turn():
     """Automatic cache-point placement produces a reusable prefix rather than rewriting it every turn."""
     # Salted so a rerun cannot read an entry an earlier run wrote, and sized past the model's cache minimum.
