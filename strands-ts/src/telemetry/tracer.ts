@@ -1374,8 +1374,8 @@ export class Tracer {
   /**
    * Resolve the span kind for model invocation (`chat`) spans from the
    * `gen_ai_chat_span_kind=<value>` opt-in token. Absent token keeps the default
-   * `INTERNAL`; `client` opts into `CLIENT`; any other value logs a warning and
-   * falls back to `INTERNAL`.
+   * `INTERNAL`; `client` opts into `CLIENT`; `internal` keeps `INTERNAL`
+   * explicitly; any other value logs a warning and falls back to `INTERNAL`.
    */
   private static _parseChatSpanKind(optInValues: Set<string>): SpanKind {
     const token = [...optInValues].find((value) => value.startsWith('gen_ai_chat_span_kind='))
@@ -1383,9 +1383,10 @@ export class Tracer {
 
     const value = token.slice('gen_ai_chat_span_kind='.length).trim().toLowerCase()
     if (value === 'client') return SpanKind.CLIENT
+    if (value === 'internal') return SpanKind.INTERNAL
 
     logger.warn(
-      `value=<${value}> | invalid gen_ai_chat_span_kind value, expected 'client', falling back to INTERNAL span kind for chat spans`
+      `value=<${value}> | invalid gen_ai_chat_span_kind value, expected 'client' or 'internal', falling back to INTERNAL span kind for chat spans`
     )
     return SpanKind.INTERNAL
   }

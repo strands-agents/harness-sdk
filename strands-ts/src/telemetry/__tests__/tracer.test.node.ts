@@ -407,6 +407,18 @@ describe('Tracer', () => {
       expect(getStartSpanKind()).toBe(SpanKind.CLIENT)
     })
 
+    it('uses INTERNAL span kind without warning when gen_ai_chat_span_kind=internal is set', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_chat_span_kind=internal')
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const tracer = new Tracer()
+
+      tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hello')] })
+
+      expect(getStartSpanKind()).toBe(SpanKind.INTERNAL)
+      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('gen_ai_chat_span_kind'))
+      warnSpy.mockRestore()
+    })
+
     it('falls back to INTERNAL and warns on an invalid gen_ai_chat_span_kind value', () => {
       vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_chat_span_kind=bogus')
       const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
