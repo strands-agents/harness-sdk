@@ -170,9 +170,10 @@ def test_lookup_model_returns_none_for_unknown_ids():
 
 
 def test_lookup_model_info_returns_the_entry_facts_and_nothing_for_unknown_ids():
+    assert lookup_model_info("claude-sonnet-4-6").limits.max_output_tokens == 128_000
     assert lookup_model_info("eu.anthropic.claude-sonnet-4-6") == ModelInfo(
         capabilities=ModelCapabilities(prompt_caching="cache_points", accepted_mime_types=_CLAUDE_MIME_TYPES),
-        limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
+        limits=ModelLimits(context_window=1_000_000, max_output_tokens=64_000),
     )
     for model_id in ("anthropic.claude-opus-5-5", "global.anthropic.claude-fable-5-2", "claude-mythos-5-2"):
         assert lookup_model_info(model_id) == ModelInfo(

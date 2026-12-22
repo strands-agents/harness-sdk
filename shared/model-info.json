@@ -32,6 +32,32 @@
         ]
       }
     },
+    "anthropic.claude-sonnet-4-6": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 64000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "defaultEffort": "high",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
+      }
+    },
     "claude-sonnet-4-20250514": {
       "limits": {
         "contextWindow": 1000000,

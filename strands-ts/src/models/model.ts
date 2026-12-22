@@ -60,22 +60,17 @@ export function resolveConfigMetadata<T extends BaseModelConfig>(config: T, mode
 
 /**
  * The `maxTokens` to send: the configured value, else the model's output ceiling from the shared model
- * info, then provider-specific facts, with the `modelInfo` override applied on top, else `undefined`. Reads the layers
- * directly rather than `Model.modelInfo` so `getConfig()` can call it.
+ * info with the `modelInfo` override applied, else `undefined`. Reads the layers directly rather than
+ * `Model.modelInfo` so `getConfig()` can call it.
  *
  * @internal
  * @param config - The stored model config
  * @param modelId - The model ID to look up
- * @param providerInfo - Provider-specific facts that override the shared model info
  * @returns The resolved `maxTokens`, or `undefined` when neither the user nor the model info says
  */
-export function resolveMaxTokens(
-  config: BaseModelConfig,
-  modelId: string,
-  providerInfo?: ModelInfo
-): number | undefined {
+export function resolveMaxTokens(config: BaseModelConfig, modelId: string): number | undefined {
   if (config.maxTokens !== undefined) return config.maxTokens
-  return ModelInfo.merge(lookupModelInfo(modelId), providerInfo, config.modelInfo).limits?.maxOutputTokens
+  return ModelInfo.merge(lookupModelInfo(modelId), config.modelInfo).limits?.maxOutputTokens
 }
 
 class CitationAccumulator {

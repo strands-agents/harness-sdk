@@ -94,13 +94,14 @@ describe('shared model info data', () => {
   })
 
   it('returns the entry facts and nothing for unknown ids', () => {
+    expect(lookupModelInfo('claude-sonnet-4-6').limits?.maxOutputTokens).toBe(128_000)
     expect(lookupModelInfo('eu.anthropic.claude-sonnet-4-6')).toEqual({
       capabilities: {
         promptCaching: 'cachePoints',
         deferredToolLoading: 'native',
         acceptedMimeTypes: CLAUDE_MIME_TYPES,
       },
-      limits: { contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      limits: { contextWindow: 1_000_000, maxOutputTokens: 64_000 },
     })
     for (const modelId of ['anthropic.claude-opus-5-5', 'global.anthropic.claude-fable-5-2', 'claude-mythos-5-2']) {
       expect(lookupModelInfo(modelId)).toEqual({
