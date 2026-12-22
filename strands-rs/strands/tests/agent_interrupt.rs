@@ -16,7 +16,8 @@ use common::{MockTool, collect, tool_use_turn, tool_uses_turn};
 use futures::StreamExt;
 use serde_json::json;
 use strands::hooks::{
-    AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent, InterruptEvent,
+    AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, BeforeToolsEvent,
+    InterruptEvent,
 };
 use strands::testing::MockModel;
 use strands::tools::{FunctionTool, ToolExecutorStrategy, ToolStream};
@@ -473,6 +474,24 @@ async fn rejects_a_resume_for_an_interrupt_that_was_already_answered() {
 
     assert_eq!(model.call_count(), call_count_after_resume);
     assert_eq!(agent.messages().len(), message_count_after_resume);
+}
+
+#[tokio::test]
+async fn rejects_a_hook_resume_with_responses_when_not_interrupted() {
+    let model = MockModel::new().with_turn("Done").with_turn("Phantom");
+    let mut agent = agent(&model, Vec::new());
+    agent.add_hook(|event: &mut AfterInvocationEvent<'_>| {
+        event.set_resume(vec![InterruptResponse::new("stale", "approved")]);
+    });
+
+    let error = agent.invoke("Test").await.unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("Received interrupt responses but agent is not in interrupt state.")
+    );
+    assert_eq!(model.call_count(), 1);
 }
 
 #[tokio::test]
@@ -1291,6 +1310,32 @@ mod restored_interrupt_state {
 
         assert_eq!(result.stop_reason(), StopReason::EndTurn);
         assert_eq!(model.call_count(), 1);
+        assert!(entries(&runs).is_empty());
+    }
+
+    #[tokio::test]
+    async fn calls_the_model_on_resume_when_a_restored_pending_tool_execution_has_no_tool_uses() {
+        let model = MockModel::new().with_turn("Hello back").with_turn("Next");
+        let runs = log();
+        let mut agent = agent_from_session(
+            json!({
+                "interrupts": {"interrupt-1": {"id": "interrupt-1", "name": "approval", "source": "hook"}},
+                "activated": true,
+                "pendingToolExecution": {
+                    "assistantMessageData": {"role": "assistant", "content": [{"text": "thinking"}]},
+                    "completedToolResults": {}
+                }
+            }),
+            &model,
+            recording_tool("recordTool", &runs, "recorded"),
+        )
+        .await;
+
+        let result = agent.invoke(respond("interrupt-1", json!("yes"))).await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(model.call_count(), 1);
+        assert_eq!(agent.invoke("Next").await.unwrap().stop_reason(), StopReason::EndTurn);
         assert!(entries(&runs).is_empty());
     }
 

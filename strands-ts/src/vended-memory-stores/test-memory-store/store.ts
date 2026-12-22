@@ -1,7 +1,7 @@
 import { v7 as uuidv7 } from 'uuid'
 
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
-import { LocalFileStorage } from '../../storage/local-file-storage.js'
+import { LocalFileStorage, skipRootPermissionCheck } from '../../storage/local-file-storage.js'
 import type { MemoryEntry, MemoryStore, MemoryStoreConfig, SearchOptions } from '../../memory/types.js'
 import type { ExtractionConfig } from '../../memory/extraction/types.js'
 import type { JSONValue } from '../../types/json.js'
@@ -240,7 +240,8 @@ export class TestMemoryStore implements MemoryStore {
     } else if (this._explicitPath !== undefined) {
       const path = await import('node:path')
       this._resolved = {
-        storage: new LocalFileStorage(path.dirname(this._explicitPath)),
+        // The parent is the caller's directory, not one this store owns, so its permissions aren't reported.
+        storage: skipRootPermissionCheck(new LocalFileStorage(path.dirname(this._explicitPath))),
         key: path.basename(this._explicitPath),
       }
     } else {

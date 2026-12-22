@@ -1469,3 +1469,24 @@ def test_redact_latest_message_skips_latest_record_with_different_role(session_m
 
     assert [m.to_message() for m in mock_repository.list_messages("test-session", "a")] == [context_message]
     assert "no stored message holds the redacted message" in caplog.text
+
+
+def test_initialize_keeps_a_restored_content_block_of_an_unrecognized_type(existing_session_manager, agent, caplog):
+    """A newer SDK version's block loads and stays in history, so the session can be resumed (#6052)."""
+    agent.agent_id = "existing-agent"
+    session_agent = SessionAgent(
+        agent_id="existing-agent",
+        state={},
+        conversation_manager_state=SlidingWindowConversationManager().get_state(),
+    )
+    existing_session_manager.session_repository.create_agent("test-session", session_agent)
+    content = [ContentBlock(text="Hello"), {"futureBlock": {"id": "1"}}]
+    existing_session_manager.session_repository.create_message(
+        "test-session", "existing-agent", SessionMessage(message={"role": "user", "content": content}, message_id=0)
+    )
+
+    with caplog.at_level("WARNING", logger="strands.types.content"):
+        existing_session_manager.initialize(agent)
+
+    assert agent.messages == [{"role": "user", "content": content}]
+    assert "block_keys=<futureBlock>" in caplog.text

@@ -82,6 +82,11 @@ class TestWrite:
         file_path = str(tmp_path / "tail.txt")
         result = await write_tool(path=file_path, content="a\nb\n", tool_context=ctx)
         assert result == f"Wrote 2 lines to {file_path}."
+        for content, expected in [("\n", "1 line"), ("a\n\n", "2 lines"), ("a\r\nb\r\n", "2 lines")]:
+            assert await write_tool(path=file_path, content=content, tool_context=ctx) == (
+                f"Wrote {expected} to {file_path}."
+            )
+            assert (tmp_path / "tail.txt").read_bytes() == content.encode()
 
     @pytest.mark.asyncio
     async def test_creates_parent_directories(self, write_tool, ctx, tmp_path):

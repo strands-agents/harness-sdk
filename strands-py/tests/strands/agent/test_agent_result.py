@@ -506,3 +506,14 @@ def test_agent_result_from_dict_handles_missing_checkpoint() -> None:
         }
     )
     assert restored.checkpoint is None
+
+
+def test_from_dict_keeps_a_content_block_of_an_unrecognized_type(caplog):
+    """A newer SDK version's block loads with a multi-agent node's result and stays in it (#6052)."""
+    message = {"role": "assistant", "content": [{"text": "done"}, {"futureBlock": {"id": "1"}}]}
+
+    with caplog.at_level("WARNING", logger="strands.types.content"):
+        result = AgentResult.from_dict({"type": "agent_result", "message": message, "stop_reason": "end_turn"})
+
+    assert result.message == message
+    assert "block_keys=<futureBlock>" in caplog.text

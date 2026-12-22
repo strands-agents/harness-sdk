@@ -33,6 +33,15 @@ export function normalizeSdkLanguages(values: string | readonly string[]): SdkLa
   return [...new Set(normalized)]
 }
 
+/** Languages a docs page documents, from its `languages` and `unsupportedLanguages` frontmatter. */
+export function documentedSdkLanguages(
+  languages: string | readonly string[] | undefined,
+  unsupportedLanguages: string | readonly string[] | undefined
+): SdkLanguage[] {
+  const unsupported = normalizeSdkLanguages(unsupportedLanguages ?? [])
+  return normalizeSdkLanguages(languages ?? DEFAULT_DOC_LANGUAGES.filter((language) => !unsupported.includes(language)))
+}
+
 export function sdkLanguageLabel(language: SdkLanguage): SdkLanguageLabel {
   return SDK_LANGUAGE_LABELS[language]
 }
@@ -40,18 +49,6 @@ export function sdkLanguageLabel(language: SdkLanguage): SdkLanguageLabel {
 export function sdkLanguageFromLabel(label: string): SdkLanguage | undefined {
   const normalized = label.trim().toLowerCase()
   return SDK_LANGUAGES.find((language) => SDK_LANGUAGE_LABELS[language].toLowerCase() === normalized)
-}
-
-/**
- * The SDK language a page is written for, from a language segment in its path
- * (e.g. `quickstart/python`). Changelog pages are left out: `/changelog/sdk/python/`
- * names the release stream it lists, and reads the same whatever language the
- * reader has picked.
- */
-export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
-  const segments = pathname.split('/').map((segment) => segment.trim().toLowerCase())
-  if (segments.includes('changelog')) return undefined
-  return segments.find(isSdkLanguage)
 }
 
 export function sdkLanguageAvailability(

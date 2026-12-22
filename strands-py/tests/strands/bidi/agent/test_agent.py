@@ -1,8 +1,11 @@
 """Unit tests for BidiAgent."""
 
 import asyncio
+import dataclasses
+import gc
 import sys
 import unittest.mock
+import weakref
 from contextlib import nullcontext
 from uuid import uuid4
 
@@ -31,7 +34,9 @@ from strands.hooks import (
     MessageUpdatedEvent,
 )
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
+from strands.tools.mcp import MCPClient
 from strands.types.content import SystemContentBlock, TextBlock
+from strands.types.exceptions import ConcurrencyException
 from strands.types.media import AudioBlock, ImageBlock
 from tests.fixtures.mock_hook_provider import MockHookProvider
 
@@ -567,8 +572,8 @@ async def test_send_normalizes_media(agent, content_key, content_type, media_for
     ],
     ids=["text", "audio", "image"],
 )
-async def test_send_preserves_input_identity(agent, content):
-    """Input objects are passed through by reference."""
+async def test_send_passes_input_data_by_reference(agent, content):
+    """The model gets the input's data by reference, also when a block is rebuilt from history."""
     await agent.start()
     agent.model.send = unittest.mock.AsyncMock()
 
@@ -578,7 +583,51 @@ async def test_send_preserves_input_identity(agent, content):
         content if isinstance(content, AudioDelta) else BidiMessage(content=[content])
     )
     sent_content = agent.model.send.await_args.args[0]
-    assert (sent_content if isinstance(content, AudioDelta) else sent_content.content[0]) is content
+    sent_block = sent_content if isinstance(content, AudioDelta) else sent_content.content[0]
+    assert all(getattr(sent_block, field.name) is getattr(content, field.name) for field in dataclasses.fields(content))
+
+
+@pytest.mark.asyncio
+async def test_send_sends_message_as_message_added_hooks_leave_it(agent):
+    """The model gets the user message as MessageAddedEvent hooks left it in history."""
+    image = ImageBlock(format="jpeg", source={"bytes": b"image"})
+
+    def redact(event: MessageAddedEvent) -> None:
+        event.message["content"][1]["text"] = "[REDACTED]"
+
+    agent.add_hook(redact, MessageAddedEvent)
+    agent.model.send = unittest.mock.AsyncMock()
+
+    async with agent:
+        await agent.send([image, "card 4111"])
+
+    agent.model.send.assert_awaited_once_with(BidiMessage(content=[image, TextBlock("[REDACTED]")]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hooked_content",
+    [
+        [{"text": "hi"}, {"document": {"format": "txt", "source": {"bytes": b"doc"}}}],
+        [{"text": "hi"}, {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "ok"}]}}],
+        [],
+    ],
+    ids=["unsupported", "tool_result", "empty"],
+)
+async def test_send_rejects_message_hooks_leave_unsendable(agent, hooked_content):
+    """A message MessageAddedEvent hooks leave empty or with blocks other than text and image raises."""
+
+    def replace(event: MessageAddedEvent) -> None:
+        event.message["content"] = hooked_content
+
+    agent.add_hook(replace, MessageAddedEvent)
+    agent.model.send = unittest.mock.AsyncMock()
+
+    async with agent:
+        with pytest.raises(ValueError, match="a user message"):
+            await agent.send("hi")
+
+    agent.model.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -596,6 +645,20 @@ async def test_send_concurrent_text(agent):
     tru_messages = agent.messages
     exp_messages = [{"role": "user", "content": [{"text": text}], "tracking_id": unittest.mock.ANY} for text in texts]
     assert tru_messages == exp_messages
+
+
+@pytest.mark.asyncio
+async def test_send_from_message_added_hook_raises(agent):
+    """A send from a MessageAddedEvent hook raises instead of deadlocking."""
+
+    async def send_note(event: MessageAddedEvent) -> None:
+        await agent.send("note")
+
+    agent.add_hook(send_note, MessageAddedEvent)
+
+    async with agent:
+        with pytest.raises(ConcurrencyException):
+            await agent.send("hi")
 
 
 @pytest.mark.asyncio
@@ -905,3 +968,79 @@ async def test_update_message_when_message_removed(agent, caplog, strict):
         assert caplog.messages == [exp_message]
     assert agent.messages == [first]
     assert hooks.events_received == []
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_holds_mcp_refreshes_for_the_live_session(mock_model):
+    """A live session keeps the tools it started with; a refresh applies once it stops."""
+
+    @tool
+    def mcp_a() -> str:
+        """Tool A."""
+        return "a"
+
+    @tool
+    def mcp_b() -> str:
+        """Tool B."""
+        return "b"
+
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[mcp_a])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    refresh = client._tools_changed_listeners[agent.tool_registry._registry_id]
+
+    await agent.start()
+    refresh(["mcp_a"], [mcp_b])
+    assert agent.tool_names == ["mcp_a"]
+
+    await agent.stop()
+    assert agent.tool_names == ["mcp_b"]
+
+
+def test_a_discarded_bidi_agent_does_not_stay_alive_through_a_shared_mcp_client(mock_model):
+    """A long-lived client doesn't keep the tool registry of a BidiAgent nobody cleaned up."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry_id = agent.tool_registry._registry_id
+    registry = weakref.ref(agent.tool_registry)
+
+    del agent
+    gc.collect()
+
+    assert registry() is None
+    assert registry_id not in client._tools_changed_listeners
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_start_releases_the_refresh_hold_when_applying_fails(mock_model):
+    """A failed refresh apply as start() takes its hold doesn't leave refreshes held forever."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry = agent.tool_registry
+    registry._pending_provider_tools[id(client)] = []
+    registry._apply_provider_refreshes = unittest.mock.Mock(side_effect=[RuntimeError("apply failed"), None])
+
+    with pytest.raises(RuntimeError, match="apply failed"):
+        await agent.start()
+
+    assert registry._refresh_holds == 0
+    assert not agent._started
+
+
+@pytest.mark.asyncio
+async def test_bidi_agent_stop_logs_a_refresh_that_fails_to_apply(mock_model, caplog):
+    """A held refresh failing to apply at stop() is logged and doesn't raise out of stop()."""
+    client = MCPClient(unittest.mock.MagicMock())
+    client.load_tools = unittest.mock.AsyncMock(return_value=[])
+    agent = BidiAgent(model=mock_model, tools=[client])
+    registry = agent.tool_registry
+    await agent.start()
+    registry._pending_provider_tools[id(client)] = []
+    registry._apply_provider_refreshes = unittest.mock.Mock(side_effect=RuntimeError("apply failed"))
+
+    await agent.stop()
+
+    assert registry._refresh_holds == 0
+    assert "failed to apply provider tool refreshes" in caplog.text

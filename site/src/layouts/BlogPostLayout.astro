@@ -23,6 +23,7 @@ interface Props {
 const { post, authors, readingTime } = Astro.props
 const { title, date, description, tags, coverImage, canonicalUrl } = post.data
 const products = postProducts(post)
+Astro.locals.blogPostProducts = post.data.product
 // Posts with Python/TypeScript code tabs keep the language toggle the blog otherwise hides.
 const languageToggle = hasSdkLanguageTabs(post.body ?? '')
 

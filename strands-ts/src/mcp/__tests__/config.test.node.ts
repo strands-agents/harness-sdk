@@ -22,18 +22,22 @@ vi.mock('node:path', () => ({
 }))
 
 vi.mock('@modelcontextprotocol/client/stdio', () => ({
-  StdioClientTransport: vi.fn(function () {}),
+  StdioClientTransport: vi.fn(function (this: Record<string, unknown>) {
+    this.close = vi.fn()
+  }),
   getDefaultEnvironment: vi.fn(() => ({ PATH: '/usr/bin', HOME: '/home/user' })),
 }))
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
   StreamableHTTPClientTransport: vi.fn(function () {}),
-  SSEClientTransport: vi.fn(function () {}),
+  SSEClientTransport: vi.fn(function (this: Record<string, unknown>) {
+    this.close = vi.fn()
+  }),
   Client: vi.fn(function (this: Record<string, unknown>) {
     this.connect = vi.fn()
     this.close = vi.fn()
-    this.listTools = vi.fn()
+    this.listTools = vi.fn().mockResolvedValue({ tools: [] })
     this.callTool = vi.fn()
     this.setRequestHandler = vi.fn()
     this.setNotificationHandler = vi.fn()
@@ -53,6 +57,26 @@ describe('McpClient.loadServers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it.each([
+    ['stdio', { command: 'node' }, StdioClientTransport],
+    ['sse', { url: 'https://sse.example/sse', transport: 'sse' as const }, SSEClientTransport],
+  ])('connects a %s server on a new transport after its last consumer leaves', async (_type, server, Transport) => {
+    const [client] = await McpClient.loadServers({ server })
+    client!.addConsumer('first')
+    await client!.loadTools()
+    await client!.removeConsumer('first')
+    client!.addConsumer('second')
+    await client!.loadTools()
+
+    const [firstSdkClient, secondSdkClient] = vi.mocked(Client).mock.results.map((result) => result.value)
+    const firstTransport = firstSdkClient.connect.mock.calls[0]![0]
+    const secondTransport = secondSdkClient.connect.mock.calls[0]![0]
+    expect(vi.mocked(Transport)).toHaveBeenCalledTimes(2)
+    expect(firstTransport.close).toHaveBeenCalledTimes(1)
+    expect(secondTransport).not.toBe(firstTransport)
+    expect(client!.connectionState).toBe('connected')
   })
 
   it('skips invalid task settings when that server allows errors and keeps valid servers', async () => {
@@ -93,6 +117,7 @@ describe('McpClient.loadServers', () => {
       const clients = await McpClient.loadServers({
         'my-server': { command: 'node', args: ['server.js'] },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(clients).toHaveLength(1)
       expect(StdioClientTransport).toHaveBeenCalledWith({
@@ -116,6 +141,7 @@ describe('McpClient.loadServers', () => {
       const clients = await McpClient.loadServers({
         'sse-server': { url: 'https://example.com/sse', transport: 'sse' },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(clients).toHaveLength(1)
       expect(SSEClientTransport).toHaveBeenCalledWith(new URL('https://example.com/sse'), undefined)
@@ -125,6 +151,7 @@ describe('McpClient.loadServers', () => {
       const clients = await McpClient.loadServers({
         server: { url: 'https://example.com/mcp', transport: 'sse' },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(clients).toHaveLength(1)
       expect(SSEClientTransport).toHaveBeenCalled()
@@ -193,9 +220,10 @@ describe('McpClient.loadServers', () => {
     it('interpolates ${VAR} in env values', async () => {
       vi.stubEnv('MY_SECRET', 'secret123')
 
-      await McpClient.loadServers({
+      const clients = await McpClient.loadServers({
         server: { command: 'node', env: { SECRET: '${MY_SECRET}' } },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(StdioClientTransport).toHaveBeenCalledWith({
         command: 'node',
@@ -206,9 +234,10 @@ describe('McpClient.loadServers', () => {
     it('interpolates ${VAR} in headers', async () => {
       vi.stubEnv('TOKEN', 'abc')
 
-      await McpClient.loadServers({
+      const clients = await McpClient.loadServers({
         server: { url: 'https://example.com/sse', transport: 'sse', headers: { Authorization: 'Bearer ${TOKEN}' } },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(SSEClientTransport).toHaveBeenCalledWith(new URL('https://example.com/sse'), {
         requestInit: { headers: { Authorization: 'Bearer abc' } },
@@ -221,6 +250,7 @@ describe('McpClient.loadServers', () => {
       const clients = await McpClient.loadServers({
         server: { url: 'https://${HOST}/mcp', transport: 'sse' },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(clients).toHaveLength(1)
       expect(SSEClientTransport).toHaveBeenCalledWith(new URL('https://myhost.com/mcp'), undefined)
@@ -259,9 +289,10 @@ describe('McpClient.loadServers', () => {
     it('interpolates ${VAR} in cwd', async () => {
       vi.stubEnv('PROJECT_DIR', '/home/user/projects')
 
-      await McpClient.loadServers({
+      const clients = await McpClient.loadServers({
         server: { command: 'node', cwd: '${PROJECT_DIR}/my-server' },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(StdioClientTransport).toHaveBeenCalledWith({
         command: 'node',
@@ -270,9 +301,10 @@ describe('McpClient.loadServers', () => {
     })
 
     it('merges env with default environment', async () => {
-      await McpClient.loadServers({
+      const clients = await McpClient.loadServers({
         server: { command: 'node', env: { CUSTOM: 'value' } },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(StdioClientTransport).toHaveBeenCalledWith({
         command: 'node',
@@ -308,6 +340,7 @@ describe('McpClient.loadServers', () => {
       )
 
       const clients = await McpClient.loadServers('/path/to/config.json')
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(clients).toHaveLength(2)
       // Verify each entry wired to the right transport, not just that two clients were created:
@@ -356,6 +389,20 @@ describe('McpClient.loadServers', () => {
 
       expect(clients[0]!.continueOnError).toBe(false)
       expect(clients[1]!.continueOnError).toBe(true)
+    })
+
+    it('passes autoReconnect from a server entry over the defaults', async () => {
+      const configs = await mcpServerLoader.get()(
+        {
+          enabled: { command: 'node', autoReconnect: true },
+          disabled: { command: 'node', autoReconnect: false },
+          inherited: { command: 'node' },
+        },
+        { autoReconnect: true }
+      )
+
+      expect(configs.map((config) => config.autoReconnect)).toEqual([true, false, true])
+      expect((await mcpServerLoader.get()({ server: { command: 'node' } }))[0]!.autoReconnect).toBeUndefined()
     })
 
     it('applies default continueOnError when server does not override', async () => {
@@ -607,9 +654,10 @@ describe('McpClient.loadServers', () => {
     it('supports ${env:VAR} namespaced syntax', async () => {
       vi.stubEnv('MY_TOKEN', 'token123')
 
-      await McpClient.loadServers({
+      const clients = await McpClient.loadServers({
         server: { command: 'node', env: { TOKEN: '${env:MY_TOKEN}' } },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(StdioClientTransport).toHaveBeenCalledWith({
         command: 'node',
@@ -621,9 +669,10 @@ describe('McpClient.loadServers', () => {
       vi.stubEnv('MY_CMD', '/usr/local/bin/server')
       vi.stubEnv('MY_ARG', '3000')
 
-      await McpClient.loadServers({
+      const clients = await McpClient.loadServers({
         server: { command: '${MY_CMD}', args: ['--port=${MY_ARG}'] },
       })
+      await Promise.all(clients.map((client) => client.connect()))
 
       expect(StdioClientTransport).toHaveBeenCalledWith({
         command: '/usr/local/bin/server',
