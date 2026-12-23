@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sqlite3
+import stat
 import tempfile
 
 import pytest
@@ -301,3 +302,38 @@ class TestBm25SearchStrategy:
 
         assert len(results) > 0
         assert results[0].key == "special.md"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.asyncio
+async def test_search_before_first_write_creates_private_directories_and_index(tmp_path):
+    previous = os.umask(0o022)
+    try:
+        root = tmp_path / "root"
+        strategy = Bm25SearchStrategy()
+        await strategy.search(LocalFileStorage(str(root)).namespace("ns"), "anything")
+        await strategy.close()
+    finally:
+        os.umask(previous)
+
+    modes = {
+        path.name: stat.S_IMODE(path.stat().st_mode) for path in (root, root / "ns", root / ".__strands_ns-fts5.sqlite")
+    }
+    assert modes == {"root": 0o700, "ns": 0o700, ".__strands_ns-fts5.sqlite": 0o600}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic links")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("db_path", [":memory:", "link.sqlite"], ids=["in memory", "symbolic link"])
+async def test_explicit_db_path_keeps_sqlite_behavior(tmp_path, monkeypatch, db_path):
+    monkeypatch.chdir(tmp_path)
+    sqlite3.connect("target.sqlite").close()
+    os.symlink("target.sqlite", "link.sqlite")
+    storage = LocalFileStorage(
+        str(tmp_path / "root"), search_strategy=Bm25SearchStrategy(Bm25SearchStrategyConfig(db_path=db_path))
+    )
+
+    await storage.write("auth.md", b"OAuth2 authentication flow")
+
+    assert [r.key for r in await storage.search("authentication")] == ["auth.md"]
+    assert sorted(os.listdir(tmp_path)) == ["link.sqlite", "root", "target.sqlite"]

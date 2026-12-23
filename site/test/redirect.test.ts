@@ -44,9 +44,14 @@ const redirectCases: Array<{ description: string; input: string; expected: strin
     expected: 'examples',
   },
   {
-    description: 'Strands Decider root redirects to overview',
+    description: 'Strands Decider docs root redirects to the product landing page',
     input: 'docs/labs/strands-decider',
-    expected: 'docs/labs/strands-decider/overview',
+    expected: 'decider',
+  },
+  {
+    description: 'removed Strands Decider Overview page redirects to the product landing page',
+    input: 'docs/labs/strands-decider/overview',
+    expected: 'decider',
   },
   // Vanity URLs → external
   { description: '/discord redirects to Discord invite', input: 'discord', expected: 'https://discord.gg/strands' },
@@ -151,6 +156,21 @@ const urlCases: Array<{ description: string; path: string; expected: string | nu
     description: '1.5.x doc page without trailing slash',
     path: '/1.5.x/documentation/docs/user-guide/sdk/agents/state',
     expected: 'docs/user-guide/sdk/agents/state',
+  },
+  {
+    description: 'published versioned SDK blog link without the docs segment',
+    path: '/latest/user-guide/sdk/deploy/deploy_to_amazon_ec2/',
+    expected: 'docs/user-guide/sdk/deploy/deploy_to_amazon_ec2/',
+  },
+  {
+    description: 'published versioned evaluation blog link resolves to the Evals SDK',
+    path: '/latest/user-guide/sdk/observability-evaluation/evals/',
+    expected: 'docs/user-guide/evals-sdk/quickstart/',
+  },
+  {
+    description: 'old Hooks events API link resolves to the generated reference',
+    path: '/latest/documentation/docs/api-reference/python/hooks/events/',
+    expected: 'docs/api/python/strands.hooks.events/',
   },
   {
     description: 'unrecognised path with trailing slash passes through',

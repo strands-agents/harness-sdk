@@ -92,7 +92,7 @@ be a flat `{name: {...}}` map, or that map nested under an `mcpServers` key:
 
         // The Strands Harness SDK has no mcpServers-file loader; make a client per server.
         const mcpClient = new McpClient({
-          transport: new StdioClientTransport({
+          transport: () => new StdioClientTransport({
             command: 'npx',
             args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
           }),

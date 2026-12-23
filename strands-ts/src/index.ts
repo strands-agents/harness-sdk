@@ -44,8 +44,11 @@ export {
   JsonValidationError,
   ConcurrentInvocationError,
   IdempotencyAbortedError,
+  RetryableModelError,
   ModelThrottledError,
   ModelNetworkError,
+  EmptyToolUseError,
+  DecisionProviderResponseError,
   ToolValidationError,
   StructuredOutputError,
   ToolNotFoundError,
@@ -70,9 +73,12 @@ export type {
   StopReason,
   TextBlockData,
   OffloadedBlockData,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolBlockData,
   ToolUseBlockData,
   ToolResultBlockData,
   ReasoningBlockData,
+  ProviderData,
   ReasoningProviderData,
   CachePointBlockData,
   GuardContentBlockData,
@@ -97,6 +103,8 @@ export type {
 export {
   TextBlock,
   OffloadedBlock,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolBlock,
   ToolUseBlock,
   ToolResultBlock,
   ReasoningBlock,
@@ -161,6 +169,9 @@ export type { InvokableTool, ToolContext, ToolStreamEventData, ToolStreamGenerat
 // Tool base class and event classes
 export { Tool, ToolStreamEvent } from './tools/tool.js'
 
+// ToolProvider base class
+export { ToolProvider } from './tools/tool-provider.js'
+
 // FunctionTool implementation
 export { FunctionTool } from './tools/function-tool.js'
 export type { FunctionToolConfig, FunctionToolCallback } from './tools/function-tool.js'
@@ -188,6 +199,8 @@ export type {
   ToolUseInputDelta,
   ReasoningContentDelta,
   CitationsDelta,
+  /** @experimental Server tool blocks may change in future versions. */
+  ServerToolDelta,
   ContentBlockDelta,
   ModelContentBlockDeltaEventData,
   ModelMessageStopEventData,
@@ -375,6 +388,7 @@ export {
   type McpServerConfig,
   type SerializableMcpToolFilters,
   McpClient,
+  McpStartupTimeoutError,
   McpTaskCancelledError,
   McpTaskFailedError,
 } from './mcp/index.js'
