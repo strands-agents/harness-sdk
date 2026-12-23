@@ -517,7 +517,7 @@ class Swarm(MultiAgentBase):
         with trace_api.use_span(span, end_on_exit=True):
             interrupts = []
 
-            self._invocation_start_time = self.state.start_time
+            self._invocation_start_time = time.perf_counter()
             # A turn belongs to the invocation that ran it; carrying one over would let a finished
             # invocation's outcome decide this one's frontier.
             self._turn = None
@@ -1026,7 +1026,7 @@ class Swarm(MultiAgentBase):
         self, node: SwarmNode, task: MultiAgentInput, invocation_state: dict[str, Any]
     ) -> AsyncIterator[Any]:
         """Execute swarm node and yield TypedEvent objects."""
-        start_time = time.time()
+        start_time = time.perf_counter()
         node_name = node.node_id
 
         # Emit node start event
@@ -1067,7 +1067,7 @@ class Swarm(MultiAgentBase):
             if result is None:
                 raise ValueError(f"Node '{node_name}' did not produce a result event")
 
-            execution_time = round((time.time() - start_time) * 1000)
+            execution_time = round((time.perf_counter() - start_time) * 1000)
             status = Status.INTERRUPTED if result.stop_reason == "interrupt" else Status.COMPLETED
 
             # Create NodeResult with extracted metrics
@@ -1106,7 +1106,7 @@ class Swarm(MultiAgentBase):
             yield complete_event
 
         except Exception as e:
-            execution_time = round((time.time() - start_time) * 1000)
+            execution_time = round((time.perf_counter() - start_time) * 1000)
             logger.exception("node=<%s> | node execution failed", node_name)
 
             # Create a NodeResult for the failed node

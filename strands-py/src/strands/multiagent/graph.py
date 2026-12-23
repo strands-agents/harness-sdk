@@ -780,7 +780,7 @@ class Graph(MultiAgentBase):
         with trace_api.use_span(span, end_on_exit=True):
             interrupts = []
 
-            self._invocation_start_time = start_time
+            self._invocation_start_time = time.perf_counter()
 
             try:
                 logger.debug(
@@ -1195,7 +1195,7 @@ class Graph(MultiAgentBase):
             )
         )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
         try:
             if interrupts:
                 yield self._activate_interrupt(node, interrupts, from_hook=True)
@@ -1289,7 +1289,7 @@ class Graph(MultiAgentBase):
 
                 node_result = NodeResult(
                     result=node_outcome,
-                    execution_time=round((time.time() - start_time) * 1000),
+                    execution_time=round((time.perf_counter() - start_time) * 1000),
                     status=agent_status,
                     accumulated_usage=usage,
                     accumulated_metrics=metrics,
@@ -1335,7 +1335,7 @@ class Graph(MultiAgentBase):
             # All failures (programming errors and execution failures) stop graph execution
             # This matches the old fail-fast behavior
             logger.error("node_id=<%s>, error=<%s> | node failed", node.node_id, e)
-            execution_time = round((time.time() - start_time) * 1000)
+            execution_time = round((time.perf_counter() - start_time) * 1000)
 
             # Create a NodeResult for the failed node
             node_result = NodeResult(
