@@ -906,7 +906,7 @@ class StrandsA2AExecutor(AgentExecutor):
                 elif isinstance(part_root, DataPart):
                     # Handle DataPart - convert structured data to JSON text
                     try:
-                        data_text = json.dumps(part_root.data, indent=2)
+                        data_text = json.dumps(part_root.data, indent=2, ensure_ascii=False)
                         content_blocks.append(ContentBlock(text=f"[Structured Data]\n{data_text}"))
                     except Exception:
                         logger.exception("Failed to serialize data part")

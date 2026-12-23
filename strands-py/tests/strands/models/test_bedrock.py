@@ -8750,6 +8750,22 @@ def test_nova_model_converts_json_to_text_in_tool_result(bedrock_client):
     assert tool_result["content"][0]["text"] == '{"key": "value", "number": 42}'
 
 
+def test_nova_model_preserves_non_ascii_in_json_converted_to_text(bedrock_client):
+    model = BedrockModel(model_id="us.amazon.nova-pro-v1:0")
+    messages = [
+        {
+            "role": "user",
+            "content": [{"toolResult": {"content": [{"json": {"city": "東京"}}], "toolUseId": "tool123"}}],
+        }
+    ]
+
+    formatted_request = model.format_request(messages)
+
+    tru_content = formatted_request["messages"][0]["content"][0]["toolResult"]["content"]
+    exp_content = [{"text": '{"city": "東京"}'}]
+    assert tru_content == exp_content
+
+
 def test_nova_model_converts_mixed_json_and_text_in_tool_result(bedrock_client):
     """Nova models should convert JSON blocks while preserving text blocks."""
     model = BedrockModel(model_id="amazon.nova-lite-v1:0")

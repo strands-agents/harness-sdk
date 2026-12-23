@@ -82,7 +82,7 @@ def _truncate_tool_result_block(
         if "text" in content and not is_offloaded(content):
             textual.append(content["text"])
         elif "json" in content:
-            textual.append(json.dumps(content["json"]))
+            textual.append(json.dumps(content["json"], ensure_ascii=False))
         else:
             kept.append(content)
 
