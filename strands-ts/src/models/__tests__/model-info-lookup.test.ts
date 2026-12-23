@@ -8,6 +8,7 @@ import {
   lookupModel,
 } from '../model-info.js'
 import modelInfoData from '../model-info.json' with { type: 'json' }
+import { isNode } from '../../__fixtures__/environment.js'
 
 // Bedrock Converse's image and document types, the widest documented route for Claude and Nova.
 const CLAUDE_MIME_TYPES = [
@@ -246,7 +247,8 @@ describe('model info families', () => {
     }
   )
 
-  it('lets a pattern with more literal characters win', async () => {
+  // Browser mode does not apply vi.doMock to the JSON import.
+  it.runIf(isNode)('lets a pattern with more literal characters win', async () => {
     vi.resetModules()
     vi.doMock('../model-info.json', () => ({
       default: {
@@ -284,6 +286,8 @@ describe('model info families', () => {
       ].map((id) => [`${id} systemPromptPlacement`, 'message'])
     ),
     'openai.gpt-6.1-terra promptCaching': 'cachePoints',
+    'openai.gpt-6.1-sol deferredToolLoading': 'native',
+    'openai.gpt-6.1-terra deferredToolLoading': 'native',
   }
 
   it('changes no listed model beyond what it is known to inherit', () => {
