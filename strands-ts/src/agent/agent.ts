@@ -164,9 +164,14 @@ export type ToolList = (Tool | McpClient | ToolProvider | Agent | ToolList)[]
  */
 export type ToolExecutorStrategy = 'sequential' | 'concurrent'
 
-/** How an agent handles overlapping invocations on the same instance. */
+/**
+ * How an agent handles overlapping invocations on the same instance.
+ * @enum
+ */
 export const ConcurrentInvocationMode = {
+  /** Share the result for matching tokens and reject other overlapping invocations. */
   THROW: 'throw',
+  /** Allow overlapping invocations to share conversation history and cancellation state. */
   UNSAFE_REENTRANT: 'unsafeReentrant',
 } as const
 
