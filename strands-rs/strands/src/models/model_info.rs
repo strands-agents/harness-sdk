@@ -736,6 +736,8 @@ mod tests {
             "anthropic.claude-opus-5-5",
             "global.anthropic.claude-fable-5-2",
             "claude-mythos-5-2",
+            "global.anthropic.claude-opus-5-6",
+            "global.anthropic.claude-sonnet-5-6",
         ] {
             assert_eq!(
                 serde_json::to_value(lookup_model_info(model_id)).unwrap(),
@@ -852,6 +854,7 @@ mod tests {
             ("claude-opus-4-6", 1_000_000),
             ("claude-opus-4-5", 200_000),
             ("claude-haiku-4-5", 200_000),
+            ("claude-sonnet-4-20250514", 200_000),
             ("anthropic.claude-sonnet-4-6", 1_000_000),
             ("amazon.nova-pro-v1:0", 300_000),
             ("amazon.nova-micro-v1:0", 128_000),
@@ -916,6 +919,8 @@ mod tests {
     #[test]
     fn returns_1m_for_the_current_generation_anthropic_models() {
         for model_id in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-opus-5-5",
             "claude-fable-5-1",
