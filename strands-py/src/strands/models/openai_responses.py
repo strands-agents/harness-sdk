@@ -770,9 +770,9 @@ class OpenAIResponsesModel(Model):
                                     chunks, data_type = self._capture_reasoning([event.item], captured, data_type)
                                     for chunk in chunks:
                                         yield chunk
-                                chunks, data_type = self._tool_search_item_chunks(event.item, tool_calls, data_type)
-                                for chunk in chunks:
-                                    yield chunk
+                                events, data_type = self._tool_search_item_events(event.item, tool_calls, data_type)
+                                for search_event in events:
+                                    yield search_event
 
                             elif event.type == "response.output_item.added":
                                 # Tool call started
@@ -1566,10 +1566,10 @@ class OpenAIResponsesModel(Model):
             data_type = None
         return chunks, data_type
 
-    def _tool_search_item_chunks(
+    def _tool_search_item_events(
         self, item: Any, tool_calls: dict[str, _ToolCallInfo], data_type: str | None
     ) -> tuple[list[StreamEvent], str | None]:
-        """The chunks for a finished tool search item, and the open content block's data type afterwards.
+        """The events for a finished tool search item, and the open content block's data type afterwards.
 
         A client tool search is a call to the loader the agent runs, sent with the other calls at the end; the API's own
         search becomes a server tool block where it happened.

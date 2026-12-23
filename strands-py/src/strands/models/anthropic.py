@@ -321,48 +321,55 @@ def _with_listed_tool_search_results(messages: Messages, listed: Collection[str]
     """
 
     def unlisted(block: ContentBlock) -> bool:
-        server_tool = block.get("serverTool")
-        return (
-            server_tool is not None
-            and server_tool["providerData"]["provider"] == "anthropic"
-            and any(name not in listed for name in server_tool["loadedTools"])
+        return _is_anthropic_server_tool(block) and any(
+            name not in listed for name in block["serverTool"]["loadedTools"]
         )
-
-    def listed_result(block: ContentBlock) -> ContentBlock:
-        if not unlisted(block):
-            return block
-        server_tool = block["serverTool"]
-        data = server_tool["providerData"]["data"]
-        content = data["content"]
-        references = [
-            reference for reference in content.get("tool_references") or [] if reference.get("tool_name") in listed
-        ]
-        listed_data = {**data, "content": {**content, "tool_references": references}}
-        return {
-            "serverTool": ServerToolBlock(
-                loadedTools=[reference["tool_name"] for reference in references],
-                providerData={**server_tool["providerData"], "data": listed_data},
-            )
-        }
 
     if not any(unlisted(block) for message in messages for block in message["content"]):
         return messages
     return [
-        {**message, "content": [listed_result(block) for block in message["content"]]}
+        {
+            **message,
+            "content": [
+                _listed_tool_search_result(block, listed) if unlisted(block) else block for block in message["content"]
+            ],
+        }
         if any(unlisted(block) for block in message["content"])
         else message
         for message in messages
     ]
 
 
-def _format_server_tool(block: ServerToolBlock, native_deferral: bool) -> dict[str, Any] | None:
+def _listed_tool_search_result(block: ContentBlock, listed: Collection[str]) -> ContentBlock:
+    """A tool search result with only the references to tools the request lists."""
+    server_tool = block["serverTool"]
+    data = server_tool["providerData"]["data"]
+    content = data["content"]
+    references = [
+        reference for reference in content.get("tool_references") or [] if reference.get("tool_name") in listed
+    ]
+    listed_data = {**data, "content": {**content, "tool_references": references}}
+    return {
+        "serverTool": ServerToolBlock(
+            loadedTools=[reference["tool_name"] for reference in references],
+            providerData={**server_tool["providerData"], "data": listed_data},
+        )
+    }
+
+
+def _format_server_tool(block: ContentBlock, native_deferral: bool) -> dict[str, Any] | None:
     """A server tool block as this API sent it, or None for another provider's.
 
     Only a model that defers tools natively gets one back, since only such a model has the provider's tool search.
     """
-    if native_deferral and block["providerData"]["provider"] == "anthropic":
-        return dict(block["providerData"]["data"])
+    if native_deferral and _is_anthropic_server_tool(block):
+        return dict(block["serverTool"]["providerData"]["data"])
     return None
+
+
+def _is_anthropic_server_tool(block: ContentBlock) -> bool:
+    """Whether a block is a server tool block this API wrote."""
+    return "serverTool" in block and block["serverTool"]["providerData"]["provider"] == "anthropic"
 
 
 class _ServerToolCollector:
@@ -893,7 +900,7 @@ class AnthropicModel(Model):
 
                 if "serverTool" in content:
                     native = self.model_info.capabilities.deferred_tool_loading == "native"
-                    if (server_tool := _format_server_tool(content["serverTool"], native)) is not None:
+                    if (server_tool := _format_server_tool(content, native)) is not None:
                         formatted_contents.append(server_tool)
                     continue
 

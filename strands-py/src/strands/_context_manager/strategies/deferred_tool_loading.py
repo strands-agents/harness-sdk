@@ -167,11 +167,8 @@ class DeferredToolLoadingStrategy:
         """
         _check_target(target)
         config = config or DeferConfig()
-        for key in config:
-            if key not in _CONFIG_NAMES:
-                raise ValueError(f'unknown config "{key}": expected {" or ".join(_CONFIG_NAMES)}')
+        _check_config(config)
         search, search_strategy = config.get("search"), config.get("search_strategy")
-        _check_search(search, search_strategy)
         self._target = target
         self._config = config
         self._search = search
@@ -356,7 +353,7 @@ class DeferredToolLoadingStrategy:
         if self._schema_tokens is None:
             return False
         context_window = model.model_info.limits.context_window or DEFAULT_CONTEXT_WINDOW_LIMIT
-        schema_tokens = sum(_json_tokens(_input_schema(spec)) for spec in candidates)
+        schema_tokens = sum(_heuristic_json(_input_schema(spec)) for spec in candidates)
         return schema_tokens >= self._schema_tokens.of(context_window)
 
     @property
@@ -464,16 +461,27 @@ def _check_target(target: Any) -> None:
         )
 
 
-def _check_search(search: Any, search_strategy: Any) -> None:
-    """Reject a search ``Offload.defer`` doesn't know, and a search strategy that never runs.
-
-    Only ``search_tools`` runs a search strategy.
+def _check_config(config: DeferConfig) -> None:
+    """Reject a config ``Offload.defer`` can't act on.
 
     Raises:
-        ValueError: When the search or the search strategy is invalid.
+        ValueError: When the config has a key it doesn't know, or its search or search strategy is invalid.
     """
+    for key in config:
+        if key not in _CONFIG_NAMES:
+            raise ValueError(f'unknown config "{key}": expected {" or ".join(_CONFIG_NAMES)}')
+    search = config.get("search")
     if search is not None and search not in _SEARCH_VALUES:
         raise ValueError(f"search={json.dumps(search, default=repr)} is invalid: expected 'auto', 'client' or 'server'")
+    _check_search_strategy(search, config.get("search_strategy"))
+
+
+def _check_search_strategy(search: Any, search_strategy: Any) -> None:
+    """Reject a search strategy that never runs, since only ``search_tools`` runs one.
+
+    Raises:
+        ValueError: When the search strategy has no async ``search`` method, or the config's search never runs it.
+    """
     if search_strategy is None:
         return
     if isinstance(search_strategy, type) or not inspect.iscoroutinefunction(getattr(search_strategy, "search", None)):
@@ -544,7 +552,7 @@ def _parse_tool_count(raw: Any) -> int | None:
     raise ValueError(f"tool_count={shown} is invalid: expected a whole tool count above 0")
 
 
-def _json_tokens(obj: Any) -> int:
+def _heuristic_json(obj: Any) -> int:
     """Estimated tokens of a JSON value, as strands-ts estimates them: half its compact JSON's UTF-16 length."""
     try:
         text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)

@@ -11,7 +11,7 @@ import pydantic
 import pytest
 
 from strands import Agent, tool
-from strands._context_manager.strategies.deferred_tool_loading import _json_tokens
+from strands._context_manager.strategies.deferred_tool_loading import _heuristic_json
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.types import ContextState
 from strands.context_manager import KeywordToolSearchStrategy, ToolSearchContext
@@ -41,15 +41,15 @@ class Answer(pydantic.BaseModel):
     text: str
 
 
-SCHEMA_TOKENS = 3 * _json_tokens(shell.tool_spec["inputSchema"]["json"])
+SCHEMA_TOKENS = 3 * _heuristic_json(shell.tool_spec["inputSchema"]["json"])
 
 
 def test_estimates_schema_tokens_from_compact_json_in_utf16_units():
     schema = {"type": "object", "properties": {"city": {"type": "string", "description": "Ville où 🌍"}}}
 
     # JSON.stringify(schema).length is 85: compact separators, and the emoji is two UTF-16 units.
-    assert _json_tokens(schema) == 43
-    assert _json_tokens({"default": object()}) == 0
+    assert _heuristic_json(schema) == 43
+    assert _heuristic_json({"default": object()}) == 0
 
 
 def tool_use(name: str, tool_use_id: str, tool_input: Any) -> dict:
