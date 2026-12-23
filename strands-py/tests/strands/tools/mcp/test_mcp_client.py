@@ -1,9 +1,12 @@
 import asyncio
 import base64
+import json
 import threading
 import time
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import timedelta
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from mcp import ListToolsResult
@@ -42,6 +45,17 @@ from .conftest import assert_session_call_tool_once_with, make_mcp_error
 def mcp_client(mock_transport, mock_session):
     with MCPClient(mock_transport["transport_callable"]) as client:
         yield client
+
+
+@pytest.fixture
+def mock_background_invoke():
+    future = Future()
+
+    def invoke(coro, **kwargs):
+        coro.close()
+        return future
+
+    return MagicMock(side_effect=invoke), future
 
 
 def test_mcp_client_context_manager(mock_transport, mock_session):
@@ -730,65 +744,43 @@ async def test_call_tool_async_forwards_meta(mock_transport, mock_session):
     meta = {"com.example/request_id": "abc-123"}
 
     with MCPClient(mock_transport["transport_callable"]) as client:
-        with (
-            patch("asyncio.run_coroutine_threadsafe") as mock_run_coroutine_threadsafe,
-            patch("asyncio.wrap_future") as mock_wrap_future,
-        ):
-            mock_future = MagicMock()
-            mock_run_coroutine_threadsafe.return_value = mock_future
+        result = await client.call_tool_async(
+            tool_use_id="test-123", name="test_tool", arguments={"param": "value"}, meta=meta
+        )
 
-            async def mock_awaitable():
-                return mock_result
-
-            mock_wrap_future.return_value = mock_awaitable()
-
-            result = await client.call_tool_async(
-                tool_use_id="test-123", name="test_tool", arguments={"param": "value"}, meta=meta
-            )
-
-            mock_run_coroutine_threadsafe.assert_called_once()
-
-        assert result["status"] == "success"
+    assert result["status"] == "success"
+    assert_session_call_tool_once_with(mock_session, "test_tool", {"param": "value"}, meta=meta)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_error,expected_status", [(False, "success"), (True, "error")])
-async def test_call_tool_async_status(mock_transport, mock_session, is_error, expected_status):
-    """Test that call_tool_async correctly handles success and error results."""
+async def test_call_tool_async_status(mock_transport, mock_session, mock_background_invoke, is_error, expected_status):
+    """Test the async facade forwards cancellation and maps background future results."""
     mock_content = MCPTextContent(type="text", text="Test message")
     mock_result = MCPCallToolResult(isError=is_error, content=[mock_content])
-    mock_session.call_tool.return_value = mock_result
+    mock_invoke, future = mock_background_invoke
+    future.set_result(mock_result)
+    cancel_signal = threading.Event()
 
     with MCPClient(mock_transport["transport_callable"]) as client:
-        # Mock asyncio.run_coroutine_threadsafe and asyncio.wrap_future
         with (
-            patch("asyncio.run_coroutine_threadsafe") as mock_run_coroutine_threadsafe,
-            patch("asyncio.wrap_future") as mock_wrap_future,
+            patch.object(client, "_invoke_on_background_thread", mock_invoke),
+            patch("asyncio.wrap_future", wraps=asyncio.wrap_future) as mock_wrap_future,
         ):
-            # Create a mock future that returns the mock result
-            mock_future = MagicMock()
-            mock_run_coroutine_threadsafe.return_value = mock_future
-
-            # Create an async mock that resolves to the mock result
-            async def mock_awaitable():
-                return mock_result
-
-            mock_wrap_future.return_value = mock_awaitable()
-
-            result = await client.call_tool_async(
-                tool_use_id="test-123", name="test_tool", arguments={"param": "value"}
+            tru_result = await client.call_tool_async(
+                tool_use_id="test-123", name="test_tool", arguments={"param": "value"}, cancel_signal=cancel_signal
             )
 
-            # Verify the asyncio functions were called correctly
-            mock_run_coroutine_threadsafe.assert_called_once()
-            mock_wrap_future.assert_called_once_with(mock_future)
+            mock_invoke.assert_called_once_with(ANY, cancel_signal=cancel_signal, cancellation_state={})
+            mock_wrap_future.assert_called_once_with(future)
 
-        assert result["status"] == expected_status
-        assert result["toolUseId"] == "test-123"
-        assert len(result["content"]) == 1
-        assert result["content"][0]["text"] == "Test message"
-        # isError mirrors the MCP server's explicit value; absent only for protocol/client exceptions
-        assert result.get("isError") is is_error
+    exp_result = {
+        "status": expected_status,
+        "toolUseId": "test-123",
+        "content": [{"text": "Test message"}],
+        "isError": is_error,
+    }
+    assert tru_result == exp_result
 
 
 @pytest.mark.asyncio
@@ -803,11 +795,13 @@ async def test_call_tool_async_session_not_active():
 @pytest.mark.asyncio
 async def test_call_tool_async_exception(mock_transport, mock_session):
     """Test that call_tool_async correctly handles exceptions."""
-    with MCPClient(mock_transport["transport_callable"]) as client:
-        # Mock asyncio.run_coroutine_threadsafe to raise an exception
-        with patch("asyncio.run_coroutine_threadsafe") as mock_run_coroutine_threadsafe:
-            mock_run_coroutine_threadsafe.side_effect = Exception("Test exception")
 
+    def reject_call(coro, **kwargs):
+        coro.close()
+        raise RuntimeError("Test exception")
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        with patch.object(client, "_invoke_on_background_thread", side_effect=reject_call):
             result = await client.call_tool_async(
                 tool_use_id="test-123", name="test_tool", arguments={"param": "value"}
             )
@@ -821,40 +815,19 @@ async def test_call_tool_async_exception(mock_transport, mock_session):
 @pytest.mark.asyncio
 async def test_call_tool_async_with_timeout(mock_transport, mock_session):
     """Test that call_tool_async correctly passes timeout parameter."""
-    from datetime import timedelta
-
     mock_content = MCPTextContent(type="text", text="Test message")
     mock_result = MCPCallToolResult(isError=False, content=[mock_content])
     mock_session.call_tool.return_value = mock_result
 
     with MCPClient(mock_transport["transport_callable"]) as client:
         timeout = timedelta(seconds=30)
-
-        with (
-            patch("asyncio.run_coroutine_threadsafe") as mock_run_coroutine_threadsafe,
-            patch("asyncio.wrap_future") as mock_wrap_future,
-        ):
-            mock_future = MagicMock()
-            mock_run_coroutine_threadsafe.return_value = mock_future
-
-            # Create an async mock that resolves to the mock result
-            async def mock_awaitable():
-                return mock_result
-
-            mock_wrap_future.return_value = mock_awaitable()
-
-            result = await client.call_tool_async(
-                tool_use_id="test-123", name="test_tool", arguments={"param": "value"}, read_timeout_seconds=timeout
-            )
-
-            # Verify the timeout was passed to the session call_tool method
-            # We need to check that the coroutine passed to run_coroutine_threadsafe
-            # would call session.call_tool with the timeout
-            mock_run_coroutine_threadsafe.assert_called_once()
-            mock_wrap_future.assert_called_once_with(mock_future)
+        result = await client.call_tool_async(
+            tool_use_id="test-123", name="test_tool", arguments={"param": "value"}, read_timeout_seconds=timeout
+        )
 
         assert result["status"] == "success"
         assert result["toolUseId"] == "test-123"
+        assert_session_call_tool_once_with(mock_session, "test_tool", {"param": "value"}, timeout)
 
 
 @pytest.mark.asyncio
@@ -876,25 +849,20 @@ async def test_call_tool_async_initialization_not_complete():
 
 
 @pytest.mark.asyncio
-async def test_call_tool_async_wrap_future_exception(mock_transport, mock_session):
+async def test_call_tool_async_wrap_future_exception(mock_transport, mock_session, mock_background_invoke):
     """Test that call_tool_async correctly handles exceptions from wrap_future."""
+    mock_invoke, future = mock_background_invoke
     with MCPClient(mock_transport["transport_callable"]) as client:
         with (
-            patch("asyncio.run_coroutine_threadsafe") as mock_run_coroutine_threadsafe,
-            patch("asyncio.wrap_future") as mock_wrap_future,
+            patch.object(client, "_invoke_on_background_thread", mock_invoke),
+            patch("asyncio.wrap_future", new_callable=AsyncMock) as mock_wrap_future,
         ):
-            mock_future = MagicMock()
-            mock_run_coroutine_threadsafe.return_value = mock_future
-
-            # Create an async mock that raises an exception
-            async def mock_awaitable():
-                raise Exception("Wrap future exception")
-
-            mock_wrap_future.return_value = mock_awaitable()
+            mock_wrap_future.side_effect = RuntimeError("Wrap future exception")
 
             result = await client.call_tool_async(
                 tool_use_id="test-123", name="test_tool", arguments={"param": "value"}
             )
+            mock_wrap_future.assert_awaited_once_with(future)
 
         assert result["status"] == "error"
         assert result["toolUseId"] == "test-123"
@@ -1251,6 +1219,19 @@ def test_call_tool_sync_image_content(mock_transport, mock_session):
         }
 
 
+@pytest.mark.parametrize("image_mime_type", ["image/png; charset=binary", "IMAGE/PNG"])
+def test_call_tool_sync_image_content_mime_with_parameters(mock_transport, mock_session, image_mime_type):
+    """A top-level ImageContent block should map by its media type, ignoring MIME parameters and case."""
+    png_data = b"\x89PNG\r\n\x1a\n"
+    image_content = MCPImageContent(type="image", data=base64.b64encode(png_data).decode(), mimeType=image_mime_type)
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[image_content])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="img-params", name="get_image", arguments={})
+
+        assert result["content"] == [{"image": {"format": "png", "source": {"bytes": png_data}}}]
+
+
 def test_call_tool_sync_embedded_nested_text(mock_transport, mock_session):
     """EmbeddedResource.resource (uri + text) should map to plain text content."""
     embedded_resource = {
@@ -1323,6 +1304,47 @@ def test_call_tool_sync_embedded_image_blob(mock_transport, mock_session):
         assert "image" in result["content"][0]
         assert result["content"][0]["image"]["format"] == "png"
         assert "bytes" in result["content"][0]["image"]["source"]
+
+
+@pytest.mark.parametrize(
+    "blob_mime_type, raw_bytes, exp_block",
+    [
+        ("application/json; charset=utf-8", b'{"k":"v"}', {"text": '{"k":"v"}'}),
+        ("text/plain; charset=utf-8", b"inner text", {"text": "inner text"}),
+        (
+            "image/png; charset=binary",
+            b"\x89PNG\r\n\x1a\n",
+            {"image": {"format": "png", "source": {"bytes": b"\x89PNG\r\n\x1a\n"}}},
+        ),
+        ("Application/JSON", b'{"k":"v"}', {"text": '{"k":"v"}'}),
+        (
+            "IMAGE/PNG",
+            b"\x89PNG\r\n\x1a\n",
+            {"image": {"format": "png", "source": {"bytes": b"\x89PNG\r\n\x1a\n"}}},
+        ),
+    ],
+)
+def test_call_tool_sync_embedded_blob_mime_with_parameters(
+    mock_transport, mock_session, blob_mime_type, raw_bytes, exp_block
+):
+    """EmbeddedResource.resource (blob) should be classified by its media type, ignoring MIME parameters."""
+    embedded_resource = {
+        "type": "resource",
+        "resource": {
+            "uri": "mcp://resource/embedded-parameterized-mime",
+            "blob": base64.b64encode(raw_bytes).decode(),
+            "mimeType": blob_mime_type,
+        },
+    }
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[embedded_resource])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="er-mime-params", name="get_file_contents", arguments={})
+
+        assert_session_call_tool_once_with(mock_session, "get_file_contents", {})
+        tru_content = result["content"]
+        exp_content = [exp_block]
+        assert tru_content == exp_content
 
 
 def test_call_tool_sync_embedded_non_textual_blob_dropped(mock_transport, mock_session):
@@ -1567,6 +1589,39 @@ def test_refresh_loaded_tools_raising_callback_keeps_the_refreshed_cache(caplog)
     assert "failed to refresh tools" not in caplog.text
 
 
+def test_refresh_loaded_tools_notifies_consumer_listeners_until_removed():
+    """Test that each consumer's listener hears a refresh, and stops hearing it once the consumer is removed."""
+    client = MCPClient(MagicMock())
+    first_listener, second_listener = MagicMock(side_effect=RuntimeError("consumer broke")), MagicMock()
+    client.add_consumer("first")
+    client._add_tools_changed_listener("first", first_listener)
+    client.add_consumer("second")
+    client._add_tools_changed_listener("second", second_listener)
+    refreshed_tools = [MagicMock()]
+
+    with patch.object(client, "_list_all_tools_sync", return_value=refreshed_tools):
+        client._refresh_loaded_tools()
+        client.remove_consumer("first")
+        client._refresh_loaded_tools()
+
+    first_listener.assert_called_once_with([], refreshed_tools)
+    assert second_listener.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_handle_session_message_tools_changed_schedules_a_refresh_for_a_listener():
+    """Test that a consumer listener alone turns the refresh on."""
+    client = MCPClient(MagicMock())
+    client._add_tools_changed_listener("consumer", MagicMock())
+    notification = ToolListChangedNotification(method="notifications/tools/list_changed")
+
+    with patch.object(client, "_handle_tools_changed", new=AsyncMock()) as mock_refresh:
+        await client._handle_session_message(notification)
+        await asyncio.gather(*client._tools_refresh_tasks)
+
+    mock_refresh.assert_awaited_once()
+
+
 def test_on_tools_changed_is_settable_after_construction():
     """Test that the callback can be registered and removed through the property."""
     client = MCPClient(MagicMock())
@@ -1628,6 +1683,42 @@ def test_start_raises_when_the_subscription_never_acknowledges(mock_transport, m
             client.start()
 
     assert time.time() - started < 10
+
+
+def test_start_continues_when_a_listener_subscription_fails(mock_transport, mock_session, caplog):
+    """Test that a subscription failure only logs when the refresh was turned on by a consumer listener."""
+
+    @asynccontextmanager
+    async def failing_subscription(session):
+        raise RuntimeError("listen rejected")
+        yield None
+
+    with patch("strands.tools.mcp.mcp_client.tools_changed_subscription", new=failing_subscription):
+        client = MCPClient(mock_transport["transport_callable"])
+        client._add_tools_changed_listener("consumer", MagicMock())
+        with client:
+            pass
+        with pytest.raises(MCPClientInitializationError):
+            MCPClient(mock_transport["transport_callable"], on_tools_changed=MagicMock()).start()
+
+    assert "failed to open the tools list-changed subscription" in caplog.text
+
+
+def test_start_succeeds_when_a_listener_subscription_never_acknowledges(mock_transport, mock_session, caplog):
+    """Test that an unanswered optional subscription gives up before start() times out."""
+
+    @asynccontextmanager
+    async def never_acknowledging_subscription(session):
+        await asyncio.Event().wait()
+        yield None
+
+    with patch("strands.tools.mcp.mcp_client.tools_changed_subscription", new=never_acknowledging_subscription):
+        client = MCPClient(mock_transport["transport_callable"], startup_timeout=2)
+        client._add_tools_changed_listener("consumer", MagicMock())
+        with client:
+            pass
+
+    assert "error=<TimeoutError()>" in caplog.text
 
 
 def test_stop_resets_tools_refresh_state_for_restart(mock_transport, mock_session):
@@ -1918,6 +2009,28 @@ def test_call_tool_sync_elicitation_error(mock_transport, mock_session):
         assert "elicit-123" in result["content"][0]["text"]
 
 
+def test_call_tool_sync_elicitation_error_passes_wire_data_through(mock_transport, mock_session):
+    """Elicitation data is serialized exactly as the server sent it on every mcp major."""
+    wire_data = {
+        "elicitations": [
+            {
+                "mode": "url",
+                "message": "Authorize",
+                "elicitationId": "e-1",
+                "url": "https://example.com/auth",
+                "_meta": {"k": "v"},
+                "vendorField": None,
+            }
+        ]
+    }
+    mock_session.call_tool.side_effect = make_mcp_error(code=-32042, data=wire_data)
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="test-123", name="test_tool", arguments={})
+
+    assert result["content"][0]["text"].endswith(f" with data {json.dumps(wire_data['elicitations'])}")
+
+
 def test_call_tool_sync_elicitation_error_multiple_urls(mock_transport, mock_session):
     """Test that call_tool_sync correctly handles elicitation errors with multiple elicitations."""
     from mcp.types import ElicitationRequiredErrorData, ElicitRequestURLParams
@@ -1980,9 +2093,14 @@ def test_call_tool_sync_other_mcp_error_code(mock_transport, mock_session):
         assert "Tool execution failed" in result["content"][0]["text"]
 
 
-def test_call_tool_sync_elicitation_error_malformed_data(mock_transport, mock_session):
-    """Test that -32042 with unparseable data falls through to generic error."""
-    error = make_mcp_error(code=-32042, data={"garbage": True})
+@pytest.mark.parametrize(
+    "data",
+    [{"garbage": True}, None, {"elicitations": "not-a-list"}, {"elicitations": []}, {"elicitations": [object()]}],
+    ids=["malformed", "missing", "non_list", "empty", "not_json_serializable"],
+)
+def test_call_tool_sync_elicitation_error_without_elicitations_falls_through(mock_transport, mock_session, data):
+    """Test that -32042 without a non-empty, serializable elicitations list falls through to generic error."""
+    error = make_mcp_error(code=-32042, data=data)
     mock_session.call_tool.side_effect = error
 
     with MCPClient(mock_transport["transport_callable"]) as client:
@@ -1992,7 +2110,7 @@ def test_call_tool_sync_elicitation_error_malformed_data(mock_transport, mock_se
 
 
 @pytest.mark.asyncio
-async def test_call_tool_async_elicitation_error(mock_transport, mock_session):
+async def test_call_tool_async_elicitation_error(mock_transport, mock_session, mock_background_invoke):
     """Test that call_tool_async correctly handles elicitation required errors."""
     from mcp.types import ElicitationRequiredErrorData, ElicitRequestURLParams
 
@@ -2005,20 +2123,11 @@ async def test_call_tool_async_elicitation_error(mock_transport, mock_session):
     )
 
     error = make_mcp_error(code=-32042, data=elicitation_data.model_dump())
+    mock_invoke, future = mock_background_invoke
+    future.set_exception(error)
 
     with MCPClient(mock_transport["transport_callable"]) as client:
-        with (
-            patch("asyncio.run_coroutine_threadsafe") as mock_run_coroutine_threadsafe,
-            patch("asyncio.wrap_future") as mock_wrap_future,
-        ):
-            mock_future = MagicMock()
-            mock_run_coroutine_threadsafe.return_value = mock_future
-
-            async def mock_awaitable():
-                raise error
-
-            mock_wrap_future.return_value = mock_awaitable()
-
+        with patch.object(client, "_invoke_on_background_thread", mock_invoke):
             result = await client.call_tool_async(
                 tool_use_id="test-123", name="test_tool", arguments={"param": "value"}
             )

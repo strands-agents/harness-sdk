@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'strands-py/**'
+      - 'shared/**'
       - '.github/workflows/python-*'
   merge_group:
     types: [checks_requested]
@@ -124,6 +125,8 @@ jobs:
             scope: mcp-1x
             test-path: tests_integ/mcp
             artifact-name: mcp-1x-test-results
+    outputs:
+      publish-metrics: ${{ steps.fresh.outputs.publish }}
     environment:
       name: ${{ needs.authorization-check.outputs.approval-env }}
       deployment: false
@@ -135,7 +138,36 @@ jobs:
       run:
         working-directory: strands-py
     steps:
+      # A run can start weeks after it was created: queued behind a run waiting
+      # for approval, or approved late. Skip it when it no longer tests the open
+      # PR's head, and keep results of very late runs off the dashboards (#7189).
+      - name: Check the run still tests the PR head
+        id: fresh
+        if: github.event_name == 'pull_request_target'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIGGERED_AT: ${{ github.event.pull_request.updated_at }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '"\(.state) \(.head.sha)"')
+          read -r state head <<< "$pr"
+          if [ "$state" != closed ] && { [ "$state" != open ] || ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; }; then
+            echo "::error::Unexpected API response for PR #$PR_NUMBER: '$pr'"
+            exit 1
+          fi
+          if [ "$state" = closed ] || [ "$head" != "$HEAD_SHA" ]; then
+            echo "::notice::PR #$PR_NUMBER is $state at $head, this run is for $HEAD_SHA; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ $(( $(date +%s) - $(date -d "$TRIGGERED_AT" +%s) )) -gt 86400 ]; then
+            echo "::notice::Run started more than 24h after it was triggered; its metrics will not be published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure Credentials
+        if: steps.fresh.outputs.skip != 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
          role-to-assume: ${{ secrets.STRANDS_INTEG_TEST_ROLE }}
@@ -143,19 +175,23 @@ jobs:
          mask-aws-account-id: true
 
       - name: Checkout head commit
+        if: steps.fresh.outputs.skip != 'true'
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
           persist-credentials: false
           allow-unsafe-pr-checkout: true  # opt back into fork-PR checkout, blocked by default in checkout@v7
       - name: Set up Python
+        if: steps.fresh.outputs.skip != 'true'
         uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
+        if: steps.fresh.outputs.skip != 'true'
         run: |
           pip install --no-cache-dir hatch
       - name: Run integration tests
+        if: steps.fresh.outputs.skip != 'true'
         env:
           AWS_REGION: us-east-1
           AWS_REGION_NAME: us-east-1
@@ -167,7 +203,7 @@ jobs:
           hatch test ${{ matrix.test-path }}
 
       - name: Upload test results
-        if: always()
+        if: always() && steps.fresh.outputs.skip != 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact-name }}
@@ -176,6 +212,10 @@ jobs:
   upload-metrics:
     runs-on: strands-agents_ubuntu-latest_4-core
     needs: check-access-and-checkout
+    # STRANDS_INTEG_TEST_ROLE trusts only jobs that run in an approval environment.
+    environment:
+      name: auto-approve
+      deployment: false
     # Publishes to the team's CloudWatch via STRANDS_INTEG_TEST_ROLE. Only run
     # when the integration-test job actually executed; on fork PRs the auth
     # environment gate skips the test job and no test-results artifact is
@@ -183,7 +223,7 @@ jobs:
     # previous github.event.repository.fork guard did not catch this case
     # because pull_request_target always evaluates that field against the base
     # repo, which is never a fork.
-    if: always() && (needs.check-access-and-checkout.result == 'success' || needs.check-access-and-checkout.result == 'failure')
+    if: always() && (needs.check-access-and-checkout.result == 'success' || needs.check-access-and-checkout.result == 'failure') && needs.check-access-and-checkout.outputs.publish-metrics != 'false'
     permissions:
       id-token: write
       contents: read

@@ -64,6 +64,18 @@ const sleep = new FunctionTool({
 // Basic Usage Examples
 // =====================
 
+async function registerEventExample() {
+  // --8<-- [start:register_event]
+  const agent = new Agent()
+
+  agent.addHook(BeforeToolCallEvent, (event) => {
+    if (event.toolUse.name === 'delete_file') {
+      event.cancel = 'Deleting files is disabled'
+    }
+  })
+  // --8<-- [end:register_event]
+}
+
 async function individualCallbackExample() {
   // --8<-- [start:individual_callback]
   const agent = new Agent()
@@ -75,6 +87,25 @@ async function individualCallbackExample() {
 
   agent.addHook(BeforeInvocationEvent, myCallback)
   // --8<-- [end:individual_callback]
+}
+
+async function modifyInvocationMessagesExample() {
+  // --8<-- [start:modify_invocation_messages]
+  const agent = new Agent()
+
+  agent.addHook(BeforeInvocationEvent, (event) => {
+    const latestMessage = event.messages.at(-1)
+    if (latestMessage?.role !== 'user') return
+
+    latestMessage.content.splice(
+      0,
+      latestMessage.content.length,
+      new TextBlock('[REDACTED]')
+    )
+  })
+
+  await agent.invoke('Contact me at user@example.com')
+  // --8<-- [end:modify_invocation_messages]
 }
 
 async function hookOrderingExample() {

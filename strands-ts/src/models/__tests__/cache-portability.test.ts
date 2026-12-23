@@ -129,6 +129,8 @@ describe('cacheConfig portability across providers', () => {
     ['a per-section ttl override', { ttl: '1h', messagesTTL: '5m' }, { tools: ['1h'], messages: ['5m'] }],
     ['an empty ttl treated as unset', { ttl: '' }, { tools: [null], messages: [null] }],
     ['every section disabled', { toolsTTL: false, messagesTTL: false }, { tools: [], messages: [] }],
+    ['a longer messagesTTL raising the tools ttl', { messagesTTL: '1h' }, { tools: ['1h'], messages: ['1h'] }],
+    ['a shorter toolsTTL lowering the shared ttl', { ttl: '1h', toolsTTL: '5m' }, { tools: ['5m'], messages: ['5m'] }],
   ])('agrees on %s', async (_label, cacheConfig, expected) => {
     // The same object reaches every provider, as it would when switching provider.
     const bedrock = await bedrockSections(cacheConfig)
@@ -138,5 +140,15 @@ describe('cacheConfig portability across providers', () => {
     expect(bedrock).toStrictEqual(expected)
     expect(anthropic).toStrictEqual(expected)
     expect(vercelAnthropic).toStrictEqual(expected)
+  })
+
+  it('rejects ttls set on two sections that put a longer one after a shorter one, at configuration', async () => {
+    const cacheConfig = { toolsTTL: '5m', messagesTTL: '1h' }
+    const error = 'cacheConfig.toolsTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'
+
+    expect(() => new BedrockModel({ cacheConfig })).toThrow(error)
+    expect(() => new AnthropicModel({ apiKey: 'test', cacheConfig })).toThrow(error)
+    // VercelModel throws in its constructor, which this helper calls before streaming.
+    await expect(vercelAnthropicSections(cacheConfig)).rejects.toThrow(error)
   })
 })

@@ -6,25 +6,9 @@
  */
 
 import path from 'node:path'
-import { loadNavigationConfig, type GitHubSection, type Product } from '../sidebar'
+import { loadNavigationConfig, type GitHubSection, type NavLink, type Product } from '../sidebar'
 
-export interface NavLink {
-  /** Display label for the link */
-  label: string
-  /** URL path or full URL for external links */
-  href: string
-  /**
-   * Base path(s) used to determine active state and sidebar filtering (optional).
-   * If not provided, href is used. Can be a single string or an array of strings
-   * when a nav item encompasses multiple top-level sidebar sections.
-   * Example: basePath: ["/docs/integrations/", "/docs/labs/", "/docs/contribute/"]
-   */
-  basePath?: string | string[]
-  /** Set to true for external links (opens in new tab) */
-  external?: boolean
-  /** Set to 'right' to push this link to the right side of the nav bar */
-  align?: 'right'
-}
+export type { NavLink } from '../sidebar'
 
 /**
  * Get the configured base path, normalized to have leading slash and no trailing slash.
@@ -86,5 +70,6 @@ export const githubSections: GitHubSection[] = rawGithubSections
 export const products: Product[] = rawProducts.map((p) => ({
   ...p,
   href: withBase(p.href),
+  ...(p.docsHref ? { docsHref: withBase(p.docsHref) } : {}),
   ...(p.pages ? { pages: p.pages.map((pg) => ({ ...pg, href: withBase(pg.href) })) } : {}),
 }))

@@ -18,6 +18,19 @@ describe('tag-meta', () => {
     })
   })
 
+  it('rust SDK and harness tags map to their release streams', () => {
+    expect(tagToMeta('strands-agents/harness-sdk', 'rust/v0.1.0')).toEqual({
+      sdk: 'sdk',
+      language: 'rust',
+      version: '0.1.0',
+    })
+    expect(tagToMeta('strands-agents/harness-sdk', 'harness-rust/v0.1.0')).toEqual({
+      sdk: 'harness',
+      language: 'rust',
+      version: '0.1.0',
+    })
+  })
+
   it('harness bare v tag is pre-monorepo python', () => {
     expect(tagToMeta('strands-agents/harness-sdk', 'v1.9.1')).toEqual({
       sdk: 'sdk',
@@ -91,6 +104,15 @@ describe('tag-meta', () => {
     expect(tagToMeta('strands-agents/box', 'nightly')).toBe(null)
   })
 
+  it('shell uses one stream for its Python and Node packages', () => {
+    expect(tagToMeta('strands-agents/shell', 'v0.6.0')).toEqual({
+      sdk: 'shell',
+      language: undefined,
+      version: '0.6.0',
+    })
+    expect(tagToMeta('strands-agents/shell', 'nightly')).toBe(null)
+  })
+
   it('package urls', () => {
     expect(getPackageUrl('sdk', 'python', '1.42.0')).toBe('https://pypi.org/project/strands-agents/1.42.0/')
     expect(getPackageUrl('sdk', 'typescript', '1.4.0')).toBe(
@@ -101,7 +123,12 @@ describe('tag-meta', () => {
     expect(getPackageUrl('harness', 'typescript', '0.3.0')).toBe(
       'https://www.npmjs.com/package/@strands-agents/harness/v/0.3.0'
     )
+    expect(getPackageUrl('sdk', 'rust', '0.1.0')).toBe('https://crates.io/crates/strands/0.1.0')
+    expect(getPackageUrl('harness', 'rust', '0.1.0')).toBe('https://crates.io/crates/strands-harness/0.1.0')
     expect(getPackageUrl('cli', undefined, '0.2.1')).toBe('https://www.npmjs.com/package/@strands-agents/cli/v/0.2.1')
     expect(getPackageUrl('box', undefined, '0.1.0')).toBe('https://github.com/strands-agents/box/releases/tag/v0.1.0')
+    expect(getPackageUrl('shell', undefined, '0.6.0')).toBe(
+      'https://github.com/strands-agents/shell/releases/tag/v0.6.0'
+    )
   })
 })

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'strands-ts/**'
+      - 'shared/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/typescript-*'
@@ -113,6 +114,8 @@ jobs:
     runs-on: strands-agents_ubuntu-latest_4-core
     needs: authorization-check
     if: always() && needs.authorization-check.result == 'success'
+    outputs:
+      publish-metrics: ${{ steps.fresh.outputs.publish }}
     environment:
       name: ${{ needs.authorization-check.outputs.approval-env }}
       deployment: false
@@ -121,7 +124,36 @@ jobs:
       pull-requests: read
       contents: read
     steps:
+      # A run can start weeks after it was created: queued behind a run waiting
+      # for approval, or approved late. Skip it when it no longer tests the open
+      # PR's head, and keep results of very late runs off the dashboards (#7189).
+      - name: Check the run still tests the PR head
+        id: fresh
+        if: github.event_name == 'pull_request_target'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIGGERED_AT: ${{ github.event.pull_request.updated_at }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '"\(.state) \(.head.sha)"')
+          read -r state head <<< "$pr"
+          if [ "$state" != closed ] && { [ "$state" != open ] || ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; }; then
+            echo "::error::Unexpected API response for PR #$PR_NUMBER: '$pr'"
+            exit 1
+          fi
+          if [ "$state" = closed ] || [ "$head" != "$HEAD_SHA" ]; then
+            echo "::notice::PR #$PR_NUMBER is $state at $head, this run is for $HEAD_SHA; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ $(( $(date +%s) - $(date -d "$TRIGGERED_AT" +%s) )) -gt 86400 ]; then
+            echo "::notice::Run started more than 24h after it was triggered; its metrics will not be published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure Credentials
+        if: steps.fresh.outputs.skip != 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
          role-to-assume: ${{ secrets.STRANDS_INTEG_TEST_ROLE }}
@@ -129,6 +161,7 @@ jobs:
          mask-aws-account-id: true
 
       - name: Checkout head commit
+        if: steps.fresh.outputs.skip != 'true'
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha }} # PR commit, or release.yml's ref
@@ -137,34 +170,38 @@ jobs:
           allow-unsafe-pr-checkout: true  # opt back into fork-PR checkout, blocked by default in checkout@v7
 
       - name: Setup Node.js
+        if: steps.fresh.outputs.skip != 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
 
       - name: Install dependencies
+        if: steps.fresh.outputs.skip != 'true'
         run: |
           npm ci --ignore-scripts
           npm install --no-save "@tobilu/qmd@^2.8.0"
           npm run test:browser:install
 
       - name: Build the package
+        if: steps.fresh.outputs.skip != 'true'
         run: npm run build
 
       # Releases pin a SHA on main history and scheduled runs execute main
       # itself; the selective runner would diff either against origin/main,
       # find no changes, and skip — so both force the full suite.
       - name: Run integration tests (full suite)
-        if: ${{ inputs.full_suite == true || github.event_name == 'schedule' }}
+        if: ${{ (inputs.full_suite == true || github.event_name == 'schedule') && steps.fresh.outputs.skip != 'true' }}
         run: npm run test:integ:all
 
       # Runs on every path that is NOT a full-suite run: PR and merge_group
       # (where `inputs.full_suite` is null, not false) and any workflow_call
-      # that leaves it defaulted. The condition is the exact complement of the
-      # full-suite step above, so exactly one always runs — a PR can never
-      # match neither and silently skip integ.
+      # that leaves it defaulted. Apart from the skip check, the condition is
+      # the exact complement of the full-suite step above, so exactly one runs.
+      # Neither runs only when the guard skips a run whose PR is closed or
+      # whose head has moved on.
       - name: Run integration tests (selective)
-        if: ${{ inputs.full_suite != true && github.event_name != 'schedule' }}
+        if: ${{ (inputs.full_suite != true && github.event_name != 'schedule') && steps.fresh.outputs.skip != 'true' }}
         env:
           # PR events expose the base SHA directly; merge_group exposes it as
           # merge_group.base_sha. Falling back to the merge-queue base avoids
@@ -174,7 +211,7 @@ jobs:
         run: npm run test:integ:selective
 
       - name: Upload test artifacts
-        if: always()
+        if: always() && steps.fresh.outputs.skip != 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: test-artifacts-integ
@@ -186,11 +223,15 @@ jobs:
   upload-metrics:
     runs-on: strands-agents_ubuntu-latest_4-core
     needs: run-integration-tests
+    # STRANDS_INTEG_TEST_ROLE trusts only jobs that run in an approval environment.
+    environment:
+      name: auto-approve
+      deployment: false
     # Publishes to the team's CloudWatch via STRANDS_INTEG_TEST_ROLE. Only run
     # when the integration-test job actually executed; on fork PRs the auth
     # environment gate skips the test job and no test-artifacts-integ artifact
     # is produced, so this job would otherwise fail on artifact download.
-    if: always() && (needs.run-integration-tests.result == 'success' || needs.run-integration-tests.result == 'failure')
+    if: always() && (needs.run-integration-tests.result == 'success' || needs.run-integration-tests.result == 'failure') && needs.run-integration-tests.outputs.publish-metrics != 'false'
     permissions:
       id-token: write
       contents: read
@@ -228,9 +269,10 @@ jobs:
 
       # The junit classnames carry the vitest project (strands-ts/vitest.config.ts),
       # so the two projects' identically named tests are separate TestName values.
-      # --max-test-names 1500: the two integ projects publish about 850 names
-      # each, so the publisher's default ceiling of 1000 is below a normal run;
-      # 1500 still catches a cardinality explosion before SEARCH widgets overflow.
+      # --max-test-names 2000: a full-suite run publishes about 1500 names
+      # (integ-node ~850, integ-browser ~650), above the publisher's default of
+      # 1000; 2000 still catches a cardinality explosion. Per-partition headroom
+      # is checked by test-infra/dashboards/check_series.py (#5644).
       #
       # Do not re-run this job after a partial failure: put_metric_data has no
       # idempotency key, so batches that succeeded before the failure are already
@@ -246,4 +288,4 @@ jobs:
             exit 0
           fi
           pip install --no-cache-dir boto3
-          python .github/scripts/upload-integ-test-metrics.py "$REPORT" "$REPO_NAME" typescript --max-test-names 1500
+          python .github/scripts/upload-integ-test-metrics.py "$REPORT" "$REPO_NAME" typescript --max-test-names 2000

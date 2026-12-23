@@ -1,6 +1,7 @@
 ---
 title: Google
 description: 'Run Strands agents on Google Gemini models. Configure the provider, use built-in tools and structured output, and send image and video input.'
+unsupportedLanguages: Rust
 tags: [vision]
 integrationType: model-provider
 redirectFrom:
@@ -233,6 +234,7 @@ The Gemini provider handles several types of errors automatically:
 
 - **Safety/Content Policy**: When content is blocked due to safety concerns, the model will return a safety message
 - **Rate Limiting**: When quota limits are exceeded, a `ModelThrottledException` is raised
+- **Network Failures**: When the connection to Gemini fails before or while the response is received, a `ModelNetworkException` is raised
 - **Server Errors**: Temporary server issues are handled with appropriate error messages
 
 <Tabs>

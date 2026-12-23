@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 376" width="720" height="376">
+  <!-- Type: loop (two-station). Story: the agent and a critic with the same tools alternate, the critic checking against the skill's goals, until the work passes or the attempts run out. -->
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="dg-head" d="M0,0 L8,3 L0,6 Z"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="dg-head is-accent" d="M0,0 L8,3 L0,6 Z"/>
+    </marker>
+  </defs>
+
+  <!-- Zones -->
+  <rect class="dg-zone" x="168" y="88" width="536" height="160" rx="8"/>
+  <text class="dg-eyebrow" x="184" y="108">GOAL LOOP</text>
+
+  <!-- Edges -->
+  <path class="dg-edge is-dashed" d="M608,72 V126" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M128,168 H206" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M368,152 H526" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M528,184 H370" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M568,208 V302" marker-end="url(#arrow)"/>
+  <path class="dg-edge is-accent" d="M648,208 V302" marker-end="url(#arrow-accent)"/>
+
+  <!-- Edge labels -->
+  <text class="dg-label" x="616" y="112">CRITERIA</text>
+  <rect class="dg-mask is-on-zone" x="412" y="132" width="72" height="12" rx="2"/>
+  <text class="dg-label" x="448" y="141" text-anchor="middle">WORK DONE</text>
+  <rect class="dg-mask is-on-zone" x="404" y="164" width="88" height="12" rx="2"/>
+  <text class="dg-label" x="448" y="173" text-anchor="middle">MISSED GOAL</text>
+  <text class="dg-label" x="560" y="279" text-anchor="end">3 ATTEMPTS</text>
+  <text class="dg-label is-accent" x="656" y="279">PASSED</text>
+
+  <!-- Nodes -->
+  <rect class="dg-node is-input" x="528" y="16" width="160" height="56" rx="6"/>
+  <text class="dg-name" x="608" y="41" text-anchor="middle">Skill goals</text>
+  <text class="dg-code" x="608" y="59" text-anchor="middle">GOALS.md</text>
+
+  <rect class="dg-node is-input" x="16" y="136" width="112" height="64" rx="6"/>
+  <text class="dg-name" x="72" y="165" text-anchor="middle">Request</text>
+  <text class="dg-sub" x="72" y="183" text-anchor="middle">any surface</text>
+
+  <rect class="dg-node is-focal" x="208" y="128" width="160" height="80" rx="6"/>
+  <text class="dg-name is-focal-text" x="288" y="165" text-anchor="middle">Agent</text>
+  <text class="dg-sub" x="288" y="183" text-anchor="middle">does the work</text>
+
+  <rect class="dg-node" x="528" y="128" width="160" height="80" rx="6"/>
+  <text class="dg-name" x="608" y="165" text-anchor="middle">Critic</text>
+  <text class="dg-sub" x="608" y="183" text-anchor="middle">same tools, sandbox</text>
+
+  <rect class="dg-node" x="496" y="304" width="208" height="56" rx="6"/>
+  <text class="dg-name" x="600" y="329" text-anchor="middle">Done</text>
+  <text class="dg-sub" x="600" y="347" text-anchor="middle">returns the last attempt</text>
+</svg>

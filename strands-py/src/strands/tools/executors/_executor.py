@@ -5,6 +5,7 @@ thread pools, etc.).
 """
 
 import abc
+import contextlib
 import inspect
 import logging
 import threading
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from opentelemetry import trace as trace_api
 
+from ..._async import raised_while_closing
 from ...hooks import AfterToolCallEvent, BeforeToolCallEvent
 from ...interrupt import InterruptException
 from ...middleware.stages import ExecuteToolContext, ExecuteToolStage, MiddlewareInterruptResult
@@ -63,6 +65,24 @@ class ToolExecutor(abc.ABC):
         if not ToolExecutor._is_agent(agent):
             return not agent.cancel_signal.is_set()
         return not cast("Agent", agent)._observe_cancellation()
+
+    @staticmethod
+    def _before_tool_cancel_message(
+        agent: LocalAgent, before_event: BeforeToolCallEvent[LocalAgent], *, observe_agent_cancel: bool
+    ) -> str | None:
+        """Return the message for a tool call cancelled before it starts, or None when the tool should run.
+
+        With ``observe_agent_cancel``, a cancellation of a standard Agent that lands while the hooks run skips
+        the tool like a hook's ``cancel_tool``. BidiAgent observes cancellation only after a tool group completes.
+        """
+        cancel_tool = before_event.cancel_tool
+        if cancel_tool:
+            return cancel_tool if isinstance(cancel_tool, str) else "Tool cancelled by hook"
+        if not observe_agent_cancel or not ToolExecutor._is_agent(agent):
+            return None
+        if cast("Agent", agent)._observe_cancellation():
+            return "Tool execution cancelled"
+        return None
 
     async def _execute_background(
         self,
@@ -164,6 +184,7 @@ class ToolExecutor(abc.ABC):
         cycle_span: Any = None,
         cycle_trace: Trace | None = None,
         invocation_context: "InvocationContext | None" = None,
+        observe_agent_cancel: bool = False,
         **kwargs: Any,
     ) -> AsyncGenerator[TypedEvent, None]:
         """Stream tool events.
@@ -185,6 +206,8 @@ class ToolExecutor(abc.ABC):
             cycle_span: Parent span for the tool span, when running inside an event loop cycle.
             cycle_trace: Parent trace for the tool metrics, when running inside an event loop cycle.
             invocation_context: The request the tool call belongs to, handed to the tool's ``ToolContext``.
+            observe_agent_cancel: Skip the tool when the agent is cancelled while its BeforeToolCallEvent
+                hooks run. Set by the agent loop; direct tool calls run regardless of agent cancellation.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
@@ -228,10 +251,10 @@ class ToolExecutor(abc.ABC):
                 yield ToolInterruptEvent(tool_use, interrupts)
                 return
 
-            if before_event.cancel_tool:
-                cancel_message = (
-                    before_event.cancel_tool if isinstance(before_event.cancel_tool, str) else "tool cancelled by user"
-                )
+            cancel_message = ToolExecutor._before_tool_cancel_message(
+                agent, before_event, observe_agent_cancel=observe_agent_cancel
+            )
+            if cancel_message:
                 yield ToolCancelEvent(tool_use, cancel_message)
 
                 cancel_result: ToolResult = {
@@ -403,6 +426,9 @@ class ToolExecutor(abc.ABC):
                 return
 
             except Exception as e:
+                if raised_while_closing(e):
+                    # The stream is being closed: no after-tool hooks, retry or result.
+                    raise
                 logger.exception("tool_name=<%s> | failed to process tool", tool_name)
                 tool_duration = time.monotonic() - tool_start_time
                 error_result: ToolResult = {
@@ -459,18 +485,22 @@ class ToolExecutor(abc.ABC):
         Yields:
             Tool events with the last being the tool result.
         """
-        async for event in ToolExecutor._stream(
-            agent,
-            tool_use,
-            tool_results,
-            invocation_state,
-            structured_output_context,
-            tracer=get_tracer(),
-            cycle_span=cycle_span,
-            cycle_trace=cycle_trace,
-            **kwargs,
-        ):
-            yield event
+        async with contextlib.aclosing(
+            ToolExecutor._stream(
+                agent,
+                tool_use,
+                tool_results,
+                invocation_state,
+                structured_output_context,
+                tracer=get_tracer(),
+                cycle_span=cycle_span,
+                cycle_trace=cycle_trace,
+                observe_agent_cancel=True,
+                **kwargs,
+            )
+        ) as stream_events:
+            async for event in stream_events:
+                yield event
 
     @abc.abstractmethod
     # pragma: no cover
@@ -586,8 +616,9 @@ def _make_execute_tool_terminal(
             yield ToolResultEvent(preset_result, exception=ValueError(preset_result["content"][0]["text"]))
             return
         if tracer is None:
-            async for event in _run_tool(ctx, extra_kwargs, tool_context):
-                yield event
+            async with contextlib.aclosing(_run_tool(ctx, extra_kwargs, tool_context)) as tool_events:
+                async for event in tool_events:
+                    yield event
             return
 
         span, tool_trace = _start_tool_telemetry(ctx, tracer, cycle_span, cycle_trace)
@@ -595,10 +626,11 @@ def _make_execute_tool_terminal(
         result_event: ToolResultEvent | None = None
         try:
             with trace_api.use_span(span, end_on_exit=False):
-                async for event in _run_tool(ctx, extra_kwargs, tool_context):
-                    if isinstance(event, ToolResultEvent):
-                        result_event = event
-                    yield event
+                async with contextlib.aclosing(_run_tool(ctx, extra_kwargs, tool_context)) as tool_events:
+                    async for event in tool_events:
+                        if isinstance(event, ToolResultEvent):
+                            result_event = event
+                        yield event
         finally:
             _end_tool_telemetry(ctx, tracer, span, tool_trace, cycle_trace, time.monotonic() - started_at, result_event)
 
@@ -701,8 +733,10 @@ async def _run_tool(
             invocation_context=ctx.invocation_context,
         )
     stream_kwargs = {**extra_kwargs, "_tool_context": tool_context} if tool_context is not None else extra_kwargs
+    tool_stream: Any = None
     try:
-        async for event in ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs):
+        tool_stream = ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs)
+        async for event in tool_stream:
             if isinstance(event, ToolInterruptEvent):
                 yield event
                 return
@@ -736,6 +770,14 @@ async def _run_tool(
             exception=error,
         )
         return
+    finally:
+        # Close the tool here, in this context, when it stops early or this generator is closed. A failure in the
+        # tool's own cleanup is logged: raising it would replace the tool's result or the caller's close.
+        if (aclose := getattr(tool_stream, "aclose", None)) is not None:
+            try:
+                await aclose()
+            except Exception:
+                logger.exception("tool_name=<%s> | error closing tool stream", tool_use["name"])
 
     # Non-SDK tool: no ToolResultEvent was emitted, so the last raw value is the result.
     # A tool that streamed nothing at all has no result — surface an error result rather

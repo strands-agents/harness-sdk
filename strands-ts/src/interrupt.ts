@@ -14,6 +14,7 @@ import type { JSONValue } from './types/json.js'
 import type { LocalAgent } from './types/agent.js'
 import { Message, ToolResultBlock, type MessageData, type ToolResultBlockData } from './types/messages.js'
 import { SessionError } from './errors.js'
+import { logger } from './logging/logger.js'
 
 /**
  * Origin of an interrupt:
@@ -60,7 +61,7 @@ export class Interrupt {
     if (data.reason !== undefined) {
       this.reason = data.reason
     }
-    if (data.response !== undefined) {
+    if (Object.hasOwn(data, 'response') && data.response !== undefined) {
       this.response = data.response
     }
     // Default for legacy snapshots that predate the `source` field; current code
@@ -189,7 +190,7 @@ export class InterruptState implements InterruptStateData {
   context: Record<string, JSONValue>
 
   constructor() {
-    this.interrupts = {}
+    this.interrupts = Object.create(null)
     this.resumeResponses = undefined
     this.activated = false
     this.pendingToolExecution = undefined
@@ -205,7 +206,7 @@ export class InterruptState implements InterruptStateData {
       return undefined
     }
 
-    const assistantMessage = Message.fromMessageData(this.pendingToolExecution.assistantMessageData)
+    const assistantMessage = Message.fromJSON(this.pendingToolExecution.assistantMessageData)
 
     const completedToolResults = new Map<string, ToolResultBlock>()
     for (const [toolUseId, resultData] of Object.entries(this.pendingToolExecution.completedToolResults)) {
@@ -220,13 +221,6 @@ export class InterruptState implements InterruptStateData {
    */
   setPendingToolExecution(pending: PendingToolExecution): void {
     this.pendingToolExecution = pending
-  }
-
-  /**
-   * Clears the pending tool execution state.
-   */
-  clearPendingToolExecution(): void {
-    this.pendingToolExecution = undefined
   }
 
   /**
@@ -266,7 +260,7 @@ export class InterruptState implements InterruptStateData {
    * Deactivates the interrupt state and clears all interrupts and context.
    */
   deactivate(): void {
-    this.interrupts = {}
+    this.interrupts = Object.create(null)
     this.resumeResponses = undefined
     this.activated = false
     this.pendingToolExecution = undefined
@@ -289,7 +283,7 @@ export class InterruptState implements InterruptStateData {
       const interruptId = content.interruptResponse.interruptId
       const response = content.interruptResponse.response
 
-      const interrupt = this.interrupts[interruptId]
+      const interrupt = Object.hasOwn(this.interrupts, interruptId) ? this.interrupts[interruptId] : undefined
       if (!interrupt) {
         throw new Error(`interrupt_id=<${interruptId}> | no interrupt found`)
       }
@@ -320,7 +314,7 @@ export class InterruptState implements InterruptStateData {
     response?: JSONValue,
     source?: InterruptSource
   ): Interrupt {
-    const existing = this.interrupts[id]
+    const existing = Object.hasOwn(this.interrupts, id) ? this.interrupts[id] : undefined
     if (existing) {
       return existing
     }
@@ -347,10 +341,9 @@ export class InterruptState implements InterruptStateData {
    * Serializes the interrupt state to a JSON-compatible object.
    */
   toJSON(): InterruptStateData {
-    const interrupts: Record<string, { id: string; name: string; reason?: JSONValue; response?: JSONValue }> = {}
-    for (const [id, interrupt] of Object.entries(this.interrupts)) {
-      interrupts[id] = interrupt.toJSON()
-    }
+    const interrupts = Object.fromEntries(
+      Object.entries(this.interrupts).map(([id, interrupt]) => [id, interrupt.toJSON()])
+    )
 
     return {
       interrupts,
@@ -398,13 +391,16 @@ export class InterruptState implements InterruptStateData {
  * Checks that restored pending tool execution data can be resumed: an assistant message with tool uses,
  * and completed results keyed by tool use ids from that message.
  *
+ * Well-formed data the agent loop could not replay (no tool uses, or a result for an unknown tool use) is dropped
+ * with a warning, so a persisted session stays loadable and the next invocation calls the model again.
+ *
  * @param pending - The restored pending tool execution data
- * @returns The same data, unchanged
+ * @returns The same data, unchanged, or undefined when it cannot be replayed
  * @throws SessionError naming the malformed field
  */
-function validatePendingToolExecution(pending: PendingToolExecution): PendingToolExecution {
+function validatePendingToolExecution(pending: PendingToolExecution): PendingToolExecution | undefined {
   const assistantMessage = parseRestoredData('field=<pendingToolExecution.assistantMessageData>', () =>
-    Message.fromMessageData(pending.assistantMessageData)
+    Message.fromJSON(pending.assistantMessageData)
   )
   if (assistantMessage.role !== 'assistant') {
     throw new SessionError(
@@ -416,9 +412,10 @@ function validatePendingToolExecution(pending: PendingToolExecution): PendingToo
     assistantMessage.content.flatMap((block) => (block.type === 'toolUseBlock' ? [block.toolUseId] : []))
   )
   if (toolUseIds.size === 0) {
-    throw new SessionError(
-      'field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses'
+    logger.warn(
+      'field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses, dropping it'
     )
+    return undefined
   }
 
   const completedToolResults: unknown = pending.completedToolResults
@@ -434,10 +431,11 @@ function validatePendingToolExecution(pending: PendingToolExecution): PendingToo
 
   for (const [toolUseId, resultData] of Object.entries(pending.completedToolResults)) {
     const field = `field=<pendingToolExecution.completedToolResults>, tool_use_id=<${toolUseId}>`
-    if (!toolUseIds.has(toolUseId)) {
-      throw new SessionError(`${field} | does not match a tool use in the pending assistant message`)
-    }
     parseRestoredData(field, () => ToolResultBlock.fromJSON(resultData))
+    if (!toolUseIds.has(toolUseId)) {
+      logger.warn(`${field} | does not match a tool use in the pending assistant message, dropping it`)
+      return undefined
+    }
   }
 
   return pending
@@ -489,7 +487,7 @@ export function interruptFromAgent<T>(
     interruptId,
     params.name,
     params.reason,
-    params.response,
+    Object.hasOwn(params, 'response') ? params.response : undefined,
     source
   )
 
@@ -525,7 +523,7 @@ export function interruptFromMultiAgentNode<T>(
       id: interruptId,
       name: params.name,
       ...(params.reason !== undefined && { reason: params.reason }),
-      ...(params.response !== undefined && { response: params.response }),
+      ...(Object.hasOwn(params, 'response') && params.response !== undefined && { response: params.response }),
       source,
     })
 

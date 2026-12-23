@@ -177,7 +177,9 @@ def make_read(
                 f"available, inspect it there."
             ) from error
 
-        lines = content.split("\n")
+        lines = [] if content == "" else content.removesuffix("\n").split("\n")
+        if not lines:
+            return f"[File {path} is empty.]"
         start = max(0, (offset - 1) if offset else 0)
         count = limit if limit is not None else _READ_DEFAULT_LIMIT
         window = lines[start : start + count]
@@ -186,6 +188,11 @@ def make_read(
 
         window_text = "\n".join(window)
         window_bytes = len(window_text.encode("utf-8"))
+        if window_bytes > max_bytes and len(window) == 1:
+            raise ValueError(
+                f"Line {start + 1} of {path} is {window_bytes} bytes, exceeding the {max_bytes}-byte limit, so "
+                f"read cannot return it. If a shell tool is available, use it to read part of the line."
+            )
         if window_bytes > max_bytes:
             raise ValueError(
                 f"Read window from {path} is {window_bytes} bytes ({len(window)} lines), exceeding the "
