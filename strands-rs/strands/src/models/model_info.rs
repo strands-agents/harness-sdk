@@ -701,7 +701,7 @@ mod tests {
         ];
         for (model_id, key) in cases {
             let entry = lookup_model(key).unwrap_or_else(|| panic!("{key}"));
-            assert!(std::ptr::eq(lookup_model(model_id).unwrap(), entry), "{model_id}");
+            assert_eq!(lookup_model(model_id), Some(entry), "{model_id}");
         }
     }
 
@@ -933,8 +933,12 @@ mod tests {
 
     #[test]
     fn gives_an_unlisted_model_its_family_facts() {
-        // No `provider/` stripping or dashed dates here, so `openai/gpt-6.4-luna-2027-01-01` stays unknown.
-        for id in ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0", "gpt-6.4-luna-20270101"] {
+        for id in [
+            "gpt-6.4-astra",
+            "us.openai.gpt-6.9-sol-v1:0",
+            "gpt-6.4-luna-20270101",
+            "openai/gpt-6.4-luna-2027-01-01",
+        ] {
             assert_eq!(lookup_model(id), Some(gpt_6_family()), "{id}");
             assert_eq!(
                 lookup_system_prompt_placement(id),
@@ -1029,7 +1033,11 @@ mod tests {
         ]
         .into_iter()
         .map(|id| (id, "systemPromptPlacement".to_owned()))
-        .chain([("openai.gpt-6.1-terra", "promptCaching".to_owned())])
+        .chain([
+            ("openai.gpt-6.1-terra", "promptCaching".to_owned()),
+            ("openai.gpt-6.1-sol", "deferredToolLoading".to_owned()),
+            ("openai.gpt-6.1-terra", "deferredToolLoading".to_owned()),
+        ])
         .collect();
         inherited.sort();
         let mut changed = Vec::new();
