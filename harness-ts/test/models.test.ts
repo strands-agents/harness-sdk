@@ -70,6 +70,7 @@ describe('resolveModel', () => {
     ['bedrock/global.anthropic.claude-opus-5-5', 'global.anthropic.claude-opus-5-5'],
     ['global.anthropic.claude-haiku-4-5-20251001-v1:0', 'global.anthropic.claude-haiku-4-5-20251001-v1:0'],
     ['bedrock/us.anthropic.claude-3-haiku-20240307-v1:0', 'us.anthropic.claude-3-haiku-20240307-v1:0'],
+    ['bedrock/in.anthropic.claude-sonnet-5-6', 'in.anthropic.claude-sonnet-5-6'],
   ])('runs %s on the Anthropic Messages API through an AnthropicBedrock client', async (spec, modelId) => {
     const model = await resolve(spec)
     expect(model).toBeInstanceOf(AnthropicModel)
@@ -901,7 +902,7 @@ describe('supportsThinking', () => {
     'deepseek.r1-v1:0',
     'mistral.mistral-large-2407-v1:0',
   ]
-  const CROSS_REGION_PREFIXES = ['', 'global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.']
+  const CROSS_REGION_PREFIXES = ['', 'global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.', 'in.']
 
   it('answers for consumers', () => {
     expect(supportsThinking('bedrock/global.anthropic.claude-opus-4-8')).toBe(true)
@@ -931,6 +932,7 @@ describe('supportsThinking', () => {
     const modelId = `bedrock/${prefix}anthropic.claude-opus-4-8`
     expect(supportsThinking(modelId)).toBe(true)
     const model = await resolve(modelId, 'max')
+    expect(model).toBeInstanceOf(AnthropicModel)
     expect(model.getConfig().params).toEqual({
       thinking: { type: 'adaptive', display: 'summarized' },
       output_config: { effort: 'max' },
@@ -1056,6 +1058,8 @@ describe('resolveWebFetchModel', () => {
   it('keeps a cross-region prefix for openai-on-bedrock', async () => {
     const model = await resolveWebFetchModel('bedrock/us.openai.gpt-5.6-sol', undefined)
     expect(model.getConfig().modelId).toBe('us.openai.gpt-5.6-luna')
+    const indiaModel = await resolveWebFetchModel('bedrock/in.openai.gpt-5.6-sol', undefined)
+    expect(indiaModel.getConfig().modelId).toBe('in.openai.gpt-5.6-luna')
   })
 
   it('keeps a global prefix for openai-on-bedrock', async () => {
@@ -1066,6 +1070,8 @@ describe('resolveWebFetchModel', () => {
   it('keeps haiku for an anthropic-on-bedrock main model', async () => {
     const model = await resolveWebFetchModel('bedrock/global.anthropic.claude-opus-4-8', undefined)
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
+    const indiaModel = await resolveWebFetchModel('bedrock/in.anthropic.claude-sonnet-5-6', undefined)
+    expect(indiaModel.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
   })
 
   it.each([
@@ -1135,6 +1141,7 @@ describe('resolveWebFetchModel', () => {
 describe('supportsMedia', () => {
   it('is false for OpenAI-family models on Bedrock Converse', async () => {
     expect(await supportsMedia('bedrock/us.openai.gpt-6-astra')).toBe(false)
+    expect(await supportsMedia('bedrock/in.openai.gpt-6-astra')).toBe(false)
     expect(await supportsMedia('bedrock/openai.gpt-5.6-sol')).toBe(false)
   })
 

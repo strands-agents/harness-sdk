@@ -428,8 +428,9 @@ function modelVariantName(id: string): string {
     apac: 'APAC',
     au: 'Australia',
     jp: 'Japan',
+    in: 'India',
   }
-  return labels[/^(global|us|eu|apac|au|jp)\./u.exec(id)?.[1] ?? ''] ?? 'On-demand'
+  return labels[/^(global|us|eu|apac|au|jp|in)\./u.exec(id)?.[1] ?? ''] ?? 'On-demand'
 }
 
 function ollamaApiRoot(host: string): string {

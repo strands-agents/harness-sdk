@@ -82,7 +82,7 @@ _WEB_FETCH_MODELS = {
 # own model list, so the vended small summarizer is not guaranteed to exist on it.
 _CUSTOM_ENDPOINT_VARS = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BASE_URL"}
 
-_BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.")
+_BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.", "in.")
 _BEDROCK_GPT_PREFIXES = ("openai.gpt-5.", "openai.gpt-daybreak-", "openai.gpt-6-", "openai.gpt-6.")
 _BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-", "xai.grok-")
 

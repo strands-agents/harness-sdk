@@ -1383,10 +1383,12 @@ mod supports_thinking {
 
     #[test]
     fn resolves_the_claude_family_behind_every_cross_region_prefix() {
-        for prefix in ["", "global.", "apac.", "us.", "eu.", "au.", "jp."] {
+        for prefix in ["", "global.", "apac.", "us.", "eu.", "au.", "jp.", "in."] {
             let spec = format!("bedrock/{prefix}anthropic.claude-opus-4-8");
             assert!(thinks(&spec));
-            assert_eq!(plan(&spec, Effort::Max).params, Some(adaptive("max")));
+            let resolved = plan(&spec, Effort::Max);
+            assert!(resolved.anthropic_messages);
+            assert_eq!(resolved.params, Some(adaptive("max")));
         }
     }
 
@@ -1527,6 +1529,10 @@ mod resolve_web_fetch_model {
         assert_eq!(
             summarizer(Some("bedrock/us.openai.gpt-5.6-sol"), None, &offline_env()).model_id,
             "us.openai.gpt-5.6-luna"
+        );
+        assert_eq!(
+            summarizer(Some("bedrock/in.openai.gpt-5.6-sol"), None, &offline_env()).model_id,
+            "in.openai.gpt-5.6-luna"
         );
         assert_eq!(
             summarizer(Some("bedrock/global.openai.gpt-5.6-sol"), None, &offline_env()).model_id,

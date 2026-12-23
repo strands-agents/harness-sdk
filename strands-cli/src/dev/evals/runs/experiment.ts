@@ -282,8 +282,8 @@ export const evalsJudgeEvaluatorCount = (evaluators: unknown): number =>
 
 /** The evals CLI takes an SDK model string, not the chat's provider configuration. */
 const BEDROCK_ID =
-  /^(?:(?:us|eu|apac|global|jp|au|ca|us-gov)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|writer)\.[\w.:-]+$/u
-const OPENAI_BEDROCK_ID = /^(?:(?:us|eu|apac|global|jp|au|ca|us-gov)\.)?openai\.[\w.:-]+$/u
+  /^(?:(?:us|eu|apac|global|jp|au|in|ca|us-gov)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|writer)\.[\w.:-]+$/u
+const OPENAI_BEDROCK_ID = /^(?:(?:us|eu|apac|global|jp|au|in|ca|us-gov)\.)?openai\.[\w.:-]+$/u
 
 export const generatorModelProblem = (model: string): string | undefined => {
   if (!model.trim()) return undefined

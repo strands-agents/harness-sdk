@@ -50,7 +50,7 @@ interface AgentModelRuntimeOptions {
 
 function reasoningProvider(modelId: string): string {
   const resource = modelId.slice(modelId.lastIndexOf('/') + 1)
-  return resource.replace(/^(?:global|apac|us-gov|us|eu|au|jp)\./, '').split('.')[0] ?? resource
+  return resource.replace(/^(?:global|apac|us-gov|us|eu|au|jp|in)\./, '').split('.')[0] ?? resource
 }
 
 export class AgentModelRuntime {
@@ -406,7 +406,7 @@ function modelProvider(model: Model): string {
 
 function bedrockLiveSwitchKey(modelId: string): string {
   const resource = modelId.slice(modelId.lastIndexOf('/') + 1)
-  const withoutRegion = resource.replace(/^(?:global|apac|us-gov|us|eu|au|jp)\./, '')
+  const withoutRegion = resource.replace(/^(?:global|apac|us-gov|us|eu|au|jp|in)\./, '')
   const claude = withoutRegion.match(/^anthropic\.claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d+))?/)
   if (claude) {
     return `anthropic.claude-${claude[1]}-${claude[2]}-${claude[3] ?? '0'}`
