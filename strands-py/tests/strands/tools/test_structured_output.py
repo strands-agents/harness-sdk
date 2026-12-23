@@ -2,7 +2,7 @@ from enum import Enum
 from typing import Any, Literal, Optional
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from strands.tools.structured_output import convert_pydantic_to_tool_spec
 from strands.types.tools import ToolSpec
@@ -372,6 +372,90 @@ def test_convert_pydantic_with_items_refs():
     assert tool_spec == expected_spec
 
 
+def test_convert_pydantic_to_tool_spec_root_model():
+    """Test that a RootModel's schema is nested under a required root property of an object schema."""
+
+    class Link(BaseModel):
+        """A link found on the page."""
+
+        url: str
+        title: str | None = None
+
+    class Links(RootModel[list[Link]]):
+        """All links found on the page."""
+
+    tool_spec = convert_pydantic_to_tool_spec(Links)
+
+    expected_spec = {
+        "description": "All links found on the page.",
+        "inputSchema": {
+            "json": {
+                "description": "All links found on the page.",
+                "properties": {
+                    "root": {
+                        "items": {
+                            "description": "A link found on the page.",
+                            "properties": {
+                                "title": {"type": ["string", "null"]},
+                                "url": {"title": "Url", "type": "string"},
+                            },
+                            "required": ["url"],
+                            "title": "Link",
+                            "type": "object",
+                        },
+                        "type": "array",
+                    }
+                },
+                "required": ["root"],
+                "title": "Links",
+                "type": "object",
+            }
+        },
+        "name": "Links",
+    }
+    assert tool_spec == expected_spec
+
+
+def test_convert_pydantic_to_tool_spec_root_model_with_model_root():
+    """Test that a RootModel whose root is a model is nested under a required root property of an object schema."""
+
+    class Link(BaseModel):
+        """A link found on the page."""
+
+        url: str
+        title: str | None = None
+
+    class MainLink(RootModel[Link]):
+        """The main link on the page."""
+
+    tool_spec = convert_pydantic_to_tool_spec(MainLink)
+
+    expected_spec = {
+        "description": "The main link on the page.",
+        "inputSchema": {
+            "json": {
+                "description": "The main link on the page.",
+                "properties": {
+                    "root": {
+                        "description": "The root",
+                        "properties": {
+                            "title": {"type": ["string", "null"]},
+                            "url": {"title": "Url", "type": "string"},
+                        },
+                        "required": ["url"],
+                        "type": "object",
+                    }
+                },
+                "required": ["root"],
+                "title": "MainLink",
+                "type": "object",
+            }
+        },
+        "name": "MainLink",
+    }
+    assert tool_spec == expected_spec
+
+
 def test_convert_pydantic_with_refs():
     """Test that no $refs exist after processing complex hierarchies."""
 
@@ -608,3 +692,113 @@ def test_convert_pydantic_with_non_nullable_literal_default():
     }
 
     assert tool_spec == expected_spec
+
+
+def test_convert_pydantic_with_unions():
+    """Test that union fields keep every anyOf branch (#6094)."""
+
+    class Cat(BaseModel):
+        kind: Literal["cat"]
+        meows: int
+
+    class Dog(BaseModel):
+        kind: Literal["dog"]
+        barks: int
+
+    class Owner(BaseModel):
+        pet: Cat | Dog
+
+    class Pet(BaseModel):
+        pet: Cat | Dog
+        maybe_pet: Cat | Dog | None = None
+        id: int | str
+        owner: Owner | None = None
+        litter: list[Cat] | Dog
+
+    tru_spec = convert_pydantic_to_tool_spec(Pet)
+
+    cat_schema = {
+        "title": "Cat",
+        "type": "object",
+        "properties": {
+            "kind": {"const": "cat", "title": "Kind", "type": "string"},
+            "meows": {"title": "Meows", "type": "integer"},
+        },
+        "required": ["kind", "meows"],
+    }
+    dog_schema = {
+        "title": "Dog",
+        "type": "object",
+        "properties": {
+            "kind": {"const": "dog", "title": "Kind", "type": "string"},
+            "barks": {"title": "Barks", "type": "integer"},
+        },
+        "required": ["kind", "barks"],
+    }
+    exp_spec = {
+        "name": "Pet",
+        "description": "Pet structured output tool",
+        "inputSchema": {
+            "json": {
+                "type": "object",
+                "properties": {
+                    "pet": {"anyOf": [cat_schema, dog_schema], "title": "Pet"},
+                    "maybe_pet": {
+                        "anyOf": [cat_schema, dog_schema, {"type": "null"}],
+                        "default": None,
+                        "title": "Maybe Pet",
+                    },
+                    "id": {"anyOf": [{"type": "integer"}, {"type": "string"}], "title": "Id"},
+                    "owner": {
+                        "title": "Owner",
+                        "type": ["object", "null"],
+                        "properties": {"pet": {"anyOf": [cat_schema, dog_schema], "title": "Pet"}},
+                        "required": ["pet"],
+                    },
+                    "litter": {
+                        "anyOf": [{"items": cat_schema, "type": "array"}, dog_schema],
+                        "title": "Litter",
+                    },
+                },
+                "title": "Pet",
+                "required": ["pet", "id", "litter"],
+            }
+        },
+    }
+
+    assert tru_spec == exp_spec
+
+
+def test_convert_pydantic_required_nested_object_stays_required():
+    """Guards https://github.com/strands-agents/harness-sdk/issues/4379.
+
+    A required nested model is listed in the parent's `required` list whichever of its own fields is declared last.
+    """
+
+    class InnerOptionalLast(BaseModel):
+        """Nested model whose last declared field is optional."""
+
+        name: str
+        note: str | None = None
+
+    class InnerRequiredLast(BaseModel):
+        """Nested model whose last declared field is required."""
+
+        note: str | None = None
+        name: str
+
+    class OuterOptionalLast(BaseModel):
+        """Outer model holding a required nested object."""
+
+        inner: InnerOptionalLast
+
+    class OuterRequiredLast(BaseModel):
+        """Outer model holding a required nested object."""
+
+        inner: InnerRequiredLast
+
+    tru_required_optional_last = convert_pydantic_to_tool_spec(OuterOptionalLast)["inputSchema"]["json"]["required"]
+    tru_required_required_last = convert_pydantic_to_tool_spec(OuterRequiredLast)["inputSchema"]["json"]["required"]
+    exp_required = ["inner"]
+    assert tru_required_optional_last == exp_required
+    assert tru_required_required_last == exp_required

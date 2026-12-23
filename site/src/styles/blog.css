@@ -1,0 +1,49 @@
+/* Product accents shared by blog cards, pills and the featured panel. */
+:where(.blog-product-slug) { --post-accent: var(--accent-green); }
+[data-accent='orange'] { --post-accent: var(--card-accent-orange); }
+[data-accent='teal'] { --post-accent: var(--card-accent-teal); }
+[data-accent='yellow'] { --post-accent: var(--card-accent-yellow); }
+[data-accent='pink'] { --post-accent: var(--card-accent-pink); }
+[data-accent='blue'] { --post-accent: var(--card-accent-blue); }
+[data-accent='purple'] { --post-accent: var(--card-accent-purple); }
+[data-accent='red'] { --post-accent: var(--card-accent-red); }
+[data-accent='cyan'] { --post-accent: var(--card-accent-cyan); }
+
+.blog-product-slugs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.75rem;
+}
+
+.blog-product-slug {
+  font-family: var(--sl-font-mono);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--post-accent);
+}
+
+.blog-section-heading {
+  font-family: var(--sl-font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--sl-color-white);
+}
+
+/* Tinted surface with a dot pattern in the product accent, fading in from the left. */
+.blog-dots {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--post-accent, var(--accent-green)) 8%, var(--bg));
+}
+
+.blog-dots::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--post-accent, var(--accent-green)) 1.3px, transparent 1.7px);
+  background-size: 11px 11px;
+  -webkit-mask-image: linear-gradient(115deg, transparent 20%, black 100%);
+  mask-image: linear-gradient(115deg, transparent 20%, black 100%);
+  opacity: 0.6;
+}

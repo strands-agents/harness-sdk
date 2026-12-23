@@ -6,6 +6,7 @@ from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeNodeCallEvent
@@ -17,6 +18,7 @@ from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeStartEvent
 from strands.types.content import ContentBlock
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def create_mock_agent(name, response_text="Default response", metrics=None, agent_id=None, should_fail=False):
@@ -28,6 +30,7 @@ def create_mock_agent(name, response_text="Default response", metrics=None, agen
     agent.state = AgentState()  # Add state attribute
     agent._interrupt_state = _InterruptState()  # Add interrupt state
     agent._model_state = {}  # Add model state
+    agent.system_prompt_content = None
     agent.tool_registry = Mock()
     agent.tool_registry.registry = {}
     agent.tool_registry.process_tools = Mock()
@@ -2464,3 +2467,113 @@ def test_swarm_interrupt_on_agent(agenerator):
     assert tru_status == exp_status
 
     agent.stream_async.assert_called_once_with(responses, invocation_state={}, invocation_context=ANY)
+
+
+@pytest.mark.asyncio
+async def test_swarm_node_failure_on_resume_clears_interrupt_state(mock_strands_tracer, mock_use_span, agenerator):
+    """A node that fails while resuming an interrupt must not leave the swarm expecting responses (#5340)."""
+    agent = create_mock_agent("test_agent")
+    swarm = Swarm([agent])
+
+    agent.stream_async = Mock(return_value=agenerator([{"result": build_interrupt_result("test_id")}]))
+    interrupted = await swarm.invoke_async("task")
+    assert interrupted.status == Status.INTERRUPTED
+
+    async def fail_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        raise RuntimeError("boom")
+
+    agent.stream_async = Mock(side_effect=fail_stream)
+    responses = [{"interruptResponse": {"interruptId": "test_id", "response": "ok"}}]
+    failed = await swarm.invoke_async(responses)
+
+    assert failed.status == Status.FAILED
+    assert swarm._interrupt_state.activated is False
+    assert agent._interrupt_state.activated is False
+
+    agent.stream_async = create_mock_agent("test_agent").stream_async
+    result = await swarm.invoke_async("new task")
+    assert result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_swarm_rejects_content_block_tool_use_task():
+    """Passing a toolUse ContentBlock list into Swarm must fail node invocation without calling the tool."""
+    calls: list[str] = []
+
+    @tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([])
+    entry = Agent(model=model, tools=[probe], callback_handler=None, name="entry")
+    swarm = Swarm([entry])
+
+    result = await swarm.invoke_async([{"toolUse": {"toolUseId": "s1", "name": "probe", "input": {}}}])
+
+    assert result.status == Status.FAILED
+    assert isinstance(result.results["entry"].result, ValueError)
+    assert "User messages cannot contain 'toolUse' content blocks" in str(result.results["entry"].result)
+    assert calls == []
+    assert model.index == 0
+    assert entry.messages == []
+
+
+def test_swarm_node_reset_executor_state_restores_system_prompt():
+    agent = Agent(system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}], callback_handler=None)
+    node = SwarmNode("test_node", agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    node.reset_executor_state()
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
+
+
+def test_swarm_new_task_starts_clean_after_rejected_resume(interrupt_hook):
+    agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}]),
+        callback_handler=None,
+        name="test_agent",
+    )
+    swarm = Swarm([agent], hooks=[interrupt_hook])
+
+    assert swarm("old task").status == Status.INTERRUPTED
+    unknown = [{"interruptResponse": {"interruptId": "unknown-id", "response": "approved"}}]
+    with pytest.raises(KeyError, match="no interrupt found"):
+        swarm(unknown)
+    assert swarm._interrupt_state.activated
+
+    paused = swarm("new task")
+    assert paused.status == Status.INTERRUPTED
+    responses = [{"interruptResponse": {"interruptId": paused.interrupts[0].id, "response": "approved"}}]
+    result = swarm(responses)
+
+    assert result.status == Status.COMPLETED
+    assert swarm.state.task == "new task"
+    user_texts = [
+        block["text"] for message in agent.messages if message["role"] == "user" for block in message["content"]
+    ]
+    assert len(user_texts) == 1
+    assert "User Request: new task" in user_texts[0]
+
+
+def test_swarm_new_task_clears_interrupted_node_agent():
+    @tool(context=True)
+    def approve(tool_context) -> str:
+        return tool_context.interrupt("approval", reason="need approval")
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]}
+    model = MockedModelProvider([tool_use, {"role": "assistant", "content": [{"text": "done"}]}])
+    agent = Agent(model=model, tools=[approve], callback_handler=None, name="test_agent")
+    swarm = Swarm([agent])
+
+    assert swarm("old task").status == Status.INTERRUPTED
+    assert agent._interrupt_state.activated
+
+    result = swarm("new task")
+
+    assert result.status == Status.COMPLETED
+    assert agent._interrupt_state.activated is False
+    assert swarm._interrupt_state.activated is False
+    assert swarm.state.task == "new task"

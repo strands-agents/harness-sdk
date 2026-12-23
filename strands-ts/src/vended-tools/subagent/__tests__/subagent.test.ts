@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Client } from '@modelcontextprotocol/client'
 import { DEFAULT_SUBAGENT_DESCRIPTION, GENERALIST, makeSubagent, subagent } from '../index.js'
 import { Agent } from '../../../agent/agent.js'
+import { McpClient } from '../../../mcp/index.js'
 import { InvocationContextImpl, type InvocationContext } from '../../../agent/invocation-context.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
+import { MockSnapshotStorage } from '../../../__fixtures__/mock-storage-provider.js'
 import { createMockTool } from '../../../__fixtures__/tool-helpers.js'
 import { textMessage } from '../../../__fixtures__/agent-helpers.js'
 import { collectGenerator } from '../../../__fixtures__/model-test-helpers.js'
@@ -10,6 +13,7 @@ import { Interrupt, InterruptError, InterruptState } from '../../../interrupt.js
 import { logger } from '../../../logging/logger.js'
 import { AXIS_DESCRIPTIONS, Choice, Fixed, Inherit, Option, Preset, UNSET } from '../../../multiagent/spec.js'
 import type { AgentSpec } from '../../../multiagent/spec.js'
+import { SessionManager } from '../../../session/session-manager.js'
 import { StateStore } from '../../../state-store.js'
 import type { Tool, ToolContext } from '../../../tools/tool.js'
 import { AgentResult } from '../../../types/agent.js'
@@ -20,6 +24,7 @@ import {
   limitStopMessage,
   Message,
   ReasoningBlock,
+  InjectedBlock,
   TextBlock,
   ToolResultBlock,
   ToolUseBlock,
@@ -51,11 +56,14 @@ class FakeChild {
   readonly appState = new StateStore()
   readonly _interruptState = { activated: false }
   readonly prompts: InvokeArgs[] = []
+  readonly shutdown = vi.fn(async (): Promise<void> => {})
   readonly calls: {
     invocationState: InvocationState
     cancelSignal: AbortSignal
     invocationContext?: InvocationContext
   }[] = []
+  /** Mirrors Agent.cancelSignal: aborted only by an immediate cancel. */
+  cancelSignal: AbortSignal = new AbortController().signal
   private readonly _results: (AgentResult | undefined)[]
 
   constructor(...results: (AgentResult | undefined)[]) {
@@ -65,11 +73,14 @@ class FakeChild {
   async *stream(
     prompt: InvokeArgs,
     options: { invocationState: InvocationState; cancelSignal: AbortSignal; invocationContext?: InvocationContext }
-  ): AsyncGenerator<{ type: string }, AgentResult | undefined, undefined> {
+  ): AsyncGenerator<{ type: string; result?: AgentResult }, AgentResult | undefined, undefined> {
     this.prompts.push(prompt)
     this.calls.push(options)
+    const result = this._results.shift()
     yield { type: 'modelStreamUpdateEvent' }
-    return this._results.shift()
+    yield result !== undefined ? { type: 'agentResultEvent', result } : { type: 'agentResultEvent' }
+    this.cancelSignal = new AbortController().signal // mirrors stream()'s finally
+    return result
   }
 
   asAgent(): Agent {
@@ -134,6 +145,43 @@ function shape(message: Message): { role: string; content: unknown[] } {
 
 function properties(tool: Tool): Record<string, Record<string, unknown>> {
   return tool.toolSpec.inputSchema!.properties as Record<string, Record<string, unknown>>
+}
+
+function storedTurns(agent: Agent): Record<string, JSONValue> {
+  return (agent._interruptState.context['subAgentInterruptedTurns'] ?? {}) as Record<string, JSONValue>
+}
+
+/**
+ * A parent that delegates a confirm-guarded action to a subagent. With `storage`, it persists to a session; a
+ * `rebuilt` parent starts from the turns that follow the interrupted tool call.
+ */
+function confirmingParent(storage?: MockSnapshotStorage, options: { rebuilt?: boolean; asyncBuilder?: boolean } = {}) {
+  const executions: string[] = []
+  const dangerousAction = createMockTool('dangerousAction', (context) => {
+    if (context.interrupt({ name: 'confirm', reason: 'confirm?' }) !== 'APPROVE') return 'not approved'
+    const target = (context.toolUse.input as { target: string }).target
+    executions.push(target)
+    return `done: ${target}`
+  })
+  const childModel = new MockMessageModel()
+  if (!options.rebuilt) {
+    childModel.addTurn({ type: 'toolUseBlock', name: 'dangerousAction', toolUseId: 'c1', input: { target: 'prod' } })
+  }
+  childModel.addTurn({ type: 'textBlock', text: 'child done' })
+  const build = (): Agent => new Agent({ model: childModel, tools: [dangerousAction], printer: false })
+  const builder = vi.fn(options.asyncBuilder ? async (): Promise<Agent> => build() : build)
+  const parentModel = new MockMessageModel()
+  if (!options.rebuilt) {
+    parentModel.addTurn({ type: 'toolUseBlock', name: 'subagent', toolUseId: 't1', input: { task: 'do it' } })
+  }
+  parentModel.addTurn({ type: 'textBlock', text: 'parent done' })
+  const parent = new Agent({
+    model: parentModel,
+    tools: [makeSubagent({ builder })],
+    printer: false,
+    ...(storage && { sessionManager: new SessionManager({ sessionId: 's1', storage: { snapshot: storage } }) }),
+  })
+  return { parent, builder, executions }
 }
 
 describe('subagent tool', () => {
@@ -258,6 +306,18 @@ describe('subagent tool', () => {
   })
 
   describe('resolution', () => {
+    it('awaits an async builder', async () => {
+      const child = new FakeChild(fakeResult('the answer'))
+      const tool = makeSubagent({ builder: async () => child.asAgent() })
+
+      const { result } = await run(tool, { task: 'do it' })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('the answer')] })
+      )
+      expect(child.prompts).toEqual(['do it'])
+    })
+
     it('builds a child from the default preset and returns its output', async () => {
       const { builder, specs } = capturingBuilder(new FakeChild(fakeResult('the answer')))
       const tool = makeSubagent({ builder })
@@ -269,7 +329,10 @@ describe('subagent tool', () => {
       )
       expect(specs[0]!.name).toBe('subagent')
       expect(specs[0]!.instructions).toBe(GENERALIST.instructions)
-      expect(items.map((item) => item.data)).toEqual([{ type: 'modelStreamUpdateEvent' }])
+      expect(items.map((item) => item.data)).toEqual([
+        { type: 'modelStreamUpdateEvent' },
+        { type: 'agentResultEvent', result: expect.anything() },
+      ])
     })
 
     it('passes a copy of the invocation state and the tool cancel signal to the child', async () => {
@@ -367,11 +430,14 @@ describe('subagent tool', () => {
     const toolUse = (toolUseId: string, name: string): Message =>
       new Message({ role: 'assistant', content: [new ToolUseBlock({ toolUseId, name, input: {} })] })
 
-    it("forks messages for 'all', dropping reasoning and in-flight tool calls", async () => {
+    it("forks messages for 'all', dropping reasoning, injected text and in-flight tool calls", async () => {
       const { builder, child } = capturingBuilder()
       const tool = makeSubagent({ builder, context: allContext() })
       const parent = parentAgent([
-        textMessage('user', 'go'),
+        new Message({
+          role: 'user',
+          content: [new TextBlock('go'), new InjectedBlock({ text: '<todos>v1</todos>', source: 'todos' })],
+        }),
         new Message({
           role: 'assistant',
           content: [
@@ -518,9 +584,14 @@ describe('subagent tool', () => {
     })
 
     it.each([
-      ['a cancelled child', fakeResult('', 'cancelled'), 'Subagent was cancelled.'],
-      ['a missing child result', undefined, 'Subagent produced no result.'],
+      ['a missing child result', undefined, 'Subagent did not produce a result.'],
       ['a child stopped by a limit', fakeResult('partial', 'limitTurns'), limitStopMessage('subagent', 'limitTurns')],
+      [
+        'a content-filtered child',
+        fakeResult('partial', 'contentFiltered'),
+        'Subagent stopped before finishing (stopReason=contentFiltered).\n\nPartial output:\npartial',
+      ],
+      ['a refusing child', fakeResult('', 'refusal'), 'Subagent stopped before finishing (stopReason=refusal).'],
     ])('turns %s into an error result', async (_, childResult, message) => {
       const { builder } = capturingBuilder(new FakeChild(childResult))
 
@@ -529,6 +600,125 @@ describe('subagent tool', () => {
       expect(result).toEqual(
         new ToolResultBlock({ toolUseId: 't1', status: 'error', content: [new TextBlock(message)] })
       )
+    })
+
+    it('turns an immediately cancelled child into an error result', async () => {
+      const child = new FakeChild(fakeResult('', 'cancelled'))
+      child.cancelSignal = AbortSignal.abort()
+      const { builder } = capturingBuilder(child)
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'error', content: [new TextBlock('Subagent cancelled')] })
+      )
+    })
+
+    it('treats a child that ended via a deferred cancel (stop tool) as a success', async () => {
+      const { builder } = capturingBuilder(new FakeChild(fakeResult('summary', 'cancelled')))
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('summary')] })
+      )
+    })
+  })
+
+  describe('child shutdown', () => {
+    it('shuts the child down once after a successful run', async () => {
+      const { builder, child } = capturingBuilder()
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result.status).toBe('success')
+      expect(child.shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('shuts the child down after an error result', async () => {
+      const { builder, child } = capturingBuilder(new FakeChild(fakeResult('partial', 'limitTurns')))
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result.status).toBe('error')
+      expect(child.shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the tool result and logs a warning when the child fails to shut down', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { builder, child } = capturingBuilder()
+      child.shutdown.mockRejectedValue(new Error('close failed'))
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('done')] })
+      )
+      expect(warn).toHaveBeenCalledWith(
+        'tool_name=<subagent>, tool_use_id=<t1>, error=<close failed> | failed to shut down subagent'
+      )
+    })
+
+    it('shuts the child down after its turn is stored for resume, and again for the rebuilt child', async () => {
+      const storage = new MockSnapshotStorage()
+      const turnsStoredAtShutdown: boolean[] = []
+      let currentParent: Agent | undefined
+      const shutdown = vi.spyOn(Agent.prototype, 'shutdown').mockImplementation(async function (this: Agent) {
+        if (this !== currentParent) turnsStoredAtShutdown.push('t1' in storedTurns(currentParent!))
+      })
+      const first = confirmingParent(storage)
+      currentParent = first.parent
+      const interrupted = await first.parent.invoke('go')
+      const interruptId = interrupted.interrupts![0]!.id
+
+      expect(turnsStoredAtShutdown).toEqual([true])
+
+      const second = confirmingParent(storage, { rebuilt: true })
+      currentParent = second.parent
+      const result = await second.parent.invoke([new InterruptResponseContent({ interruptId, response: 'APPROVE' })])
+
+      expect(result.toString()).toBe('parent done')
+      expect(second.executions).toEqual(['prod'])
+      expect(shutdown).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps a shared MCP client connected through a child until the parent shuts down', async () => {
+      vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined)
+      vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined)
+      vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({ tools: [] })
+      const transportClose = vi.fn()
+      const client = new McpClient({
+        transport: () => ({ start: vi.fn(), send: vi.fn(), close: transportClose }) as never,
+      })
+      const childModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'child done' })
+      const parentModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'subagent', toolUseId: 't1', input: { task: 'do it' } })
+        .addTurn({ type: 'textBlock', text: 'parent done' })
+      const builder = (): Agent => new Agent({ model: childModel, tools: [client], printer: false })
+      const parent = new Agent({ model: parentModel, tools: [client, makeSubagent({ builder })], printer: false })
+
+      const result = await parent.invoke('go')
+
+      expect(result.toString()).toBe('parent done')
+      expect(parent.messages[2]!.content[0]).toMatchObject({ status: 'success' })
+      expect(client.connectionState).toBe('connected')
+      expect(transportClose).not.toHaveBeenCalled()
+
+      await parent.shutdown()
+
+      expect(client.connectionState).toBe('disconnected')
+      expect(transportClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('still raises the interrupt when the child fails to shut down', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      vi.spyOn(Agent.prototype, 'shutdown').mockRejectedValue(new Error('close failed'))
+      const { parent } = confirmingParent()
+
+      const interrupted = await parent.invoke('go')
+
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(interrupted.interrupts![0]!.id).toBe('subagent:t1:tool:c1:confirm')
     })
   })
 
@@ -565,31 +755,47 @@ describe('subagent tool', () => {
   })
 
   describe('interrupts', () => {
-    it('namespaces child interrupts on the parent and resumes the same child', async () => {
-      const childInterrupt = new Interrupt({ id: 'i1', name: 'confirm', reason: 'ok?' })
-      const child = new FakeChild(fakeResult('', 'interrupt', [childInterrupt]), fakeResult('resumed'))
-      const { builder, specs } = capturingBuilder(child)
-      const tool = makeSubagent({ builder })
-      const parent = parentAgent()
+    it.each([
+      ['a sync', false],
+      ['an async', true],
+    ])('resumes the stored child turn after the parent is rebuilt, with %s builder', async (_, asyncBuilder) => {
+      const storage = new MockSnapshotStorage()
+      const first = confirmingParent(storage, { asyncBuilder })
+      const interrupted = await first.parent.invoke('go')
+      const interruptId = interrupted.interrupts![0]!.id
+      expect(interruptId).toBe('subagent:t1:tool:c1:confirm')
+      expect(Object.keys(storedTurns(first.parent))).toEqual(['t1'])
 
-      const error = await run(tool, { task: 'x' }, { agent: parent }).catch((caught: unknown) => caught)
+      // Process boundary: every agent is rebuilt and only the session survives.
+      const second = confirmingParent(storage, { rebuilt: true, asyncBuilder })
+      const result = await second.parent.invoke([new InterruptResponseContent({ interruptId, response: 'APPROVE' })])
 
-      expect(error).toBeInstanceOf(InterruptError)
-      expect((error as InterruptError).interrupts).toMatchObject([
-        { id: 'subagent:t1:i1', name: 'confirm', reason: 'ok?', source: 'tool' },
+      expect(result.toString()).toBe('parent done')
+      expect(second.executions).toEqual(['prod'])
+      expect(second.parent.messages.at(-2)!.content).toEqual([
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('child done')] }),
       ])
-      expect(Object.keys(parent._interruptState.interrupts)).toEqual(['subagent:t1:i1'])
+    })
 
-      // The parent resumes with an answer; the same child receives it under its own id.
-      parent._interruptState.activate()
-      parent._interruptState.resume([new InterruptResponseContent({ interruptId: 'subagent:t1:i1', response: 'yes' })])
-      child._interruptState.activated = true
+    it('raises the interrupt again and keeps the turn when the child cannot be rebuilt on resume', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { parent, builder } = confirmingParent()
+      const interrupted = await parent.invoke('go')
+      const interruptId = interrupted.interrupts![0]!.id
+      builder.mockImplementationOnce(() => {
+        throw new Error('mcp down')
+      })
 
-      const { result } = await run(tool, { task: 'x' }, { agent: parent })
+      const failed = await parent.invoke([new InterruptResponseContent({ interruptId, response: 'APPROVE' })])
 
-      expect(resultText(result)).toBe('resumed')
-      expect(child.prompts[1]).toEqual([new InterruptResponseContent({ interruptId: 'i1', response: 'yes' })])
-      expect(specs).toHaveLength(1)
+      expect(failed.interrupts?.map((interrupt) => [interrupt.id, interrupt.response])).toEqual([
+        [interruptId, undefined],
+      ])
+      expect(Object.keys(storedTurns(parent))).toEqual(['t1'])
+
+      const result = await parent.invoke([new InterruptResponseContent({ interruptId, response: 'APPROVE' })])
+
+      expect(result.toString()).toBe('parent done')
     })
 
     it('raises the interrupts again when none were answered', async () => {
@@ -609,19 +815,18 @@ describe('subagent tool', () => {
       expect((error as InterruptError).interrupts.map((interrupt) => interrupt.id)).toEqual(['subagent:t1:i1'])
     })
 
-    it('returns an error when the interrupted child is no longer available', async () => {
-      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    it('returns an error when the interrupted child turn is not available', async () => {
+      vi.spyOn(logger, 'error').mockImplementation(() => {})
       const parent = parentAgent()
       parent._interruptState.registerInterrupt(new Interrupt({ id: 'subagent:t1:i1', name: 'confirm' }))
       parent._interruptState.activate()
       parent._interruptState.resume([new InterruptResponseContent({ interruptId: 'subagent:t1:i1', response: 'yes' })])
-      const { builder, specs } = capturingBuilder()
+      const builder = (): Agent => new Agent({ model: new MockMessageModel(), printer: false })
 
       const { result } = await run(makeSubagent({ builder }), { task: 'x' }, { agent: parent })
 
       expect(result.status).toBe('error')
       expect(resultText(result)).toMatch(/did NOT run/)
-      expect(specs).toHaveLength(0)
     })
 
     it('rethrows child interrupts as-is when the parent has no interrupt state', async () => {

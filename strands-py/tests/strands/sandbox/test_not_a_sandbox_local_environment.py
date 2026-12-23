@@ -5,13 +5,15 @@ Command and code execution spawn a real ``sh``; file operations hit the host
 filesystem directly. These require a POSIX shell, so they are skipped on Windows.
 """
 
+import asyncio
 import os
 import sys
+import threading
 
 import pytest
 
 from strands.sandbox import FileInfo
-from strands.sandbox.errors import SandboxPathNotFoundError
+from strands.sandbox.errors import SandboxAbortError, SandboxPathNotFoundError
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 
 WINDOWS = sys.platform == "win32"
@@ -20,6 +22,7 @@ PRINT_CWD = "(Get-Location).Path" if WINDOWS else "pwd"
 FAIL_WITH_STDERR = "[Console]::Error.WriteLine('oops'); exit 3" if WINDOWS else "echo oops >&2; exit 3"
 PRINT_GREETING = "echo $env:GREETING" if WINDOWS else "printenv GREETING"
 PYTHON = "python" if WINDOWS else "python3"
+SLEEP_A_MINUTE = "Start-Sleep -Seconds 60" if WINDOWS else "sleep 60"
 # PowerShell and Windows Python end lines with \r\n.
 EOL = "\r\n" if WINDOWS else "\n"
 
@@ -86,6 +89,37 @@ async def test_execute_code_reports_missing_interpreter_as_127(sandbox):
     result = await sandbox.execute_code("x", "strands-definitely-not-an-interpreter")
     assert result.exit_code == 127
     assert "not found" in result.stderr
+
+
+# ---- cancel_signal ----
+
+
+@pytest.mark.asyncio
+async def test_execute_stops_when_cancel_signal_is_set(sandbox):
+    cancel_signal = threading.Event()
+    asyncio.get_event_loop().call_later(0.2, cancel_signal.set)
+    with pytest.raises(SandboxAbortError):
+        await sandbox.execute(SLEEP_A_MINUTE, cancel_signal=cancel_signal)
+
+
+@pytest.mark.asyncio
+async def test_execute_code_stops_when_cancel_signal_is_set(sandbox):
+    cancel_signal = threading.Event()
+    asyncio.get_event_loop().call_later(0.2, cancel_signal.set)
+    with pytest.raises(SandboxAbortError):
+        await sandbox.execute_code("import time; time.sleep(60)", PYTHON, cancel_signal=cancel_signal)
+
+
+@pytest.mark.skipif(WINDOWS, reason="execute_code spawns the interpreter directly on Windows")
+@pytest.mark.asyncio
+async def test_execute_code_without_a_cancel_signal_works_on_an_override_without_kwargs():
+    class _NoKwargs(NotASandboxLocalEnvironment):
+        async def execute_streaming(self, command, *, timeout=None, cwd=None, env=None):
+            async for chunk in super().execute_streaming(command, timeout=timeout, cwd=cwd, env=env):
+                yield chunk
+
+    result = await _NoKwargs().execute_code("print(2 + 2)", PYTHON)
+    assert (result.exit_code, result.stdout) == (0, "4\n")
 
 
 # ---- execute on Windows (PowerShell) ----
@@ -168,6 +202,18 @@ async def test_write_creates_missing_parent_directories(sandbox, tmp_path):
 async def test_read_nonexistent_file_raises(sandbox, tmp_path):
     with pytest.raises(FileNotFoundError):
         await sandbox.read_file(str(tmp_path / "nope.txt"))
+
+
+@pytest.mark.skipif(WINDOWS, reason="`\\` is a path separator on Windows, not a filename character")
+@pytest.mark.asyncio
+async def test_backslash_in_filename_is_literal(sandbox, tmp_path):
+    # Contract: on POSIX, ``\`` in a path is a legal filename character, not a
+    # separator. Containment logic in tools above the sandbox relies on this.
+    file = str(tmp_path / "weird\\name.txt")
+    await sandbox.write_text(file, "ok")
+    assert await sandbox.read_text(file) == "ok"
+    entries = await sandbox.list_files(str(tmp_path))
+    assert any(entry.name == "weird\\name.txt" for entry in entries)
 
 
 # ---- remove ----

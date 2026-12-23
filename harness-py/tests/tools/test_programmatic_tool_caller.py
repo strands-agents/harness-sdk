@@ -85,18 +85,17 @@ def test_loop_over_calls():
 
 
 def test_gather_runs_calls_concurrently():
+    barrier = threading.Barrier(4, timeout=5)
+
     @tool
-    def slow(value: int) -> int:
-        """Sleep, then return the value."""
-        time.sleep(0.3)
+    def concurrent(value: int) -> int:
+        """Wait for all four calls, then return the value."""
+        barrier.wait()
         return value
 
-    code = "import asyncio\nprint(await asyncio.gather(*[slow(value=i) for i in range(4)]))"
-    start = time.monotonic()
-    result = _run(_agent(slow), code)
-    elapsed = time.monotonic() - start
+    code = "import asyncio\nprint(await asyncio.gather(*[concurrent(value=i) for i in range(4)]))"
+    result = _run(_agent(concurrent), code)
     assert _text(result) == "['0', '1', '2', '3']"
-    assert elapsed < 1.1, f"gather did not run concurrently ({elapsed:.2f}s)"  # serial would take >= 1.2 s
 
 
 def test_inner_call_concurrency_is_bounded():
@@ -240,8 +239,9 @@ def test_unwrap_raises_runtime_error_for_error_results():
         ("import sys\nprint(sys.modules)", "AttributeError"),
         ("print(().__class__.__bases__)", "AttributeError"),
         ("print(__builtins__)", "NameError"),
-        ("print(eval('1 + 1'))", "NameError"),
-        ("exec('x = 1')", "NameError"),
+        ("print(eval(\"open('/etc/passwd').read()\"))", "PermissionError"),
+        ("exec('import subprocess')", "ModuleNotFoundError"),
+        ("print(eval('__builtins__'))", "NameError"),
         ("def f(): pass\nprint(f.__globals__)", "AttributeError"),
         ("from pathlib import Path\nprint(Path('/etc/passwd').read_text())", "PermissionError"),
     ],
@@ -268,7 +268,7 @@ _module = sys.modules["strands_harness.tools.programmatic_tool_caller"]
 
 
 def test_synchronous_busy_loop_is_bounded(monkeypatch):
-    monkeypatch.setattr(_module, "_LIMITS", {**_module._LIMITS, "max_duration_secs": 0.2})
+    monkeypatch.setattr(_module, "_LIMITS", {**_module._LIMITS, "max_feed_duration_secs": 0.2})
     start = time.monotonic()
     result = _run(_agent(calculator), "while True:\n    pass")
     assert result["status"] == "error"
@@ -521,7 +521,7 @@ def test_timeout_is_enforced():
 
 def test_cancellation_is_honored():
     agent = _agent(calculator)
-    agent.cancel()
+    agent.cancel_signal.set()
     result = _run(agent, "import asyncio\nawait asyncio.sleep(5)\nprint('late')")
     assert result["status"] == "error"
     assert _text(result) == "Execution cancelled."
@@ -543,7 +543,7 @@ def test_in_flight_cancellation_stops_promptly():
         invocation_state={},
         cancel_signal=agent.cancel_signal,
     )
-    threading.Timer(0.1, agent.cancel).start()
+    threading.Timer(0.1, agent.cancel_signal.set).start()
     start = time.monotonic()
     loop = asyncio.new_event_loop()
     result = loop.run_until_complete(programmatic_tool_caller._tool_func(code="await hang()", tool_context=context))

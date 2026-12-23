@@ -1,0 +1,102 @@
+---
+title: HTTP request
+description: "Use the HTTP request vended tool to let a Strands agent call external APIs and fetch web content, with any HTTP method, custom headers, and request bodies."
+tags: [tool-authoring]
+sourceLinks:
+  - path: strands-ts/src/vended-tools/http-request/http-request.ts
+  - path: strands-py/src/strands/vended_tools/http_request/http_request.py
+  - path: strands-rs/strands/src/vended_tools/http_request.rs
+---
+
+Lets your agent call external APIs and fetch web content. Supports all HTTP methods, custom headers, and request bodies. Default timeout is 30 seconds.
+
+<Tabs>
+<Tab label="Python">
+
+Supported on every platform supported by the SDK.
+
+The tool delegates networking to an `httpx.AsyncClient`. Use the
+`make_http_request` factory to supply a pre-configured client with authentication,
+timeouts, redirects, proxies, or other transport-level configuration.
+
+</Tab>
+<Tab label="TypeScript">
+
+Supported in Node.js 22 or newer and modern browsers.
+
+</Tab>
+<Tab label="Rust">
+
+Supported on every platform supported by the SDK.
+
+The tool uses its built-in HTTP client. Configure request headers, body, and timeout
+through each tool call.
+
+</Tab>
+</Tabs>
+
+**Example:**
+
+<Tabs>
+<Tab label="TypeScript">
+
+```typescript
+--8<-- "user-guide/sdk/tools/vended-tools/http-request_imports.ts:http_request_import"
+
+--8<-- "user-guide/sdk/tools/vended-tools/http-request.ts:http_request_example"
+```
+
+</Tab>
+<Tab label="Python">
+
+```python
+from strands import Agent
+from strands.vended_tools import http_request
+
+agent = Agent(tools=[http_request])
+agent("Get data from https://api.example.com/data")
+```
+
+Custom configuration with a pre-configured client:
+
+```python
+import httpx
+from strands import Agent
+from strands.vended_tools import make_http_request
+
+client = httpx.AsyncClient(
+    headers={"Authorization": "Bearer token"},
+)
+tool = make_http_request(client=client)
+agent = Agent(tools=[tool])
+```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/vended-tools/http-request.rs:example"
+```
+
+</Tab>
+</Tabs>
+
+<Tabs>
+<Tab label="Python">
+
+See the
+[Python API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/http_request/README.md).
+
+</Tab>
+<Tab label="TypeScript">
+
+See the
+[TypeScript API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/http-request/README.md).
+
+</Tab>
+<Tab label="Rust">
+
+See the [Rust API reference](../../../../../api/rust/).
+
+</Tab>
+</Tabs>

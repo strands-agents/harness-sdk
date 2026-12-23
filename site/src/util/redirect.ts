@@ -25,6 +25,31 @@ import { exactly, startsWith } from './regex'
  * fallback.
  */
 export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
+  // Box content is owned by the product repository. Preserve its former site
+  // routes until the upstream manifest publishes direct replacements.
+  'docs/user-guide/box': 'docs/user-guide/box/quickstart',
+  'docs/user-guide/box/getting-started': 'docs/user-guide/box/quickstart',
+  'docs/user-guide/box/guides/add-a-tool': 'docs/user-guide/box/guides/add-an-mcp-server',
+  'docs/user-guide/box/guides/grant-files': 'docs/user-guide/box/reference/configuration',
+  'docs/user-guide/box/guides/run-claude-code': 'docs/user-guide/box/quickstart',
+  'docs/user-guide/box/guides/run-codex-cli': 'docs/user-guide/box/profiles',
+  'docs/user-guide/box/guides/run-pi': 'docs/user-guide/box/profiles',
+  'docs/user-guide/box/security/agent-and-tool-containment': 'docs/user-guide/box/security',
+
+  // Preserve the product root as the short route to Stash's overview.
+  'docs/user-guide/stash': 'docs/user-guide/stash/overview',
+
+  // The Decider product page replaced the docs landing page.
+  'docs/labs/strands-decider': 'decider',
+  'docs/labs/strands-decider/overview': 'decider',
+
+  // The original Decider design notes live in the product repository.
+  'docs/labs/strands-decider/architecture':
+    'https://github.com/strands-labs/strands-decider/blob/main/designs/architecture.md',
+  'docs/labs/strands-decider/images': 'https://github.com/strands-labs/strands-decider/blob/main/designs/images.md',
+  'docs/labs/strands-decider/model-names':
+    'https://github.com/strands-labs/strands-decider/blob/main/designs/naming.md',
+
   // gemini was renamed to google (concepts/ was later consolidated under harness/)
   'docs/user-guide/concepts/model-providers/gemini': 'docs/user-guide/sdk/model-providers/google',
 
@@ -36,6 +61,11 @@ export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
 
   // python-tools was renamed to custom-tools
   'docs/user-guide/concepts/tools/python-tools': 'docs/user-guide/sdk/tools/custom-tools',
+
+  'docs/user-guide/sdk/experimental/steering': 'docs/user-guide/sdk/agents/interventions/steering',
+  'docs/user-guide/sdk/observability-evaluation/evals': 'docs/user-guide/evals-sdk/quickstart',
+  'docs/user-guide/sdk/tools/tools_overview': 'docs/user-guide/migrate/strands-agents-tools',
+  'docs/api-reference/python/hooks/events': 'docs/api/python/strands.hooks.events',
 
   // Vanity URLs for community links
   discord: 'https://discord.gg/strands',
@@ -183,6 +213,14 @@ export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
     'https://github.com/strands-agents/harness-sdk/blob/main/site/docs/examples/typescript/deploy_to_bedrock_agentcore/README.md',
 }
 
+/** Redirect sources with a previously published index.md export. */
+export const LEGACY_MARKDOWN_ROUTES = [
+  '/docs/labs/strands-decider/architecture',
+  '/docs/labs/strands-decider/images',
+  '/docs/labs/strands-decider/model-names',
+  '/docs/labs/strands-decider/overview',
+]
+
 type SlugRule = { match: RegExp; to: string } | { match: RegExp; to: (m: RegExpMatchArray) => string }
 
 // Exact-match rules: STATIC_SLUG_REDIRECTS plus the exact dynamic renames
@@ -297,6 +335,9 @@ export function resolveRedirect(slug: string, redirectFromMap?: Record<string, s
  * @param redirectFromMap - Optional map of source slugs to target slugs (from frontmatter redirectFrom)
  */
 export function resolveRedirectFromUrl(path: string, redirectFromMap?: Record<string, string>): string | null {
+  // Early blog links used /latest/user-guide/sdk/ without the docs segment.
+  path = path.replace(/^\/?latest\/(?=user-guide\/sdk\/)/, '/docs/')
+
   // Strip leading version segment: /latest/, /1.x/, /1.5.x/, etc.
   path = path.replace(/^\/?(latest|[\d]+(?:\.[\dx]+)*)\//, '/')
 

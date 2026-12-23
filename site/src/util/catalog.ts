@@ -1,13 +1,17 @@
 /**
- * Build-time processing for catalog entries: derives card view-models from
- * collection data, joins the bot-maintained stats file, and orders the grid.
+ * Build-time processing for catalog entries: derives the public entry model
+ * shared by the catalog page and the /integrations.json feed, builds card
+ * view-models on top of it, joins the bot-maintained stats file, and orders
+ * the grid.
  */
 
 import type { CatalogEntryData } from '../content.config'
+import { SDK_LANGUAGES, type SdkLanguage } from '../config/languages'
 import { isNew } from './new-badge'
 
 export interface CatalogStats {
   stars?: number
+  /** Last-month registry downloads. The stats job currently supports PyPI and npm only. */
   downloads?: { python?: number; typescript?: number }
 }
 
@@ -22,16 +26,78 @@ export interface CatalogCardModel {
   integrationType: CatalogEntryData['integrationType']
   maintainedBy: CatalogEntryData['maintainedBy']
   sdk: 'agents' | 'evals'
-  languages: ('python' | 'typescript')[]
+  languages: CatalogLanguage[]
   href: string
   external: boolean
   github: string
-  registryLinks: { label: 'PyPI' | 'npm'; href: string }[]
+  registryLinks: { label: CatalogRegistryLabel; href: string }[]
   maintainer: string
   featured: boolean
   badges: string[]
   stars?: number
   downloads?: number
+}
+
+export type CatalogLanguage = SdkLanguage
+export type CatalogRegistryLabel = 'PyPI' | 'npm' | 'crates.io'
+
+const LANGUAGES = SDK_LANGUAGES
+const REGISTRY_LABELS = {
+  python: 'PyPI',
+  typescript: 'npm',
+  rust: 'crates.io',
+} as const satisfies Record<CatalogLanguage, CatalogRegistryLabel>
+
+/** Public fields of a catalog entry with build-time derivations applied; editorial fields stay out. */
+export interface CatalogPublicModel {
+  id: string
+  name: string
+  description: string
+  integrationType: CatalogEntryData['integrationType']
+  sdk: CatalogEntryData['sdk']
+  maintainedBy: CatalogEntryData['maintainedBy']
+  languages: Partial<Record<CatalogLanguage, { package?: string; registryUrl?: string }>>
+  github: string
+  /** Site-relative path of the on-site integration page, when there is one. */
+  docsPath?: string
+  docsUrl?: string
+  addedDate: Date
+}
+
+function registryUrl(language: CatalogLanguage, pkg: string): string {
+  // An extras-qualified package (`temporalio[strands-agents]`) lives on PyPI
+  // under its base name. Scoped npm names (@scope/name) work unencoded.
+  if (language === 'python') return `https://pypi.org/project/${pkg.replace(/\[.*\]$/, '')}/`
+  if (language === 'typescript') return `https://www.npmjs.com/package/${pkg}`
+  return `https://crates.io/crates/${encodeURIComponent(pkg)}`
+}
+
+export function toPublicModel(id: string, data: CatalogEntryData): CatalogPublicModel {
+  // Registry URLs derive from the package name so an entry can't point its
+  // PyPI/npm/crates.io link at a different (or malicious) page than the package it
+  // names. A language block without a package is a guide-only integration.
+  const languages: CatalogPublicModel['languages'] = {}
+  for (const language of LANGUAGES) {
+    const block = data.languages[language]
+    if (!block) continue
+    languages[language] = block.package
+      ? { package: block.package, registryUrl: registryUrl(language, block.package) }
+      : {}
+  }
+
+  return {
+    id,
+    name: data.name,
+    description: data.description,
+    integrationType: data.integrationType,
+    sdk: data.sdk,
+    maintainedBy: data.maintainedBy,
+    languages,
+    github: data.github,
+    ...(data.docsPage && { docsPath: `/${data.docsPage}/` }),
+    ...(data.docsUrl && { docsUrl: data.docsUrl }),
+    addedDate: data.addedDate,
+  }
 }
 
 export function toCardModel(
@@ -40,54 +106,36 @@ export function toCardModel(
   stats: CatalogStats | undefined,
   buildDate: Date
 ): CatalogCardModel {
-  const languages: ('python' | 'typescript')[] = []
-  const registryLinks: CatalogCardModel['registryLinks'] = []
-  // Registry links derive from the package name so an entry can't point its
-  // PyPI/npm icon at a different (or malicious) page than the package it
-  // names. A language block without a package is a guide-only integration:
-  // it counts toward the language facet but has no registry link to render.
-  if (data.languages.python) {
-    languages.push('python')
-    const pkg = data.languages.python.package
-    if (pkg) {
-      // An extras-qualified package (`temporalio[strands-agents]`) lives on
-      // PyPI under its base name.
-      registryLinks.push({ label: 'PyPI', href: `https://pypi.org/project/${pkg.replace(/\[.*\]$/, '')}/` })
-    }
-  }
-  if (data.languages.typescript) {
-    languages.push('typescript')
-    const pkg = data.languages.typescript.package
-    if (pkg) {
-      // Scoped names (@scope/name) work unencoded in npm package URLs.
-      registryLinks.push({ label: 'npm', href: `https://www.npmjs.com/package/${pkg}` })
-    }
-  }
+  const model = toPublicModel(id, data)
+  // Guide-only languages count toward the language facet but have no registry link.
+  const languages = LANGUAGES.filter((language) => model.languages[language])
+  const registryLinks = languages.flatMap((language) => {
+    const href = model.languages[language]?.registryUrl
+    return href ? [{ label: REGISTRY_LABELS[language], href }] : []
+  })
 
   // The displayed maintainer derives from the GitHub URL's owner segment —
   // the repo the entry links to is the source of truth for ownership.
-  const maintainer = new URL(data.github).pathname.split('/')[1] ?? ''
+  const maintainer = new URL(model.github).pathname.split('/')[1] ?? ''
 
   const badges: string[] = [...data.badges]
-  if (isNew(data.addedDate, buildDate)) badges.push('new')
-
-  // Primary link priority: on-site docs page, then the integration's own
-  // Strands instructions page, then the bare GitHub repo.
-  const docsHref = data.docsPage ? `/${data.docsPage}/` : undefined
+  if (isNew(model.addedDate, buildDate)) badges.push('new')
 
   const totalDownloads = (stats?.downloads?.python ?? 0) + (stats?.downloads?.typescript ?? 0)
 
   return {
     id,
-    name: data.name,
-    description: data.description,
-    integrationType: data.integrationType,
-    maintainedBy: data.maintainedBy,
-    sdk: data.sdk,
+    name: model.name,
+    description: model.description,
+    integrationType: model.integrationType,
+    maintainedBy: model.maintainedBy,
+    sdk: model.sdk,
     languages,
-    href: docsHref ?? data.docsUrl ?? data.github,
-    external: !docsHref,
-    github: data.github,
+    // Primary link priority: on-site docs page, then the integration's own
+    // Strands instructions page, then the bare GitHub repo.
+    href: model.docsPath ?? model.docsUrl ?? model.github,
+    external: !model.docsPath,
+    github: model.github,
     registryLinks,
     maintainer,
     featured: data.featured,

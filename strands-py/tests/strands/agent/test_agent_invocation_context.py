@@ -1,16 +1,30 @@
 """Tests for request-wide limits and usage accounting via ``InvocationContext``."""
 
+import asyncio
+
 import pytest
+from pydantic import BaseModel
 
 from strands import Agent, tool
+from strands.agent import ModelRetryStrategy
 from strands.agent.conversation_manager import NullConversationManager
 from strands.agent.invocation_context import (
     InvocationContext,
+    ModelUsage,
     _create_auxiliary_invocation_context,
     _create_invocation_context,
 )
-from strands.hooks import AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterInvocationEvent,
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    MessageAddedEvent,
+)
+from strands.middleware.stages import InvokeModelStage
 from strands.tools.executors import SequentialToolExecutor
+from strands.types._events import ModelStopReason
+from strands.types.exceptions import ModelThrottledException
 from strands.types.tools import ToolContext
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -186,6 +200,27 @@ async def test_invoke_async_stops_nested_invoke_on_its_own_tighter_limit_and_cou
 
 
 @pytest.mark.asyncio
+async def test_invoke_async_counts_nested_invoke_structured_output_failures_toward_request():
+    class Answer(BaseModel):
+        value: int
+
+    model = MockedModelProvider([_tool_use(Answer.__name__, "tu-1"), _tool_use(Answer.__name__, "tu-2")])
+    agent = Agent(model=model, callback_handler=None)
+    request = _create_invocation_context({"structured_output_attempts": 1})
+
+    result = await agent.invoke_async(
+        "go",
+        structured_output_model=Answer,
+        invocation_context=request,
+        limits={"structured_output_attempts": 5},
+    )
+
+    assert result.stop_reason == "limit_structured_output_attempts"
+    assert model.index == 1
+    assert request._structured_output_failures == 1
+
+
+@pytest.mark.asyncio
 async def test_invoke_async_folds_auxiliary_call_into_request_total_without_limiting_it():
     parent_context = _create_invocation_context({"turns": 1})
     parent_context._record_usage(_usage(1, 2))
@@ -311,6 +346,165 @@ async def test_invoke_async_records_nothing_when_model_call_raises():
     assert context.usage == {"turns_taken": 1, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
 
 
+class _ThrottledAfterMetadataModel(MockedModelProvider):
+    """Streams a metadata chunk on its first call, then fails it with a throttle."""
+
+    def __init__(self, failed_usage, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.failed_usage = failed_usage
+        self.failed = False
+
+    async def stream(self, *args, **kwargs):
+        if not self.failed:
+            self.failed = True
+            yield {"metadata": {"usage": self.failed_usage, "metrics": {"latencyMs": 0}}}
+            raise ModelThrottledException("throttled")
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+def _no_delay_retry():
+    return ModelRetryStrategy(max_attempts=2, initial_delay=0, max_delay=0)
+
+
+async def _retry_on_throttle(context, next_fn):
+    try:
+        async for event in next_fn(context):
+            yield event
+    except ModelThrottledException:
+        async for event in next_fn(context):
+            yield event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_in", ["retry_strategy", "wrap_middleware"])
+async def test_invoke_async_records_usage_streamed_before_a_retried_failure(retry_in):
+    model = _ThrottledAfterMetadataModel(_usage(3, 4), [_text("done")], [_usage(10, 17)])
+    if retry_in == "retry_strategy":
+        agent = Agent(model=model, retry_strategy=_no_delay_retry(), callback_handler=None)
+    else:
+        agent = Agent(model=model, retry_strategy=None, callback_handler=None)
+        agent.add_middleware(InvokeModelStage.Wrap, _retry_on_throttle)
+
+    streamed = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+    result = None
+    async for event in agent.stream_async("go"):
+        if "metadata" in event.get("event", {}):
+            for key in streamed:
+                streamed[key] += event["event"]["metadata"]["usage"][key]
+        result = event.get("result", result)
+
+    assert streamed == {"inputTokens": 13, "outputTokens": 21, "totalTokens": 34}
+    assert result.invocation_context.usage == {"turns_taken": 1, **streamed}
+    assert result.metrics.accumulated_usage == streamed
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_counts_usage_streamed_before_a_retried_failure_toward_token_limits():
+    model = _ThrottledAfterMetadataModel(
+        _usage(20, 30), [_tool_use("loop", "tu-1"), _text("done")], [_usage(5, 5), _usage(5, 5)]
+    )
+    agent = Agent(model=model, tools=[loop], retry_strategy=_no_delay_retry(), callback_handler=None)
+
+    result = await agent.invoke_async("go", limits={"total_tokens": 40})
+
+    assert result.stop_reason == "limit_total_tokens"
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(25, 35)}
+
+
+async def _hold_the_result_and_raise(context, next_fn):
+    async for event in next_fn(context):
+        if not isinstance(event, ModelStopReason):
+            yield event
+    raise RuntimeError("failed after the call")
+
+
+def _raise_after_the_call(_result_or_event):
+    raise RuntimeError("failed after the call")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raise_in", ["wrap_middleware", "output_handler", "after_model_call_hook"])
+async def test_invoke_async_meters_a_finished_call_when_a_later_step_raises(raise_in):
+    model = MockedModelProvider([_text("done")], [_usage(3, 4)])
+    agent = Agent(model=model, retry_strategy=None, callback_handler=None)
+    if raise_in == "wrap_middleware":
+        agent.add_middleware(InvokeModelStage.Wrap, _hold_the_result_and_raise)
+    elif raise_in == "output_handler":
+        agent.add_middleware(InvokeModelStage.Output, _raise_after_the_call)
+    else:
+        agent.hooks.add_callback(AfterModelCallEvent, _raise_after_the_call)
+    before_invocation = []
+    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
+
+    with pytest.raises(RuntimeError, match="failed after the call"):
+        await agent.invoke_async("go")
+
+    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
+    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+class _HangsAfterMetadataModel(MockedModelProvider):
+    """Streams a metadata chunk, then waits until its task is cancelled."""
+
+    async def stream(self, *args, **kwargs):
+        yield {"metadata": {"usage": _usage(3, 4), "metrics": {"latencyMs": 0}}}
+        await asyncio.Event().wait()
+
+
+async def _wait_forever(_event):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_in", ["model_stream", "after_model_call_hook"])
+async def test_invoke_async_records_usage_reported_before_the_task_is_cancelled(cancel_in):
+    if cancel_in == "model_stream":
+        agent = Agent(model=_HangsAfterMetadataModel([]), callback_handler=None)
+    else:
+        agent = Agent(model=MockedModelProvider([_text("done")], [_usage(3, 4)]), callback_handler=None)
+        agent.hooks.add_callback(AfterModelCallEvent, _wait_forever)
+    before_invocation = []
+    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(agent.invoke_async("go"), timeout=0.1)
+
+    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
+    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+class _ThrottledOnSecondCallModel(MockedModelProvider):
+    """Fails its second call with a throttle before streaming anything."""
+
+    calls = 0
+
+    async def stream(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls == 2:
+            raise ModelThrottledException("throttled")
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_meters_each_call_once_across_a_hook_retry_and_a_throttle_retry():
+    model = _ThrottledOnSecondCallModel([_text("first"), _text("done")], [_usage(1, 2), _usage(4, 7)])
+    retry = ModelRetryStrategy(max_attempts=3, initial_delay=0, max_delay=0)
+    agent = Agent(model=model, retry_strategy=retry, callback_handler=None)
+
+    def retry_first_reply(event):
+        if event.stop_response is not None and event.stop_response.message["content"][0]["text"] == "first":
+            event.retry = True
+
+    agent.hooks.add_callback(AfterModelCallEvent, retry_first_reply)
+
+    result = await agent.invoke_async("go")
+
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(5, 9)}
+    assert result.metrics.accumulated_usage == _usage(5, 9)
+
+
 @pytest.mark.asyncio
 async def test_hook_event_equality_ignores_invocation_context():
     agent = Agent(model=MockedModelProvider([_text("done")]), callback_handler=None)
@@ -378,3 +572,53 @@ async def test_invoke_async_with_invocation_context_and_limits_runs_as_a_child_o
     assert seen[1] is second.invocation_context
     assert second.invocation_context.usage == {"turns_taken": 1, "inputTokens": 2, "outputTokens": 2, "totalTokens": 4}
     assert first.invocation_context.usage == {"turns_taken": 2, "inputTokens": 3, "outputTokens": 3, "totalTokens": 6}
+
+
+class _NamedModel(MockedModelProvider):
+    def __init__(self, model_id, agent_responses, usages):
+        super().__init__(agent_responses, usages)
+        self.model_id = model_id
+
+    def get_config(self):
+        return {"model_id": self.model_id}
+
+
+def _token_totals(usages):
+    return {key: sum(usage[key] for usage in usages) for key in ("inputTokens", "outputTokens", "totalTokens")}
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_records_usage_under_the_model_of_each_call_in_the_request():
+    contexts = {}
+
+    @tool(context=True)
+    async def relay(tool_context: ToolContext) -> str:
+        """Runs one sub-agent in the request, one with its own limits, and one as an auxiliary call."""
+        request = tool_context.invocation_context
+        shared = Agent(model=_NamedModel("small", [_text("shared")], [_usage(10, 1)]), callback_handler=None)
+        limited = Agent(model=_NamedModel("small", [_text("limited")], [_usage(20, 2)]), callback_handler=None)
+        auxiliary = Agent(model=MockedModelProvider([_text("auxiliary")], [_usage(40, 4)]), callback_handler=None)
+        await shared.invoke_async("go", invocation_context=request)
+        contexts["limited"] = (
+            await limited.invoke_async("go", invocation_context=request, limits={"turns": 3})
+        ).invocation_context
+        contexts["auxiliary"] = _create_auxiliary_invocation_context(request)
+        await auxiliary.invoke_async("go", invocation_context=contexts["auxiliary"])
+        return "ok"
+
+    parent_model = _NamedModel("main", [_tool_use("relay", "tu-1"), _text("done")], [_usage(100, 5), _usage(200, 6)])
+    parent = Agent(model=parent_model, tools=[relay], callback_handler=None)
+
+    contexts["request"] = (await parent.invoke_async("start")).invocation_context
+
+    assert contexts["request"].usage_by_model == [
+        ModelUsage(provider_name=None, model_id="main", usage=_usage(300, 11)),
+        ModelUsage(provider_name=None, model_id="small", usage=_usage(30, 3)),
+        ModelUsage(provider_name=None, model_id=None, usage=_usage(40, 4)),
+    ]
+    assert contexts["limited"].usage_by_model == [ModelUsage(provider_name=None, model_id="small", usage=_usage(20, 2))]
+    assert contexts["auxiliary"].usage_by_model == [ModelUsage(provider_name=None, model_id=None, usage=_usage(40, 4))]
+    for context in contexts.values():
+        tru_totals = _token_totals([record.usage for record in context.usage_by_model])
+        exp_totals = _token_totals([context.usage])
+        assert tru_totals == exp_totals

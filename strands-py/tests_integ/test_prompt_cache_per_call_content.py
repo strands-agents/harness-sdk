@@ -8,12 +8,14 @@ The failure is invisible in totals: a thrashing request and a reading request re
 ``inputTokens``, only split differently across the cache counters. So these assert
 ``cacheReadInputTokens`` directly. Nothing else distinguishes the two.
 
-Not decorated with ``retry_on_flaky``: a retry would read the cache entry the failed attempt just
-wrote and pass, hiding the regression it exists to catch.
+The ``openai-responses`` parameter pins turns to a single cache shard with a per-run ``cache_key``
+and reruns on a transient turn-2 miss via ``pytest.mark.flaky``. Each rerun creates fresh fixtures,
+a fresh ``cache_key``, and a fresh prompt nonce, so a rerun cannot read the failed attempt's cache
+entry or hide a placement regression. (``retry_on_flaky`` is not used here because its in-place
+retry would reuse the ``usage_per_call`` fixture.)
 
-Runs against Bedrock and, when ``ANTHROPIC_API_KEY`` is set, Anthropic — both report the uncached
-remainder in ``inputTokens`` and the cached portion in the separate cache counters, so the same
-assertions hold for each.
+Runs against Bedrock and, when their API keys are set, Anthropic and the OpenAI Responses API — each
+reports the cached portion in the separate cache counters, so the same assertions hold for each.
 """
 
 import os
@@ -31,6 +33,7 @@ from strands.vended_plugins.context_injector import ContextInjector
 # One place to bump on the next model rotation.
 BEDROCK_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 ANTHROPIC_MODEL_ID = "claude-opus-4-8"
+OPENAI_MODEL_ID = "gpt-6-luna"
 MAX_TOKENS = 512
 
 # Enough tokens ahead of the cache point to clear every provider's minimum cacheable prefix.
@@ -54,6 +57,17 @@ def _anthropic_model() -> AnthropicModel:
     )
 
 
+def _openai_responses_model() -> Model:
+    from strands.models.openai_responses import OpenAIResponsesModel
+
+    return OpenAIResponsesModel(
+        model_id=OPENAI_MODEL_ID,
+        # Pin turn 1 and turn 2 to the same OpenAI cache shard while keeping runs/reruns isolated.
+        cache_config=CacheConfig(strategy="auto", cache_key=f"integ-per-call-cache-{uuid.uuid4()}"),
+        params={"max_output_tokens": MAX_TOKENS},
+    )
+
+
 @pytest.fixture(
     params=[
         pytest.param(_bedrock_model, id="bedrock"),
@@ -64,6 +78,21 @@ def _anthropic_model() -> AnthropicModel:
                 "ANTHROPIC_API_KEY" not in os.environ,
                 reason="ANTHROPIC_API_KEY environment variable missing",
             ),
+        ),
+        pytest.param(
+            _openai_responses_model,
+            id="openai-responses",
+            marks=[
+                pytest.mark.skipif(
+                    "OPENAI_API_KEY" not in os.environ,
+                    reason="OPENAI_API_KEY environment variable missing",
+                ),
+                pytest.mark.flaky(
+                    reruns=2,
+                    reruns_delay=2,
+                    only_rerun=["turn 2 read nothing"],
+                ),
+            ],
         ),
     ]
 )

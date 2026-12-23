@@ -7,8 +7,10 @@ invocation capabilities.
 import inspect
 import logging
 import os
+import threading
 import uuid
 import warnings
+import weakref
 from collections.abc import Iterable, Sequence
 from os.path import expanduser
 from pathlib import Path
@@ -33,13 +35,27 @@ class ToolRegistry:
     This class manages tool registration, validation, discovery, and invocation.
     """
 
-    def __init__(self) -> None:
-        """Initialize the tool registry."""
-        self.registry: dict[str, AgentTool] = {}
+    def __init__(self, *, sort_tool_specs: bool = False) -> None:
+        """Initialize the tool registry.
+
+        Args:
+            sort_tool_specs: Return tool specs sorted by name from `get_all_tool_specs`. Defaults to False, which
+                keeps registration order.
+        """
+        self.sort_tool_specs = sort_tool_specs
+        self._registry: dict[str, AgentTool] = {}
         self.dynamic_tools: dict[str, AgentTool] = {}
         self.tool_config: dict[str, Any] | None = None
         self._tool_providers: list[ToolProvider] = []
         self._registry_id = str(uuid.uuid4())
+        # Tools each provider owns here, keyed by id(provider), and refreshes waiting to be applied.
+        self._provider_tools: dict[int, list[AgentTool]] = {}
+        # Names registered before each provider, to find its slot once it owns no tools.
+        self._names_before_provider: dict[int, set[str]] = {}
+        self._pending_provider_tools: dict[int, list[AgentTool]] = {}
+        self._refresh_holds = 0
+        # Guards registry writes and refresh state; the tool watcher writes from its own thread.
+        self._lock = threading.RLock()
 
     def process_tools(self, tools: list[Any]) -> list[str]:
         """Process tools list.
@@ -53,7 +69,7 @@ class ToolRegistry:
                 1. Local file path to a module based tool: `./path/to/module/tool.py`
                 2. Module import path
 
-                    2.1. Path to a module based tool: `strands_tools.file_read`
+                    2.1. Path to a module based tool: `my_package.my_tool`
                     2.2. Path to a module with multiple AgentTool instances (@tool decorated):
                         `tests.fixtures.say_tool`
                     2.3. Path to a module and a specific function: `tests.fixtures.say_tool:say`
@@ -129,17 +145,7 @@ class ToolRegistry:
 
                 # Case 5: ToolProvider
                 elif isinstance(tool, ToolProvider):
-                    self._tool_providers.append(tool)
-                    tool.add_consumer(self._registry_id)
-
-                    async def get_tools() -> Sequence[AgentTool]:
-                        return await tool.load_tools()
-
-                    provider_tools = run_async(get_tools)
-
-                    for provider_tool in provider_tools:
-                        self.register_tool(provider_tool)
-                        tool_names.append(provider_tool.tool_name)
+                    tool_names.extend(self._register_tool_provider(tool))
                 # Agent instances - auto-wrap with .as_tool() for convenience
                 elif isinstance(tool, AgentBase) and hasattr(tool, "as_tool") and callable(tool.as_tool):
                     wrapped_tool = tool.as_tool()
@@ -246,30 +252,31 @@ class ToolRegistry:
             tool.is_dynamic,
         )
 
-        # Check duplicate tool name, throw on duplicate tool names except if hot_reloading is enabled
-        if tool.tool_name in self.registry and not tool.supports_hot_reload:
-            raise ValueError(
-                f"Tool name '{tool.tool_name}' already exists. Cannot register tools with exact same name."
-            )
-
-        # Check for normalized name conflicts (- vs _)
-        if self.registry.get(tool.tool_name) is None:
-            normalized_name = tool.tool_name.replace("-", "_")
-
-            matching_tools = [
-                tool_name
-                for (tool_name, tool) in self.registry.items()
-                if tool_name.replace("-", "_") == normalized_name
-            ]
-
-            if matching_tools:
+        with self._lock:
+            # Check duplicate tool name, throw on duplicate tool names except if hot_reloading is enabled
+            if tool.tool_name in self.registry and not tool.supports_hot_reload:
                 raise ValueError(
-                    f"Tool name '{tool.tool_name}' already exists as '{matching_tools[0]}'."
-                    " Cannot add a duplicate tool which differs by a '-' or '_'"
+                    f"Tool name '{tool.tool_name}' already exists. Cannot register tools with exact same name."
                 )
 
-        # Register in main registry
-        self.registry[tool.tool_name] = tool
+            # Check for normalized name conflicts (- vs _)
+            if self.registry.get(tool.tool_name) is None:
+                normalized_name = tool.tool_name.replace("-", "_")
+
+                matching_tools = [
+                    tool_name
+                    for (tool_name, tool) in self.registry.items()
+                    if tool_name.replace("-", "_") == normalized_name
+                ]
+
+                if matching_tools:
+                    raise ValueError(
+                        f"Tool name '{tool.tool_name}' already exists as '{matching_tools[0]}'."
+                        " Cannot add a duplicate tool which differs by a '-' or '_'"
+                    )
+
+            # Register in main registry
+            self.registry[tool.tool_name] = tool
 
         # Register in dynamic tools if applicable
         if tool.is_dynamic:
@@ -300,11 +307,12 @@ class ToolRegistry:
         """
         tool_name = new_tool.tool_name
 
-        if tool_name not in self.registry:
-            raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
+        with self._lock:
+            if tool_name not in self.registry:
+                raise ValueError(f"Cannot replace tool '{tool_name}' - tool does not exist")
 
-        # Update main registry
-        self.registry[tool_name] = new_tool
+            # Update main registry
+            self.registry[tool_name] = new_tool
 
         # Update dynamic_tools to match new tool's dynamic status
         if new_tool.is_dynamic:
@@ -320,8 +328,153 @@ class ToolRegistry:
         Args:
             tool_name: Name of the tool to remove.
         """
-        self.registry.pop(tool_name, None)
+        with self._lock:
+            self.registry.pop(tool_name, None)
         self.dynamic_tools.pop(tool_name, None)
+
+    def _register_tool_provider(self, provider: ToolProvider) -> list[str]:
+        """Load a provider's tools, recording which it owns and following an MCP client's tool-list changes."""
+        # Imported here so `import strands` stays free of the mcp SDK and httpx; see
+        # test_importing_strands_does_not_import_httpx in tests/strands/decisions/test_system_one_decision_models.py.
+        from .mcp.mcp_client import MCPClient
+
+        self._tool_providers.append(provider)
+        provider.add_consumer(self._registry_id)
+        provider_key = id(provider)
+        self._names_before_provider.setdefault(provider_key, set(self.registry))
+        if isinstance(provider, MCPClient):
+            # Weak, so a registry nobody cleans up (a discarded BidiAgent's) isn't kept alive by a shared client.
+            registry_ref = weakref.ref(self)
+
+            def queue_refresh(_previous: list[str], refreshed: Sequence[AgentTool]) -> None:
+                if (registry := registry_ref()) is not None:
+                    registry._queue_provider_refresh(provider_key, refreshed)
+
+            # Registered before load_tools starts the client, so the 2026-07-28 subscription opens.
+            provider._add_tools_changed_listener(self._registry_id, queue_refresh)
+            weakref.finalize(self, provider._remove_tools_changed_listener, self._registry_id)
+
+        async def get_tools() -> Sequence[AgentTool]:
+            return await provider.load_tools()
+
+        try:
+            # A refresh during the first listing waits until this provider's tools are recorded.
+            self._hold_provider_refreshes()
+            provider_tools = run_async(get_tools)
+            for provider_tool in provider_tools:
+                self.register_tool(provider_tool)
+            self._provider_tools[provider_key] = list(provider_tools)
+        finally:
+            self._release_provider_refreshes()
+        return [provider_tool.tool_name for provider_tool in provider_tools]
+
+    @property
+    def registry(self) -> dict[str, AgentTool]:
+        """Registered tools by name.
+
+        Reading it first applies MCP tool-list refreshes, unless an invocation is holding them. Refreshes arrive on
+        the MCP client's thread, so applying them here keeps every registry write on the caller's thread.
+        """
+        if self._pending_provider_tools:
+            with self._lock:
+                # Checked under the lock so an invocation taking its hold can't slip in between.
+                if self._pending_provider_tools and self._refresh_holds == 0:
+                    self._apply_provider_refreshes()
+        return self._registry
+
+    @registry.setter
+    def registry(self, value: dict[str, AgentTool]) -> None:
+        self._registry = value
+
+    def _queue_provider_refresh(self, provider_key: int, tools: Sequence[AgentTool]) -> None:
+        """Keep a provider's refreshed tools until the registry is next read outside an invocation (any thread)."""
+        with self._lock:
+            self._pending_provider_tools[provider_key] = list(tools)
+
+    def _hold_provider_refreshes(self) -> None:
+        """Hold refreshes while an invocation or direct tool call runs, so it sees one tool list throughout."""
+        with self._lock:
+            # Counted first, so a failed apply below still leaves a hold for the caller's release to undo.
+            self._refresh_holds += 1
+            if self._refresh_holds == 1 and self._pending_provider_tools:
+                # Readers already see what arrived while idle, so the hold starts from that list.
+                self._apply_provider_refreshes()
+
+    def _release_provider_refreshes(self) -> None:
+        """End a hold, applying any held refreshes once nothing holds them.
+
+        Runs in cleanup code, so a refresh that fails to apply is logged and dropped rather than raised.
+        """
+        with self._lock:
+            self._refresh_holds -= 1
+            if self._refresh_holds != 0:
+                return
+            try:
+                self._apply_provider_refreshes()
+            except Exception:
+                logger.warning("failed to apply provider tool refreshes", exc_info=True)
+
+    def _apply_provider_refreshes_before_model_call(self) -> None:
+        """Apply held refreshes before a model call when this invocation's hold is the only one.
+
+        Any other hold (a direct tool call or a concurrent invocation on another thread) keeps them held.
+        """
+        with self._lock:
+            if self._refresh_holds <= 1:
+                self._apply_provider_refreshes()
+
+    def _apply_provider_refreshes(self) -> None:
+        """Swap in refreshed provider tools, keeping each provider's position in the tool order.
+
+        A refreshed tool whose name another source already holds is skipped.
+        """
+        with self._lock:
+            pending, self._pending_provider_tools = self._pending_provider_tools, {}
+            provider_keys = [id(provider) for provider in self._tool_providers]
+            for index, provider_key in enumerate(provider_keys):
+                if provider_key not in pending:
+                    continue
+                refreshed = pending[provider_key]
+                owned = {id(tool) for tool in self._provider_tools.get(provider_key, [])}
+                entries = list(self._registry.items())
+                insert_at = next((i for i, (_, tool) in enumerate(entries) if id(tool) in owned), None)
+                if insert_at is None:
+                    insert_at = self._find_provider_insert_index(index, provider_keys, entries)
+                before = entries[:insert_at]
+                after = [entry for entry in entries[insert_at:] if id(entry[1]) not in owned]
+
+                taken = {name.replace("-", "_") for name, _ in before + after}
+                accepted: list[AgentTool] = []
+                for tool in refreshed:
+                    normalized_name = tool.tool_name.replace("-", "_")
+                    if normalized_name in taken:
+                        logger.warning(
+                            "tool_name=<%s> | refreshed tool skipped, name already registered", tool.tool_name
+                        )
+                        continue
+                    taken.add(normalized_name)
+                    accepted.append(tool)
+
+                # Assign a new dict rather than mutating, so a reader iterating the old one is unaffected.
+                self._registry = dict(before + [(tool.tool_name, tool) for tool in accepted] + after)
+                self._provider_tools[provider_key] = accepted
+                logger.debug("tool_count=<%d> | applied provider tools refresh", len(accepted))
+
+    def _find_provider_insert_index(
+        self, index: int, provider_keys: list[int], entries: list[tuple[str, AgentTool]]
+    ) -> int:
+        """Find where a provider that owns no tools goes back in: before the first tool registered after its slot."""
+        owned_by_earlier = {id(tool) for key in provider_keys[:index] for tool in self._provider_tools.get(key, [])}
+        owned_by_any = {id(tool) for tools in self._provider_tools.values() for tool in tools}
+        names_before = self._names_before_provider.get(provider_keys[index], set())
+        return next(
+            (
+                i
+                for i, (name, tool) in enumerate(entries)
+                if id(tool) not in owned_by_earlier and (id(tool) in owned_by_any or name not in names_before)
+            ),
+            len(entries),
+        )
 
     def get_tools_dirs(self) -> list[Path]:
         """Get all tool directory paths.
@@ -560,14 +713,15 @@ class ToolRegistry:
                 logger.debug("tool_name=<%s> | import error | %s", tool_name, error)
 
     def get_all_tool_specs(self) -> list[ToolSpec]:
-        """Get all the tool specs for all tools in this registry..
+        """Get all the tool specs for all tools in this registry.
 
         Returns:
-            A list of ToolSpecs.
+            A list of ToolSpecs, sorted by name when `sort_tool_specs` is set, otherwise in registration order.
         """
-        all_tools = self.get_all_tools_config()
-        tools: list[ToolSpec] = [tool_spec for tool_spec in all_tools.values()]
-        return tools
+        tool_specs = list(self.get_all_tools_config().values())
+        if self.sort_tool_specs:
+            tool_specs.sort(key=lambda tool_spec: tool_spec["name"])
+        return tool_specs
 
     def register_dynamic_tool(self, tool: AgentTool) -> None:
         """Register a tool dynamically for temporary use.

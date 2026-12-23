@@ -59,7 +59,9 @@ function scanContent(contentDir: string): { slugs: Set<string>; redirectFromEntr
 
   const files = fg.sync('docs/**/*.{md,mdx}', {
     cwd: contentDir,
-    followSymbolicLinks: false,
+    // Generated API and product docs are mounted into this collection through
+    // tracked symlinks and are valid redirect destinations.
+    followSymbolicLinks: true,
   })
 
   for (const relativePath of files) {
@@ -120,7 +122,9 @@ function resolveDestination(target: string, source: string, validSlugs: Set<stri
   if (/^https?:\/\//.test(target)) return target
 
   const targetSlug = target.replace(/^\/+|\/+$/g, '')
-  if (!validSlugs.has(targetSlug)) {
+  // SDK API pages may be generated after config loads. The redirect writer checks their rendered files.
+  const generatedApiTarget = /^docs\/api\/(python|typescript)\//.test(targetSlug)
+  if (!validSlugs.has(targetSlug) && !generatedApiTarget) {
     throw new Error(`[redirect.static] redirect target "${target}" (from "${source}") has no page`)
   }
   return toUrlPath(targetSlug, base)
