@@ -15,6 +15,7 @@ Key Features:
 """
 
 import asyncio
+import contextlib
 import copy
 import inspect
 import logging
@@ -54,7 +55,7 @@ from ..types._events import (
     MultiAgentResultEvent,
 )
 from ..types.agent import Limits
-from ..types.content import ContentBlock, Messages
+from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.event_loop import _LIMIT_STOP_REASONS, Metrics, Usage, _limit_stop_message
 from ..types.multiagent import MultiAgentInput
 from ..types.session import decode_bytes_values, encode_bytes_values
@@ -65,6 +66,7 @@ from .base import (
     NodeResult,
     Status,
     _accumulate_cache_usage,
+    _is_interrupt_resume,
     _parse_metrics,
     _parse_usage,
 )
@@ -248,6 +250,7 @@ class GraphNode:
     _initial_messages: Messages = field(default_factory=list, init=False)
     _initial_state: AgentState = field(default_factory=AgentState, init=False)
     _initial_model_state: dict[str, Any] = field(default_factory=dict, init=False)
+    _initial_system_prompt: list[SystemContentBlock] | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         """Capture initial executor state after initialization."""
@@ -260,6 +263,9 @@ class GraphNode:
 
         if hasattr(self.executor, "_model_state"):
             self._initial_model_state = copy.deepcopy(self.executor._model_state)
+
+        if isinstance(self.executor, Agent):
+            self._initial_system_prompt = copy.deepcopy(self.executor.system_prompt_content)
 
     def reset_executor_state(self) -> None:
         """Reset GraphNode executor state to initial state when graph was created.
@@ -275,6 +281,9 @@ class GraphNode:
 
         if hasattr(self.executor, "_model_state"):
             self.executor._model_state = copy.deepcopy(self._initial_model_state)
+
+        if isinstance(self.executor, Agent):
+            self.executor.system_prompt = copy.deepcopy(self._initial_system_prompt)
 
         # Reset execution status
         self.execution_status = Status.PENDING
@@ -324,6 +333,7 @@ class GraphBuilder:
 
         # Configuration options
         self._max_node_executions: int | None = None
+        self._max_concurrency: int | None = None
         self._execution_timeout: float | None = None
         self._node_timeout: float | None = None
         self._reset_on_revisit: bool = False
@@ -406,6 +416,17 @@ class GraphBuilder:
             max_executions: Maximum total node executions (None for no limit)
         """
         self._max_node_executions = max_executions
+        return self
+
+    def set_max_concurrency(self, max_concurrency: int) -> "GraphBuilder":
+        """Set maximum number of nodes executing concurrently within a batch.
+
+        Time a node waits to launch is not charged to the node timeout. The limit does not apply to nested graphs.
+
+        Args:
+            max_concurrency: Maximum concurrent node executions
+        """
+        self._max_concurrency = max_concurrency
         return self
 
     def set_execution_timeout(self, timeout: float) -> "GraphBuilder":
@@ -491,6 +512,7 @@ class GraphBuilder:
             hooks=self._hooks,
             id=self._id,
             plugins=self._plugins,
+            max_concurrency=self._max_concurrency,
         )
 
     def _validate_graph(self) -> None:
@@ -525,6 +547,8 @@ class Graph(MultiAgentBase):
         id: str = _DEFAULT_GRAPH_ID,
         trace_attributes: Mapping[str, AttributeValue] | None = None,
         plugins: list[MultiAgentPlugin] | None = None,
+        *,
+        max_concurrency: int | None = None,
     ) -> None:
         """Initialize Graph with execution limits and reset behavior.
 
@@ -541,8 +565,15 @@ class Graph(MultiAgentBase):
             id: Unique graph id (default: None)
             trace_attributes: Custom trace attributes to apply to the agent's trace span (default: None)
             plugins: List of multi-agent plugins for extending graph behavior (default: None)
+            max_concurrency: Maximum nodes executing concurrently within a batch (default: None - no limit)
+
+        Raises:
+            ValueError: If max_concurrency is less than 1.
         """
         super().__init__()
+
+        if max_concurrency is not None and max_concurrency < 1:
+            raise ValueError(f"max_concurrency=<{max_concurrency}> | must be at least 1")
 
         # Validate nodes for duplicate instances
         self._validate_graph(nodes)
@@ -556,6 +587,7 @@ class Graph(MultiAgentBase):
             edges, key=lambda edge: (self._node_position(edge.from_node), self._node_position(edge.to_node))
         )
         self.max_node_executions = max_node_executions
+        self.max_concurrency = max_concurrency
         self.execution_timeout = execution_timeout
         self.node_timeout = node_timeout
         self.reset_on_revisit = reset_on_revisit
@@ -718,6 +750,10 @@ class Graph(MultiAgentBase):
         await self.hooks.invoke_callbacks_async(
             BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
         )
+        if self._interrupt_state.activated and not _is_interrupt_resume(task):
+            # Only a resume continues the pause; a new task starts clean.
+            self._clear_interrupts()
+            self._resume_from_session = False
         self._interrupt_state.resume(task)
 
         logger.debug("task=<%s> | starting graph execution", task)
@@ -891,6 +927,9 @@ class Graph(MultiAgentBase):
                 ]
                 return
 
+            if self.state.status == Status.FAILED:
+                return
+
             self._interrupt_state.deactivate()
 
             # Find newly ready nodes after batch execution
@@ -922,14 +961,32 @@ class Graph(MultiAgentBase):
         if self._interrupt_state.activated:
             nodes = [node for node in nodes if node.execution_status == Status.INTERRUPTED]
 
-        event_queue: asyncio.Queue[Any | None | Exception] = asyncio.Queue()
+        event_queue: asyncio.Queue[Any | None | BaseException] = asyncio.Queue()
 
         # Mark nodes DISPATCHED before scheduling so a serialize in the pre-EXECUTING window sees them as in-flight.
         for node in nodes:
             node.execution_status = Status.DISPATCHED
 
+        batch_failed = asyncio.Event()
+        concurrency_limit: contextlib.AbstractAsyncContextManager[Any] = (
+            asyncio.Semaphore(self.max_concurrency) if self.max_concurrency is not None else contextlib.nullcontext()
+        )
+
         # Start all node streams as independent tasks
-        tasks = [asyncio.create_task(self._stream_node_to_queue(node, event_queue, invocation_state)) for node in nodes]
+        # Tasks acquire the limit in creation order, so nodes past max_concurrency are the ones that wait to launch.
+        tasks = [
+            asyncio.create_task(
+                self._stream_node_to_queue(
+                    node,
+                    event_queue,
+                    invocation_state,
+                    concurrency_limit,
+                    batch_failed,
+                    exceeds_max_concurrency=self.max_concurrency is not None and index >= self.max_concurrency,
+                )
+            )
+            for index, node in enumerate(nodes)
+        ]
 
         try:
             # Consume events from the queue as they arrive
@@ -946,7 +1003,7 @@ class Graph(MultiAgentBase):
                     continue
 
                 # Check if it's an exception - fail fast
-                if isinstance(event, Exception):
+                if isinstance(event, BaseException):
                     # Cancel all other tasks immediately
                     for task in tasks:
                         if not task.done():
@@ -959,7 +1016,7 @@ class Graph(MultiAgentBase):
             # Process any remaining events in the queue after all tasks complete
             while not event_queue.empty():
                 event = await event_queue.get()
-                if isinstance(event, Exception):
+                if isinstance(event, BaseException):
                     raise event
                 if event is not None:
                     yield event
@@ -978,31 +1035,60 @@ class Graph(MultiAgentBase):
     async def _stream_node_to_queue(
         self,
         node: GraphNode,
-        event_queue: asyncio.Queue[Any | None | Exception],
+        event_queue: asyncio.Queue[Any | None | BaseException],
         invocation_state: dict[str, Any],
+        concurrency_limit: contextlib.AbstractAsyncContextManager[Any],
+        batch_failed: asyncio.Event,
+        exceeds_max_concurrency: bool = False,
     ) -> None:
         """Stream events from a node to the shared queue with optional timeout."""
         try:
-            # Apply timeout to the entire streaming process if configured
-            if self.node_timeout is not None:
+            # Acquired outside node_timeout so time spent waiting to launch is not charged to the node
+            async with concurrency_limit:
+                # Like TS, stop scheduling new nodes once the run is interrupted, failed or timed out.
+                if exceeds_max_concurrency and self.state.status == Status.EXECUTING:
+                    should_continue, reason = self.state.should_continue(
+                        max_node_executions=None, execution_timeout=self.execution_timeout
+                    )
+                    if not should_continue:
+                        self.state.status = Status.FAILED
+                        logger.debug("reason=<%s> | stopping execution", reason)
+                if exceeds_max_concurrency and (batch_failed.is_set() or self.state.status != Status.EXECUTING):
+                    # Interrupt resume of never-started nodes is #7234. After a failure the node stays DISPATCHED,
+                    # so resume counts it as outstanding and a join it feeds runs once.
+                    if self.state.status == Status.INTERRUPTED and not batch_failed.is_set():
+                        node.execution_status = Status.PENDING
+                    return
 
-                async def stream_node() -> None:
-                    async for event in self._execute_node(node, invocation_state):
-                        await event_queue.put(event)
-
+                # Mark the batch failed before this node releases the limit, so no waiting node launches.
                 try:
-                    await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
-                except asyncio.TimeoutError:
-                    # Handle timeout and send exception through queue
-                    timeout_exc = await self._handle_node_timeout(node, event_queue)
-                    await event_queue.put(timeout_exc)
-            else:
-                # No timeout - stream normally
-                async for event in self._execute_node(node, invocation_state):
-                    await event_queue.put(event)
-        except Exception as e:
+                    # Apply timeout to the entire streaming process if configured
+                    if self.node_timeout is not None:
+
+                        async def stream_node() -> None:
+                            async for event in self._execute_node(node, invocation_state):
+                                await event_queue.put(event)
+
+                        try:
+                            await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
+                        except asyncio.TimeoutError:
+                            batch_failed.set()
+                            # Handle timeout and send exception through queue
+                            timeout_exc = await self._handle_node_timeout(node, event_queue)
+                            await event_queue.put(timeout_exc)
+                    else:
+                        # No timeout - stream normally
+                        async for event in self._execute_node(node, invocation_state):
+                            await event_queue.put(event)
+                except (Exception, asyncio.CancelledError):
+                    batch_failed.set()
+                    raise
+        except asyncio.CancelledError as error:
+            await event_queue.put(error)
+            raise
+        except Exception as error:
             # Send exception through queue for fail-fast behavior
-            await event_queue.put(e)
+            await event_queue.put(error)
         finally:
             await event_queue.put(None)
 

@@ -605,6 +605,18 @@ async fn drops_an_honored_cache_point_when_a_non_pdf_document_leads_the_message(
 }
 
 #[tokio::test]
+async fn places_no_fallback_cache_point_after_one_dropped_behind_a_leading_document() {
+    let content = first_content(
+        cached(auto()),
+        vec![document("readme", DocumentFormat::Md, 1), point(), text("per-call")],
+        Options::default(),
+    )
+    .await;
+    // The blocks after a caller-placed point are per-call content, so no fallback point lands after them.
+    assert_eq!(content, json!([document_json("readme", "md", 1), {"text": "per-call"}]));
+}
+
+#[tokio::test]
 async fn caches_every_section_when_no_strategy_is_given() {
     let request = sent(cached(CacheConfig::default()), hello(), tools_only()).await;
     assert_eq!(cache_points(&request), [cache_point(None), cache_point(None)]);
@@ -885,6 +897,46 @@ async fn applies_the_shared_ttl_when_the_tools_section_is_disabled() {
     assert_eq!(points, [cache_point(Some("1h"))]);
 }
 
+fn three_system_points() -> Options {
+    with_tools(system_blocks(vec![
+        SystemContentBlock::text("a"),
+        SystemContentBlock::CachePoint(CachePointBlock::new()),
+        SystemContentBlock::text("b"),
+        SystemContentBlock::CachePoint(CachePointBlock::new()),
+        SystemContentBlock::text("c"),
+        SystemContentBlock::CachePoint(CachePointBlock::new()),
+    ]))
+}
+
+#[tokio::test]
+async fn drops_the_tools_cache_point_when_a_request_would_carry_more_than_four() {
+    // Three caller-placed system points plus the tools and message points make five; Bedrock accepts four.
+    let request = sent(cached(CacheConfig::default()), hello(), three_system_points()).await;
+    let [tools, conversation] = cache_points(&request);
+    assert_eq!(
+        (tools, system_cache_points(&request).len(), conversation),
+        (Value::Null, 3, cache_point(None))
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_1h_tools_cache_point_and_drops_the_first_system_point_instead() {
+    // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+    let config = cached(CacheConfig {
+        tools_ttl: ttl("1h"),
+        ..CacheConfig::default()
+    });
+    let request = sent(config, hello(), three_system_points()).await;
+    let system: Vec<&str> = request["system"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|block| block["text"].as_str().unwrap_or("P"))
+        .collect();
+    assert_eq!(cache_points(&request), [cache_point(Some("1h")), cache_point(None)]);
+    assert_eq!(system, ["a", "b", "P", "c", "P"]);
+}
+
 #[tokio::test]
 async fn raises_the_system_cache_point_to_a_longer_messages_ttl_when_the_request_carries_no_tools() {
     let config = cached(CacheConfig {
@@ -1043,7 +1095,7 @@ async fn emits_no_cache_point_for_a_per_call_tail_when_caching_is_not_configured
 }
 
 #[tokio::test]
-async fn inserts_cache_point_before_a_non_pdf_document_block() {
+async fn inserts_cache_point_before_a_trailing_non_pdf_document() {
     let content = first_content(
         cached(auto()),
         vec![text("Analyze this file"), document("readme", DocumentFormat::Md, 1)],
@@ -1071,7 +1123,7 @@ async fn appends_cache_point_at_the_end_when_only_pdf_documents_are_present() {
 }
 
 #[tokio::test]
-async fn inserts_cache_point_before_the_first_non_pdf_document_in_mixed_content() {
+async fn inserts_cache_point_before_the_trailing_non_pdf_documents_after_a_pdf() {
     let content = first_content(
         cached(auto()),
         vec![
@@ -1094,7 +1146,7 @@ async fn inserts_cache_point_before_the_first_non_pdf_document_in_mixed_content(
 }
 
 #[tokio::test]
-async fn inserts_cache_point_before_the_first_of_several_non_pdf_documents() {
+async fn inserts_cache_point_before_a_trailing_run_of_non_pdf_documents() {
     let content = first_content(
         cached(auto()),
         vec![
@@ -1117,17 +1169,52 @@ async fn inserts_cache_point_before_the_first_of_several_non_pdf_documents() {
 }
 
 #[tokio::test]
-async fn skips_cache_point_when_a_non_pdf_document_is_the_first_block() {
+async fn appends_cache_point_after_text_that_follows_a_leading_non_pdf_document() {
     let content = first_content(
         cached(auto()),
         vec![document("data", DocumentFormat::Csv, 1), text("Analyze this file")],
         Options::default(),
     )
     .await;
+    // Bedrock rejects a cache point only directly after a non-PDF document, so the end of the message is legal.
     assert_eq!(
         content,
-        json!([document_json("data", "csv", 1), {"text": "Analyze this file"}])
+        json!([document_json("data", "csv", 1), {"text": "Analyze this file"}, {"cachePoint": {"type": "default"}}])
     );
+}
+
+#[tokio::test]
+async fn appends_cache_point_after_text_that_follows_a_non_pdf_document() {
+    let content = first_content(
+        cached(auto()),
+        vec![
+            text("Here is a file"),
+            document("data", DocumentFormat::Csv, 1),
+            text("Analyze it"),
+        ],
+        Options::default(),
+    )
+    .await;
+    assert_eq!(
+        content,
+        json!([
+            {"text": "Here is a file"},
+            document_json("data", "csv", 1),
+            {"text": "Analyze it"},
+            {"cachePoint": {"type": "default"}}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn skips_cache_point_when_the_message_holds_only_non_pdf_documents() {
+    let content = first_content(
+        cached(auto()),
+        vec![document("data", DocumentFormat::Csv, 1)],
+        Options::default(),
+    )
+    .await;
+    assert_eq!(content, json!([document_json("data", "csv", 1)]));
 }
 
 #[tokio::test]

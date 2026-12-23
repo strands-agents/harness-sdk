@@ -1,7 +1,11 @@
 import { getCollection, getEntry, type CollectionEntry } from 'astro:content'
+import { products } from '../config/navbar'
+import { blogProductMeta, type BlogProductMeta } from './blog-index'
 
 export type BlogPost = CollectionEntry<'blog'>
 export type Author = CollectionEntry<'authors'>
+
+export const CUSTOMER_STORY_TAG = 'Customer Story'
 
 /**
  * Get all published blog posts, sorted by date descending.
@@ -83,4 +87,11 @@ export function formatDate(date: Date): string {
     day: 'numeric',
     timeZone: 'UTC',
   })
+}
+
+/**
+ * Resolve a post's product keys to their label, slug and accent.
+ */
+export function postProducts(post: BlogPost): BlogProductMeta[] {
+  return post.data.product.map((key) => blogProductMeta(key, products))
 }

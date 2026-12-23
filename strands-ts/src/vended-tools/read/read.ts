@@ -190,6 +190,12 @@ export function makeRead(sandboxOrOptions?: Sandbox | MakeReadOptions, maybeOpti
       }
 
       const windowBytes = new TextEncoder().encode(window.join('\n')).length
+      if (windowBytes > maxBytes && window.length === 1) {
+        throw new Error(
+          `Line ${start + 1} of ${input.path} is ${windowBytes} bytes, exceeding the ${maxBytes}-byte limit, so ` +
+            'read cannot return it. If a shell tool is available, use it to read part of the line.'
+        )
+      }
       if (windowBytes > maxBytes) {
         throw new Error(
           `Read window from ${input.path} is ${windowBytes} bytes (${window.length} lines), exceeding the ` +

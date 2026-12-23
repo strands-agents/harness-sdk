@@ -1762,6 +1762,7 @@ fn resolve_cache_sections_warns_when_it_changes_an_inherited_ttl() {
     let cases = [
         (
             CacheConfig::builder()
+                .tools_ttl(true)
                 .system_prompt_ttl("1h")
                 .messages_ttl(false)
                 .build(),
@@ -1786,6 +1787,24 @@ fn resolve_cache_sections_warns_when_it_changes_an_inherited_ttl() {
             "{logs}"
         );
     }
+}
+
+#[test]
+fn resolve_cache_sections_raises_an_unset_tools_ttl_with_a_debug_log_not_a_warning() {
+    let config = CacheConfig::builder()
+        .system_prompt_ttl("1h")
+        .messages_ttl(false)
+        .build();
+    let message = "section=<tools_ttl>, ttl=<default>, system_prompt_ttl=<1h> | raised the inherited cache ttl, a longer ttl may not follow a shorter one";
+    crate::logging::forget_warning(message);
+    let (resolved, logs) = crate::test_support::capture_logs(|| resolve_cache_sections(&config).unwrap());
+    assert_eq!(resolved[0].ttl.as_deref(), Some("1h"));
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("DEBUG") && line.ends_with(message)),
+        "{logs}"
+    );
+    assert!(!logs.contains("WARN"), "{logs}");
 }
 
 #[test]
@@ -1829,4 +1848,156 @@ fn reports_deferred_tool_loading_for_a_model_whose_own_api_defers_natively_one_t
             "{model_id}"
         );
     }
+}
+
+/// `sections` after `limit_cache_points`, with `P…` parts as points and `…h` ones as 1h points.
+fn limited(sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+    limited_with(sections, false)
+}
+
+/// [`limited`], saying whether the last tools point is the provider's default one.
+fn limited_with(mut sections: Vec<Vec<&'static str>>, default_tools_point: bool) -> Vec<Vec<&'static str>> {
+    let mut parts: Vec<&mut Vec<&str>> = sections.iter_mut().collect();
+    limit_cache_points(
+        &mut parts,
+        2,
+        |part| part.starts_with('P'),
+        |part| part.ends_with('h').then_some("1h"),
+        |_| false,
+        default_tools_point,
+    );
+    sections
+}
+
+#[test]
+fn limit_cache_points_drops_the_default_tools_point_with_a_debug_log_not_a_warning() {
+    let sections = vec![vec!["t", "P1"], vec!["s", "P2", "s", "P3", "s", "P4"], vec!["m", "P5"]];
+    let (limited, logs) = crate::test_support::capture_logs(|| limited_with(sections, true));
+    assert_eq!(points(limited), [vec![], vec!["P2", "P3", "P4"], vec!["P5"]]);
+    assert!(
+        logs.lines().any(|line| line.contains("DEBUG")
+            && line.ends_with("limit=<4> | dropped the default tools cache point over the limit")),
+        "{logs}"
+    );
+    assert!(!logs.contains("WARN"), "{logs}");
+}
+
+#[test]
+fn limit_cache_points_warns_about_points_the_caller_put_on_earlier_tools_counting_only_those() {
+    // Ten points drop six, one of them the default: no other test warns with this count.
+    let warning =
+        "count=<5>, limit=<4> | dropped the earliest cache points over the limit, a later point caches their content";
+    crate::logging::forget_warning(warning);
+    let sections = vec![
+        vec!["P1", "P2", "P3", "P4", "P5", "P6"],
+        vec!["s", "P7"],
+        vec!["m", "P8"],
+        vec!["m", "P9"],
+        vec!["m", "P10"],
+    ];
+    let (limited, logs) = crate::test_support::capture_logs(|| limited_with(sections, true));
+    assert_eq!(
+        points(limited),
+        [vec![], vec!["P7"], vec!["P8"], vec!["P9"], vec!["P10"]]
+    );
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.ends_with(warning)),
+        "{logs}"
+    );
+    assert!(logs.contains("dropped the default tools cache point"), "{logs}");
+}
+
+fn points(sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+    sections
+        .into_iter()
+        .map(|parts| parts.into_iter().filter(|part| part.starts_with('P')).collect())
+        .collect()
+}
+
+#[test]
+fn limit_cache_points_drops() {
+    let cases = [
+        (
+            "the tools point, which the last system point covers",
+            vec![vec!["t", "P1"], vec!["s", "P2", "s", "P3", "s", "P4"], vec!["m", "P5"]],
+            vec![vec![], vec!["P2", "P3", "P4"], vec!["P5"]],
+        ),
+        (
+            "the earliest points, keeping the last ahead of the conversation and the last in it",
+            vec![vec!["P1"], vec!["P2"], vec!["P3"], vec!["P4"], vec!["P5"], vec!["P6"]],
+            vec![vec![], vec!["P2"], vec![], vec!["P4"], vec!["P5"], vec!["P6"]],
+        ),
+    ];
+    for (label, sections, expected) in cases {
+        assert_eq!(points(limited(sections)), expected, "{label}");
+    }
+}
+
+#[test]
+fn limit_cache_points_warns_once_per_count() {
+    // Seven points drop three: no other test drops that many, so none can take the one-time warning first.
+    let warning =
+        "count=<3>, limit=<4> | dropped the earliest cache points over the limit, a later point caches their content";
+    crate::logging::forget_warning(warning);
+    let sections = || {
+        vec![
+            vec!["P1"],
+            vec!["P2"],
+            vec!["P3"],
+            vec!["P4"],
+            vec!["P5"],
+            vec!["P6"],
+            vec!["P7"],
+        ]
+    };
+    let (_, logs) = crate::test_support::capture_logs(|| limited(sections()));
+    let (_, again) = crate::test_support::capture_logs(|| limited(sections()));
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.ends_with(warning)),
+        "{logs}"
+    );
+    assert!(!again.contains(warning), "{again}");
+}
+
+#[test]
+fn limit_cache_points_keeps_the_last_1h_point_so_a_1h_ttl_is_not_lost_to_the_5m_points_after_it() {
+    let sections = vec![vec!["t", "P1h"], vec!["s", "P2", "s", "P3", "s", "P4"], vec!["m", "P5"]];
+    assert_eq!(points(limited(sections)), [vec!["P1h"], vec!["P3", "P4"], vec!["P5"]]);
+}
+
+#[test]
+fn limit_cache_points_leaves_a_request_within_the_limit_alone() {
+    let sections = vec![vec!["P1"], vec!["P2", "P3"], vec!["P4"]];
+    assert_eq!(limited(sections.clone()), sections);
+}
+
+#[test]
+fn limit_cache_points_keeps_a_part_without_its_point() {
+    let mut sections = vec![
+        vec![json!({"p": 1})],
+        vec![json!({"p": 2}), json!({"p": 3}), json!({"p": 4})],
+        vec![json!({"p": 5})],
+    ];
+    let mut parts: Vec<&mut Vec<JsonValue>> = sections.iter_mut().collect();
+    limit_cache_points(
+        &mut parts,
+        2,
+        |part| part.get("p").is_some(),
+        |_| None,
+        |part| {
+            *part = json!({"stripped": part["p"]});
+            true
+        },
+        false,
+    );
+    assert_eq!(
+        sections,
+        [
+            vec![json!({"stripped": 1})],
+            vec![json!({"p": 2}), json!({"p": 3}), json!({"p": 4})],
+            vec![json!({"p": 5})]
+        ]
+    );
 }

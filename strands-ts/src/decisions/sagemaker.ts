@@ -1,6 +1,12 @@
 import type { SageMakerRuntimeClient, SageMakerRuntimeClientConfig } from '@aws-sdk/client-sagemaker-runtime'
 
-import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+  normalizeError,
+} from '../errors.js'
 import { DecisionModel } from './decision-model.js'
 import { askSystemOne, resolveDefaultMinConfidence, type SystemOneRequestConfig } from './system-one-http-adapter.js'
 import type { DecisionCallOptions, DecisionInput, DecisionResult, Question } from './types.js'
@@ -133,7 +139,7 @@ export class SageMakerDecisionModel extends DecisionModel {
     try {
       return JSON.parse(text) as unknown
     } catch (error) {
-      throw new ModelError('decision provider returned a non-JSON response', { cause: error })
+      throw new DecisionProviderResponseError('decision provider returned a non-JSON response', { cause: error })
     }
   }
 
