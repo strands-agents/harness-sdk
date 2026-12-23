@@ -432,7 +432,10 @@ export class LocalFileStorage implements Storage {
    * @returns All matches with relevance scores, ranked best-first
    */
   async search(query: string): Promise<StorageSearchResult[]> {
-    return (this._searchStrategy ?? KeywordSearchStrategy).search(this, query)
+    if (this._searchStrategy) {
+      return this._searchStrategy.search(this, query)
+    }
+    return KeywordSearchStrategy.search(this, query)
   }
 
   /**
