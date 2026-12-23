@@ -1,6 +1,7 @@
 name: Apache Airflow
 description: Runs Strands agents as Airflow tasks with tools from Airflow connections, and can resume an interrupted run from its last cycle boundary on retry.
 integrationType: integration
+maintainedBy: partner
 languages:
   python:
     package: apache-airflow-providers-common-ai
