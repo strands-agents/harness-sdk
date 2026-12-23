@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn leaves_ids_no_family_fully_matches_unknown() {
-        for id in ["gpt-5.9", "my-gpt-6.4", "unknown-model"] {
+        for id in ["gpt-5.9", "my-gpt-6.4", "unknown-model", "gpt-60", "gpt-6o-mini"] {
             assert_eq!(lookup_model(id), None, "{id}");
         }
     }

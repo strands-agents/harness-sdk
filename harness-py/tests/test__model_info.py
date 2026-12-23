@@ -110,7 +110,7 @@ def test_entries_override_the_family():
     assert _lookup_model("openai.gpt-6.1-sol")["limits"] == {"contextWindow": 1_000_000}
 
 
-@pytest.mark.parametrize("model_id", ["gpt-5.9", "my-gpt-6.4"])
+@pytest.mark.parametrize("model_id", ["gpt-5.9", "my-gpt-6.4", "gpt-60", "gpt-6o-mini"])
 def test_an_id_no_family_fully_matches_stays_unknown(model_id):
     assert _lookup_model(model_id) == {}
 
