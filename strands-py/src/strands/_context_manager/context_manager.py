@@ -421,7 +421,8 @@ class ContextManager(Plugin):
         tools: list[AgentTool] = []
         if archive is not None and self._enable_retrieval_tool:
             tools.append(_create_retrieval_tool(archive))
-        tools.extend(_load_tools_for(_tool_loading_strategy(self._strategies), agent))
+        deferral = next((each for each in self._strategies if isinstance(each, DeferredToolLoadingStrategy)), None)
+        tools.extend(_load_tools_for(deferral, agent))
 
         state = _AgentContextState(archive=archive, tools=tools)
         self._agent_state[agent] = state
@@ -525,11 +526,6 @@ def _load_tools_for(strategy: DeferredToolLoadingStrategy | None, agent: Agent) 
             "'deferred_tool_loading' preset, and the agent already has one; rename the agent's tool"
         )
     return [loader]
-
-
-def _tool_loading_strategy(strategies: list[ContextStrategy]) -> DeferredToolLoadingStrategy | None:
-    """The ``Offload.defer`` strategy among these, if there is one."""
-    return next((strategy for strategy in strategies if isinstance(strategy, DeferredToolLoadingStrategy)), None)
 
 
 def _check_one_tool_loading_strategy(strategies: list[ContextStrategy]) -> None:

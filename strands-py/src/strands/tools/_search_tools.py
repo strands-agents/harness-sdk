@@ -306,17 +306,13 @@ def _keyword_search(query: str, tools: Sequence[AgentTool], limit: int) -> list[
 
 def _words(text: str) -> list[str]:
     """The lowercase words of a text, with ``snake_case``, ``kebab-case`` and ``camelCase`` names split into theirs."""
+    categories = [unicodedata.category(char) for char in text]
+    # An uppercase letter after a lowercase letter or a number starts a camelCase word.
     spaced = "".join(
-        f" {char}" if index > 0 and _starts_word(text[index - 1], char) else char for index, char in enumerate(text)
+        f" {char}" if category == "Lu" and (previous == "Ll" or previous.startswith("N")) else char
+        for char, category, previous in zip(text, categories, ["", *categories], strict=False)
     )
     return [word for word in re.split(r"[\W_]+", spaced.lower()) if len(word) > 1]
-
-
-def _starts_word(previous: str, char: str) -> bool:
-    """Whether an uppercase letter after a lowercase letter or a number starts a ``camelCase`` word."""
-    return unicodedata.category(char) == "Lu" and (
-        unicodedata.category(previous) == "Ll" or unicodedata.category(previous)[0] == "N"
-    )
 
 
 def _occurrences(field_words: Sequence[str], word: str) -> int:

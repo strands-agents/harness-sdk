@@ -393,11 +393,6 @@ def _loaded_functions(tools: list[Any]) -> list[str]:
     return names
 
 
-def _is_openai_api(base_url: str | None) -> bool:
-    """Whether a client's base URL is the OpenAI API, where the shared model info's tool search marks were measured."""
-    return urlparse(base_url or "").hostname == "api.openai.com"
-
-
 class Client(Protocol):
     """Protocol defining the OpenAI Responses API interface for the underlying provider client."""
 
@@ -531,7 +526,7 @@ class OpenAIResponsesModel(Model):
         """
         deferred_tool_loading = (
             lookup_model_info(self.config.get("model_id")).capabilities.deferred_tool_loading
-            if _is_openai_api(self._base_url())
+            if urlparse(self._base_url() or "").hostname == "api.openai.com"
             else None
         )
         capabilities = ModelCapabilities(

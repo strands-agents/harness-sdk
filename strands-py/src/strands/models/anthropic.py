@@ -305,11 +305,6 @@ class _DeferredToolsRequest:
     server_tools: tuple[dict[str, Any], ...] = ()
 
 
-def _is_tool_search_tool(server_tool: Mapping[str, Any]) -> bool:
-    """Whether a server tool is one of the provider's tool search tools."""
-    return str(server_tool.get("type", "")).startswith("tool_search_tool_")
-
-
 def _with_system_tool_listing(system: str | list[dict[str, Any]] | None, listing: str) -> str | list[dict[str, Any]]:
     """The system prompt with the listing of the deferred tools after it, for the provider's tool search to find."""
     text = f"Tools you can search for and load:\n{listing}"
@@ -319,11 +314,6 @@ def _with_system_tool_listing(system: str | list[dict[str, Any]] | None, listing
     return [*blocks, {"type": "text", "text": text}]
 
 
-def _is_anthropic_server_tool(block: ContentBlock) -> bool:
-    """Whether a block is a server tool block this API wrote."""
-    return "serverTool" in block and block["serverTool"]["providerData"]["provider"] == "anthropic"
-
-
 def _with_listed_tool_search_results(messages: Messages, listed: Collection[str]) -> Messages:
     """The messages with each tool search result from this API naming only tools the request lists.
 
@@ -331,8 +321,11 @@ def _with_listed_tool_search_results(messages: Messages, listed: Collection[str]
     """
 
     def unlisted(block: ContentBlock) -> bool:
-        return _is_anthropic_server_tool(block) and any(
-            name not in listed for name in block["serverTool"]["loadedTools"]
+        server_tool = block.get("serverTool")
+        return (
+            server_tool is not None
+            and server_tool["providerData"]["provider"] == "anthropic"
+            and any(name not in listed for name in server_tool["loadedTools"])
         )
 
     def listed_result(block: ContentBlock) -> ContentBlock:
@@ -1135,7 +1128,8 @@ class AnthropicModel(Model):
         params = self._format_request_params()
         server_tools = [*(self.config.get("anthropic_tools") or []), *(params.get("tools") or [])]
         # A request takes one tool search, so one the caller configured stands in for the provider's.
-        needed = [] if any(_is_tool_search_tool(tool) for tool in server_tools) else list(deferral.server_tools)
+        has_tool_search = any(str(tool.get("type", "")).startswith("tool_search_tool_") for tool in server_tools)
+        needed = [] if has_tool_search else list(deferral.server_tools)
         # Forcing a tool means this turn must call a function tool, so server tools are left out.
         if tool_choice is None or "auto" in tool_choice:
             # Copied so the cache_control below never lands on the caller's config.
