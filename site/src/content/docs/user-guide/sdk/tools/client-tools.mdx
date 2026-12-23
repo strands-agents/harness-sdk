@@ -2,11 +2,11 @@
 title: Client tools
 description: "Define tools the model calls but your application runs, on a client device, in another system, or hours later, then resume the agent with the result."
 tags: [tool-authoring, tool-execution]
-unsupportedLanguages: [Rust]
 addedDate: 2026-11-27
 sourceLinks:
   - path: strands-py/src/strands/tools/client_tool.py
   - path: strands-ts/src/tools/client-tool.ts
+  - path: strands-rs/strands/src/tools/client_tool.rs
 ---
 
 Use a client tool when the model should be able to call a tool, but the code that runs it
@@ -86,21 +86,29 @@ agent = Agent(tools=[get_location, pick_file])
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/client-tools.rs:define"
+```
+
+</Tab>
 </Tabs>
 
 Prefer the validated schema. When the model sends input that doesn't match it, the agent
 returns an error tool result to the model and doesn't stop, so your client never receives
-a malformed call. The call you receive carries the validated input, with type coercion and
-defaults applied. With a plain JSON schema, the agent passes the input through as the
-model sent it.
+a malformed call. In Python and TypeScript, the call you receive carries the validated
+input, with type coercion and defaults applied; Rust checks the input but passes it on as the
+model sent it. With a plain JSON schema, the agent passes the input through as the model
+sent it.
 
 ## Run the tool and resume the agent
 
 When the model calls a client tool, the agent stops with a stop reason of `interrupt`.
 Each pending call is an interrupt whose name is the tool's
-<Syntax py="interrupt_name" ts="interruptName" /> (`strands:client-tool` unless you pass
+<Syntax py="interrupt_name" ts="interruptName" rs="interrupt_name" /> (`strands:client-tool` unless you pass
 another one to the constructor) and whose reason is the tool use: `toolUseId`, `name`, and
-`input`. <Syntax py="tool.is_interrupt(interrupt)" ts="tool.isInterrupt(interrupt)" />
+`input`. <Syntax py="tool.is_interrupt(interrupt)" ts="tool.isInterrupt(interrupt)" rs="tool.is_interrupt(interrupt)" />
 tells you whether an interrupt is a call to that tool, and in TypeScript also types the
 reason. Run the tool, then invoke the agent again with one interrupt response per call:
 
@@ -150,11 +158,18 @@ print(result)
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/client-tools.rs:resume"
+```
+
+</Tab>
 </Tabs>
 
 The response becomes the tool result and reaches the model as text or JSON. Don't respond
-with <Syntax py="None" ts="null" />: Python rejects it on resume with a `ValueError`, and
-TypeScript sends the model the text `null`. For a tool with no meaningful output, send
+with <Syntax py="None" ts="null" rs="JsonValue::Null" />: Python rejects it on resume with a `ValueError`, and
+TypeScript and Rust send the model the text `null`. For a tool with no meaningful output, send
 something explicit, such as a short string.
 
 ## Report a failure
@@ -194,6 +209,13 @@ result = agent(
 --8<-- "user-guide/sdk/tools/client-tools_imports.ts:error_imports"
 
 --8<-- "user-guide/sdk/tools/client-tools.ts:error"
+```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/client-tools.rs:error"
 ```
 
 </Tab>
@@ -283,6 +305,13 @@ print(reply["reply"])
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/client-tools.rs:server_client"
+```
+
+</Tab>
 </Tabs>
 
 The client's output reaches the model as a tool result, so treat it like any other user
@@ -358,6 +387,13 @@ start("release-7", "Run the tests on main and tell me if it's safe to release.")
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/client-tools.rs:long_running"
+```
+
+</Tab>
 </Tabs>
 
 If several jobs run in parallel, each completion handler can resume with its own
@@ -380,7 +416,7 @@ doesn't fit:
 
 Every pattern shares one resume path, so a single loop can answer client tool calls and
 approval prompts in the same resume. Use
-<Syntax py="is_interrupt" ts="isInterrupt" /> or the interrupt name to tell them apart. If a
+<Syntax py="is_interrupt" ts="isInterrupt" rs="is_interrupt" /> or the interrupt name to tell them apart. If a
 hook or the [`HumanInTheLoop`](../agents/interventions/human-in-the-loop.md) intervention
 also gates a client tool, one call produces two interrupts: the approval first, then the
 client tool call.

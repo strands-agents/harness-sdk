@@ -283,8 +283,8 @@ pub use storage::Storage;
 pub use strands_macros::{tool, tools};
 pub use telemetry::{AgentMetrics, AgentTrace};
 pub use tools::{
-    ConcurrentToolExecutor, FunctionTool, SequentialToolExecutor, Tool, ToolContext, ToolError, ToolExecutorStrategy,
-    ToolOutcome, ToolSource, ToolStream, ToolStreamEvent, ToolStreamItem,
+    ClientTool, ClientToolConfig, ConcurrentToolExecutor, FunctionTool, SequentialToolExecutor, Tool, ToolContext,
+    ToolError, ToolExecutorStrategy, ToolOutcome, ToolSource, ToolStream, ToolStreamEvent, ToolStreamItem,
 };
 pub use types::{
     AgentMetadata, AudioBlock, AudioFormat, AudioSource, CachePointBlock, CacheType, Citation,

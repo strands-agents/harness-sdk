@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 310 (245 unit, 65 integ) |
-| In-scope spec files | 218 |
+| TS spec files | 311 (246 unit, 65 integ) |
+| In-scope spec files | 219 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4635 (4587 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5659 |
+| TS cases in in-scope rows | 5622 (5340 unit, 282 integ) |
+| Ported cases | 4646 (4598 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5673 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -404,6 +404,15 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     takes only names", "lists the deferred tools within 1% of the context window for search_tools", "returns the best
     keyword matches, an exact name first, at most the limit", "ranks by BM25: %s", "leaves common words out of the
     query", "tells the SDK's search_tools from a user's tool with its name"
+
+### `src/tools/__tests__/client-tool.test.ts`
+
+- Rust tests: `strands/src/tools/client_tool/tests.rs`
+- Ported / total: 11 / 11
+- Gaps:
+  - "converts a Zod schema" checks `input_schema_for::<T>()` against `schema_for::<T>()`.
+  - "forwards the validated input" asserts the input as the model sent it: JSON Schema validation does not apply
+    defaults (DIVERGENCES.md)
 
 ### `src/tools/__tests__/structured-output-tool.test.ts`
 

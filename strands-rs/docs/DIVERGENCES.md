@@ -48,8 +48,8 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 ### Input and structured output validation
 
 - Difference:
-  - Tool input validated against a schemars schema (`FunctionToolBuilder::input_schema_for`, `#[tool]`) and structured
-    output are checked with JSON Schema.
+  - Tool input validated against a schemars schema (`FunctionToolBuilder::input_schema_for`,
+    `ClientTool::input_schema_for`, `#[tool]`) and structured output are checked with JSON Schema.
   - The error text lists the violations (`Validation failed:\n- /age: "x" is not of type "number"`); TS shows zod's
     issue JSON.
   - Keys the schema does not forbid are kept in structured output, where zod strips them
@@ -155,6 +155,17 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
   `AgentResult::interrupts` is the same in both (every unanswered interrupt)
 - Reason: All interrupts are registered either way; reporting every one is consistent with the result
 - Wire impact: None
+
+### `ClientTool` input
+
+- Difference:
+  - A `ClientTool` with `input_schema_for::<T>()` sends the client the input as the model wrote it, after validating
+    it; TS sends zod's parsed value, with defaults filled in, values coerced and unknown nested keys stripped.
+  - A `{status, content}` response whose blocks don't decode (a non-string `text`) is wrapped as data; TS builds the
+    blocks without checking field types.
+  - `is_interrupt` returns a `bool`; read the tool use from `interrupt.reason`
+- Reason: Validation is JSON Schema, which checks but does not transform; Rust has no type-guard narrowing
+- Wire impact: None: the interrupt reason keeps the TS keys and order (`toolUseId`, `name`, `input`)
 
 ### `#[tool]` input schemas
 
