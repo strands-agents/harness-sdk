@@ -43,6 +43,11 @@ jobs:
       - name: Install Playwright browsers
         run: npm run test:browser:install
 
+      - name: Show excluded port ranges
+        # Diagnoses the vitest browser server's EACCES on ::1:63316 on Windows runners.
+        if: runner.os == 'Windows'
+        run: netsh interface ipv6 show excludedportrange protocol=tcp
+
       - name: Run unit tests
         # Below the job timeout, so a hung run fails this step by name and the artifacts still upload.
         timeout-minutes: 20
