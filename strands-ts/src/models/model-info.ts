@@ -233,7 +233,6 @@ export function lookupModel(modelId: string): ModelInfo | undefined {
   return keys.length === 0 ? undefined : ModelInfo.merge(...keys.map((key) => MODELS[key]))
 }
 
-// Finds the keys of the entries for a model id, broadest first, by the rule `lookupModel` documents.
 /**
  * Whether the data has an entry of its own for the model id, not just a family pattern that matches it.
  *
@@ -243,6 +242,7 @@ export function isListedModel(modelId: string): boolean {
   return lookupKeys(modelId).some((key) => !key.includes('*'))
 }
 
+// Finds the keys of the entries for a model id, broadest first, by the rule `lookupModel` documents.
 function lookupKeys(modelId: string): string[] {
   const candidates: string[] = []
   let candidate = modelId

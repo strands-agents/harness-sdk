@@ -30,7 +30,7 @@ fn resolves_each_id_form_to_its_entry() {
 fn resolves_a_dated_snapshot_to_its_model() {
     for model_id in ["gpt-5.4-2026-03-05", "openai.gpt-5.4-2026-03-05"] {
         let entry = lookup_model(model_id);
-        assert!(std::ptr::eq(entry, lookup_model("gpt-5.4")), "{model_id}");
+        assert_eq!(entry, lookup_model("gpt-5.4"), "{model_id}");
         assert_eq!(
             entry.capabilities.default_effort.as_deref(),
             Some("medium"),
