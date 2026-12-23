@@ -438,7 +438,6 @@ def test_lookup_lets_entries_override_the_family_and_the_shorter_id():
     sol = lookup_model_info("openai.gpt-6.1-sol")
     assert sol.limits.context_window == 1_000_000
     assert sol.capabilities.accepted_mime_types == ("image/*", "application/*", "text/*")
-    assert lookup_model_info("gpt-6-cyber").capabilities.prompt_caching == "unsupported"
     assert lookup_chat_completions_tools("gpt-6-luna") == "reasoningOff"
 
 
@@ -475,6 +474,7 @@ _INHERITED_FACTS = {
         )
     },
     ("openai.gpt-6.1-terra", "prompt_caching"): "cache_points",
+    ("gpt-6-cyber", "prompt_caching"): "cache_points",
 }
 
 

@@ -236,7 +236,6 @@ describe('model info families', () => {
     const sol = lookupModelInfo('openai.gpt-6.1-sol')
     expect(sol.limits?.contextWindow).toBe(1_000_000)
     expect(sol.capabilities?.acceptedMimeTypes).toStrictEqual(['image/*', 'application/*', 'text/*'])
-    expect(lookupModelInfo('gpt-6-cyber').capabilities?.promptCaching).toBe('unsupported')
     expect(lookupChatCompletionsTools('gpt-6-luna')).toBe('reasoningOff')
   })
 
@@ -286,6 +285,7 @@ describe('model info families', () => {
       ].map((id) => [`${id} systemPromptPlacement`, 'message'])
     ),
     'openai.gpt-6.1-terra promptCaching': 'cachePoints',
+    'gpt-6-cyber promptCaching': 'cachePoints',
     'openai.gpt-6.1-sol deferredToolLoading': 'native',
     'openai.gpt-6.1-terra deferredToolLoading': 'native',
   }
