@@ -15,6 +15,7 @@ class TestGetContextWindowLimit:
     def test_known_bedrock_anthropic(self):
         assert get_context_window_limit("anthropic.claude-sonnet-4-6") == 1_000_000
         assert get_context_window_limit("anthropic.claude-haiku-4-5-20251001-v1:0") == 200_000
+        assert get_context_window_limit("us.anthropic.claude-sonnet-4-20250514-v1:0") == 200_000
 
     def test_known_anthropic_current_generation(self):
         # Guards against the 1M-context 5.5 / 5.1 models resolving to None (#4692),
@@ -37,6 +38,11 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("global.anthropic.claude-fable-5-2") == 1_000_000
         assert get_context_window_limit("claude-mythos-5-2") == 1_000_000
         assert get_context_window_limit("us.anthropic.claude-mythos-5-2") == 1_000_000
+        # Claude Opus 5.6 and Sonnet 5.6.
+        assert get_context_window_limit("claude-opus-5-6") == 1_000_000
+        assert get_context_window_limit("global.anthropic.claude-opus-5-6") == 1_000_000
+        assert get_context_window_limit("claude-sonnet-5-6") == 1_000_000
+        assert get_context_window_limit("us.anthropic.claude-sonnet-5-6") == 1_000_000
 
     def test_known_bedrock_nova(self):
         assert get_context_window_limit("amazon.nova-pro-v1:0") == 300_000

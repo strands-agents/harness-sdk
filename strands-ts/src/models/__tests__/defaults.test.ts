@@ -10,6 +10,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('claude-haiku-4-5')).toBe(200_000)
     // Bedrock Anthropic
     expect(getContextWindowLimit('anthropic.claude-sonnet-4-6')).toBe(1_000_000)
+    expect(getContextWindowLimit('us.anthropic.claude-sonnet-4-20250514-v1:0')).toBe(200_000)
     // Bedrock Amazon Nova
     expect(getContextWindowLimit('amazon.nova-pro-v1:0')).toBe(300_000)
     expect(getContextWindowLimit('amazon.nova-micro-v1:0')).toBe(128_000)
@@ -98,6 +99,11 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('global.anthropic.claude-fable-5-2')).toBe(1_000_000)
     expect(getContextWindowLimit('claude-mythos-5-2')).toBe(1_000_000)
     expect(getContextWindowLimit('us.anthropic.claude-mythos-5-2')).toBe(1_000_000)
+    // Claude Opus 5.6 and Sonnet 5.6.
+    expect(getContextWindowLimit('claude-opus-5-6')).toBe(1_000_000)
+    expect(getContextWindowLimit('global.anthropic.claude-opus-5-6')).toBe(1_000_000)
+    expect(getContextWindowLimit('claude-sonnet-5-6')).toBe(1_000_000)
+    expect(getContextWindowLimit('us.anthropic.claude-sonnet-5-6')).toBe(1_000_000)
   })
 
   it('returns the Bedrock window for gpt-oss, not the OpenAI-hosted one', () => {

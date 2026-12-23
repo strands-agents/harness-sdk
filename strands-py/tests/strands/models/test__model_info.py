@@ -174,7 +174,13 @@ def test_lookup_model_info_returns_the_entry_facts_and_nothing_for_unknown_ids()
         capabilities=ModelCapabilities(prompt_caching="cache_points", accepted_mime_types=_CLAUDE_MIME_TYPES),
         limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
     )
-    for model_id in ("anthropic.claude-opus-5-5", "global.anthropic.claude-fable-5-2", "claude-mythos-5-2"):
+    for model_id in (
+        "anthropic.claude-opus-5-5",
+        "global.anthropic.claude-fable-5-2",
+        "claude-mythos-5-2",
+        "global.anthropic.claude-opus-5-6",
+        "claude-sonnet-5-6",
+    ):
         assert lookup_model_info(model_id) == ModelInfo(
             capabilities=ModelCapabilities(
                 prompt_caching="cache_points",

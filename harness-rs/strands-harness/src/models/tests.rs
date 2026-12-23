@@ -1234,6 +1234,16 @@ mod default_effort {
                 "medium",
             ),
             (
+                "bedrock/global.anthropic.claude-opus-5-6",
+                "/output_config/effort",
+                "medium",
+            ),
+            (
+                "bedrock/us.anthropic.claude-sonnet-5-6",
+                "/output_config/effort",
+                "medium",
+            ),
+            (
                 "bedrock/global.anthropic.claude-opus-4-7",
                 "/output_config/effort",
                 "xhigh",
@@ -1257,6 +1267,7 @@ mod default_effort {
             ("bedrock/us.amazon.ergo-1.0", "/reasoning/effort", "medium"),
             ("anthropic/claude-opus-5", "/output_config/effort", "high"),
             ("anthropic/claude-opus-5-5", "/output_config/effort", "medium"),
+            ("anthropic/claude-sonnet-5-6", "/output_config/effort", "medium"),
             ("anthropic/claude-haiku-5-5-20260601", "/output_config/effort", "medium"),
             ("openai/gpt-5.6-sol", "/reasoning/effort", "low"),
             ("openai/gpt-5.5", "/reasoning/effort", "medium"),
