@@ -112,6 +112,14 @@ describe.skipIf(process.platform === 'win32')('streamProcess termination', () =>
       for await (const _ of streamProcess('sh', ['-c', command])) break
       await expectWasKilled(marker)
     })
+
+    // https://github.com/strands-agents/harness-sdk/issues/6426
+    it.concurrent('is killed when the shell exits first and its own output is redirected', async () => {
+      const { marker } = ignoringSigterm()
+      const child = `trap '' TERM; echo started; exec >/dev/null 2>&1; sleep 1.5; touch ${marker}`
+      for await (const _ of streamProcess('sh', ['-c', `(${child}) & wait`])) break
+      await expectWasKilled(marker)
+    })
   })
 
   it('does not spawn when the signal is already aborted', async () => {
