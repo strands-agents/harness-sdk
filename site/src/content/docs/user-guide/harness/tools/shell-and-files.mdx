@@ -43,7 +43,8 @@ vended tools, which go through the agent's sandbox:
 - `write` creates a file or overwrites it with the content you give.
 - `edit` replaces an exact string in a file. The `old_str` must appear exactly once, so an
   ambiguous edit fails rather than changing the wrong place. Line breaks in `old_str` match LF
-  or CRLF, and `new_str` is written with the matched line's ending.
+  or CRLF, and `new_str` is written with the matched line's ending, unless the two differ only
+  in line endings, in which case `new_str` is written as given.
 
 All three take absolute paths and reject path traversal (a `..` segment), so a tool call
 cannot walk outside the intended location by relative path.
