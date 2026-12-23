@@ -11,6 +11,7 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("claude-opus-4-6") == 1_000_000
         assert get_context_window_limit("claude-opus-4-5") == 200_000
         assert get_context_window_limit("claude-haiku-4-5") == 200_000
+        assert get_context_window_limit("claude-sonnet-4-20250514") == 200_000
 
     def test_known_bedrock_anthropic(self):
         assert get_context_window_limit("anthropic.claude-sonnet-4-6") == 1_000_000

@@ -8,6 +8,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('claude-opus-4-6')).toBe(1_000_000)
     expect(getContextWindowLimit('claude-opus-4-5')).toBe(200_000)
     expect(getContextWindowLimit('claude-haiku-4-5')).toBe(200_000)
+    expect(getContextWindowLimit('claude-sonnet-4-20250514')).toBe(200_000)
     // Bedrock Anthropic
     expect(getContextWindowLimit('anthropic.claude-sonnet-4-6')).toBe(1_000_000)
     // Bedrock Amazon Nova

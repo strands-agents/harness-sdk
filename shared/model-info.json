@@ -34,7 +34,7 @@
     },
     "claude-sonnet-4-20250514": {
       "limits": {
-        "contextWindow": 1000000,
+        "contextWindow": 200000,
         "maxOutputTokens": 64000
       },
       "capabilities": {

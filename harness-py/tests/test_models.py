@@ -282,6 +282,8 @@ _BEDROCK_REASONING_EFFORT = ("additional_request_fields", "reasoning_effort")
         ("bedrock/global.anthropic.claude-opus-5-5", _BEDROCK_CLAUDE, "medium"),
         ("bedrock/us.anthropic.claude-opus-5-5-20260401-v1:0", _BEDROCK_CLAUDE, "medium"),
         ("bedrock/global.anthropic.claude-sonnet-5-5", _BEDROCK_CLAUDE, "medium"),
+        ("bedrock/global.anthropic.claude-opus-5-6", _BEDROCK_CLAUDE, "medium"),
+        ("bedrock/global.anthropic.claude-sonnet-5-6", _BEDROCK_CLAUDE, "medium"),
         ("bedrock/global.anthropic.claude-opus-4-7", _BEDROCK_CLAUDE, "xhigh"),
         ("bedrock/global.anthropic.claude-opus-9", _BEDROCK_CLAUDE, "high"),
         ("bedrock/openai.gpt-5.6-sol", _BEDROCK_GPT, "low"),
