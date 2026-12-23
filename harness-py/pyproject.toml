@@ -37,7 +37,7 @@ classifiers = [
 # pydantic-monty is the sandbox programmatic_tool_caller runs model-authored code in; it is a hard
 # dependency because the tool is on by default.
 dependencies = [
-    "strands-agents[otel]>=1.70.0,<2.0.0",
+    "strands-agents[otel]>=1.71.0,<2.0.0",
     # The otel extra's packages, repeated by name for packagers that have no extras (conda).
     "opentelemetry-exporter-otlp-proto-http>=1.30.0,<2.0.0",
     "opentelemetry-processor-baggage>=0.51b0,<1.00b0",
