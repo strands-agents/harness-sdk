@@ -27,15 +27,16 @@ env:
 
 jobs:
   test-lint:
-    name: ${{ matrix.os == 'strands-agents_windows-latest_4-core' && 'Test and Lint (Windows)' || 'Test and Lint' }}
+    name: ${{ matrix.os == 'windows' && 'Test and Lint (Windows)' || 'Test and Lint' }}
     if: inputs.rust-checks
-    runs-on: ${{ matrix.os }}
+    # Windows builds with the GNU toolchain on CodeBuild, whose image has no MSVC; MinGW is installed below.
+    runs-on: ${{ matrix.os == 'windows' && fromJSON(format('["codebuild-strands-agents-windows-{0}-{1}","test-lint-windows","buildspec-override:true"]', github.run_id, github.run_attempt)) || format('codebuild-strands-agents-linux-{0}-{1}-with-buildspec', github.run_id, github.run_attempt) }}
     strategy:
       fail-fast: false
       matrix:
-        os: [strands-agents_ubuntu-latest_4-core, strands-agents_windows-latest_4-core]
+        os: [ubuntu, windows]
         exclude:
-          - os: ${{ !inputs.windows && 'strands-agents_windows-latest_4-core' || 'none' }}
+          - os: ${{ !inputs.windows && 'windows' || 'none' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -46,9 +47,18 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # The GNU toolchain needs MinGW's gcc and dlltool (ring, aws-lc-sys, getrandom) and CMake (aws-lc-sys).
+      - name: Install MinGW and CMake (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install mingw cmake -y --no-progress
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\ProgramData\mingw64\mingw64\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\CMake\bin"
+
       - name: Install toolchain
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then rustup set default-host x86_64-pc-windows-gnu; fi
           rustup toolchain install  # from rust-toolchain.toml
 
       - name: Cache cargo
@@ -96,7 +106,7 @@ jobs:
   msrv:
     name: MSRV
     if: inputs.rust-checks
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 30
     permissions:
       contents: read
@@ -116,7 +126,7 @@ jobs:
   deny:
     name: Dependency policy
     if: inputs.rust-checks
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 20
     permissions:
       contents: read
@@ -136,7 +146,7 @@ jobs:
   # Runs even with rust-checks off: the fixtures are written by strands-ts and harness-ts source.
   conformance:
     name: Conformance fixtures
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 20
     permissions:
       contents: read

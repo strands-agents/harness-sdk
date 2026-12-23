@@ -32,6 +32,9 @@ async function main() {
     throw new Error('missing TUI child command')
   }
   const windows = process.platform === 'win32'
+  // The test editor writes the input it received here; ConPTY can drop its terminal output under the CLI's redraw.
+  const editorResultPath = join(tmpdir(), `strands-tui-editor-${randomUUID()}.txt`)
+  process.env.STRANDS_CLI_TEST_EDITOR_RESULT = editorResultPath
 
   const scenario = process.env.STRANDS_CLI_TEST_SCENARIO ?? 'exit'
   const exportLanguage = process.env.STRANDS_CLI_TEST_EXPORT_LANGUAGE ?? 'typescript'
@@ -342,9 +345,15 @@ async function main() {
       terminal.write('editor ')
       await waitFor(['editor'], 8_000, false)
       terminal.write('input\r')
-      await waitFor(['EDITOR_INPUT_OK'], 8_000, true)
+      for (const deadline = Date.now() + 8_000; !existsSync(editorResultPath); await sleep(50)) {
+        if (Date.now() > deadline) throw new Error('Editor did not report its input')
+      }
       await waitForStableScreen(['E open'])
-      if (screen.terminal.buffer.active.type !== 'alternate') throw new Error('CLI alternate screen was not restored')
+      // Older ConPTY keeps alternate-screen switches to itself, so the emulator here never leaves the normal buffer.
+      const alternateScreenPassedThrough = !windows || transcript.includes('\u001b[?1049')
+      if (alternateScreenPassedThrough && screen.terminal.buffer.active.type !== 'alternate') {
+        throw new Error('CLI alternate screen was not restored')
+      }
       if (screen.terminal.modes.mouseTrackingMode !== 'any') throw new Error('CLI mouse reporting was not restored')
       const start = transcript.length
       terminal.write('\u001b')
@@ -621,8 +630,10 @@ async function main() {
         screens,
         resizeScreens,
         exportSaved: existsSync(process.env.STRANDS_CLI_TEST_EXPORT_PATH),
+        editorInput: existsSync(editorResultPath) ? readFileSync(editorResultPath, 'utf8') : null,
       })
     )
+    rmSync(editorResultPath, { force: true })
   } catch (error) {
     if (returnCode === undefined || (statePath && !existsSync(statePath))) {
       terminal.kill()

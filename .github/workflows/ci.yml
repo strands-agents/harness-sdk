@@ -13,7 +13,7 @@ concurrency:
 jobs:
   detect-changes:
     name: Detect Changes
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       pull-requests: read
       contents: read
@@ -148,7 +148,7 @@ jobs:
     # to a vulnerable version); pre-existing advisories do not block.
     # PR-only: it needs a base ref to diff, so it is skipped on dispatch.
     if: github.event_name == 'pull_request'
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -256,7 +256,7 @@ jobs:
     name: PR Metrics Scripts
     needs: detect-changes
     if: needs.detect-changes.outputs.pr-metrics == 'true'
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -279,7 +279,7 @@ jobs:
     name: Integ Metrics
     needs: detect-changes
     if: needs.detect-changes.outputs.integ-metrics == 'true'
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -303,7 +303,7 @@ jobs:
     name: Markdown Line Length
     needs: detect-changes
     if: needs.detect-changes.outputs.markdown == 'true'
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -326,7 +326,7 @@ jobs:
     name: Rust Parity Map
     needs: detect-changes
     if: needs.detect-changes.outputs.parity == 'true'
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -359,7 +359,7 @@ jobs:
         markdown,
         parity,
       ]
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions: {}
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1

@@ -126,7 +126,7 @@ def test_bedrock_claude_client_uses_the_aws_region(monkeypatch, tmp_path):
 def test_bedrock_claude_client_honors_the_endpoint_overrides(monkeypatch, env, base_url):
     for name in ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "ANTHROPIC_BEDROCK_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert str(resolve("bedrock/global.anthropic.claude-opus-5-5").client.base_url).rstrip("/") == base_url

@@ -14,12 +14,15 @@ env:
 jobs:
   test-lint:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on:
+      - ${{ format(matrix.os == 'ubuntu' && 'codebuild-strands-agents-linux-{0}-{1}' || 'codebuild-strands-agents-{2}-{0}-{1}', github.run_id, github.run_attempt, matrix.os) }}
+      - ${{ github.job }}-${{ strategy.job-index }}-${{ matrix.os }}
+      - buildspec-override:true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: strands-agents_ubuntu-latest_4-core, name: Test and Lint }
+          - { os: ubuntu, name: Test and Lint }
     timeout-minutes: 45
     permissions:
       contents: read
