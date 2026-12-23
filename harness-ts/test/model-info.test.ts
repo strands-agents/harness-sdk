@@ -78,7 +78,7 @@ describe('lookupModel with families', () => {
     expect(lookupModel('openai.gpt-6.1-sol').limits).toStrictEqual({ contextWindow: 1_000_000 })
   })
 
-  it.each(['gpt-5.9', 'my-gpt-6.4'])('leaves %s, which no family fully matches, unknown', (modelId) => {
+  it.each(['gpt-5.9', 'my-gpt-6.4', 'gpt-60', 'gpt-6o-mini'])('leaves %s, which no family fully matches, unknown', (modelId) => {
     expect(lookupModel(modelId)).toStrictEqual({})
   })
 

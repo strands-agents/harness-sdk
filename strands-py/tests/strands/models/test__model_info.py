@@ -441,7 +441,7 @@ def test_lookup_lets_entries_override_the_family_and_the_shorter_id():
     assert lookup_chat_completions_tools("gpt-6-luna") == "reasoningOff"
 
 
-@pytest.mark.parametrize("model_id", ["gpt-5.9", "my-gpt-6.4", "unknown-model"])
+@pytest.mark.parametrize("model_id", ["gpt-5.9", "my-gpt-6.4", "unknown-model", "gpt-60", "gpt-6o-mini"])
 def test_lookup_leaves_ids_no_family_fully_matches_unknown(model_id):
     assert lookup_model(model_id) is None
 
