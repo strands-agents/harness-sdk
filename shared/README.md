@@ -91,8 +91,8 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
 - `capabilities.defaultEffort`: the effort the vendor's own agent harness runs the model at by default (Claude Code,
   Codex, Gemini CLI), in the vendor's level names; the vendor's documented API default when it has no harness or the
   harness does not cover the model. Leave it out when neither is documented. Sources as of 2026-11:
-  [Claude Code model config](https://code.claude.com/docs/en/model-config) (`high`, except `medium` for the 5.5 models
-  and `xhigh` for Opus 4.7), Codex's bundled `codex-rs/models-manager/models.json` (`default_reasoning_level`), and
-  Gemini CLI's `packages/core/src/config/defaultModelConfigs.ts` (`thinkingLevel: HIGH` for the Gemini 3.x models it
+  [Claude Code model config](https://code.claude.com/docs/en/model-config) (`high`, except `medium` for the 5.5 and 5.6
+  models and `xhigh` for Opus 4.7), Codex's bundled `codex-rs/models-manager/models.json` (`default_reasoning_level`),
+  and Gemini CLI's `packages/core/src/config/defaultModelConfigs.ts` (`thinkingLevel: HIGH` for the Gemini 3.x models it
   lists). It is for the harness, which reads its own copy of this file to resolve `effort="auto"` (#4683); the SDKs skip
   it. Values are the harness effort levels: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
