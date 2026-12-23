@@ -142,6 +142,7 @@ _INHERITED_FACTS = {
         )
     },
     ("openai.gpt-6.1-terra", "promptCaching"): "cachePoints",
+    ("gpt-6-cyber", "promptCaching"): "cachePoints",
     ("openai.gpt-6.1-sol", "deferredToolLoading"): "native",
     ("openai.gpt-6.1-terra", "deferredToolLoading"): "native",
     ("gpt-6-cyber", "defaultEffort"): "low",

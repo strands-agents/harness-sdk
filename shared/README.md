@@ -84,9 +84,9 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
   regex), such as `gpt-6*`. A pattern applies when it matches the whole of any id the lookup below tries. A broad
   pattern holds only values that are safe if wrong and were verified across the family; narrower patterns and
   `models` entries refine them. To block an inherited value an entry states its own, such as
-  `"promptCaching": "unsupported"` for a model that can't be tested. `gpt-6*` was measured on api.openai.com in
-  2026-12 on every GPT-6 id except the gated `gpt-6-cyber`: a 1,050,000-token window, cache hits with the system prompt
-  as a developer message, and `low` effort accepted.
+  `"defaultEffort": "medium"` on `gpt-6-sol`. `gpt-6*` was measured on api.openai.com in 2026-12 on every GPT-6 id
+  except the gated `gpt-6-cyber`, which uses the same API shape and takes the family's values: a 1,050,000-token
+  window, cache hits with the system prompt as a developer message, and `low` effort accepted.
 - `models`: one entry per model, keyed by the shortest id that names it (`claude-opus-5-5`, `gpt-5.4`,
   `amazon.nova-pro-v1:0`). A lookup tries the id as given, then without a trailing Bedrock version suffix (`-v1:0`),
   then without a trailing date (`-20260401`, `@20251001`, `-2026-03-05`), then with leading `provider/` segments removed

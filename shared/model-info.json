@@ -987,7 +987,6 @@
         "contextWindow": 1050000
       },
       "capabilities": {
-        "promptCaching": "unsupported",
         "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },

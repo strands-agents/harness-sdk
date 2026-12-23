@@ -962,10 +962,6 @@ mod tests {
             ])
         );
         assert_eq!(
-            lookup_model_info("gpt-6-cyber").capabilities.prompt_caching,
-            Some(PromptCaching::Unsupported)
-        );
-        assert_eq!(
             lookup_chat_completions_tools("gpt-6-luna"),
             Some(ChatCompletionsTools::ReasoningOff)
         );
@@ -1035,6 +1031,7 @@ mod tests {
         .map(|id| (id, "systemPromptPlacement".to_owned()))
         .chain([
             ("openai.gpt-6.1-terra", "promptCaching".to_owned()),
+            ("gpt-6-cyber", "promptCaching".to_owned()),
             ("openai.gpt-6.1-sol", "deferredToolLoading".to_owned()),
             ("openai.gpt-6.1-terra", "deferredToolLoading".to_owned()),
         ])
