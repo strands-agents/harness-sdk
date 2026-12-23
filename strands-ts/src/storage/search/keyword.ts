@@ -259,30 +259,6 @@ async function readOrSkip(storage: Storage, key: string): Promise<Uint8Array | n
 }
 
 /**
- * Searches `storage` with its own `search`, falling back to a keyword scan.
- *
- * `Storage.search` is optional, and a backend that has one still throws when its configured strategy
- * fails, so a consumer that must return something ranked cannot rely on either. The scan needs only
- * `list()` and `read()`, so it works on any backend.
- *
- * @param storage - The storage to search over
- * @param query - Natural-language search query
- * @returns Matched keys with relevance scores, ranked best-first
- *
- * @internal
- */
-export async function searchOrScan(storage: Storage, query: string): Promise<StorageSearchResult[]> {
-  if (storage.search) {
-    try {
-      return await storage.search(query)
-    } catch (error) {
-      logger.warn(`error=<${error}> | storage search failed, falling back to a keyword scan`)
-    }
-  }
-  return KeywordSearchStrategy.search(storage, query)
-}
-
-/**
  * A matching section of an entry's text: 0-indexed inclusive line bounds and its relevance score.
  *
  * @internal
@@ -302,6 +278,16 @@ export interface MatchingSection {
 export type TextScorer = (text: string) => number
 
 /**
+ * Scores the candidate section spanning `lines[start..end]` inclusive, for a scorer that can reach the
+ * same number without the section's text. Every line that matches is the centre of a candidate, so a
+ * line is scored again in each of the sections covering it, and joining those sections to score them
+ * costs each one's full length.
+ *
+ * @internal
+ */
+export type SectionScorer = (start: number, end: number) => number
+
+/**
  * The sections of `lines` that `score` matches, best-first: each matching line with `contextLines`
  * of context on either side.
  *
@@ -311,21 +297,29 @@ export type TextScorer = (text: string) => number
  * they cover rather than concatenate them.
  *
  * @param lines - The text to search, split into lines
- * @param score - Scores a candidate section; 0 means no match
+ * @param score - Scores a line, to find the sections; 0 means no match
  * @param contextLines - Lines of context to keep on either side of a matching line
+ * @param scoreSection - Scores a candidate section; by default `score` over its joined text
  * @returns The matching sections, best-first
  *
  * @internal
  */
-export function matchingSections(lines: string[], score: TextScorer, contextLines: number): MatchingSection[] {
+export function matchingSections(
+  lines: string[],
+  score: TextScorer,
+  contextLines: number,
+  scoreSection?: SectionScorer
+): MatchingSection[] {
+  // Scored over the whole section, not the matching line: a passage whose query terms are spread
+  // across neighbouring lines outranks one line repeating a single term.
+  const sectionScore = scoreSection ?? ((start, end): number => score(lines.slice(start, end + 1).join('\n')))
+
   const candidates: Array<MatchingSection & { match: number }> = []
   for (const [line, text] of lines.entries()) {
     if (score(text) === 0) continue
     const start = Math.max(0, line - contextLines)
     const end = Math.min(lines.length - 1, line + contextLines)
-    // Scored over the whole section, not the matching line: a passage whose query terms are spread
-    // across neighbouring lines outranks one line repeating a single term.
-    candidates.push({ start, end, score: score(lines.slice(start, end + 1).join('\n')), match: line })
+    candidates.push({ start, end, score: sectionScore(start, end), match: line })
   }
   candidates.sort((left, right) => right.score - left.score)
 

@@ -4,8 +4,10 @@ import { Archive } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { ImageBlock } from '../../types/media.js'
 import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { offloadPlaceholder } from '../placeholder.js'
 import type { JSONValue } from '../../types/json.js'
 import type { SearchStrategy } from '../../storage/search/types.js'
+import type { ToolContext } from '../../tools/tool.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
 
@@ -694,6 +696,20 @@ describe('retrieval tool', () => {
       return archive
     }
 
+    /** Invokes the tool with `messages` as the context window the model is still reading. */
+    function invokeInContext(
+      retrievalTool: ReturnType<typeof createRetrievalTool>,
+      input: unknown,
+      messages: Message[]
+    ): Promise<unknown> {
+      const context = createMockContext({ name: RETRIEVAL_TOOL_NAME, toolUseId: 'tool-retrieve', input: {} })
+      context.agent.messages.push(...messages)
+      return (retrievalTool as unknown as { invoke(input: unknown, context: ToolContext): Promise<unknown> }).invoke(
+        input,
+        context
+      )
+    }
+
     it('requires a query or a pattern', async () => {
       const archive = await archiveWith(new InMemoryStorage())
       const retrievalTool = createRetrievalTool(archive)
@@ -731,40 +747,62 @@ describe('retrieval tool', () => {
         expect(result).not.toContain('tool-b')
       })
 
-      it('orders the references the way the configured search strategy ranks them', async () => {
-        const prefix = 'context/test-session/scopes/agent/test-agent/'
-        let listed: string[] = []
-        const strategy: SearchStrategy = {
-          search: async (storage) => {
-            listed = await storage.list('')
-            return [
-              { key: `${prefix}tool-c_0`, score: 0.9 },
-              { key: `${prefix}tool-a_0`, score: 0.5 },
-            ]
-          },
-        }
-        const archive = await archiveWith(new InMemoryStorage({ searchStrategy: strategy }))
-
-        const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
-
-        // A strategy is handed the backend itself, so it both sees and returns backend-absolute keys, and
-        // the archive's view maps the results back to its own root. Ranked by relevance, tool-a comes first.
-        expect(listed).toContain(`${prefix}tool-a_0`)
-        expect(result.indexOf('[ref: tool-c]')).toBeLessThan(result.indexOf('[ref: tool-a]'))
-        expect(result).not.toContain('tool-b')
-      })
-
-      it('falls back to a keyword scan when the search strategy fails', async () => {
+      it('ranks the archive own entries rather than searching through the storage strategy', async () => {
+        // `Storage.search` takes no scope, so answering through it searches the whole backend: it reads
+        // every other session's entries, and a strategy holding its own host index binds that index to
+        // the archive, which breaks the next store to search the same storage. A strategy that cannot
+        // answer must not decide what a retrieval finds either.
         const strategy: SearchStrategy = {
           search: async () => {
             throw new Error('ThrottlingException')
           },
         }
-        const archive = await archiveWith(new InMemoryStorage({ searchStrategy: strategy }))
+        const storage = new InMemoryStorage({ searchStrategy: strategy })
+        using searchSpy = vi.spyOn(storage, 'search')
+        const archive = await archiveWith(storage)
+
+        const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+        expect(searchSpy).not.toHaveBeenCalled()
+        expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
+      })
+
+      it('reads only this agent own entries', async () => {
+        const storage = new InMemoryStorage()
+        const mine = await archiveWith(storage)
+        const theirs = new Archive(storage, 'other-session', 'other-agent')
+        await theirs.storeMessage(toolResult('tool-theirs', 'db-replica-09 connection pool exhausted'))
+        using readSpy = vi.spyOn(storage, 'read')
+
+        const result = (await invoke(createRetrievalTool(mine), { query: 'connection pool exhausted' })) as string
+
+        expect(result).not.toContain('tool-theirs')
+        const read = readSpy.mock.calls.map(([key]) => key)
+        expect(read.filter((key) => !key.startsWith('context/test-session/scopes/agent/test-agent/'))).toStrictEqual([])
+      })
+
+      it('fails the search when the storage cannot be read', async () => {
+        // Swallowing the failure answers "no offloaded content matches", which the model reads as the
+        // content not being there rather than as a failure to look.
+        const storage = new InMemoryStorage()
+        const archive = await archiveWith(storage)
+        vi.spyOn(storage, 'read').mockRejectedValue(new Error('AccessDenied'))
+
+        await expect(invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })).rejects.toThrow(
+          'AccessDenied'
+        )
+      })
+
+      it('skips an entry the archive did not frame rather than failing the search', async () => {
+        const storage = new InMemoryStorage()
+        const archive = await archiveWith(storage)
+        const stray = 'context/test-session/scopes/agent/test-agent/stray_0'
+        await storage.write(stray, new TextEncoder().encode('not framed content'))
 
         const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
 
         expect(result).toContain('[ref: tool-a]')
+        expect(result).not.toContain('[ref: stray]')
       })
 
       it('says so when nothing matches', async () => {
@@ -801,6 +839,91 @@ describe('retrieval tool', () => {
         ).toBe(true)
         expect(result).toContain('41| db-replica-04 connection pool exhausted')
         expect(result).not.toContain('tool-c')
+      })
+
+      it('leaves out the references whose content is still in the context window', async () => {
+        // Every message is archived as it arrives, not only what was offloaded, so without this the
+        // conversation the model is already reading is ranked against the content it cannot read.
+        const archive = await archiveWith(new InMemoryStorage())
+        const inWindow = new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-a',
+              status: 'success',
+              content: [new TextBlock('db-replica-04 connection pool exhausted')],
+            }),
+          ],
+          trackingId: 'msg-with-result',
+        })
+
+        const result = (await invokeInContext(createRetrievalTool(archive), { query: 'connection pool exhausted' }, [
+          inWindow,
+        ])) as string
+
+        expect(result).not.toContain('[ref: tool-a]')
+        expect(result).toContain('[ref: tool-c]')
+      })
+
+      it('keeps a tool result whose content a placeholder replaced', async () => {
+        // The offloaded block is exactly what the model has no other way to read back, so the id it is
+        // stored under stays searchable even though the message holding it is in the window.
+        const archive = await archiveWith(new InMemoryStorage())
+        const offloaded = new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-a',
+              status: 'success',
+              content: [offloadPlaceholder('truncate', '[Dropped: tool output]', 'tool-a')],
+            }),
+          ],
+          trackingId: 'msg-with-offloaded-result',
+        })
+
+        const result = (await invokeInContext(createRetrievalTool(archive), { query: 'connection pool exhausted' }, [
+          offloaded,
+        ])) as string
+
+        expect(result).toContain('[ref: tool-a]')
+      })
+
+      it('leaves out a message whose own text is in the window behind a marker for other messages', async () => {
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        const carrier = new Message({
+          role: 'assistant',
+          content: [
+            new TextBlock('the docs were updated to describe the connection pool'),
+            offloadPlaceholder('drop', '[Dropped: earlier messages, ~1,200 tokens]', 'removed-9f3c'),
+          ],
+          trackingId: 'msg-docs',
+        })
+        await archive.storeMessage(carrier)
+
+        const result = (await invokeInContext(createRetrievalTool(archive), { query: 'docs updated' }, [
+          carrier,
+        ])) as string
+
+        expect(result).toBe("No offloaded content matches query 'docs updated'.")
+      })
+
+      it('keeps a message whose own block a marker it carries stands for', async () => {
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        const original = new Message({
+          role: 'assistant',
+          content: [new TextBlock('the docs were updated to describe the connection pool')],
+          trackingId: 'msg-docs',
+        })
+        await archive.storeMessage(original)
+        const offloaded = original.with({
+          content: [offloadPlaceholder('truncate', '[Truncated: assistant text]', 'msg-docs_0')],
+        })
+
+        const result = (await invokeInContext(createRetrievalTool(archive), { query: 'docs updated' }, [
+          offloaded,
+        ])) as string
+
+        expect(result).toContain('[ref: msg-docs]')
       })
 
       it('says so when the pattern excludes every reference the query found', async () => {
@@ -860,11 +983,30 @@ describe('retrieval tool', () => {
         await archive.storeMessage(toolResult('tool-dense', lines.join('\n')))
 
         // Budgeted for one of the two sections, so which one it is says how they were ranked.
-        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timeout', max_tokens: 180 })) as string
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timeout', max_tokens: 100 })) as string
 
         expect(result).toContain('showing 1 of 2 sections')
         expect(result).toContain('| timeout')
         expect(result).not.toContain('| one timeout')
+      })
+
+      it('counts a matching line sitting on a passage own last line', async () => {
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        const pad = ` ${'x'.repeat(110)}`
+        const lines = ['timeout', 'row 0', 'row 1', 'row 2', 'timeout', 'timeout'].map((line) => line + pad)
+        await archive.storeMessage(toolResult('tool-edge', lines.join('\n')))
+
+        // At one line of context the denser passage holds its second match on its own last line, and
+        // the budget fits one passage, so which one is shown says how the two were ranked.
+        const result = (await invoke(createRetrievalTool(archive), {
+          pattern: 'timeout',
+          context_lines: 1,
+          max_tokens: 150,
+        })) as string
+
+        expect(result).toContain('showing 1 of 2 sections')
+        expect(result).toContain(`  4| row 2${pad}`)
+        expect(result).not.toContain(`  2| row 0${pad}`)
       })
 
       it('says so when nothing matches', async () => {
@@ -893,6 +1035,35 @@ describe('retrieval tool', () => {
         const result = (await invoke(createRetrievalTool(archive), { pattern: 'row|pool', max_tokens: 100 })) as string
 
         expect(result.length).toBeLessThanOrEqual(400)
+      })
+
+      it('shows the best section of a reference whose sections are longer than an equal share', async () => {
+        // An equal share leaves a best-ranked reference listed with nothing shown, and the room its own
+        // share could not fit rolls on to a worse-ranked one.
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        const wide = Array.from({ length: 12 }, () => 'x'.repeat(400)).join('\n')
+        const text = ['request timed out', wide, 'request timed out', wide].join('\n')
+        await archive.storeMessage(toolResult('tool-wide', text))
+        for (let index = 0; index < 4; index++) {
+          await archive.storeMessage(toolResult(`tool-${index}`, 'request timed out'))
+        }
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timed out' })) as string
+
+        expect(result).toContain('[ref: tool-wide] showing 1 of 2 sections')
+      })
+
+      it('shares the budget across references rather than letting the first spend it', async () => {
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        const lines = Array.from({ length: 40 }, (_, index) => (index % 4 === 0 ? 'request timed out' : `row ${index}`))
+        for (let index = 0; index < 5; index++) {
+          await archive.storeMessage(toolResult(`tool-${index}`, lines.join('\n')))
+        }
+
+        const result = (await invoke(createRetrievalTool(archive), { pattern: 'timed out', max_tokens: 450 })) as string
+
+        expect(result.match(/\[ref: /g)).toHaveLength(5)
+        expect(result).not.toContain('showing 0 of')
       })
     })
   })

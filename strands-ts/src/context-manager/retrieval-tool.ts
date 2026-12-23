@@ -9,7 +9,7 @@
 import { z } from 'zod'
 import { tool } from '../tools/tool-factory.js'
 import { patternRegex, resolveScope, safeLabel, searchContent } from '../vended-plugins/context-offloader/search.js'
-import { matchingSections, queryTokensOf, searchOrScan, tokenOverlapScore } from '../storage/search/keyword.js'
+import { matchingSections, queryTokensOf, tokenOverlapScore } from '../storage/search/keyword.js'
 import type { MatchingSection, TextScorer } from '../storage/search/keyword.js'
 import { logger } from '../logging/logger.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
@@ -356,21 +356,31 @@ function noQueryMatch(label: string, pattern: string | undefined, scopeLabel: st
  * instead of re-formatting every prefix of the ranking.
  */
 function fitWindows(lines: string[], ranked: LineWindow[], room: number): LineWindow[] {
-  const gutter = String(lines.length).length + 5
   const covered = new Uint8Array(lines.length)
   const taken: LineWindow[] = []
   let used = 0
   for (const window of ranked) {
-    let added = 4
-    for (let line = window.start; line <= window.end; line++) {
-      if (!covered[line]) added += gutter + lines[line]!.length
-    }
+    const added = windowCost(lines, window, covered)
     if (used + added > room) break
     for (let line = window.start; line <= window.end; line++) covered[line] = 1
     used += added
     taken.push(window)
   }
   return taken
+}
+
+/**
+ * What {@link fitWindows} charges for a window: the lines it adds that `covered` does not already show,
+ * each at the widest gutter, plus its separator. An upper bound, so room held back for a window is always
+ * enough to fit it.
+ */
+function windowCost(lines: string[], window: LineWindow, covered?: Uint8Array): number {
+  const gutter = String(lines.length).length + 5
+  let cost = 4
+  for (let line = window.start; line <= window.end; line++) {
+    if (!covered?.[line]) cost += gutter + lines[line]!.length
+  }
+  return cost
 }
 
 /** References listed at most by an archive-wide search; the header says how many matched in total. */
@@ -395,8 +405,8 @@ interface ReferenceMatch {
 /** The references an archive-wide search matched, capped at {@link MAX_SEARCH_REFERENCES}. */
 interface ArchiveMatches {
   matches: ReferenceMatch[]
-  /** How many references matched, when every candidate was read; the capped list does not say. */
-  total?: number
+  /** How many references matched, which the list capped at {@link MAX_SEARCH_REFERENCES} does not say. */
+  total: number
   /** What was searched for, as the result echoes it back. */
   label: string
   /** How `matches` is ordered, named for the model deciding which reference to open. */
@@ -446,18 +456,23 @@ async function searchArchive(
   const header = (shown: number): string =>
     `[references matching ${found.label}${moreNote(found.total, shown)}, ${found.order} — pass one as reference to search it alone]`
 
-  // Room for a title line per reference still to come is held back here. `shown` never exceeds
-  // MAX_SEARCH_REFERENCES, so header(0) is already as wide as the header can get.
-  let room = budget - header(0).length - 2 - MAX_SEARCH_REFERENCES * REFERENCE_TITLE_ROOM
-  let listed = found.matches.length
+  // A title line per reference is held back here. `shown` never exceeds MAX_SEARCH_REFERENCES, so
+  // header(0) is already as wide as the header can get.
+  let room = budget - header(0).length - 2 - found.matches.length * REFERENCE_TITLE_ROOM
+  // Every listed reference is guaranteed its own best section, so one whose sections are long is still
+  // shown rather than listed empty while the room an equal share denied it goes to a worse-ranked one.
+  const guaranteed = found.matches.map((match) => windowCost(match.lines, match.sections[0]!))
+  let reserved = guaranteed.reduce((total, cost) => total + cost, 0)
+
   const blocks: string[] = []
-  for (const match of found.matches) {
-    // An equal share of what is left per reference still to come, so a long first match cannot spend the
-    // room the others need; whatever a share leaves unspent rolls on to the next.
-    const taken = fitWindows(match.lines, match.sections, Math.floor(room / listed))
+  for (const [index, match] of found.matches.entries()) {
+    // Its guarantee plus an equal share of what the references still to come do not reserve, so a long
+    // match cannot spend the room the others need; whatever a share leaves unspent rolls on to the next.
+    const share = Math.floor(Math.max(room - reserved, 0) / (found.matches.length - index))
+    const taken = fitWindows(match.lines, match.sections, guaranteed[index]! + share)
+    reserved -= guaranteed[index]!
     const body = taken.length > 0 ? `\n${formatWindows(match.lines, taken)}` : ''
     room -= body.length
-    listed--
     const sections = match.sections.length
     blocks.push(`[ref: ${match.id}] showing ${taken.length} of ${sections} section${sections === 1 ? '' : 's'}${body}`)
   }
@@ -470,19 +485,19 @@ async function searchArchive(
   )
 }
 
-/** How the header says the list is capped: a known total, or that the cap was reached with more possible. */
-function moreNote(total: number | undefined, shown: number): string {
-  if (total === undefined) return shown < MAX_SEARCH_REFERENCES ? '' : ` (top ${shown}, more may match)`
+/** How the header says the list is capped, when more references matched than it names. */
+function moreNote(total: number, shown: number): string {
   return total > shown ? ` (top ${shown} of ${total})` : ''
 }
 
 /**
- * The references the storage's search strategy ranks highest for `query`, with the best sections of each.
- * A strategy ranks whole entries, so which lines to show is still decided by the local scan — and so is
- * whether `pattern` keeps the entry at all, since a regex cannot be pushed down to a strategy.
+ * The references whose content best answers `query`, with the best sections of each.
  *
- * A result's own `data` is not what gets scanned: a reference covers every key stored under its id, so one
- * matched key holds only part of it, and a strategy backed by an index need not return bytes at all.
+ * Ranked over the archive's own listing rather than through the storage's `SearchStrategy`. `Storage.search`
+ * takes no scope, so a consumer that owns a sub-tree can only search the whole backend and filter after —
+ * which reads every other session's entries — or take a second backend-scoped instance, whose shared
+ * strategy then binds a host index to the archive and breaks the next store to search that storage.
+ * Scoping the contract is what makes a strategy usable here; until then this ranks what the archive lists.
  */
 async function queryMatches(
   archive: Archive,
@@ -491,31 +506,18 @@ async function queryMatches(
   contextLines: number,
   inContext: ReadonlySet<string>
 ): Promise<ArchiveMatches> {
-  const score = queryScorer(query)
   const filter = pattern ? patternRegex(pattern) : undefined
-  const label = `query '${safeLabel(query)}'${pattern ? ` matching /${safeLabel(pattern)}/` : ''}`
   const references = await archiveReferences(archive, inContext)
-  const keys = (await searchOrScan(archive.searchStorage, query)).map((result) => result.key)
+  const sectionsOf = (lines: string[]): MatchingSection[] => matchingSections(lines, queryScorer(query), contextLines)
+  const found = await collectMatches(archive, references, sectionsOf, filter, byBestSection)
 
-  const ranked = await collectMatches(archive, rankedReferences(keys, references), score, filter, contextLines, {
-    limit: MAX_SEARCH_REFERENCES,
-  })
-  // The strategy's own order is the ranking, so the total is whatever it named minus what the budget cut.
-  if (ranked.matches.length > 0) return { matches: ranked.matches, label, order: 'best first' }
-
-  // A strategy that names nothing has not answered the question: it sees the archive's JSON framing rather
-  // than the text in it (#6392), so the default keyword scan reads a line break as part of the word after
-  // it, QMD requires every term, and a shared vector index takes its top-k before this archive's own
-  // entries are picked out of it. The model reads "nothing matches" as settled, so the entries are scanned
-  // here before that is claimed.
-  const scanned = await collectMatches(archive, references, score, filter, contextLines, { rank: byBestSection })
   return {
-    matches: scanned.matches,
-    total: scanned.found,
-    label,
+    matches: found.matches,
+    total: found.found,
+    label: `query '${safeLabel(query)}'${pattern ? ` matching /${safeLabel(pattern)}/` : ''}`,
     order: 'best first',
-    // Reached only with no matches, where a scored section before the filter means the filter emptied it.
-    ...(scanned.scored && pattern ? { noMatch: emptyIntersection(query, pattern) } : {}),
+    // A section that scored before the filter ran means the filter, not the query, is what emptied the result.
+    ...(found.matches.length === 0 && found.scored && pattern ? { noMatch: emptyIntersection(query, pattern) } : {}),
   }
 }
 
@@ -542,10 +544,8 @@ async function patternMatches(
 ): Promise<ArchiveMatches> {
   const regex = patternRegex(pattern)
   const references = await archiveReferences(archive, inContext)
-  // Per line rather than over the joined section: a section scores its matching lines, and a pattern that
-  // backtracks is bounded by the longest line instead of by the whole section.
-  const score: TextScorer = (text) => text.split('\n').filter((line) => regex.test(line)).length
-  const found = await collectMatches(archive, references, score, undefined, contextLines, { rank: byMatchCount })
+  const sectionsOf = (lines: string[]): MatchingSection[] => patternSections(lines, regex, contextLines)
+  const found = await collectMatches(archive, references, sectionsOf, undefined, byMatchCount)
 
   return {
     matches: found.matches,
@@ -553,6 +553,23 @@ async function patternMatches(
     label: `pattern /${safeLabel(pattern)}/`,
     order: 'most matches first',
   }
+}
+
+/**
+ * The reference's sections holding a line `regex` matches, ranked by how many matching lines each holds.
+ *
+ * The regex is run per line, so a pattern that backtracks is bounded by the longest line rather than by
+ * a whole passage. A section's count then comes from a running total of those results instead of its
+ * text: every matching line centres a section, so scoring each from its text re-joins and re-tests the
+ * `contextLines` either side of every match.
+ */
+function patternSections(lines: string[], regex: RegExp, contextLines: number): MatchingSection[] {
+  const matchesUpTo = new Uint32Array(lines.length + 1)
+  for (const [line, text] of lines.entries()) {
+    matchesUpTo[line + 1] = matchesUpTo[line]! + (regex.test(text) ? 1 : 0)
+  }
+  const score: TextScorer = (text) => (regex.test(text) ? 1 : 0)
+  return matchingSections(lines, score, contextLines, (start, end) => matchesUpTo[end + 1]! - matchesUpTo[start]!)
 }
 
 /** Ranks a reference by its best section, for a query whose scorer grades how well a passage answers it. */
@@ -566,27 +583,24 @@ function byMatchCount(left: ReferenceMatch, right: ReferenceMatch): number {
 }
 
 /**
- * The `references` with something to show, at most {@link MAX_SEARCH_REFERENCES} of them.
+ * The best {@link MAX_SEARCH_REFERENCES} of the `references` with something to show, by `rank`, with how
+ * many had something to show in all.
  *
- * `rank` decides which survive: without one, the first `limit` matches in the order they came in, and
- * the references after them are never read; with one, the best by it, which costs reading every
- * reference. Either way only the survivors' text is held, so scanning a whole archive does not keep
- * every match in memory.
+ * Every reference is read, since which ones rank highest is not known before they are. Only the
+ * survivors' text is held, so scanning a whole archive does not keep every match in memory.
  */
 async function collectMatches(
   archive: Archive,
   references: readonly ArchiveReference[],
-  score: TextScorer,
+  sectionsOf: (lines: string[]) => MatchingSection[],
   filter: RegExp | undefined,
-  contextLines: number,
-  options: { limit?: number; rank?: (left: ReferenceMatch, right: ReferenceMatch) => number }
+  rank: (left: ReferenceMatch, right: ReferenceMatch) => number
 ): Promise<{ matches: ReferenceMatch[]; found: number; scored: boolean }> {
   const matches: ReferenceMatch[] = []
   let found = 0
   let scored = false
   for (const reference of references) {
-    if (matches.length === options.limit) break
-    const sections = await referenceSections(archive, reference, score, filter, contextLines)
+    const sections = await referenceSections(archive, reference, sectionsOf, filter)
     if (!sections) continue
     scored ||= sections.scored
     if (sections.kept.length === 0) continue
@@ -594,14 +608,14 @@ async function collectMatches(
     // Trimmed as it goes rather than at the end, so the text of every match is never held at once.
     // The sort is stable, so equally ranked references stay in the order they came in.
     matches.push({ id: reference.id, lines: sections.lines, sections: sections.kept })
-    if (options.rank) matches.sort(options.rank)
+    matches.sort(rank)
     if (matches.length > MAX_SEARCH_REFERENCES) matches.pop()
   }
   return { matches, found, scored }
 }
 
 /**
- * The reference's sections that `score` ranks and `filter` keeps, or null when it holds no text at all.
+ * The reference's sections that `sectionsOf` ranks and `filter` keeps, or null when it holds no text at all.
  *
  * `scored` tells a reference the filter emptied from one that never matched, so the caller can say which
  * of the two left it with nothing.
@@ -609,13 +623,12 @@ async function collectMatches(
 async function referenceSections(
   archive: Archive,
   reference: ArchiveReference,
-  score: TextScorer,
-  filter: RegExp | undefined,
-  contextLines: number
+  sectionsOf: (lines: string[]) => MatchingSection[],
+  filter: RegExp | undefined
 ): Promise<{ lines: string[]; kept: MatchingSection[]; scored: boolean } | null> {
   const lines = await referenceLines(archive, reference)
   if (!lines) return null
-  const sections = matchingSections(lines, score, contextLines)
+  const sections = sectionsOf(lines)
   return { lines, kept: keepMatching(lines, sections, filter), scored: sections.length > 0 }
 }
 
@@ -662,24 +675,6 @@ async function archiveReferences(archive: Archive, inContext: ReadonlySet<string
 }
 
 /**
- * The references the ranked `keys` name, best first. One key names only part of a reference, so the
- * first key of each is what places it; a key the archive no longer holds names nothing.
- */
-function rankedReferences(keys: readonly string[], references: readonly ArchiveReference[]): ArchiveReference[] {
-  const byId = new Map(references.map((reference) => [reference.id, reference]))
-  const ranked: ArchiveReference[] = []
-  for (const key of keys) {
-    const parsed = parseArchiveKey(key)
-    const reference = parsed ? byId.get(parsed.id) : undefined
-    if (!reference) continue
-    // Dropped once placed, so the rest of its keys do not name it again.
-    byId.delete(reference.id)
-    ranked.push(reference)
-  }
-  return ranked
-}
-
-/**
  * The reference ids whose content is still in the context window, which an archive-wide search leaves
  * out: every message is archived as it arrives, not only what was offloaded, so searching the archive
  * would otherwise rank the conversation the model is already reading against the content it cannot.
@@ -693,21 +688,41 @@ function inContextIds(messages: readonly Message[]): Set<string> {
     for (const block of message.content) {
       if (block instanceof ToolResultBlock && !block.content.some(isOffloaded)) ids.add(block.toolUseId)
     }
-    if (!message.content.some(isOffloaded)) ids.add(message.trackingId)
+    if (!message.content.some((block) => standsForOwnContent(block, message.trackingId))) ids.add(message.trackingId)
   }
   return ids
 }
 
+/**
+ * Whether the block is a placeholder for content stored under `trackingId` itself. A marker left where a
+ * run of messages was removed stands for messages that are gone, keyed under its own `removed-` id, and
+ * so says nothing about the message carrying it, whose own blocks the model is still reading.
+ */
+function standsForOwnContent(block: ContentBlock, trackingId: string): boolean {
+  return isOffloaded(block) && block.ref?.startsWith(`${trackingId}_`) === true
+}
+
 /** The text the reference's keys hold, split into lines, or null when they hold none to search. */
 async function referenceLines(archive: Archive, reference: ArchiveReference): Promise<string[] | null> {
+  const entries = entriesFrom(await Promise.all(reference.keys.map((key) => readOrSkipUnframed(archive, key))))
+  const text = entries.some(isOffloaded) ? null : joinText(entries.map(entryText))
+  return text ? text.split('\n') : null
+}
+
+/**
+ * The entry at `key`, or null when the archive did not frame it: a stray key written under its prefix is
+ * not JSON a block can be read back from, and one of those must not fail a search over every other
+ * reference.
+ *
+ * A storage that cannot be read is not skipped. A search that swallowed it would report that no offloaded
+ * content matches, which the model reads as an answer rather than as a failure to look.
+ */
+async function readOrSkipUnframed(archive: Archive, key: string): Promise<{ data: unknown } | null> {
   try {
-    const entries = entriesFrom(await Promise.all(reference.keys.map((key) => archive.retrieve(key))))
-    const text = entries.some(isOffloaded) ? null : joinText(entries.map(entryText))
-    return text ? text.split('\n') : null
+    return await archive.retrieve(key)
   } catch (error) {
-    // An entry the archive did not frame — a stray key written under its prefix — cannot be read back as a
-    // block, and one of those must not fail a search over every other reference.
-    logger.debug(`reference=<${reference.id}>, error=<${error}> | skipping unreadable archive entry`)
+    if (!(error instanceof SyntaxError)) throw error
+    logger.debug(`key=<${key}>, error=<${error}> | skipping archive entry that is not framed content`)
     return null
   }
 }
