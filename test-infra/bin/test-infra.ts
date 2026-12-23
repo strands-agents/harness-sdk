@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
 import { StrandsTestInfraStack } from '../lib/stacks/test-infra-stack';
+import { CodeBuildRunnerStack } from '../lib/stacks/codebuild-runner-stack';
 import { TestFeature, VALID_TEST_FEATURES } from '../lib/constants';
 
 const app = new cdk.App();
@@ -42,3 +43,31 @@ new StrandsTestInfraStack(app, 'StrandsTestInfraStack', {
   testFeatures,
   internal,
 });
+
+// The runner stack exists only when a connection is supplied; the connection itself is never created here.
+const connectionArn = process.env.STRANDS_TEST_INFRA_CODEBUILD_CONNECTION_ARN;
+if (connectionArn) {
+  const repositories = process.env.STRANDS_TEST_INFRA_CODEBUILD_REPOSITORIES?.split(',').map((name) => name.trim()).filter(Boolean);
+  if (!repositories?.length) {
+    throw new Error('STRANDS_TEST_INFRA_CODEBUILD_REPOSITORIES is required with STRANDS_TEST_INFRA_CODEBUILD_CONNECTION_ARN.');
+  }
+  const runner = {
+    connectionArn,
+    organization: 'strands-agents',
+    repositories,
+  };
+  const projectName = 'strands-agents';
+  // Linux and Windows project live in the US for lower latency.
+  new CodeBuildRunnerStack(app, 'StrandsCodeBuildStack', {
+    env: { account, region: 'us-east-1' },
+    projectName,
+    ...runner,
+  });
+  // MacOS project and fleet live in ap-southeast-2 because there is no MacOS fleet capacity in the US regions.
+  new CodeBuildRunnerStack(app, 'StrandsCodeBuildMacosStack', {
+    env: { account, region: 'ap-southeast-2' },
+    projectName: `${projectName}-macos`,
+    macos: true,
+    ...runner,
+  });
+}
