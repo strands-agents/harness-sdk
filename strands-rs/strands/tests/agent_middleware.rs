@@ -28,8 +28,8 @@ use strands::plugins::Plugin;
 use strands::testing::{MockModel, MockTurn, test_agent};
 use strands::types::{InterruptResponse, ToolResultContent, ToolSpec};
 use strands::{
-    Agent, AgentStreamEvent, ContentBlock, LocalAgent, Message, Model, ModelStreamEvent, ModelThrottledError, Role,
-    StopReason, StreamAggregatedResult, SystemPrompt, ToolResultBlock,
+    Agent, AgentStreamEvent, ContentBlock, LocalAgent, Message, Metrics, Model, ModelMetadataEvent, ModelStreamEvent,
+    ModelThrottledError, Role, StopReason, StreamAggregatedResult, SystemPrompt, ToolResultBlock, Usage,
 };
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -182,6 +182,30 @@ async fn model_is_not_called_when_middleware_short_circuits() {
     agent.add_middleware(InvokeModelStage::wrap(|_, _| cached("Cached")));
     agent.invoke("Test prompt").await.unwrap();
     assert_eq!(model.call_count(), 0);
+}
+
+#[tokio::test]
+async fn short_circuit_meters_discarded_empty_tool_use_replies() {
+    let mut agent = test_agent(MockModel::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    agent.add_middleware(InvokeModelStage::wrap(move |_, _| {
+        let (text, stop_reason) = match calls.fetch_add(1, Ordering::Relaxed) {
+            0 | 1 => ("looking it up", StopReason::ToolUse),
+            _ => ("Cached", StopReason::EndTurn),
+        };
+        let message = Message::new(Role::Assistant, vec![ContentBlock::text(text)]);
+        let metadata = ModelMetadataEvent::new()
+            .with_usage(Usage::new(10, 5, 15))
+            .with_metrics(Metrics::new(100));
+        StageStream::from_result(Ok(InvokeModelResult::new(
+            StreamAggregatedResult::new(message, stop_reason).with_metadata(metadata),
+        )))
+    }));
+    let result = agent.invoke("test").await.unwrap();
+    assert_eq!(result.last_message().content, [ContentBlock::text("Cached")]);
+    let metrics = agent.metrics();
+    assert_eq!(metrics.accumulated_usage.total_tokens, 45);
+    assert_eq!(metrics.accumulated_metrics.latency_ms, 300);
 }
 
 #[tokio::test]

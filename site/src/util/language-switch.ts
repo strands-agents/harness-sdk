@@ -1,5 +1,5 @@
 /**
- * Build-time SDK language detection and counterpart resolution.
+ * Build-time resolution of where the header language toggle should navigate.
  *
  * Pages live under language-specific path segments (e.g.
  * `docs/api/python/...`, `docs/user-guide/quickstart/typescript`). When the
@@ -18,28 +18,10 @@
  *      (e.g. `docs/api/typescript`), if it exists.
  *   4. Otherwise don't navigate at all.
  */
-import { getBase, normalizePathToSlug } from './links'
+import { normalizePathToSlug } from './links'
 import { isSdkLanguage, type SdkLanguage } from '../config/languages'
-import { EXTERNAL_DOCS_SECTIONS } from '../external-docs-navigation'
 
 export type LanguageSlug = SdkLanguage
-
-/**
- * Read the SDK version in a docs or sample route. Imported product docs use
- * language segments for topics such as the Box Python runtime.
- *
- * @param pathname - URL pathname with or without the configured site base.
- */
-export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
-  const base = getBase()
-  const path = base && pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : pathname
-  if (!path.startsWith('/docs/') && !path.startsWith('/examples/')) return undefined
-  if (EXTERNAL_DOCS_SECTIONS.some((section) => path.startsWith(section))) return undefined
-  return path
-    .split('/')
-    .map((segment) => segment.trim().toLowerCase())
-    .find(isSdkLanguage)
-}
 
 /**
  * Resolve the URL the language toggle should navigate to from the current

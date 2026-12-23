@@ -10,6 +10,7 @@ The Agent interface supports two complementary interaction patterns:
 """
 
 import asyncio
+import contextlib
 import copy
 import logging
 import threading
@@ -114,6 +115,7 @@ from ..types.content import (
     Messages,
     SystemContentBlock,
     _ensure_tracking_id,
+    _warn_unknown_blocks,
     split_system_prompt,
 )
 from ..types.exceptions import ConcurrencyException, ContextWindowOverflowException, SnapshotException
@@ -1863,20 +1865,23 @@ class Agent(AgentBase, LocalAgent):
                     _interrupts=dict(self._interrupt_state.interrupts) if self._interrupt_state.activated else {},
                 )
                 try:
-                    async for event in self._middleware_registry.invoke(
-                        AgentStreamStage,
-                        middleware_context,
-                        self._make_agent_stream_terminal(
-                            structured_output_context,
-                            invocation_context,
-                            pass_progress,
-                            continuation_event,
-                        ),
-                    ):
-                        if isinstance(event, EventLoopStopEvent):
-                            agent_result = AgentResult(*event["stop"])
-                            agent_result.invocation_context = invocation_context
-                        yield event
+                    async with contextlib.aclosing(
+                        self._middleware_registry.invoke(
+                            AgentStreamStage,
+                            middleware_context,
+                            self._make_agent_stream_terminal(
+                                structured_output_context,
+                                invocation_context,
+                                pass_progress,
+                                continuation_event,
+                            ),
+                        )
+                    ) as stream_events:
+                        async for event in stream_events:
+                            if isinstance(event, EventLoopStopEvent):
+                                agent_result = AgentResult(*event["stop"])
+                                agent_result.invocation_context = invocation_context
+                            yield event
 
                 except InterruptException as interrupt_exception:
                     # Refuse a late interrupt — resuming would re-call the model
@@ -2043,20 +2048,23 @@ class Agent(AgentBase, LocalAgent):
 
             # Execute the event loop cycle with retry logic for context limits
             events = self._execute_event_loop_cycle(ctx.invocation_state, structured_output_context, invocation_context)
-            async for event in events:
-                if isinstance(event, EventLoopStopEvent):
-                    pass_progress.event_loop_produced_result = True
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    if isinstance(event, EventLoopStopEvent):
+                        pass_progress.event_loop_produced_result = True
 
-                # Signal from the model provider that the message sent by the user should be redacted,
-                # likely due to a guardrail.
-                if (
-                    isinstance(event, ModelStreamChunkEvent)
-                    and event.chunk
-                    and event.chunk.get("redactContent")
-                    and event.chunk["redactContent"].get("redactUserContentMessage")
-                ):
-                    await self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
-                yield event
+                    # Signal from the model provider that the message sent by the user should be redacted,
+                    # likely due to a guardrail.
+                    if (
+                        isinstance(event, ModelStreamChunkEvent)
+                        and event.chunk
+                        and event.chunk.get("redactContent")
+                        and event.chunk["redactContent"].get("redactUserContentMessage")
+                    ):
+                        await self._redact_last_user_message(
+                            str(event.chunk["redactContent"]["redactUserContentMessage"])
+                        )
+                    yield event
 
         return terminal
 
@@ -2095,8 +2103,9 @@ class Agent(AgentBase, LocalAgent):
                 structured_output_context=structured_output_context,
                 invocation_context=invocation_context,
             )
-            async for event in events:
-                yield event
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    yield event
 
         except ContextWindowOverflowException as e:
             # Try reducing the context size and retrying
@@ -2114,8 +2123,9 @@ class Agent(AgentBase, LocalAgent):
                 self._session_manager.sync_agent(self)
 
             events = self._execute_event_loop_cycle(invocation_state, structured_output_context, invocation_context)
-            async for event in events:
-                yield event
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    yield event
 
         finally:
             if structured_output_context:
@@ -2376,6 +2386,7 @@ class Agent(AgentBase, LocalAgent):
 
         if "messages" in data:
             self.messages = copy.deepcopy(data["messages"])
+            _warn_unknown_blocks(self.messages)
         if "state" in data:
             self.state = AgentState(data["state"])
         if "conversation_manager_state" in data:

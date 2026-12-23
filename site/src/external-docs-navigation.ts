@@ -1,10 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import externalDocs from '../external-docs.config.json'
-
-export const EXTERNAL_DOCS_SECTIONS = externalDocs.products.map(({ routePrefix }) => `/${routePrefix}/`)
-
 export interface GeneratedExternalDocsNavigation {
   schemaVersion: 1
   product: {

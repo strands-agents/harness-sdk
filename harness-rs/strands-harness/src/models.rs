@@ -6,8 +6,8 @@
 //! own request fields here, so the caller sets one value whatever the provider. Prompt caching
 //! reaches Bedrock and Anthropic as an SDK cache config (cache points plus cached tool
 //! definitions) and OpenAI and Bedrock Mantle as one too (a per-session cache key, plus cache
-//! points on models that take them). A pre-built instance cannot be configured, so effort and
-//! caching are only warned about there.
+//! points on models that take them); LiteLLM caches server-side and Ollama does not cache. A
+//! pre-built instance cannot be configured, so effort and caching are only warned about there.
 //!
 //! Claude on Bedrock runs through the Anthropic Messages API (an `AnthropicModel` on Bedrock's
 //! InvokeModel API) so it gets the Anthropic-API features Converse does not expose; other Bedrock
@@ -59,7 +59,12 @@ const BEDROCK_GPT_NO_NONE_PREFIXES: [&str; 4] = [
     "openai.gpt-6.2-astra",
     "openai.gpt-6.2-sol",
 ];
-const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
+const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 3] = ["openai.", "amazon.ergo-", "xai.grok-"];
+// Small regional summarizers keyed by Bedrock family prefix; no inference-profile prefix is carried over.
+const BEDROCK_WEB_FETCH_FAMILY_MODELS: [(&str, &str); 2] = [
+    ("amazon.", "amazon.nova-lite-v1:0"),
+    ("mistral.", "mistral.mistral-small-2402-v1:0"),
+];
 
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPENAI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "none"];
@@ -82,14 +87,16 @@ const BEDROCK_GPT_NO_NONE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", 
 const BEDROCK_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_QWEN_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BEDROCK_XAI_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
+const BEDROCK_NOVA_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_ERGO_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) / 6.3 Astra on OpenAI only accept
 // low/medium/high/xhigh/max; they reject none/minimal.
 const OPENAI_GPT6_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const OPENAI_MODEL_LEVELS: [(&str, &[&str]); 3] = [
+const OPENAI_MODEL_LEVELS: [(&str, &[&str]); 4] = [
     ("gpt-6-astra", OPENAI_GPT6_LEVELS),
     ("gpt-6.1-sol", OPENAI_GPT6_LEVELS),
     ("gpt-6.2-", OPENAI_GPT6_LEVELS),
+    ("gpt-6.3-astra", OPENAI_GPT6_LEVELS),
 ];
 // Gemma 4 on Mantle only reasons at `high`.
 const MANTLE_MODEL_LEVELS: [(&str, &[&str]); 1] = [("google.gemma-4-", &["none", "high"])];
@@ -126,10 +133,19 @@ pub(crate) enum Provider {
     BedrockMantle,
     Anthropic,
     OpenAI,
+    Ollama,
+    LiteLLM,
 }
 
 impl Provider {
-    const ALL: [Self; 4] = [Self::Anthropic, Self::Bedrock, Self::BedrockMantle, Self::OpenAI];
+    const ALL: [Self; 6] = [
+        Self::Anthropic,
+        Self::Bedrock,
+        Self::BedrockMantle,
+        Self::LiteLLM,
+        Self::Ollama,
+        Self::OpenAI,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -137,6 +153,8 @@ impl Provider {
             Self::BedrockMantle => "bedrock-mantle",
             Self::Anthropic => "anthropic",
             Self::OpenAI => "openai",
+            Self::Ollama => "ollama",
+            Self::LiteLLM => "litellm",
         }
     }
 
@@ -146,13 +164,14 @@ impl Provider {
 
     /// The level `'auto'` maps to.
     fn recommended(self) -> Option<&'static str> {
-        Some("high")
+        (!matches!(self, Self::Ollama | Self::LiteLLM)).then_some("high")
     }
 
     fn levels(self) -> &'static [&'static str] {
         match self {
             Self::Bedrock | Self::Anthropic => ANTHROPIC_LEVELS,
             Self::BedrockMantle | Self::OpenAI => OPENAI_LEVELS,
+            Self::Ollama | Self::LiteLLM => NO_THINKING_LEVELS,
         }
     }
 
@@ -160,7 +179,18 @@ impl Provider {
     /// OpenAI and Mantle, Anthropic server tools. Bedrock has no native search, so every other
     /// Bedrock API gets AgentCore web search as a harness tool instead (`web_search_kind`).
     fn web_search(self) -> bool {
-        self != Self::Bedrock
+        !matches!(self, Self::Bedrock | Self::Ollama | Self::LiteLLM)
+    }
+
+    /// Whether prompt caching is in effect when requested.
+    fn caching(self) -> bool {
+        self != Self::Ollama
+    }
+
+    /// Whether the provider gets a cache config: LiteLLM caches server-side through its
+    /// OpenAI-compatible backend, so the harness configures nothing there.
+    fn configures_cache(self) -> bool {
+        !matches!(self, Self::Ollama | Self::LiteLLM)
     }
 
     /// The cargo feature of `strands-harness` (and of `strands`, under the same name) the provider
@@ -170,14 +200,40 @@ impl Provider {
             Self::Bedrock => "bedrock",
             Self::Anthropic => "anthropic",
             Self::BedrockMantle => "mantle",
-            Self::OpenAI => "openai",
+            Self::OpenAI | Self::Ollama | Self::LiteLLM => "openai",
         }
     }
 }
 
+/// Where an OpenAI-compatible Chat provider's base URL and API key come from, and their defaults.
+#[cfg_attr(
+    not(feature = "openai"),
+    allow(dead_code, reason = "the key is read when the provider is built")
+)]
+struct CompatibleEndpoint {
+    base_url_var: &'static str,
+    default_base_url: &'static str,
+    api_key_var: &'static str,
+    default_api_key: &'static str,
+}
+
+const OLLAMA: CompatibleEndpoint = CompatibleEndpoint {
+    base_url_var: "OLLAMA_HOST",
+    default_base_url: "http://127.0.0.1:11434",
+    api_key_var: "OLLAMA_API_KEY",
+    default_api_key: "ollama",
+};
+
+const LITELLM: CompatibleEndpoint = CompatibleEndpoint {
+    base_url_var: "LITELLM_BASE_URL",
+    default_base_url: "http://127.0.0.1:4000",
+    api_key_var: "LITELLM_API_KEY",
+    default_api_key: "litellm",
+};
+
 /// Providers a model string can name that this crate does not support yet, with whether each
 /// takes a reasoning level, so [`supports_thinking`] still answers for them.
-const UNSUPPORTED_PROVIDERS: [(&str, bool); 3] = [("google", true), ("ollama", false), ("litellm", false)];
+const UNSUPPORTED_PROVIDERS: [(&str, bool); 1] = [("google", true)];
 
 /// The provider and exact config a model string resolves to, before the provider is built.
 #[derive(Debug, Clone, PartialEq)]
@@ -200,6 +256,8 @@ pub(crate) struct ModelPlan {
     /// Claude on Bedrock: an `AnthropicModel` on Bedrock's InvokeModel API rather than a
     /// Converse `BedrockModel`.
     pub(crate) anthropic_messages: bool,
+    /// Ollama and LiteLLM: the OpenAI-compatible Chat API base URL, ending in `/v1`.
+    pub(crate) base_url: Option<String>,
 }
 
 /// A parsed Claude model id (`CLAUDE_ID`): the optional leading version, the family and the
@@ -382,6 +440,9 @@ fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
             NO_THINKING_LEVELS
         };
     }
+    if family.starts_with("amazon.nova-2") {
+        return BEDROCK_NOVA_LEVELS;
+    }
     if family.starts_with("openai.gpt-5.4") || family.starts_with("openai.gpt-5.5") {
         return BEDROCK_GPT_NO_MAX_LEVELS;
     }
@@ -414,6 +475,9 @@ fn bedrock_thinking(model_id: &str, effort: Option<&str>) -> Option<Value> {
     let family = bedrock_family(model_id);
     if family.starts_with("anthropic.") {
         return Some(claude_thinking_block(family, effort, claude_output_tokens(model_id)));
+    }
+    if family.starts_with("amazon.nova-2") {
+        return Some(json!({ "reasoningConfig": { "type": "enabled", "maxReasoningEffort": effort } }));
     }
     if is_bedrock_gpt(family) || family.starts_with("amazon.ergo-") {
         return Some(json!({ "reasoning": { "effort": effort } }));
@@ -512,6 +576,24 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
     let (provider_name, name) = split_provider(spec);
     let provider = provider_of(provider_name, spec)?;
     let native_search = request.web_search && has_web_search(provider, name);
+    if request.caching && !provider.caching() {
+        let supported: Vec<&str> = Provider::ALL
+            .into_iter()
+            .filter(|provider| provider.caching())
+            .map(Provider::name)
+            .collect();
+        require_or_warn(
+            request.caching_explicit,
+            format!(
+                "Provider {} does not support prompt caching. Providers with caching: {}. Pass caching: false, or switch to a supported provider.",
+                json_string(provider_name),
+                supported.join(", ")
+            ),
+            &format!(
+                "provider=<{provider_name}> | prompt caching not supported by this provider; continuing without it"
+            ),
+        )?;
+    }
     let unsupported_caching =
         provider == Provider::Bedrock && bedrock_family(name).starts_with("anthropic.claude-3-haiku-");
     if request.caching && unsupported_caching {
@@ -549,7 +631,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
         let fallback = default_effort(name, levels, recommended);
         resolve_effort(request.effort, fallback, levels, &format!("model {name}"))?
     };
-    let caching = request.caching && !unsupported_caching;
+    let caching = request.caching && !unsupported_caching && provider.configures_cache();
     let region = env.get("AWS_REGION").or_else(|| env.get("AWS_DEFAULT_REGION"));
     let base = ModelPlan {
         spec: spec.to_owned(),
@@ -562,6 +644,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
         anthropic_tools: None,
         region: None,
         anthropic_messages: false,
+        base_url: None,
     };
     Ok(match provider {
         Provider::Bedrock if is_bedrock_claude(name) => ModelPlan {
@@ -606,7 +689,29 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
                 ..base
             }
         }
+        Provider::Ollama => compatible_plan(&OLLAMA, env, base),
+        Provider::LiteLLM => compatible_plan(&LITELLM, env, base),
     })
+}
+
+fn compatible_plan(endpoint: &CompatibleEndpoint, env: &Env, base: ModelPlan) -> ModelPlan {
+    let base_url = env
+        .get(endpoint.base_url_var)
+        .unwrap_or_else(|| endpoint.default_base_url.to_owned());
+    ModelPlan {
+        base_url: Some(openai_compatible_base_url(&base_url)),
+        ..base
+    }
+}
+
+/// `value` with `/v1` appended unless it already ends with it, ignoring trailing slashes.
+fn openai_compatible_base_url(value: &str) -> String {
+    let trimmed = value.trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/v1")
+    }
 }
 
 fn feature_disabled(plan: &ModelPlan) -> strands::Error {
@@ -702,6 +807,29 @@ fn build_openai(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dyn Model>> 
     })?))
 }
 
+#[cfg(feature = "openai")]
+fn build_openai_compatible(
+    plan: &ModelPlan,
+    endpoint: &CompatibleEndpoint,
+    env: &Env,
+) -> strands::Result<Arc<dyn Model>> {
+    use strands::models::openai::{OpenAIApi, OpenAIClientConfig, OpenAIModel, OpenAIModelOptions};
+
+    let api_key = env
+        .get(endpoint.api_key_var)
+        .unwrap_or_else(|| endpoint.default_api_key.to_owned());
+    Ok(Arc::new(OpenAIModel::new(OpenAIModelOptions {
+        api: OpenAIApi::Chat,
+        api_key: Some(api_key.into()),
+        client_config: Some(
+            OpenAIClientConfig::builder()
+                .maybe_base_url(plan.base_url.clone())
+                .build(),
+        ),
+        ..openai_options(plan)
+    })?))
+}
+
 #[cfg(feature = "mantle")]
 fn build_mantle(plan: &ModelPlan) -> strands::Result<Arc<dyn Model>> {
     use strands::models::openai::{BedrockMantleConfig, OpenAIModel};
@@ -726,6 +854,10 @@ pub(crate) fn build_model(plan: &ModelPlan, env: &Env) -> strands::Result<Arc<dy
         Provider::Anthropic => build_anthropic(plan, env),
         #[cfg(feature = "openai")]
         Provider::OpenAI => build_openai(plan, env),
+        #[cfg(feature = "openai")]
+        Provider::Ollama => build_openai_compatible(plan, &OLLAMA, env),
+        #[cfg(feature = "openai")]
+        Provider::LiteLLM => build_openai_compatible(plan, &LITELLM, env),
         #[cfg(feature = "mantle")]
         Provider::BedrockMantle => build_mantle(plan),
         #[allow(unreachable_patterns, reason = "reachable when a provider feature is disabled")]
@@ -810,8 +942,9 @@ pub(crate) enum SummarizerPlan {
 /// An explicit `web_fetch_model` wins. Otherwise the small fast model of the main agent's
 /// provider is used so it shares its credentials; a main model instance (provider unknown) is
 /// reused. On Bedrock the summarizer follows the main model's family, and a family with no
-/// mapped small model reuses the main model with a warning. Reasoning is never applied, and caching is not
-/// forwarded: each fetch would write a cache entry no later call can read.
+/// mapped small model reuses the main model with a warning, as Ollama and LiteLLM do. Reasoning
+/// is never applied, and caching is not forwarded: each fetch would write a cache entry no later
+/// call can read.
 pub(crate) fn plan_web_fetch_model(
     main_model: Option<&ModelSource>,
     web_fetch_model: Option<&ModelSource>,
@@ -844,6 +977,12 @@ pub(crate) fn plan_web_fetch_model(
     {
         warn_once(&format!(
             "model=<{main}> | {base_url_var} points provider <{provider_name}> at a non-default endpoint, which serves its own model list, so the vended summarizer may not exist there; reusing the main model. Pass builtinTools.web_fetch.model to choose a smaller one."
+        ));
+        return plan_summarizer(main, env).map(SummarizerPlan::Plan);
+    }
+    if matches!(provider, Provider::Ollama | Provider::LiteLLM) {
+        warn_once(&format!(
+            "model=<{main}> | no separate web_fetch summarizer is configured for provider <{provider_name}>; reusing the main model. Pass builtinTools.web_fetch.model to choose another model."
         ));
         return plan_summarizer(main, env).map(SummarizerPlan::Plan);
     }
@@ -881,12 +1020,15 @@ fn bedrock_web_fetch_model(name: &str) -> Option<String> {
         let prefix = &name[..name.len() - family.len()];
         return Some(format!("{prefix}openai.{}", web_fetch_small_model(Provider::OpenAI)));
     }
-    None
+    BEDROCK_WEB_FETCH_FAMILY_MODELS
+        .iter()
+        .find(|(family_prefix, _)| family.starts_with(family_prefix))
+        .map(|(_, model)| (*model).to_owned())
 }
 
 /// Whether `model` accepts image and document blocks in a tool result.
 ///
-/// OpenAI-family models on Bedrock Converse reject both, which fails the whole turn, so `read`
+/// OpenAI, Ergo and Grok models on Bedrock Converse reject both, which fails the whole turn, so `read`
 /// describes those files in text instead. Every router candidate has to accept media. A model
 /// instance is judged by its model id with the Bedrock rule; Rust cannot tell its provider.
 #[cfg_attr(not(test), allow(dead_code, reason = "the read tool's media default uses it"))]
