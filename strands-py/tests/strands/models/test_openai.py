@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import unittest.mock
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import openai
@@ -976,6 +978,77 @@ def test_format_request_respects_legacy_stream_param(openai_client, model_id, me
     assert "stream_options" not in tru_request
 
 
+def test_format_request_passes_stream_options_param_through(openai_client, model_id, messages):
+    _ = openai_client
+    model = OpenAIModel(model_id=model_id, params={"stream_options": {"include_usage": False}})
+
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "messages": [{"role": "user", "content": [{"text": "test", "type": "text"}]}],
+        "model": model_id,
+        "stream": True,
+        "stream_options": {"include_usage": False},
+        "tools": [],
+    }
+
+    assert tru_request == exp_request
+
+
+def test_format_request_omits_params_set_to_none(openai_client, model_id, messages, tool_specs):
+    _ = openai_client
+    model = OpenAIModel(
+        model_id=model_id,
+        params={
+            "model": None,
+            "messages": None,
+            "stream": None,
+            "tools": None,
+            "tool_choice": None,
+            "seed": None,
+            "top_p": 0.8,
+            "prompt_cache_key": None,
+            "stream_options": None,
+        },
+        cache_config=CacheConfig(cache_key="tenant-42"),
+    )
+
+    tru_request = model.format_request(messages, tool_specs, tool_choice={"auto": {}})
+    exp_request = {
+        "messages": [{"role": "user", "content": [{"text": "test", "type": "text"}]}],
+        "model": model_id,
+        "stream": True,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "test_tool",
+                    "description": "A test tool",
+                    "parameters": tool_specs[0]["inputSchema"]["json"],
+                },
+            },
+        ],
+        "tool_choice": "auto",
+        "top_p": 0.8,
+    }
+
+    assert tru_request == exp_request
+
+
+def test_format_request_stream_config_wins_over_stream_param_set_to_none(openai_client, model_id, messages):
+    _ = openai_client
+    model = OpenAIModel(model_id=model_id, stream=False, params={"stream": None})
+
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "messages": [{"role": "user", "content": [{"text": "test", "type": "text"}]}],
+        "model": model_id,
+        "stream": False,
+        "tools": [],
+    }
+
+    assert tru_request == exp_request
+
+
 def test_cache_key_maps_to_prompt_cache_key(openai_client, model_id, messages):
     _ = openai_client
     model = OpenAIModel(model_id=model_id, cache_config=CacheConfig(cache_key="tenant-42"))
@@ -1809,6 +1882,110 @@ async def test_structured_output_forwards_request_params(openai_client, model_id
     )
 
 
+def _validation_error(output_model_cls, content):
+    try:
+        output_model_cls.model_validate_json(content)
+    except pydantic.ValidationError as error:
+        return error
+    raise AssertionError("content is valid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(
+    openai_client, model, messages, test_output_model_cls, alist, caplog, content, document_count
+):
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with caplog.at_level("WARNING", logger="strands.models.openai"):
+        events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | OpenAI returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John"}',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+        pytest.param('{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000, id="deeply-nested"),
+        pytest.param('{"name":"John","age":30}\n' + "1" * 4301, id="int-too-long"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(openai_client, model, messages, test_output_model_cls, content):
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_document_too_deep_to_compare_raises(
+    openai_client, model, messages, test_output_model_cls
+):
+    class TooDeep(dict):
+        def __eq__(self, other):
+            raise RecursionError
+
+    content = '{"name":"John","age":30}\n{"name":"John","age":30}'
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 24)]):
+        with pytest.raises(pydantic.ValidationError) as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_json_field_raises(openai_client, model, messages):
+    class Report(pydantic.BaseModel):
+        name: str = "default"
+        payload: pydantic.Json[Any] = None
+
+    error = _validation_error(Report, '{"name":"real","payload":"{\\"name\\":\\"x\\"}{\\"name\\":\\"x\\"}"}')
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with pytest.raises(pydantic.ValidationError) as raised:
+        await anext(model.structured_output(Report, messages))
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(
+    openai_client, model, messages, test_output_model_cls, caplog
+):
+    content = '{"name":"John","age":"thirty"}\n{"name":"John","age":"thirty"}'
+    error = _validation_error(test_output_model_cls, content)
+    openai_client.beta.chat.completions.parse = unittest.mock.AsyncMock(side_effect=error)
+
+    with caplog.at_level("WARNING", logger="strands.models.openai"):
+        with pytest.raises(pydantic.ValidationError) as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    expected = _validation_error(test_output_model_cls, '{"name":"John","age":"thirty"}')
+    assert raised.value.errors() == expected.errors()
+    assert caplog.records == []
+
+
 def test_config_validation_warns_on_unknown_keys(openai_client, captured_warnings):
     """Test that unknown config keys emit a warning."""
     OpenAIModel({"api_key": "test"}, model_id="test-model", invalid_param="test")
@@ -1939,7 +2116,7 @@ def _api_error(error_type, param):
     """An OpenAI error with the body OpenAI and Bedrock Mantle send for a rejected request."""
     return error_type(
         message="Function tools with reasoning_effort are not supported",
-        response=unittest.mock.MagicMock(),
+        response=unittest.mock.MagicMock(history=[], next_request=None),
         body={"message": "Function tools with reasoning_effort are not supported", "param": param},
     )
 

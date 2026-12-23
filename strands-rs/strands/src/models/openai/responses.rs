@@ -60,8 +60,8 @@ pub(super) fn warn_responses_managed_params(params: Option<&JsonObject>) {
 }
 
 /// Builds a Responses API streaming request body. `model_info` decides
-/// whether durable message checkpoints are placed; `replay_reasoning` whether captured reasoning
-/// is replayed, false once the endpoint has rejected it.
+/// whether durable message checkpoints are placed; `replay_reasoning` whether encrypted reasoning
+/// is requested and replayed, false once the endpoint has rejected it.
 pub(super) fn format_responses_request(
     config: &OpenAIModelConfig,
     request: &ModelRequest,
@@ -120,7 +120,7 @@ pub(super) fn format_responses_request(
             body.insert("previous_response_id".to_owned(), response_id);
         }
     } else {
-        include_encrypted_reasoning(&mut body);
+        include_encrypted_reasoning(&mut body, replay_reasoning);
     }
 
     if let Some(instructions) = instructions {
@@ -175,40 +175,55 @@ pub(super) fn format_responses_request(
     body
 }
 
-/// Adds `reasoning.encrypted_content` to a stateless request's `include`; an explicit `null` in
-/// `params` opts out of it and sends no `include`.
-fn include_encrypted_reasoning(body: &mut JsonObject) {
+/// Adds `reasoning.encrypted_content` to a stateless request's `include` when `requested`;
+/// otherwise removes it, even when the caller set it, since the endpoint rejected it. An explicit
+/// `null` in `params` opts out of the SDK default and sends no `include`.
+fn include_encrypted_reasoning(body: &mut JsonObject, requested: bool) {
+    let is_encrypted = |value: &JsonValue| value.as_str() == Some(ENCRYPTED_REASONING);
     match body.get_mut("include") {
         Some(JsonValue::Null) => {
             body.remove("include");
         }
-        Some(JsonValue::Array(include)) => {
-            if !include.iter().any(|value| value.as_str() == Some(ENCRYPTED_REASONING)) {
+        Some(JsonValue::Array(include)) if requested => {
+            if !include.iter().any(is_encrypted) {
                 include.push(ENCRYPTED_REASONING.into());
             }
         }
-        Some(_) => {}
-        None => {
+        Some(JsonValue::Array(include)) => {
+            include.retain(|value| !is_encrypted(value));
+            if include.is_empty() {
+                body.remove("include");
+            }
+        }
+        None if requested => {
             body.insert("include".to_owned(), json!([ENCRYPTED_REASONING]));
         }
+        _ => {}
     }
 }
 
-/// The request without its replayed reasoning, when the endpoint rejected it with a 400 that names
-/// the reasoning; otherwise `None`.
+/// The request without its replayed reasoning and its encrypted reasoning `include`, when the
+/// endpoint rejected it with a 400 that names either; otherwise `None`.
 pub(super) fn without_rejected_reasoning(body: &JsonObject, error: &HttpError) -> Option<JsonObject> {
     let input = body.get("input").and_then(JsonValue::as_array)?;
     let is_reasoning = |item: &JsonValue| item.get("type").and_then(JsonValue::as_str) == Some("reasoning");
-    if error.status_code() != Some(400) || !input.iter().any(is_reasoning) {
+    let is_encrypted = |value: &JsonValue| value.as_str() == Some(ENCRYPTED_REASONING);
+    let include = body.get("include").and_then(JsonValue::as_array);
+    let replayed = input.iter().any(is_reasoning);
+    let requested = include.is_some_and(|include| include.iter().any(is_encrypted));
+    if error.status_code() != Some(400) {
         return None;
     }
     let message = error.message().to_lowercase();
-    if !message.contains("reasoning") && !message.contains("encrypted") {
+    let encrypted = message.contains("encrypted");
+    // Non-reasoning models reject the `include` itself: "Encrypted content is not supported with this model."
+    if !(replayed && (encrypted || message.contains("reasoning"))) && !(requested && encrypted) {
         return None;
     }
     let mut retry = body.clone();
     let kept: Vec<JsonValue> = input.iter().filter(|item| !is_reasoning(item)).cloned().collect();
     retry.insert("input".to_owned(), JsonValue::Array(kept));
+    include_encrypted_reasoning(&mut retry, false);
     Some(retry)
 }
 

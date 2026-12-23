@@ -230,6 +230,13 @@ impl Formatter<'_> {
         }
 
         let tools = self.format_tools(options)?;
+        // Whether the tools cache point format_tools placed is one the caller never configured.
+        let default_tools_point = self
+            .config
+            .cache_config
+            .as_ref()
+            .is_some_and(|cache| cache.tools_ttl.is_none())
+            && self.cache_section(CacheSection::Tools)?.enabled;
         if let (false, Some(choice)) = (tools.is_empty(), options.tool_choice) {
             request.insert("tool_choice".to_owned(), format_tool_choice(choice));
         }
@@ -268,7 +275,7 @@ impl Formatter<'_> {
         } else {
             request.insert("tools".to_owned(), JsonValue::Array(tools));
         }
-        limit_request_cache_points(&mut request);
+        limit_request_cache_points(&mut request, default_tools_point);
         Ok(request)
     }
 
@@ -665,7 +672,8 @@ fn format_tool_choice(choice: &ToolChoice) -> JsonValue {
 }
 
 /// Drops `cache_control` marks over the request's limit, the earliest first, keeping their blocks.
-fn limit_request_cache_points(request: &mut JsonObject) {
+/// `default_tools_point` says the tools cache point is one the caller never configured.
+fn limit_request_cache_points(request: &mut JsonObject, default_tools_point: bool) {
     let (mut tools, mut system, mut messages) = (None, None, None);
     for (key, value) in request.iter_mut() {
         match key.as_str() {
@@ -694,6 +702,7 @@ fn limit_request_cache_points(request: &mut JsonObject) {
             }
             true
         },
+        default_tools_point,
     );
 }
 

@@ -29,11 +29,12 @@ mod logging;
 mod output_schema;
 mod progress;
 mod prompts;
+mod reconnect;
 mod tool;
 mod tools_changed;
 mod transports;
 
-pub(super) use server::{PNG_BASE64, TestServer, serve_duplex, serve_http};
+pub(super) use server::{CallScript, PNG_BASE64, TestServer, serve_duplex, serve_http};
 
 /// A transport that serves `server` over a fresh duplex stream on every connect, and counts the
 /// connects.

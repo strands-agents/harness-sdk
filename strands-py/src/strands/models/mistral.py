@@ -237,9 +237,6 @@ class MistralModel(Model):
 
         return {
             "role": "tool",
-            "name": tool_result["toolUseId"].split("_")[0]
-            if "_" in tool_result["toolUseId"]
-            else tool_result["toolUseId"],
             "content": "\n".join(content_parts),
             "tool_call_id": tool_result["toolUseId"],
         }

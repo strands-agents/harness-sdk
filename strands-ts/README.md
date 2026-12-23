@@ -274,10 +274,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 // Create a client for a local MCP server
 const documentationTools = new McpClient({
-  transport: new StdioClientTransport({
-    command: 'uvx',
-    args: ['awslabs.aws-documentation-mcp-server@latest'],
-  }),
+  transport: () =>
+    new StdioClientTransport({
+      command: 'uvx',
+      args: ['awslabs.aws-documentation-mcp-server@latest'],
+    }),
 })
 
 const agent = new Agent({
@@ -287,7 +288,8 @@ const agent = new Agent({
 
 await agent.invoke('Use a random tool from the MCP server.')
 
-await documentationTools.disconnect()
+// The agent closes the connection it opened
+await agent.shutdown()
 ```
 
 Enable automatic task execution on the same `McpClient` for modern SEP-2663 and legacy task servers:

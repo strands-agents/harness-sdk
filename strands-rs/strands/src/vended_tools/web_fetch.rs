@@ -31,7 +31,8 @@ pub(crate) const DEFAULT_MAX_CONTENT_CHARS: usize = 50_000;
 pub(crate) const WEB_FETCH_DESCRIPTION_MARKDOWN: &str = concat!(
     "Fetches an HTTP(S) URL and returns its content as clean markdown. ",
     "HTML pages are converted to markdown with scripts, styles, and noise stripped; ",
-    "other content types are returned as-is."
+    "other content types are returned as-is. Long pages are returned one window at a time: ",
+    "a truncation marker reports the total length and the offset to pass to read the next window."
 );
 
 /// The description of the agentic-mode tool (`WEB_FETCH_DESCRIPTION_AGENTIC`).
@@ -39,12 +40,15 @@ pub(crate) const WEB_FETCH_DESCRIPTION_AGENTIC: &str = concat!(
     "Fetches an HTTP(S) URL and answers a prompt about its content. ",
     "The analyst processes the page directly so the full content never enters ",
     "the main agent's context. ",
-    "The prompt parameter is required."
+    "The prompt parameter is required. Long pages are analyzed one window at a time: ",
+    "a truncation marker on the result reports the total length and the offset to pass ",
+    "to ask about the next window."
 );
 
 const USER_AGENT: &str = "strands-agents-web-fetch/1.0";
 const ACCEPT: &str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8";
-const TRUNCATED: &str = "\n\n[content truncated]";
+// Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
+const UNDECODABLE_RATIO: f64 = 0.3;
 
 const ANALYST_PROMPT: &str = concat!(
     "You answer a request about a single fetched web page. Use only the provided ",
@@ -74,8 +78,9 @@ pub struct MakeWebFetchOptions {
     pub description: Option<String>,
     /// The largest response body read, in bytes; 5 MiB when absent.
     pub max_bytes: Option<usize>,
-    /// The most characters of extracted content delivered (UTF-16 code units);
-    /// 50,000 when absent.
+    /// The most characters of extracted content delivered per call (UTF-16 code units); longer
+    /// content is truncated with a marker that reports the total length and the `offset` to pass
+    /// to read the next window. 50,000 when absent.
     pub max_content_chars: Option<usize>,
     /// The analyst's model in agentic mode. When absent the calling agent's
     /// [`aux_model`](crate::ToolAgent::aux_model) is used, which is its model unless it set one.
@@ -96,12 +101,24 @@ impl std::fmt::Debug for MakeWebFetchOptions {
     }
 }
 
+fn offset_schema(action: &str) -> JsonSchema {
+    json!({
+        "description": format!(
+            "Character offset into the extracted content to start from. Use the value given in a \
+             previous result's truncation marker to {action} the next part of a long page. Defaults to 0."
+        ),
+        "type": "integer",
+        "minimum": -9_007_199_254_740_991_i64,
+        "maximum": 9_007_199_254_740_991_i64
+    })
+}
+
 fn input_schema(mode: WebFetchMode) -> JsonSchema {
     let url = json!({"type": "string", "description": "URL to fetch. Must be http:// or https://."});
     match mode {
         WebFetchMode::Markdown => json!({
             "type": "object",
-            "properties": {"url": url},
+            "properties": {"url": url, "offset": offset_schema("read")},
             "required": ["url"],
             "additionalProperties": false
         }),
@@ -109,7 +126,8 @@ fn input_schema(mode: WebFetchMode) -> JsonSchema {
             "type": "object",
             "properties": {
                 "url": url,
-                "prompt": {"type": "string", "description": "Question or instruction about the page content."}
+                "prompt": {"type": "string", "description": "Question or instruction about the page content."},
+                "offset": offset_schema("ask about")
             },
             "required": ["url", "prompt"],
             "additionalProperties": false
@@ -144,9 +162,13 @@ pub fn web_fetch() -> FunctionTool {
 /// Creates a web fetch tool.
 ///
 /// The tool GETs `url` (http and https only), reads at most `max_bytes` of the body, decodes it
-/// with the response charset, converts HTML and XML to markdown and truncates the result to
-/// `max_content_chars`. In markdown mode that is the result; in agentic mode a fresh analyst
-/// agent answers `prompt` from it. The request is cancelled with the call.
+/// with the response charset, converts HTML and XML to markdown and takes the window of at most
+/// `max_content_chars` starting at `offset`. In markdown mode that window is the result; in
+/// agentic mode a fresh analyst agent answers `prompt` from it. A truncated window ends with a
+/// marker giving its bounds, the total length and the `offset` of the next window. A body that
+/// contains NUL or largely fails to decode returns a marker such as
+/// `[binary image/png, 48,136 bytes; not shown]` instead, without the analyst. The request is
+/// cancelled with the call.
 ///
 /// ```
 /// use strands::vended_tools::web_fetch::{MakeWebFetchOptions, WebFetchMode, make_web_fetch};
@@ -209,11 +231,16 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
         WebFetchMode::Agentic => reader.string("prompt"),
         WebFetchMode::Markdown => None,
     };
+    let offset = reader.optional_integer("offset");
     reader.finish()?;
     let url = url.unwrap_or_default();
+    let offset = offset.unwrap_or_default();
     let signal = context.cancel_signal();
     if settings.mode == WebFetchMode::Markdown {
-        return page_content(settings, url, signal).await;
+        return Ok(match page_window(settings, url, offset, signal).await? {
+            Page::Window(window) => append_marker(&window, &window.text, true),
+            Page::Marker(marker) => marker,
+        });
     }
     let prompt = prompt.unwrap_or_default();
     if prompt.trim().is_empty() {
@@ -223,7 +250,12 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
         .model
         .clone()
         .unwrap_or_else(|| context.agent().aux_model().clone());
-    let content = page_content(settings, url, signal).await?;
+    let window = match page_window(settings, url, offset, signal).await? {
+        Page::Window(window) => window,
+        Page::Marker(marker) => return Ok(marker),
+    };
+    // The analyst sees the bounds only; the paging hint is for the calling agent.
+    let content = append_marker(&window, &window.text, false);
     let options = InvokeOptions {
         cancel_signal: Some(signal.clone()),
         invocation_context: InvocationContext::auxiliary(context.invocation_context()),
@@ -232,6 +264,7 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
     let invoke_prompt = format!("URL: {url}\n\nRequest: {prompt}\n\n--- Content ---\n{content}");
     analyze(model, invoke_prompt, options)
         .await
+        .map(|answer| append_marker(&window, &answer, true))
         .map_err(|error| ToolError::msg(format!("url=<{url}> | web fetch analyst failed: {error}")))
 }
 
@@ -254,41 +287,108 @@ async fn analyze(model: Arc<dyn Model>, prompt: String, options: InvokeOptions) 
         .collect())
 }
 
-async fn page_content(settings: &Settings, url: &str, signal: &CancelSignal) -> std::result::Result<String, ToolError> {
-    let (content_type, raw) = tokio::select! {
+/// A fetched page: the window of its extracted content, or a marker when the body is binary or
+/// undecodable.
+enum Page {
+    Window(ContentWindow),
+    Marker(String),
+}
+
+async fn page_window(
+    settings: &Settings,
+    url: &str,
+    offset: i64,
+    signal: &CancelSignal,
+) -> std::result::Result<Page, ToolError> {
+    let (content_type, raw, marker) = tokio::select! {
         fetched = fetch_once(&settings.client, url, settings.max_bytes) => fetched?,
         () = signal.cancelled() => return Err(ToolError::msg("Web fetch tool request cancelled")),
     };
+    if let Some(marker) = marker {
+        return Ok(Page::Marker(marker));
+    }
     let content_type = content_type.to_lowercase();
     let content = if content_type.contains("html") || content_type.contains("xml") {
         extract::html_to_markdown(&raw)
     } else {
         raw
     };
-    Ok(truncate(content, settings.max_content_chars))
+    select_window(&content, offset, settings.max_content_chars).map(Page::Window)
 }
 
-/// Cuts `content` to `max_chars` UTF-16 code units, keeping whole characters, and marks the cut.
-fn truncate(content: String, max_chars: usize) -> String {
-    if content.encode_utf16().count() <= max_chars {
-        return content;
-    }
+/// The slice of extracted content delivered for one call, with its bounds in UTF-16 code units.
+struct ContentWindow {
+    text: String,
+    offset: usize,
+    end: usize,
+    total: usize,
+}
+
+/// The window of at most `max_chars` UTF-16 code units of `content` from `offset`. A window keeps
+/// whole characters, and holds at least one so paging always advances. Fails when `offset` is
+/// negative or past the end of the content.
+fn select_window(content: &str, offset: i64, max_chars: usize) -> std::result::Result<ContentWindow, ToolError> {
+    let total = content.encode_utf16().count();
+    let Ok(offset) = usize::try_from(offset) else {
+        return Err(ToolError::msg(format!("offset must be non-negative, got {offset}")));
+    };
+    let limit = offset.saturating_add(max_chars);
+    let mut start = None;
+    let mut end = (content.len(), total);
     let mut units = 0;
-    let end = content
-        .char_indices()
-        .find(|(_, c)| {
-            units += c.len_utf16();
-            units > max_chars
-        })
-        .map_or(content.len(), |(index, _)| index);
-    format!("{}{TRUNCATED}", &content[..end])
+    for (index, c) in content.char_indices() {
+        if start.is_none() && units >= offset {
+            start = Some((index, units));
+        }
+        let next = units + c.len_utf16();
+        if next > limit && start.is_some_and(|(_, first)| first < units) {
+            end = (index, units);
+            break;
+        }
+        units = next;
+    }
+    // An offset inside the last character has no character to start from, like one past the end.
+    let (start_index, start_units) = match start {
+        Some(start) => start,
+        None if offset == 0 => (0, 0),
+        None => {
+            let bound = content.chars().next_back().map_or(total, |c| total - c.len_utf16() + 1);
+            return Err(ToolError::msg(format!(
+                "offset {offset} is past the end of the content ({total} characters); omit offset or pass a value below {bound}"
+            )));
+        }
+    };
+    Ok(ContentWindow {
+        text: content[start_index..end.0].to_owned(),
+        offset: start_units,
+        end: end.1,
+        total,
+    })
+}
+
+/// `text` with a truncation marker unless `window` is the whole content. The marker gives the
+/// window's bounds and the total; `with_hint` adds the next `offset` or the end of content.
+fn append_marker(window: &ContentWindow, text: &str, with_hint: bool) -> String {
+    if window.offset == 0 && window.end == window.total {
+        return text.to_owned();
+    }
+    let ContentWindow { offset, end, total, .. } = window;
+    let mut marker = format!("[content truncated: showing characters {offset}-{end} of {total}");
+    if with_hint {
+        if end < total {
+            marker.push_str(&format!("; pass offset={end} to read the next window"));
+        } else {
+            marker.push_str("; end of content");
+        }
+    }
+    format!("{text}\n\n{marker}]")
 }
 
 async fn fetch_once(
     client: &LazyClient,
     url: &str,
     max_bytes: usize,
-) -> std::result::Result<(String, String), ToolError> {
+) -> std::result::Result<(String, String, Option<String>), ToolError> {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return Err(ToolError::msg(format!("url=<{url}> | fetch failed: invalid URL")));
     };
@@ -332,7 +432,37 @@ async fn fetch_once(
         body.extend_from_slice(&chunk);
     }
     let text = decode(&body, &charset(&content_type));
-    Ok((content_type, text))
+    let marker = binary_marker(&content_type, &text, body.len());
+    Ok((content_type, text, marker))
+}
+
+/// A placeholder when the body contains NUL or largely fails to decode; `None` for text.
+fn binary_marker(content_type: &str, text: &str, size: usize) -> Option<String> {
+    let replaced = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
+    if !text.contains('\0') && replaced as f64 <= size as f64 * UNDECODABLE_RATIO {
+        return None;
+    }
+    let media_type = content_type.split(';').next().unwrap_or_default().trim().to_lowercase();
+    let kind = if media_type.starts_with("text/") {
+        "undecodable"
+    } else {
+        "binary"
+    };
+    let media_type = if media_type.is_empty() { "content" } else { &media_type };
+    Some(format!("[{kind} {media_type}, {} bytes; not shown]", grouped(size)))
+}
+
+/// `n` with comma thousands separators, as `toLocaleString('en-US')`.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The `charset` parameter of a content type, lowercased; `utf-8` when absent.
@@ -403,13 +533,10 @@ fn decode(bytes: &[u8], charset: &str) -> String {
             let big_endian = UTF_16BE_LABELS.contains(&label);
             let units: Vec<u16> = bytes
                 .chunks(2)
-                .map(|pair| {
-                    let pair = [pair[0], pair.get(1).copied().unwrap_or_default()];
-                    if big_endian {
-                        u16::from_be_bytes(pair)
-                    } else {
-                        u16::from_le_bytes(pair)
-                    }
+                .map(|pair| match *pair {
+                    [high, low] if big_endian => u16::from_be_bytes([high, low]),
+                    [low, high] => u16::from_le_bytes([low, high]),
+                    _ => 0xFFFD,
                 })
                 .collect();
             let text = String::from_utf16_lossy(&units);

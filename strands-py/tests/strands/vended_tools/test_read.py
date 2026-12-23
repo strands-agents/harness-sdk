@@ -50,6 +50,8 @@ class TestReadText:
         file_path.write_text("alpha\nbeta\n")
         out = await reader(path=str(file_path), tool_context=ctx)
         assert out == "     1\talpha\n     2\tbeta"
+        file_path.write_text("a\n\nb\n\n")
+        assert await reader(path=str(file_path), tool_context=ctx) == "     1\ta\n     2\t\n     3\tb\n     4\t"
 
     @pytest.mark.asyncio
     async def test_offset_and_limit_page_through_file(self, reader, ctx, tmp_path):
@@ -75,6 +77,8 @@ class TestReadText:
         file_path.write_text("alpha\nbeta\n")
         out = await reader(path=str(file_path), limit=2, tool_context=ctx)
         assert out == "     1\talpha\n     2\tbeta"
+        file_path.write_text("x\n" * 2000)
+        assert (await reader(path=str(file_path), tool_context=ctx)).endswith("\n  2000\tx")
 
     @pytest.mark.asyncio
     async def test_empty_file_reports_empty(self, reader, ctx, tmp_path):
@@ -242,7 +246,10 @@ class TestSizeCap:
     async def test_rejects_window_exceeding_max_bytes(self, reader, ctx, tmp_path):
         file_path = tmp_path / "big.txt"
         file_path.write_text("x" * (1_048_576 + 1))
-        with pytest.raises(ValueError, match=r"exceeding the 1048576-byte limit"):
+        with pytest.raises(ValueError, match=r"^Line 1 of .* exceeding the 1048576-byte limit, so read cannot return"):
+            await reader(path=str(file_path), tool_context=ctx)
+        file_path.write_text(("x" * 600_000 + "\n") * 2)
+        with pytest.raises(ValueError, match=r"\(2 lines\), exceeding the 1048576-byte limit. Reduce `limit`"):
             await reader(path=str(file_path), tool_context=ctx)
 
     @pytest.mark.asyncio

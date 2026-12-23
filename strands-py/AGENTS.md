@@ -209,7 +209,7 @@ Public/internal marking is a cross-SDK rule — see the [root AGENTS.md](../AGEN
   cause with `raise NewError(...) from original`.
 - **Model providers translate vendor errors into the SDK's typed exceptions.** A vendor SDK's context-window /
   token-overflow error becomes `ContextWindowOverflowException`; rate-limiting / throttling (HTTP 429) becomes
-  `ModelThrottledException`. Preserve the original with `raise ... from error`; never let a raw vendor exception escape
+  `ModelThrottledException`; a dropped or refused connection becomes `ModelNetworkException`. Preserve the original with `raise ... from error`; never let a raw vendor exception escape
   the provider boundary. Most providers already do this (see `openai.py`, `bedrock.py`, `anthropic.py`); match them when
   adding or touching one.
 

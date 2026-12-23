@@ -109,7 +109,7 @@ Set `cache_config` and Strands caches prompts for the backend LiteLLM routes to.
 
 | Backend | What `cache_config=CacheConfig()` does |
 |---|---|
-| Claude through `anthropic/`, `bedrock/` or `vertex_ai/` | Places cache points on the system prompt and the latest message, and on the tools when you set `tools_ttl`. LiteLLM translates them for the backend. |
+| Claude through `anthropic/`, `bedrock/` or `vertex_ai/` | Places cache points on the tools, the system prompt, and the latest message; `tools_ttl=False` leaves the tools out. LiteLLM translates them for the backend. |
 | OpenAI-family (`openai/`, `azure/`, ...) | Nothing extra: OpenAI caches repeated prefixes by itself. Strands sends `prompt_cache_key` to route requests to the same cache. |
 | Gemini | Nothing: Gemini caches repeated prefixes implicitly, and LiteLLM would turn a cache point into a billed cached-content resource. |
 

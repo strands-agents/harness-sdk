@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import importlib
 import importlib.metadata
@@ -5,6 +6,7 @@ import json
 import logging
 import mimetypes
 import re
+import threading
 import types
 import unittest.mock
 import warnings
@@ -16,6 +18,7 @@ import pytest
 
 import strands
 from strands.agent.agent_metadata import AgentMetadata
+from strands.event_loop.streaming import process_stream
 from strands.models import Model, ModelCapabilities, ModelInfo, ModelLimits, SummarizeResult
 from strands.models._model_info import _accepts_mime_type, lookup_model_info
 from strands.models._model_proxy import ModelProxy
@@ -158,21 +161,53 @@ def test__init__explicit_max_tokens_wins_over_the_model_info_output_limit(anthro
     assert model.format_request(messages)["max_tokens"] == 1
 
 
+_DEFAULT_MAX_TOKENS_WARNING = r"max_tokens=<64000> \| using default max_tokens, which is subject to change"
+
+
 @pytest.mark.parametrize(
     "model_id", ["unknown-model", "claude-mythos-preview"], ids=["unknown model", "listed model without a limit"]
 )
-def test__init__raises_without_max_tokens_when_the_model_info_has_no_output_limit(anthropic_client, model_id):
+def test__init__falls_back_to_the_default_max_tokens_when_the_model_info_has_no_output_limit(
+    anthropic_client, messages, model_id
+):
     _ = anthropic_client
 
-    with pytest.raises(ValueError, match=rf"model_id=<{model_id}> \| max_tokens is required"):
-        AnthropicModel(model_id=model_id)
+    with pytest.warns(UserWarning, match=_DEFAULT_MAX_TOKENS_WARNING):
+        model = AnthropicModel(model_id=model_id)
+
+    assert model.get_config()["max_tokens"] == 64_000
+    assert model.format_request(messages)["max_tokens"] == 64_000
 
 
-def test__init__raises_for_an_explicit_none_max_tokens(anthropic_client):
+def test__init__treats_an_explicit_none_max_tokens_as_unset(anthropic_client, messages):
     _ = anthropic_client
 
-    with pytest.raises(ValueError, match=r"max_tokens=<None> \| the Anthropic API requires max_tokens"):
-        AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=None)
+    model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=None)
+
+    assert model.get_config()["max_tokens"] == 128_000
+    assert model.format_request(messages)["max_tokens"] == 128_000
+
+
+def test__init__no_default_max_tokens_warning_when_the_model_info_has_a_limit(anthropic_client, captured_warnings):
+    _ = anthropic_client
+
+    AnthropicModel(model_id="claude-sonnet-4-6").get_config()
+
+    assert not [w for w in captured_warnings if "using default max_tokens" in str(w.message)]
+
+
+def test_default_max_tokens_warning_is_emitted_once_at_construction(anthropic_client, messages):
+    _ = anthropic_client
+
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("default")
+        for _ in range(2):
+            model = AnthropicModel(model_id="unknown-model")
+        model.get_config()
+        model.format_request(messages)
+        model.update_config(model_id="other-unknown-model")
+
+    assert len([w for w in captured if "using default max_tokens" in str(w.message)]) == 1
 
 
 def test_update_config_re_resolves_the_default_max_tokens(anthropic_client, messages):
@@ -185,23 +220,21 @@ def test_update_config_re_resolves_the_default_max_tokens(anthropic_client, mess
 
 
 @pytest.mark.parametrize(
-    ("model_config", "match"),
+    ("init_config", "model_config", "expected"),
     [
-        ({"model_id": "unknown-model"}, "max_tokens is required"),
-        ({"max_tokens": None}, r"max_tokens=<None>"),
+        ({}, {"model_id": "unknown-model"}, 64_000),
+        ({"max_tokens": 1}, {"max_tokens": None}, 128_000),
     ],
+    ids=["model info has no limit", "explicit none"],
 )
-def test_update_config_raises_and_leaves_the_config_unchanged(anthropic_client, messages, model_config, match):
+def test_update_config_falls_back_without_max_tokens(anthropic_client, messages, init_config, model_config, expected):
     _ = anthropic_client
-    model = AnthropicModel(model_id="claude-sonnet-4-6", params={"temperature": 0.5})
-    exp_config = model.get_config()
-    exp_request = model.format_request(messages)
+    model = AnthropicModel(model_id="claude-sonnet-4-6", **init_config)
 
-    with pytest.raises(ValueError, match=match):
-        model.update_config(**model_config)
+    model.update_config(**model_config)
 
-    assert model.get_config() == exp_config
-    assert model.format_request(messages) == exp_request
+    assert model.get_config()["max_tokens"] == expected
+    assert model.format_request(messages)["max_tokens"] == expected
 
 
 def test__init__uses_params_max_tokens_when_the_model_info_has_no_output_limit(anthropic_client, messages):
@@ -507,6 +540,34 @@ def test_format_request_with_system_prompt(model, messages, model_id, max_tokens
             {
                 "source": {
                     "data": "a,b\n1,2",
+                    "media_type": "text/plain",
+                    "type": "text",
+                },
+                "title": "test doc",
+                "type": "document",
+            },
+        ),
+        (
+            {
+                "document": {"format": "json", "name": "test doc", "source": {"bytes": b'{"city":"Tokyo"}'}},
+            },
+            {
+                "source": {
+                    "data": '{"city":"Tokyo"}',
+                    "media_type": "text/plain",
+                    "type": "text",
+                },
+                "title": "test doc",
+                "type": "document",
+            },
+        ),
+        (
+            {
+                "document": {"format": "xml", "name": "test doc", "source": {"bytes": b"<city>Tokyo</city>"}},
+            },
+            {
+                "source": {
+                    "data": "<city>Tokyo</city>",
                     "media_type": "text/plain",
                     "type": "text",
                 },
@@ -2223,6 +2284,8 @@ _SENDABLE = (
     "text/html",
     "text/markdown",
     "text/plain",
+    "application/json",
+    "application/xml",
 )
 
 
@@ -2234,6 +2297,16 @@ def test_model_info_keeps_only_the_listed_types_the_provider_sends(anthropic_cli
 
     assert model.model_info.capabilities.accepted_mime_types == _SENDABLE
     assert not _accepts_mime_type(model.model_info, _OFFICE_TYPES[1])
+
+
+def test_model_info_omits_text_document_aliases_when_plain_text_is_not_accepted(anthropic_client):
+    _ = anthropic_client
+    shared = ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("image/png",)))
+
+    with unittest.mock.patch.object(strands.models.anthropic, "lookup_model_info", return_value=shared):
+        accepted_mime_types = AnthropicModel(model_id="m1", max_tokens=1).model_info.capabilities.accepted_mime_types
+
+    assert accepted_mime_types == ("image/png",)
 
 
 @pytest.mark.parametrize("model_id", ["claude-sonnet-4-20250514", "claude-mythos-preview"])
@@ -2446,6 +2519,29 @@ class TestPromptCaching:
         assert [section for section, _, _ in breakpoints] == ["tools", "system", "system", "messages"]
         assert breakpoints[0][2] == {"type": "ephemeral", "ttl": "1h"}
 
+    def test_silently_drops_the_default_tools_point_over_the_limit(self, model, messages, tool_specs):
+        model.update_config(cache_config=CacheConfig())
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+
+        assert [section for section, _, _ in self._breakpoints(request)] == ["system", "system", "system", "messages"]
+
+    def test_warns_when_a_caller_point_on_an_earlier_server_tool_is_dropped(self, model, messages, tool_specs):
+        web_search = {"type": "web_search_20250305", "name": "web_search", "cache_control": {"type": "ephemeral"}}
+        web_fetch = {"type": "web_fetch_20250910", "name": "web_fetch"}
+        model.update_config(cache_config=CacheConfig(), anthropic_tools=[web_search, web_fetch])
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point]
+
+        with pytest.warns(UserWarning, match=re.escape("count=<1>, limit=<4> | dropped the earliest cache points")):
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+
+        assert [tool["name"] for tool in request["tools"] if "cache_control" in tool] == ["web_fetch"]
+
     def test_does_not_count_a_null_cache_control_as_a_cache_point(self, model):
         from strands.models.anthropic import _limit_cache_points
 
@@ -2551,13 +2647,14 @@ class TestPromptCaching:
 
         assert not any(bp[0] == "tools" for bp in breakpoints)
 
-    def test_tools_ttl_defaults_to_off(self, model, messages, tool_specs):
-        """tools_ttl defaults to None (unset), so cache_config alone does not cache the tools yet."""
+    def test_tools_are_cached_when_tools_ttl_is_unset(self, model, messages, tool_specs):
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h"))
 
         breakpoints = self._breakpoints(model.format_request(messages, tool_specs))
 
-        assert not any(bp[0] == "tools" for bp in breakpoints)
+        assert [bp for bp in breakpoints if bp[0] == "tools"] == [
+            ("tools", tool_specs[-1]["name"], {"type": "ephemeral", "ttl": "1h"})
+        ]
 
     def test_tools_ttl_takes_precedence_over_deprecated_cache_tools(self, model, messages, tool_specs):
         """An explicitly set tools_ttl wins over the deprecated cache_tools when both are set."""
@@ -2649,7 +2746,7 @@ class TestPromptCaching:
             {"role": "assistant", "content": [{"text": "two"}]},
             {"role": "user", "content": [{"text": "three"}]},
         ]
-        model.update_config(cache_config=CacheConfig(strategy="auto"))
+        model.update_config(cache_config=CacheConfig(strategy="auto", tools_ttl=False))
 
         request = model.format_request(messages, tool_specs)
 
@@ -4342,3 +4439,159 @@ async def test_count_tokens_counts_the_system_message_natively_with_the_beta(ant
         tools=[],
         extra_headers={"anthropic-beta": "mid-conversation-system-clear-at-2026-08-21"},
     )
+
+
+_HI = [{"role": "user", "content": [{"text": "hi"}]}]
+
+
+@pytest.mark.asyncio
+async def test_stream_already_cancelled_sends_no_request(anthropic_client, model, alist):
+    signal = threading.Event()
+    signal.set()
+
+    assert await alist(model.stream(_HI, cancel_signal=signal)) == []
+    anthropic_client.messages.stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_while_opening_ends_without_events(anthropic_client, model):
+    started = asyncio.Event()
+
+    class _Manager:
+        async def __aenter__(self):
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("the request should have been cancelled")
+
+        async def __aexit__(self, *_args):
+            raise AssertionError("enter did not complete")
+
+    anthropic_client.messages.stream.return_value = _Manager()
+    signal = threading.Event()
+
+    async def collect():
+        return [event async for event in model.stream(_HI, cancel_signal=signal)]
+
+    pending = asyncio.create_task(collect())
+    await started.wait()
+    signal.set()
+
+    assert await asyncio.wait_for(pending, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_between_events_closes_the_response(anthropic_client, model):
+    first = unittest.mock.Mock(type="message_start", model_dump=lambda: {"type": "message_start"})
+    exited = False
+
+    class _Stream:
+        def __init__(self):
+            self._sent = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._sent:
+                self._sent = True
+                return first
+            await asyncio.Event().wait()
+            raise AssertionError("the read should have been cancelled")
+
+        async def get_final_message(self):
+            raise AssertionError("the stream should have stopped")
+
+    class _Manager:
+        async def __aenter__(self):
+            return _Stream()
+
+        async def __aexit__(self, *_args):
+            nonlocal exited
+            exited = True
+
+    anthropic_client.messages.stream.return_value = _Manager()
+    signal = threading.Event()
+    generator = model.stream(_HI, cancel_signal=signal)
+    event = await generator.__anext__()
+    assert "messageStart" in event
+
+    pending = asyncio.create_task(generator.__anext__())
+    await asyncio.sleep(0)
+    signal.set()
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, 1)
+    assert exited
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_is_reported_as_cancelled(anthropic_client, model, alist):
+    started = asyncio.Event()
+
+    class _Manager:
+        async def __aenter__(self):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    anthropic_client.messages.stream.return_value = _Manager()
+    signal = threading.Event()
+
+    async def collect():
+        return await alist(process_stream(model.stream(_HI, cancel_signal=signal), cancel_signal=signal))
+
+    pending = asyncio.create_task(collect())
+    await started.wait()
+    signal.set()
+    events = await asyncio.wait_for(pending, 1)
+
+    assert events == [
+        {
+            "stop": (
+                "cancelled",
+                {"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+                {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0},
+                {"latencyMs": 0, "timeToFirstByteMs": 0},
+            )
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summarize_already_cancelled_sends_no_compaction_request(anthropic_client, caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.anthropic")
+    model = _compaction_model(anthropic_client)
+    signal = threading.Event()
+    signal.set()
+
+    result = await model.summarize(_HI, cancel_signal=signal)
+
+    assert result.content == []
+    assert "compaction request failed" not in caplog.text
+    anthropic_client.beta.messages.stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_summarize_cancel_during_compaction_is_not_a_failure(anthropic_client, caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.anthropic")
+    model = _compaction_model(anthropic_client)
+    started = asyncio.Event()
+
+    class _Manager:
+        async def __aenter__(self):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    anthropic_client.beta.messages.stream.return_value = _Manager()
+    signal = threading.Event()
+    pending = asyncio.create_task(model.summarize(_HI, cancel_signal=signal))
+    await started.wait()
+    signal.set()
+    result = await asyncio.wait_for(pending, 1)
+
+    assert result.content == []
+    assert "compaction request failed" not in caplog.text

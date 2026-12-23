@@ -149,10 +149,12 @@ impl Inner {
     }
 
     fn reduce_context(&self, messages: &mut Vec<Message>, overflow: bool) -> bool {
+        // Keep pinning on later reductions until the history holds `pin_first` messages.
         if let Some(count) = self.pin_first.filter(|count| *count > 0)
-            && !self.pin_first_applied.swap(true, Ordering::Relaxed)
+            && !self.pin_first_applied.load(Ordering::Relaxed)
         {
             apply_pin_first(messages, count);
+            self.pin_first_applied.store(messages.len() >= count, Ordering::Relaxed);
         }
 
         if overflow
