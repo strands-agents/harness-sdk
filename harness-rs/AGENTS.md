@@ -65,7 +65,8 @@ harness-rs/
 and the `strands_version` input are in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md#releasing).
 
 PR CI tests a harness-only change against the newest published `strands` from crates.io, as a user's build resolves it
-(Linux only; Windows runs after merge). A change that also touches `strands-rs/` (or the shared manifests) is gated on
-the repo's `strands`, and an allowed-to-fail job shows whether it also passes against the published one. The release
-tests against exactly the `strands` version the published harness will require. A harness change that needs unreleased
-SDK code therefore waits for an SDK release: land the SDK part first, or harness-only CI is red until the SDK ships.
+(Linux only; Windows runs after merge). A change that also touches `strands-rs/` or the root `Cargo.toml`/`Cargo.lock`
+(so any dependency bump) is gated on the repo's `strands`, and an allowed-to-fail job shows whether it also passes
+against the published one. The release tests against exactly the `strands` version the published harness will require. A
+harness change that needs unreleased SDK code therefore waits for an SDK release: land the SDK part first, or
+harness-only CI is red until the SDK ships.
