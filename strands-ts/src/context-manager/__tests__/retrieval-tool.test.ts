@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from '../retrieval-tool.js'
-import { Archive } from '../archive.js'
+import { Archive, parseArchiveKey } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { ImageBlock } from '../../types/media.js'
 import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import { offloadPlaceholder } from '../placeholder.js'
 import type { JSONValue } from '../../types/json.js'
 import type { SearchStrategy } from '../../storage/search/types.js'
+import type { Storage, StorageSearchResult } from '../../storage/storage.js'
 import type { ToolContext } from '../../tools/tool.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
@@ -683,7 +684,7 @@ describe('retrieval tool', () => {
       return new Message({ role: 'user', content: [block], trackingId: toolUseId })
     }
 
-    async function archiveWith(storage: InMemoryStorage): Promise<Archive> {
+    async function archiveWith(storage: Storage): Promise<Archive> {
       const archive = new Archive(storage, 'test-session', 'test-agent')
       const filler = Array.from({ length: 40 }, (_, index) => `row ${index}: nothing of note`)
       await archive.storeMessage(
@@ -745,26 +746,6 @@ describe('retrieval tool', () => {
         expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
         expect(result).toContain('41| db-replica-04 connection pool exhausted')
         expect(result).not.toContain('tool-b')
-      })
-
-      it('ranks the archive own entries rather than searching through the storage strategy', async () => {
-        // `Storage.search` takes no scope, so answering through it searches the whole backend: it reads
-        // every other session's entries, and a strategy holding its own host index binds that index to
-        // the archive, which breaks the next store to search the same storage. A strategy that cannot
-        // answer must not decide what a retrieval finds either.
-        const strategy: SearchStrategy = {
-          search: async () => {
-            throw new Error('ThrottlingException')
-          },
-        }
-        const storage = new InMemoryStorage({ searchStrategy: strategy })
-        using searchSpy = vi.spyOn(storage, 'search')
-        const archive = await archiveWith(storage)
-
-        const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
-
-        expect(searchSpy).not.toHaveBeenCalled()
-        expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
       })
 
       it('reads only this agent own entries', async () => {
@@ -886,6 +867,99 @@ describe('retrieval tool', () => {
         ])) as string
 
         expect(result).toContain('[ref: tool-a]')
+      })
+
+      describe('with a configured search strategy', () => {
+        /** A strategy that ranks whole references in the order given, and keeps the storage it was handed. */
+        function rankingStrategy(order: string[]): SearchStrategy<InMemoryStorage> & { scoped: InMemoryStorage[] } {
+          const scoped: InMemoryStorage[] = []
+          return {
+            scoped,
+            async search(storage: InMemoryStorage): Promise<StorageSearchResult[]> {
+              scoped.push(storage)
+              const keys = await storage.list('')
+              return order.flatMap((id, rank) =>
+                keys.filter((key) => key.startsWith(`${id}_`)).map((key) => ({ key, score: order.length - rank }))
+              )
+            },
+          }
+        }
+
+        it('orders the references the way the strategy ranked them', async () => {
+          const archive = await archiveWith(new InMemoryStorage(rankingStrategy(['tool-c', 'tool-a'])))
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          // Scoring the query locally puts tool-a first, so this order is the strategy's and nothing else.
+          expect(result.indexOf('[ref: tool-c]')).toBeLessThan(result.indexOf('[ref: tool-a]'))
+        })
+
+        it('hands the strategy a storage scoped to this agent own archive', async () => {
+          const strategy = rankingStrategy(['tool-a'])
+          const storage = new InMemoryStorage(strategy)
+          const mine = await archiveWith(storage)
+          const theirs = new Archive(storage, 'other-session', 'other-agent')
+          await theirs.storeMessage(toolResult('tool-theirs', 'db-replica-09 connection pool exhausted'))
+
+          await invoke(createRetrievalTool(mine), { query: 'connection pool exhausted' })
+
+          // Keys relative to the archive root, so an index built from them covers this archive alone.
+          const keys = await strategy.scoped[0]!.list('')
+          expect(keys).toContain('tool-a_0')
+          expect(keys.filter((key) => key.includes('other-'))).toStrictEqual([])
+        })
+
+        it('reads only the references the strategy ranked', async () => {
+          const storage = new InMemoryStorage(rankingStrategy(['tool-a']))
+          const archive = await archiveWith(storage)
+          using readSpy = vi.spyOn(storage, 'read')
+
+          await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })
+
+          // Asking an index is only worth it if the answer bounds the reads; a scan would read all three.
+          const ids = readSpy.mock.calls.map(([key]) => parseArchiveKey(key.split('/').at(-1)!)?.id)
+          expect([...new Set(ids)]).toStrictEqual(['tool-a'])
+        })
+
+        it('shows a reference the strategy ranked whose text lacks the query words', async () => {
+          const archive = await archiveWith(new InMemoryStorage(rankingStrategy(['tool-b'])))
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          // A vector index ranks on meaning, so the query's own words need not appear in what it ranked.
+          // Dropping it for that would throw away the hit the index was asked for.
+          expect(result).toContain('[ref: tool-b]')
+          expect(result).toContain('deploy finished, all checks green')
+        })
+
+        it('scans the archive when the backend has no search of its own', async () => {
+          const backing = new InMemoryStorage()
+          // A custom backend: no `namespace()`, so there is no scoped instance to hand a strategy.
+          const archive = await archiveWith({
+            write: (key, data) => backing.write(key, data),
+            read: (key) => backing.read(key),
+            delete: (key) => backing.delete(key),
+            list: (query: string) => backing.list(query),
+          })
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
+        })
+
+        it('scans the archive when the strategy cannot answer', async () => {
+          // A strategy already bound to another directory throws rather than returning nothing. The
+          // archive is still readable, so a lexically scored scan beats reporting that nothing matches.
+          const archive = await archiveWith(
+            new InMemoryStorage({
+              searchStrategy: { search: () => Promise.reject(new Error('dbPath already indexes another directory')) },
+            })
+          )
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
+        })
       })
 
       it('leaves out a message whose own text is in the window behind a marker for other messages', async () => {

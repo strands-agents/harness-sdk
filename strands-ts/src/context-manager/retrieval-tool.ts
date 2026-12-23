@@ -393,6 +393,8 @@ const REFERENCE_TITLE_ROOM = 80
 interface ArchiveReference {
   id: string
   keys: string[]
+  /** The score a storage search strategy gave it, when one ranked the references rather than a local scan. */
+  score?: number
 }
 
 /** A reference an archive-wide search matched: its text, and the sections of it to show, best-first. */
@@ -400,6 +402,8 @@ interface ReferenceMatch {
   id: string
   lines: string[]
   sections: MatchingSection[]
+  /** Carried from {@link ArchiveReference}, so a strategy's ranking survives the read. */
+  score?: number | undefined
 }
 
 /** The references an archive-wide search matched, capped at {@link MAX_SEARCH_REFERENCES}. */
@@ -493,11 +497,10 @@ function moreNote(total: number, shown: number): string {
 /**
  * The references whose content best answers `query`, with the best sections of each.
  *
- * Ranked over the archive's own listing rather than through the storage's `SearchStrategy`. `Storage.search`
- * takes no scope, so a consumer that owns a sub-tree can only search the whole backend and filter after —
- * which reads every other session's entries — or take a second backend-scoped instance, whose shared
- * strategy then binds a host index to the archive and breaks the next store to search that storage.
- * Scoping the contract is what makes a strategy usable here; until then this ranks what the archive lists.
+ * Ranked by the storage's own search strategy when it has one, which is what lets a BM25 or vector index
+ * answer this instead of a lexical scan, and which also means only the references it ranks are read.
+ * A storage with no strategy, or one that could not index the archive, leaves every reference to be read
+ * and scored locally.
  */
 async function queryMatches(
   archive: Archive,
@@ -507,9 +510,11 @@ async function queryMatches(
   inContext: ReadonlySet<string>
 ): Promise<ArchiveMatches> {
   const filter = pattern ? patternRegex(pattern) : undefined
-  const references = await archiveReferences(archive, inContext)
-  const sectionsOf = (lines: string[]): MatchingSection[] => matchingSections(lines, queryScorer(query), contextLines)
-  const found = await collectMatches(archive, references, sectionsOf, filter, byBestSection)
+  const ranked = await strategyReferences(archive, query, inContext)
+  const references = ranked ?? (await archiveReferences(archive, inContext))
+  const sectionsOf = (lines: string[]): MatchingSection[] =>
+    ranked ? rankedSections(lines, query, contextLines) : matchingSections(lines, queryScorer(query), contextLines)
+  const found = await collectMatches(archive, references, sectionsOf, filter, ranked ? byStrategyScore : byBestSection)
 
   return {
     matches: found.matches,
@@ -532,9 +537,9 @@ function emptyIntersection(query: string, pattern: string): string {
 /**
  * Every reference whose text matches `pattern`, the ones with the most matching passages first.
  *
- * This reads the whole archive: a regex cannot be pushed down to a search strategy, and narrowing the
- * candidates by a keyword search first would silently drop references the regex does match. On the
- * shipped backends it costs no more than a query, whose keyword fallback also reads every entry.
+ * This reads the whole archive, which a query need not: a regex cannot be pushed down to a search
+ * strategy, and narrowing the candidates by a keyword search first would silently drop references the
+ * regex does match.
  */
 async function patternMatches(
   archive: Archive,
@@ -572,9 +577,62 @@ function patternSections(lines: string[], regex: RegExp, contextLines: number): 
   return matchingSections(lines, score, contextLines, (start, end) => matchesUpTo[end + 1]! - matchesUpTo[start]!)
 }
 
+/**
+ * The references the storage's search strategy ranks for `query`, best-first, or null when it has no
+ * strategy to ask or the strategy could not answer.
+ *
+ * A strategy scores keys, while a reference is a group of them, so a reference takes its best key's score
+ * and is then read whole: a section needs the lines either side of a hit, and those can sit in a sibling
+ * key. The listing that groups them is one call, and only these references are read — which is the point
+ * of asking an index rather than scanning.
+ */
+async function strategyReferences(
+  archive: Archive,
+  query: string,
+  inContext: ReadonlySet<string>
+): Promise<ArchiveReference[] | null> {
+  const hits = await archive.search(query)
+  if (!hits) return null
+
+  const best = new Map<string, number>()
+  for (const hit of hits) {
+    const parsed = parseArchiveKey(hit.key)
+    if (!parsed) continue
+    best.set(parsed.id, Math.max(best.get(parsed.id) ?? 0, hit.score))
+  }
+  if (best.size === 0) return []
+
+  // Listed with the in-context ids already left out, so a hit on one is dropped by the join below.
+  const references = await archiveReferences(archive, inContext)
+  return references
+    .filter((reference) => best.has(reference.id))
+    .map((reference) => ({ ...reference, score: best.get(reference.id)! }))
+    .sort((left, right) => right.score - left.score)
+}
+
+/**
+ * The sections to show of a reference a strategy already ranked: the ones holding the query's own words,
+ * or its opening when none do.
+ *
+ * A strategy can rank a reference on meaning rather than wording — a vector index matching `auth failure`
+ * to `401 unauthorized` — so the query's tokens need not appear in the text it ranked. Dropping it for
+ * that would discard the hit the index was asked for, and its opening is what a relevance this code
+ * cannot localize can honestly point at.
+ */
+function rankedSections(lines: string[], query: string, contextLines: number): MatchingSection[] {
+  const sections = matchingSections(lines, queryScorer(query), contextLines)
+  if (sections.length > 0) return sections
+  return [{ start: 0, end: Math.min(lines.length - 1, 2 * contextLines), score: 0 }]
+}
+
 /** Ranks a reference by its best section, for a query whose scorer grades how well a passage answers it. */
 function byBestSection(left: ReferenceMatch, right: ReferenceMatch): number {
   return right.sections[0]!.score - left.sections[0]!.score
+}
+
+/** Ranks a reference by the score the storage's strategy gave it, for a search that strategy ranked. */
+function byStrategyScore(left: ReferenceMatch, right: ReferenceMatch): number {
+  return (right.score ?? 0) - (left.score ?? 0)
 }
 
 /** Ranks a reference by how many passages matched, for a pattern whose score counts lines, not relevance. */
@@ -607,7 +665,7 @@ async function collectMatches(
     found++
     // Trimmed as it goes rather than at the end, so the text of every match is never held at once.
     // The sort is stable, so equally ranked references stay in the order they came in.
-    matches.push({ id: reference.id, lines: sections.lines, sections: sections.kept })
+    matches.push({ id: reference.id, lines: sections.lines, sections: sections.kept, score: reference.score })
     matches.sort(rank)
     if (matches.length > MAX_SEARCH_REFERENCES) matches.pop()
   }
