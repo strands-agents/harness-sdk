@@ -69,3 +69,5 @@ PR CI tests every harness change against the newest published `strands` from cra
 `Cargo.toml`/`Cargo.lock` is tested against the repo's `strands` too, and must pass both. The release tests against
 exactly the `strands` version the published harness will require. A harness change that needs unreleased SDK code
 therefore lands in two PRs: the SDK part, then an SDK release, then the harness part.
+A breaking change to a `strands` API the harness uses takes one more step: add the new API next to the old one, release
+the SDK, move the harness to it, then remove the old API.
