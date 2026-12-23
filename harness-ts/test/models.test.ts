@@ -829,6 +829,8 @@ describe('default effort', () => {
     ['bedrock/global.anthropic.claude-opus-5-5', BEDROCK_CLAUDE, 'medium'],
     ['bedrock/us.anthropic.claude-opus-5-5-20260401-v1:0', BEDROCK_CLAUDE, 'medium'],
     ['bedrock/global.anthropic.claude-sonnet-5-5', BEDROCK_CLAUDE, 'medium'],
+    ['bedrock/global.anthropic.claude-opus-5-6', BEDROCK_CLAUDE, 'medium'],
+    ['bedrock/global.anthropic.claude-sonnet-5-6', BEDROCK_CLAUDE, 'medium'],
     ['bedrock/global.anthropic.claude-opus-4-7', BEDROCK_CLAUDE, 'xhigh'],
     ['bedrock/global.anthropic.claude-opus-9', BEDROCK_CLAUDE, 'high'],
     ['bedrock/openai.gpt-5.6-sol', BEDROCK_GPT, 'low'],

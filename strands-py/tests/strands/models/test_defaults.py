@@ -11,6 +11,7 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("claude-opus-4-6") == 1_000_000
         assert get_context_window_limit("claude-opus-4-5") == 200_000
         assert get_context_window_limit("claude-haiku-4-5") == 200_000
+        assert get_context_window_limit("claude-sonnet-4-20250514") == 200_000
 
     def test_known_bedrock_anthropic(self):
         assert get_context_window_limit("anthropic.claude-sonnet-4-6") == 1_000_000
@@ -19,6 +20,8 @@ class TestGetContextWindowLimit:
     def test_known_anthropic_current_generation(self):
         # Guards against the 1M-context 5.5 / 5.1 models resolving to None (#4692),
         # which silently disables proactive compression and reports a wrong utilization.
+        assert get_context_window_limit("claude-opus-5-6") == 1_000_000
+        assert get_context_window_limit("claude-sonnet-5-6") == 1_000_000
         assert get_context_window_limit("claude-sonnet-5-5") == 1_000_000
         assert get_context_window_limit("claude-opus-5-5") == 1_000_000
         assert get_context_window_limit("claude-fable-5-1") == 1_000_000
