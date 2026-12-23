@@ -40,6 +40,7 @@ from a2a.utils.errors import ServerError
 from ...agent.agent import Agent as SAAgent
 from ...agent.agent import AgentResult as SAAgentResult
 from ...session.session_manager import SessionManager
+from ...types._mime import _MEDIA_MIME_TYPES
 from ...types._snapshot import Snapshot
 from ...types.content import ContentBlock
 from ...types.interrupt import InterruptResponse, InterruptResponseContent
@@ -657,7 +658,7 @@ class StrandsA2AExecutor(AgentExecutor):
             return "unknown"
 
     def _get_file_format_from_mime_type(self, mime_type: str | None, file_type: str) -> str:
-        """Extract file format from MIME type using Python's mimetypes library.
+        """Extract file format from MIME type using the Strands media table, then Python's mimetypes.
 
         Args:
             mime_type: The MIME type of the file
@@ -673,6 +674,15 @@ class StrandsA2AExecutor(AgentExecutor):
 
         if file_type == "audio" and mime_type in self.AUDIO_FORMATS:
             return self.AUDIO_FORMATS[mime_type]
+
+        # Prefer the Strands format table, which is the inverse of the MIME types the A2A converters send.
+        # Python's mimetypes can map these to other extensions (e.g. application/xml -> .xsl).
+        known_formats = [fmt for fmt, mt in _MEDIA_MIME_TYPES.get(file_type, {}).items() if mt == mime_type]
+        if known_formats:
+            subtype = mime_type.rsplit("/", 1)[-1]
+            if subtype in known_formats:
+                return subtype
+            return known_formats[0]
 
         # Extract subtype from MIME type and check existing format mappings
         if "/" in mime_type:
