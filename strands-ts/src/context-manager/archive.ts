@@ -60,6 +60,22 @@ export function parseArchiveKey(key: string): ArchiveKey | null {
 }
 
 /**
+ * Use a caller-scoped view as the exact archive root when allowed; otherwise namespace per session and agent.
+ *
+ * Only views from the built-in `namespace()` carry {@link NAMESPACED}, so a custom backend's own
+ * `namespace()` view gets the per-agent prefix. Mirrors `strands-py`, where `_NamespacedStorage` is private.
+ */
+function resolveArchiveNamespace(
+  storage: Storage,
+  sessionId: string,
+  agentId: string,
+  customArchiveNamespace: boolean
+): Storage {
+  if (customArchiveNamespace && NAMESPACED in storage) return storage
+  return namespaceStorage(storage, `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`)
+}
+
+/**
  * Wraps a Storage backend with key management and content framing for the
  * ContextManager's L1 archive.
  *
@@ -74,32 +90,10 @@ export class Archive {
   readonly storageTypeName: string
 
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
-    const prefix = `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
     this._baseStorage = storage
     this._sessionId = sessionId
-
-    // A caller-scoped view is the exact archive root already. Only the built-in `namespace()` carries
-    // NAMESPACED, so a custom backend's own view still gets the per-agent prefix. Mirrors `strands-py`,
-    // where `_NamespacedStorage` is private.
-    const callerScoped = options?.customArchiveNamespace === true && NAMESPACED in storage
-    this._storage = callerScoped ? storage : namespaceStorage(storage, prefix)
-
+    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, options?.customArchiveNamespace ?? false)
     this.storageTypeName = storage.constructor.name || 'unknown'
-  }
-
-  /**
-   * This agent's archive root, which the retrieval tool searches through the storage's own strategy.
-   *
-   * Reads, writes and search all go through this one view. A second view from the backend's own
-   * `namespace()` would scope a search to the prefix, but it is a second instance sharing one strategy:
-   * a strategy holding its own host index binds to the first directory it indexes, so searching the
-   * archive would claim the index a store on the same storage needs, and write its index files inside
-   * the archive's own namespace. See {@link SearchStrategy.index}.
-   *
-   * @internal
-   */
-  get searchStorage(): Storage {
-    return this._storage
   }
 
   /**
@@ -319,7 +313,7 @@ export class Archive {
    * `context/...` layout.
    */
   async clearSession(): Promise<void> {
-    // The root is the storage itself only when the caller's own view was taken as the archive root.
+    // resolveArchiveNamespace returns the view itself only when it is the caller-scoped root.
     // Same identity check as `strands-py` (`self._storage is self._base_storage`).
     if (this._storage === this._baseStorage) {
       logger.debug(`session_id=<${this._sessionId}> | skipping archive deletion, archive is caller-scoped`)
