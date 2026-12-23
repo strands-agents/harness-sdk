@@ -73,11 +73,16 @@ Like the other two options, an open harness comes with tradeoffs. For one, it's 
 
 All three starting points we covered will get you a working agent. Where they differ is in how much of the harness you own once the agent is running, and how easy that harness is to change. Here is our guidance for what to reach for depending on your situation:
 
+{/* The wrapper keeps the table at the width of the text: only top-level tables widen. */}
+<div>
+
 | If the agent | Start with |
 | --- | --- |
 | Makes simple model calls, runs a fixed pipeline, or is a short script someone watches while it runs | The loop a coding agent writes, with no harness components |
 | Works within the models and settings a coding agent's harness offers | The coding agent's harness, in headless mode or through its SDK |
 | Runs unattended for other people, may change model providers, or needs its harness to work its own way | An open harness, from an open-source agent SDK |
+
+</div>
 
 In every one of those cases, remember that the coding agent is still doing the building. What changes is what it builds on. We already make this choice everywhere else in our stack. A coding agent *could* write an HTTP server in minutes, but we still build on web frameworks, because a framework carries years of production use that a new codebase doesn't have. We think agent harnesses are no different.
 
