@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 
 | | Count |
 |---|---|
-| TS spec files | 310 (245 unit, 65 integ) |
-| In-scope spec files | 218 |
+| TS spec files | 311 (246 unit, 65 integ) |
+| In-scope spec files | 219 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4635 (4587 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5659 |
+| TS cases in in-scope rows | 5613 (5331 unit, 282 integ) |
+| Ported cases | 4637 (4589 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5664 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -219,6 +219,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `anthropic/tests/caching.rs` and `rejects_a_conflicting_cache_config_passed_to_update_config` in
     `bedrock/tests/cache.rs`.
   - The Vercel rows are out of scope ([RFC: v0.1 providers](../../team/designs/0022-rust-sdk.md#decision-v01-providers))
+
+### `src/models/__tests__/bedrock-model-info.test.ts`
+
+- Rust tests: `strands/src/models/bedrock_model_info/tests.rs`
+- Ported / total: 1 / 1
+- Gaps: None
 
 ### `src/models/__tests__/bedrock.test.ts`
 
@@ -1235,7 +1241,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/anthropic/tests.rs`, `anthropic/tests/{formatting,caching,server_tools,summary}.rs`,
   `anthropic/bedrock.rs`, `anthropic/tests/deferred_tools.rs`
-- Ported / total: 212 / 247
+- Ported / total: 213 / 248
 - Gaps:
   - Not ported: "uses provided client instance", "throws when a provided client is combined with $name" and "accepts a
     provided client with an empty clientConfig" (no public client injection), "disables caching for an unknown

@@ -140,7 +140,7 @@ async fn appends_a_cache_point_to_a_string_system_prompt_with_cache_config() {
     assert_eq!(
         sent(cached(auto()), hello(), system("You are a helpful assistant")).await,
         json!({
-            "inferenceConfig": {"maxTokens": 128_000},
+            "inferenceConfig": {"maxTokens": 64_000},
             "modelId": "global.anthropic.claude-sonnet-4-6",
             "messages": [{"role": "user", "content": [{"text": "Hello"}, {"cachePoint": {"type": "default"}}]}],
             "system": [{"text": "You are a helpful assistant"}, {"cachePoint": {"type": "default"}}]
@@ -198,7 +198,7 @@ async fn adds_cache_point_after_tools_when_cache_config_enabled() {
     assert_eq!(
         sent(cached(auto()), hello(), tools_only()).await,
         json!({
-            "inferenceConfig": {"maxTokens": 128_000},
+            "inferenceConfig": {"maxTokens": 64_000},
             "modelId": "global.anthropic.claude-sonnet-4-6",
             "messages": [{"role": "user", "content": [{"text": "Hello"}, {"cachePoint": {"type": "default"}}]}],
             "toolConfig": {"tools": [
@@ -1279,7 +1279,7 @@ async fn handles_empty_array_system_prompt() {
     assert_eq!(
         request,
         json!({
-            "inferenceConfig": {"maxTokens": 128_000},
+            "inferenceConfig": {"maxTokens": 64_000},
             "modelId": "global.anthropic.claude-sonnet-4-6",
             "messages": [{"role": "user", "content": [{"text": "Hello"}]}]
         })

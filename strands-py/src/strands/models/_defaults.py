@@ -51,16 +51,19 @@ def resolve_config_metadata(config: _C, model_id: str) -> _C:
     return {**config, "context_window_limit": context_window}  # type: ignore[return-value]
 
 
-def resolve_max_tokens(config: Mapping[str, object], model_id: str) -> int | None:
+def resolve_max_tokens(
+    config: Mapping[str, object], model_id: str, provider_info: ModelInfo | None = None
+) -> int | None:
     """The ``max_tokens`` to send: the configured value, else the model info's output limit, else None.
 
     A ``max_tokens`` key in the config wins as is, so an explicit ``None`` opts out of the default. The
-    default is ``limits.max_output_tokens`` from the shared model info, with the ``model_info`` override
-    applied on top; a model the data does not know gets None.
+    default is ``limits.max_output_tokens`` from the shared model info, then provider-specific facts, with
+    the ``model_info`` override applied on top; a model the data does not know gets None.
 
     Args:
         config: The stored model config dict.
         model_id: The model ID to look up.
+        provider_info: Provider-specific facts that override the shared model info.
 
     Returns:
         The resolved ``max_tokens``, or None when neither the user nor the model info says.
@@ -69,4 +72,4 @@ def resolve_max_tokens(config: Mapping[str, object], model_id: str) -> int | Non
         return cast(int | None, config["max_tokens"])
 
     override = cast(ModelInfo | None, config.get("model_info"))
-    return ModelInfo.merge(lookup_model_info(model_id), override).limits.max_output_tokens
+    return ModelInfo.merge(lookup_model_info(model_id), provider_info, override).limits.max_output_tokens

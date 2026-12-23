@@ -663,29 +663,40 @@ def test_format_request_defaults_max_tokens_to_the_model_info_output_limit(bedro
     _ = bedrock_client
     model = BedrockModel(model_id="anthropic.claude-sonnet-4-6")
 
-    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000}
+    assert model.model_info.limits.max_output_tokens == 64_000
+    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 64_000}
 
 
 @pytest.mark.parametrize(
-    "model_id", ["us.anthropic.claude-sonnet-4-6", "us.openai.gpt-6.2-astra", "global.openai.gpt-6.2-sol"]
+    ("model_id", "exp_max_tokens"),
+    [
+        ("us.anthropic.claude-sonnet-4-6", 64_000),
+        ("us.openai.gpt-6.2-astra", 128_000),
+        ("global.openai.gpt-6.2-sol", 128_000),
+    ],
 )
-def test_format_request_defaults_max_tokens_for_a_cross_region_model_id(bedrock_client, messages, model_id):
+def test_format_request_defaults_max_tokens_for_a_cross_region_model_id(
+    bedrock_client, messages, model_id, exp_max_tokens
+):
     _ = bedrock_client
     model = BedrockModel(model_id=model_id)
 
-    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000}
+    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": exp_max_tokens}
 
 
 def test_format_request_defaults_max_tokens_for_the_default_model(bedrock_client, messages):
     _ = bedrock_client
 
-    assert BedrockModel().format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000}
+    assert BedrockModel().format_request(messages)["inferenceConfig"] == {"maxTokens": 64_000}
 
 
 def test_format_request_defaults_max_tokens_from_the_model_info_override(bedrock_client, messages):
     _ = bedrock_client
-    model = BedrockModel(model_id="m1", model_info=ModelInfo(limits=ModelLimits(max_output_tokens=2_000)))
+    model = BedrockModel(
+        model_id="anthropic.claude-sonnet-4-6", model_info=ModelInfo(limits=ModelLimits(max_output_tokens=2_000))
+    )
 
+    assert model.model_info.limits.max_output_tokens == 2_000
     assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 2_000}
 
 
@@ -718,7 +729,7 @@ def test_format_request_merges_additional_args_inference_config_over_the_default
         model_id="anthropic.claude-sonnet-4-6", additional_args={"inferenceConfig": {"stopSequences": ["ZZQXJ"]}}
     )
 
-    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000, "stopSequences": ["ZZQXJ"]}
+    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 64_000, "stopSequences": ["ZZQXJ"]}
 
 
 def test_format_request_additional_args_inference_config_keys_win_over_typed_options(bedrock_client, messages):
@@ -760,7 +771,7 @@ def test_format_request_does_not_cap_the_default_max_tokens_by_the_context_windo
                 "model_id": "anthropic.claude-sonnet-4-6",
                 "include_tool_result_status": "auto",
                 "context_window_limit": 1_000_000,
-                "max_tokens": 128_000,
+                "max_tokens": 64_000,
             },
         ),
         (

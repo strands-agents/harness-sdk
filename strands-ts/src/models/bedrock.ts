@@ -66,6 +66,7 @@ import {
   resolveMaxTokens,
   type ResolvedCacheSection,
 } from '../models/model.js'
+import { bedrockModelInfo } from './bedrock-model-info.js'
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
 import {
@@ -759,9 +760,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
-   * Turns `serverSideSummary` off, reports how Converse caches the model where that differs from the shared model
-   * info, and turns deferred tool loading off under `strictTools`; a `modelInfo` override still wins over all three.
-   * Strict mode needs each tool's full input schema, so it can't take a deferred tool as a stub.
+   * Turns `serverSideSummary` off, reports Bedrock-specific limits and Converse caching, and turns deferred tool
+   * loading off under `strictTools`; a `modelInfo` override still wins over all of them. Strict mode needs each tool's
+   * full input schema, so it can't take a deferred tool as a stub.
    */
   override get modelInfo(): ModelInfo {
     // Claude-signed reasoning is taken back on a Claude model ID, and on one that names no vendor (an application
@@ -777,6 +778,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         : undefined
     return ModelInfo.merge(
       info,
+      bedrockModelInfo(this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId),
       SERVER_SIDE_SUMMARY_OFF,
       this._takesGptCachePoints(info) ? undefined : bedrockCacheModelInfo(this.modelId ?? ''),
       { capabilities: { ...reasoning, acceptedMimeTypes: acceptedMimeTypesWithTextAliases } },
@@ -1011,7 +1013,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   getConfig(): BedrockModelConfig {
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId
     const config = resolveConfigMetadata(this._config, modelId)
-    const maxTokens = resolveMaxTokens(this._config, modelId)
+    const maxTokens = resolveMaxTokens(this._config, modelId, bedrockModelInfo(modelId))
     return maxTokens === undefined || config.maxTokens !== undefined ? config : { ...config, maxTokens }
   }
 

@@ -844,6 +844,25 @@ describe('AnthropicModel', () => {
       expect(body).toMatchObject({ anthropic_version: 'bedrock-2023-05-31', temperature: 0.2 })
     })
 
+    it('uses the Bedrock output limit with user overrides on top', async () => {
+      const client = bedrockClient()
+      const provider = new AnthropicModel({ client, modelId: 'claude-sonnet-4-6' })
+      expect(provider.getConfig().maxTokens).toBe(64_000)
+      expect(provider.modelInfo.limits?.maxOutputTokens).toBe(64_000)
+      expect((await sentBody(provider, client)).max_tokens).toBe(64_000)
+
+      const explicit = new AnthropicModel({ client: bedrockClient(), modelId: 'claude-sonnet-4-6', maxTokens: 1 })
+      expect(explicit.getConfig().maxTokens).toBe(1)
+
+      const overridden = new AnthropicModel({
+        client: bedrockClient(),
+        modelId: 'claude-sonnet-4-6',
+        modelInfo: { limits: { maxOutputTokens: 2_000 } },
+      })
+      expect(overridden.getConfig().maxTokens).toBe(2_000)
+      expect(overridden.modelInfo.limits?.maxOutputTokens).toBe(2_000)
+    })
+
     it('keeps an anthropic_version set in params', async () => {
       const client = bedrockClient()
       const body = await sentBody(

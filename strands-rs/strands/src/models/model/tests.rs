@@ -1569,14 +1569,33 @@ fn resolve_config_metadata_fills_the_context_window_from_the_model_info() {
 }
 
 #[test]
-fn resolve_max_tokens_prefers_the_config_then_the_model_info() {
-    let config = BaseModelConfig::builder().max_tokens(5).build();
-    assert_eq!(resolve_max_tokens(&config, "claude-sonnet-4-6"), Some(5));
+fn resolve_max_tokens_prefers_the_config_then_user_provider_and_shared_model_info() {
+    let provider = ModelInfo {
+        limits: ModelLimits::builder().max_output_tokens(64_000).build(),
+        ..ModelInfo::default()
+    };
+    let explicit = BaseModelConfig::builder().max_tokens(5).build();
     assert_eq!(
-        resolve_max_tokens(&BaseModelConfig::default(), "claude-sonnet-4-6"),
+        resolve_max_tokens(&explicit, "claude-sonnet-4-6", Some(&provider)),
+        Some(5)
+    );
+    let user = info_override(ModelInfo {
+        limits: ModelLimits::builder().max_output_tokens(2_000).build(),
+        ..ModelInfo::default()
+    });
+    assert_eq!(
+        resolve_max_tokens(&user, "claude-sonnet-4-6", Some(&provider)),
+        Some(2_000)
+    );
+    assert_eq!(
+        resolve_max_tokens(&BaseModelConfig::default(), "claude-sonnet-4-6", Some(&provider)),
+        Some(64_000)
+    );
+    assert_eq!(
+        resolve_max_tokens(&BaseModelConfig::default(), "claude-sonnet-4-6", None),
         Some(128_000)
     );
-    assert_eq!(resolve_max_tokens(&BaseModelConfig::default(), "unknown"), None);
+    assert_eq!(resolve_max_tokens(&BaseModelConfig::default(), "unknown", None), None);
 }
 
 #[test]

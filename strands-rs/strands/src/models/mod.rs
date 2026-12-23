@@ -7,6 +7,8 @@ pub mod anthropic;
 pub mod bedrock;
 #[cfg(feature = "bedrock")]
 mod bedrock_cache;
+#[cfg(feature = "bedrock")]
+mod bedrock_model_info;
 pub(crate) mod defaults;
 #[cfg(any(feature = "anthropic", feature = "openai"))]
 pub(crate) mod http;

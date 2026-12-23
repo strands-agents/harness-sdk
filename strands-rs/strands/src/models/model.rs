@@ -436,13 +436,21 @@ pub(crate) fn resolve_config_metadata(mut config: BaseModelConfig, model_id: &st
 }
 
 /// The `max_tokens` to send: the configured value, else the model's output ceiling from the
-/// shared model info with the override applied.
+/// shared model info, then provider-specific facts, with the user override applied on top.
 #[allow(dead_code, reason = "providers that need a max_tokens resolve it with this")]
-pub(crate) fn resolve_max_tokens(config: &BaseModelConfig, model_id: &str) -> Option<u64> {
+pub(crate) fn resolve_max_tokens(
+    config: &BaseModelConfig,
+    model_id: &str,
+    provider_info: Option<&ModelInfo>,
+) -> Option<u64> {
     config.max_tokens.or_else(|| {
-        ModelInfo::merge([Some(&lookup_model_info(model_id)), config.model_info.as_ref()])
-            .limits
-            .max_output_tokens
+        ModelInfo::merge([
+            Some(&lookup_model_info(model_id)),
+            provider_info,
+            config.model_info.as_ref(),
+        ])
+        .limits
+        .max_output_tokens
     })
 }
 

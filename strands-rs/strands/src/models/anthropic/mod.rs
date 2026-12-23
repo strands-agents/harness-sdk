@@ -64,6 +64,8 @@ use self::client::{
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
+#[cfg(feature = "bedrock")]
+use super::bedrock_model_info::bedrock_model_info as bedrock_provider_model_info;
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
 use super::http::{HttpError, RedactedHeaders, next_or_cancelled, read_env};
 use super::model_info::{accepts_mime_type, lookup_model_info};
@@ -113,8 +115,8 @@ pub struct AnthropicModelConfig {
     /// between versions.
     #[builder(into)]
     pub model_id: Option<String>,
-    /// Maximum tokens the model may generate. Defaults to the model's output ceiling from the
-    /// shared model info, else 64000; both can change between versions.
+    /// Maximum tokens the model may generate. Defaults to the resolved model info's output ceiling,
+    /// else 64000; both can change between versions.
     pub max_tokens: Option<u64>,
     /// Controls randomness in generation. API version 2026-10-21 rejects it.
     pub temperature: Option<f64>,
@@ -506,8 +508,8 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         .as_ref()
         .and_then(|params| params.get("max_tokens"))
         .and_then(JsonValue::as_u64);
-    if params_max_tokens.is_none() && resolve_max_tokens(&config.to_base(), model_id_of(&config)).is_none() {
-        warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
+    if params_max_tokens.is_none() && resolve_max_tokens(&config.to_base(), model_id_of(&config), None).is_none() {
+        warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config, false)));
     }
     Ok(config)
 }
@@ -575,27 +577,38 @@ fn model_id_of(config: &AnthropicModelConfig) -> &str {
     config.model_id.as_deref().unwrap_or(MODEL_DEFAULTS.anthropic.model_id)
 }
 
+/// The Bedrock facts for an Anthropic model routed through Bedrock Runtime.
+fn provider_model_info(model_id: &str, bedrock_runtime: bool) -> Option<ModelInfo> {
+    #[cfg(feature = "bedrock")]
+    if bedrock_runtime {
+        return bedrock_provider_model_info(model_id);
+    }
+    let _ = (model_id, bedrock_runtime);
+    None
+}
+
 /// The `max_tokens` to send: the configured value, else the model's output ceiling, else the
 /// fixed default. Resolved on each read so it follows a model id change.
-fn resolved_max_tokens(config: &AnthropicModelConfig) -> u64 {
-    resolve_max_tokens(&config.to_base(), model_id_of(config))
+fn resolved_max_tokens(config: &AnthropicModelConfig, bedrock_runtime: bool) -> u64 {
+    let provider = provider_model_info(model_id_of(config), bedrock_runtime);
+    resolve_max_tokens(&config.to_base(), model_id_of(config), provider.as_ref())
         .or(MODEL_DEFAULTS.anthropic.max_tokens)
         .unwrap_or(64_000)
 }
 
 /// The configuration with the values requests use filled in.
-fn resolve(config: &AnthropicModelConfig) -> AnthropicModelConfig {
+fn resolve(config: &AnthropicModelConfig, bedrock_runtime: bool) -> AnthropicModelConfig {
     let base = resolve_config_metadata(config.to_base(), model_id_of(config));
     AnthropicModelConfig {
         model_id: Some(model_id_of(config).to_owned()),
-        max_tokens: Some(resolved_max_tokens(config)),
+        max_tokens: Some(resolved_max_tokens(config, bedrock_runtime)),
         context_window_limit: base.context_window_limit,
         ..config.clone()
     }
 }
 
-/// The model info: the shared data and the base layers, temporary messages and native deferred
-/// tools back on for the models the shared data lists, and the user's override on top.
+/// The model info: the shared data and base layers, provider-specific limits, temporary messages
+/// and native deferred tools back on for the models the shared data lists, and the user's override on top.
 /// The media types this provider's formatter sends; it fails on any other media block.
 const SENDABLE_MIME_TYPES: [&str; 9] = [
     "image/png",
@@ -625,9 +638,10 @@ fn sendable_mime_types(shared: &ModelInfo) -> Vec<String> {
         .collect()
 }
 
-fn model_info_of(config: &AnthropicModelConfig) -> ModelInfo {
-    let resolved = resolve(config).to_base();
+fn model_info_of(config: &AnthropicModelConfig, bedrock_runtime: bool) -> ModelInfo {
+    let resolved = resolve(config, bedrock_runtime).to_base();
     let shared = lookup_model_info(model_id_of(config));
+    let provider_limits = provider_model_info(model_id_of(config), bedrock_runtime);
     let provider = ModelInfo {
         capabilities: ModelCapabilities {
             temporary_messages: shared.capabilities.temporary_messages,
@@ -641,6 +655,7 @@ fn model_info_of(config: &AnthropicModelConfig) -> ModelInfo {
     };
     ModelInfo::merge([
         Some(&base_model_info(&resolved)),
+        provider_limits.as_ref(),
         Some(&provider),
         config.model_info.as_ref(),
     ])
@@ -759,7 +774,7 @@ impl Inner {
     }
 
     fn resolved_config(&self) -> AnthropicModelConfig {
-        resolve(&self.config())
+        resolve(&self.config(), self.bedrock_runtime)
     }
 
     fn drops_stale_thinking(&self, config: &AnthropicModelConfig) -> bool {
@@ -773,12 +788,12 @@ impl Inner {
     fn formatter<'a>(&'a self, config: &'a AnthropicModelConfig) -> Formatter<'a> {
         Formatter {
             config,
-            model_info: model_info_of(config),
+            model_info: model_info_of(config, self.bedrock_runtime),
             api_version: self.api_version.as_ref(),
             bedrock_runtime: self.bedrock_runtime,
             drops_stale_thinking: self.drops_stale_thinking(config),
             client_betas: &self.client_betas,
-            max_tokens: resolved_max_tokens(config),
+            max_tokens: resolved_max_tokens(config, self.bedrock_runtime),
         }
     }
 
@@ -792,7 +807,7 @@ impl Inner {
             model_id,
             request.tool_choice.as_ref(),
             schema,
-            &model_info_of(&config),
+            &model_info_of(&config, self.bedrock_runtime),
         )
         .first()
         .copied()
@@ -1178,7 +1193,7 @@ impl Model for AnthropicModel {
     }
 
     fn model_info(&self) -> ModelInfo {
-        model_info_of(&self.inner.config())
+        model_info_of(&self.inner.config(), self.inner.bedrock_runtime)
     }
 
     /// Counts with the token counting API when `use_native_token_count` is on, falling back to

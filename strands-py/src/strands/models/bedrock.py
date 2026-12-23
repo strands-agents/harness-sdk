@@ -42,6 +42,7 @@ from ..types.exceptions import (
 )
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolSpec
+from ._bedrock_model_info import bedrock_model_info
 from ._cache_points import (
     MAX_CACHE_POINTS,
     SectionTTLs,
@@ -652,7 +653,7 @@ class BedrockModel(Model):
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Reports server-side summary as off, Converse caching, reasoning, and text document aliases.
+        """Reports Bedrock-specific limits, server-side summary, caching, reasoning, and text document aliases.
 
         Claude-signed reasoning is taken back on a Claude model id, and on a model id that names no vendor, such as an
         application inference profile ARN. Reasoning produced through such an id is not tagged, so it is not kept from
@@ -675,6 +676,7 @@ class BedrockModel(Model):
         )
         return ModelInfo.merge(
             info,
+            bedrock_model_info(str(self.config.get("model_id", ""))),
             SERVER_SIDE_SUMMARY_OFF,
             None
             if self._takes_gpt_cache_points(info)
@@ -767,7 +769,7 @@ class BedrockModel(Model):
         """
         model_id = self.config.get("model_id", "")
         config = resolve_config_metadata(self.config, model_id)
-        max_tokens = resolve_max_tokens(self.config, model_id)
+        max_tokens = resolve_max_tokens(self.config, model_id, bedrock_model_info(model_id))
         if max_tokens is None or "max_tokens" in config:
             return config
         return {**config, "max_tokens": max_tokens}

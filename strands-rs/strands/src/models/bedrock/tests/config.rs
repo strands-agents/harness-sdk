@@ -98,7 +98,7 @@ fn does_not_include_api_key_in_model_config() {
         .region("us-east-1")
         .api_key("br-test-key")
         .build();
-    let mut expected = config("global.anthropic.claude-sonnet-4-6", Some(128_000), Some(1_000_000));
+    let mut expected = config("global.anthropic.claude-sonnet-4-6", Some(64_000), Some(1_000_000));
     expected.temperature = Some(0.5);
     assert_eq!(model.config(), expected);
     assert!(!format!("{model:?}").contains("br-test-key"));
@@ -118,7 +118,7 @@ fn includes_context_window_limit_in_config_when_provided() {
     let (model, _) = provider(config("anthropic.claude-sonnet-4-6", None, Some(200_000)));
     assert_eq!(
         model.config(),
-        config("anthropic.claude-sonnet-4-6", Some(128_000), Some(200_000))
+        config("anthropic.claude-sonnet-4-6", Some(64_000), Some(200_000))
     );
 }
 
@@ -127,7 +127,7 @@ fn auto_populates_context_window_limit_from_model_id_lookup() {
     let (model, _) = provider(with_model_id("anthropic.claude-sonnet-4-6"));
     assert_eq!(
         model.config(),
-        config("anthropic.claude-sonnet-4-6", Some(128_000), Some(1_000_000))
+        config("anthropic.claude-sonnet-4-6", Some(64_000), Some(1_000_000))
     );
 }
 
@@ -136,7 +136,7 @@ fn auto_populates_context_window_limit_for_cross_region_model_ids() {
     let (model, _) = provider(with_model_id("us.anthropic.claude-sonnet-4-6"));
     assert_eq!(
         model.config(),
-        config("us.anthropic.claude-sonnet-4-6", Some(128_000), Some(1_000_000))
+        config("us.anthropic.claude-sonnet-4-6", Some(64_000), Some(1_000_000))
     );
 }
 
@@ -145,7 +145,7 @@ fn auto_populates_context_window_limit_for_default_model_id() {
     let (model, _) = provider(BedrockModelConfig::default());
     assert_eq!(
         model.config(),
-        config("global.anthropic.claude-sonnet-4-6", Some(128_000), Some(1_000_000))
+        config("global.anthropic.claude-sonnet-4-6", Some(64_000), Some(1_000_000))
     );
 }
 
@@ -164,7 +164,7 @@ fn does_not_override_explicit_context_window_limit() {
     let (model, _) = provider(config("anthropic.claude-sonnet-4-6", None, Some(100_000)));
     assert_eq!(
         model.config(),
-        config("anthropic.claude-sonnet-4-6", Some(128_000), Some(100_000))
+        config("anthropic.claude-sonnet-4-6", Some(64_000), Some(100_000))
     );
 }
 
@@ -424,12 +424,12 @@ async fn defaults_max_tokens_to_the_model_info_output_ceiling_for() {
         (
             "a listed model id",
             with_model_id("anthropic.claude-sonnet-4-6"),
-            128_000,
+            64_000,
         ),
         (
             "a cross-region model id",
             with_model_id("us.anthropic.claude-sonnet-4-6"),
-            128_000,
+            64_000,
         ),
         (
             "GPT-6.2 Astra on Bedrock",
@@ -441,7 +441,7 @@ async fn defaults_max_tokens_to_the_model_info_output_ceiling_for() {
             with_model_id("global.openai.gpt-6.2-sol"),
             128_000,
         ),
-        ("the SDK default model", BedrockModelConfig::default(), 128_000),
+        ("the SDK default model", BedrockModelConfig::default(), 64_000),
         (
             "an older Claude model",
             with_model_id("anthropic.claude-3-5-sonnet-20241022-v2:0"),
@@ -450,12 +450,15 @@ async fn defaults_max_tokens_to_the_model_info_output_ceiling_for() {
         (
             "an inference profile ARN",
             with_model_id("arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6"),
-            128_000,
+            64_000,
         ),
     ];
     for (name, config, max_tokens) in cases {
+        let (model, transport) = provider(config);
+        assert_eq!(model.model_info().limits.max_output_tokens, Some(max_tokens), "{name}");
+        run(&model, request(hello(), Options::default())).await;
         assert_eq!(
-            sent_inference_config(config).await,
+            transport.last()["inferenceConfig"],
             json!({"maxTokens": max_tokens}),
             "{name}"
         );
@@ -466,9 +469,12 @@ async fn defaults_max_tokens_to_the_model_info_output_ceiling_for() {
 async fn defaults_max_tokens_from_the_model_info_override() {
     let config = BedrockModelConfig {
         model_info: Some(limits(None, Some(2_000))),
-        ..with_model_id("m1")
+        ..with_model_id("anthropic.claude-sonnet-4-6")
     };
-    assert_eq!(sent_inference_config(config).await, json!({"maxTokens": 2_000}));
+    let (model, transport) = provider(config);
+    assert_eq!(model.model_info().limits.max_output_tokens, Some(2_000));
+    run(&model, request(hello(), Options::default())).await;
+    assert_eq!(transport.last()["inferenceConfig"], json!({"maxTokens": 2_000}));
 }
 
 #[tokio::test]
@@ -495,7 +501,7 @@ async fn merges_an_additional_args_inference_config_over_the_default_max_tokens(
     };
     assert_eq!(
         sent_inference_config(config).await,
-        json!({"maxTokens": 128_000, "stopSequences": ["ZZQXJ"]})
+        json!({"maxTokens": 64_000, "stopSequences": ["ZZQXJ"]})
     );
 }
 
@@ -558,8 +564,8 @@ async fn does_not_cap_the_default_max_tokens_by_the_context_window_for() {
 #[test]
 fn surfaces_the_default_max_tokens_in_get_config() {
     let (model, _) = provider(with_model_id("anthropic.claude-sonnet-4-6"));
-    assert_eq!(model.config().max_tokens, Some(128_000));
-    assert_eq!(model.get_config().max_tokens, Some(128_000));
+    assert_eq!(model.config().max_tokens, Some(64_000));
+    assert_eq!(model.get_config().max_tokens, Some(64_000));
 }
 
 #[test]
@@ -568,7 +574,7 @@ fn warns_once_when_max_tokens_is_defaulted() {
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("max_tokens=<128000> | using default max_tokens")),
+            .any(|warning| warning.contains("max_tokens=<64000> | using default max_tokens")),
         "{warnings:?}"
     );
 }

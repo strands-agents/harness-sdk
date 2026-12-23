@@ -388,7 +388,7 @@ describe('BedrockModel', () => {
       expect(config).toStrictEqual({
         modelId: 'global.anthropic.claude-sonnet-4-6',
         temperature: 0.5,
-        maxTokens: 128_000,
+        maxTokens: 64_000,
         contextWindowLimit: 1_000_000,
       })
     })
@@ -400,7 +400,7 @@ describe('BedrockModel', () => {
       })
       expect(provider.getConfig()).toStrictEqual({
         modelId: 'anthropic.claude-sonnet-4-6',
-        maxTokens: 128_000,
+        maxTokens: 64_000,
         contextWindowLimit: 200_000,
       })
     })
@@ -409,7 +409,7 @@ describe('BedrockModel', () => {
       const provider = new BedrockModel({ modelId: 'anthropic.claude-sonnet-4-6' })
       expect(provider.getConfig()).toStrictEqual({
         modelId: 'anthropic.claude-sonnet-4-6',
-        maxTokens: 128_000,
+        maxTokens: 64_000,
         contextWindowLimit: 1_000_000,
       })
     })
@@ -418,7 +418,7 @@ describe('BedrockModel', () => {
       const provider = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6' })
       expect(provider.getConfig()).toStrictEqual({
         modelId: 'us.anthropic.claude-sonnet-4-6',
-        maxTokens: 128_000,
+        maxTokens: 64_000,
         contextWindowLimit: 1_000_000,
       })
     })
@@ -427,7 +427,7 @@ describe('BedrockModel', () => {
       const provider = new BedrockModel()
       expect(provider.getConfig()).toStrictEqual({
         modelId: 'global.anthropic.claude-sonnet-4-6',
-        maxTokens: 128_000,
+        maxTokens: 64_000,
         contextWindowLimit: 1_000_000,
       })
     })
@@ -448,7 +448,7 @@ describe('BedrockModel', () => {
       })
       expect(provider.getConfig()).toStrictEqual({
         modelId: 'anthropic.claude-sonnet-4-6',
-        maxTokens: 128_000,
+        maxTokens: 64_000,
         contextWindowLimit: 100_000,
       })
     })
@@ -624,28 +624,33 @@ describe('BedrockModel', () => {
       const sentInferenceConfig = (): unknown => vi.mocked(ConverseStreamCommand).mock.lastCall?.[0].inferenceConfig
 
       it.each([
-        ['a listed model id', { modelId: 'anthropic.claude-sonnet-4-6' }, 128_000],
-        ['a cross-region model id', { modelId: 'us.anthropic.claude-sonnet-4-6' }, 128_000],
+        ['a listed model id', { modelId: 'anthropic.claude-sonnet-4-6' }, 64_000],
+        ['a cross-region model id', { modelId: 'us.anthropic.claude-sonnet-4-6' }, 64_000],
         ['GPT-6.2 Astra on Bedrock', { modelId: 'us.openai.gpt-6.2-astra' }, 128_000],
         ['GPT-6.2 Sol on Bedrock', { modelId: 'global.openai.gpt-6.2-sol' }, 128_000],
-        ['the SDK default model', {}, 128_000],
+        ['the SDK default model', {}, 64_000],
         ['an older Claude model', { modelId: 'anthropic.claude-3-5-sonnet-20241022-v2:0' }, 8192],
         [
           'an inference profile ARN',
           { modelId: 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6' },
-          128_000,
+          64_000,
         ],
       ])('defaults maxTokens to the model info output ceiling for %s', (_, config, maxTokens) => {
         const provider = new BedrockModel(config)
 
+        expect(provider.modelInfo.limits?.maxOutputTokens).toBe(maxTokens)
         collectIterator(provider.stream(messages))
 
         expect(sentInferenceConfig()).toStrictEqual({ maxTokens })
       })
 
       it('defaults maxTokens from the modelInfo override', () => {
-        const provider = new BedrockModel({ modelId: 'm1', modelInfo: { limits: { maxOutputTokens: 2_000 } } })
+        const provider = new BedrockModel({
+          modelId: 'anthropic.claude-sonnet-4-6',
+          modelInfo: { limits: { maxOutputTokens: 2_000 } },
+        })
 
+        expect(provider.modelInfo.limits?.maxOutputTokens).toBe(2_000)
         collectIterator(provider.stream(messages))
 
         expect(sentInferenceConfig()).toStrictEqual({ maxTokens: 2_000 })
@@ -677,7 +682,7 @@ describe('BedrockModel', () => {
 
         collectIterator(provider.stream(messages))
 
-        expect(sentInferenceConfig()).toStrictEqual({ maxTokens: 128_000, stopSequences: ['ZZQXJ'] })
+        expect(sentInferenceConfig()).toStrictEqual({ maxTokens: 64_000, stopSequences: ['ZZQXJ'] })
       })
 
       it('lets additionalArgs inferenceConfig keys win over the typed options', () => {
@@ -719,14 +724,14 @@ describe('BedrockModel', () => {
       })
 
       it('surfaces the default maxTokens in getConfig', () => {
-        expect(new BedrockModel({ modelId: 'anthropic.claude-sonnet-4-6' }).getConfig().maxTokens).toBe(128_000)
+        expect(new BedrockModel({ modelId: 'anthropic.claude-sonnet-4-6' }).getConfig().maxTokens).toBe(64_000)
       })
 
       it('warns once when maxTokens is defaulted', () => {
         new BedrockModel({ modelId: 'anthropic.claude-sonnet-4-6' })
         expect(warnOnce).toHaveBeenCalledWith(
           expect.objectContaining({ warn: expect.any(Function) }),
-          expect.stringContaining('max_tokens=<128000> | using default maxTokens')
+          expect.stringContaining('max_tokens=<64000> | using default maxTokens')
         )
       })
 
@@ -968,7 +973,7 @@ describe('BedrockModel', () => {
 
       // Verify ConverseStreamCommand was called with properly formatted request
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         messages: [
           {
             content: [
@@ -1009,7 +1014,7 @@ describe('BedrockModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: expect.any(String),
         messages: [{ role: 'user', content: [{ text: 'Hello' }] }],
       })
@@ -1417,7 +1422,7 @@ describe('BedrockModel', () => {
 
       // Verify ConverseStreamCommand was called with properly formatted request
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         messages: [
           {
             role: 'user',
@@ -1454,7 +1459,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         messages: [
           {
             role: 'assistant',
@@ -1537,7 +1542,7 @@ describe('BedrockModel', () => {
 
       // Verify ConverseStreamCommand was called with properly formatted request
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         messages: [
           {
             role: 'user',
@@ -1563,7 +1568,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         messages: [
           {
             role: 'user',
@@ -1590,7 +1595,7 @@ describe('BedrockModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         messages: [
           {
             role: 'user',
@@ -3390,7 +3395,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -3415,7 +3420,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -3441,7 +3446,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -3475,7 +3480,7 @@ describe('BedrockModel', () => {
 
       // Verify array is used as-is
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -3505,7 +3510,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5625,7 +5630,7 @@ describe('BedrockModel', () => {
 
       // Empty array should not set system field
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5654,7 +5659,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5696,7 +5701,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5737,7 +5742,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5776,7 +5781,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5945,7 +5950,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -5987,7 +5992,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-        inferenceConfig: { maxTokens: 128_000 },
+        inferenceConfig: { maxTokens: 64_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -6616,7 +6621,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-          inferenceConfig: { maxTokens: 128_000 },
+          inferenceConfig: { maxTokens: 64_000 },
           messages: [
             {
               content: [
@@ -6656,7 +6661,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
-          inferenceConfig: { maxTokens: 128_000 },
+          inferenceConfig: { maxTokens: 64_000 },
           messages: [
             {
               content: [

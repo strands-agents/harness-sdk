@@ -327,6 +327,8 @@ mod tests {
     use aws_sdk_bedrockruntime::types::error::{ModelStreamErrorException, ThrottlingException};
     use serde_json::json;
 
+    use crate::models::{Model, ModelInfo, ModelLimits};
+
     use super::*;
 
     fn body(bytes: &[u8]) -> JsonValue {
@@ -418,6 +420,43 @@ mod tests {
             &env,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn uses_the_bedrock_output_limit_with_user_overrides_on_top() {
+        let env = |_: &str| None;
+        let build =
+            |options| AnthropicModel::bedrock_with_env(options, AnthropicBedrockConfig::default(), &env).unwrap();
+        let model = build(
+            AnthropicModel::builder()
+                .model_id("global.anthropic.claude-sonnet-4-6")
+                .build_options(),
+        );
+        assert_eq!(model.config().max_tokens, Some(64_000));
+        assert_eq!(model.model_info().limits.max_output_tokens, Some(64_000));
+
+        let explicit = build(
+            AnthropicModel::builder()
+                .model_id("global.anthropic.claude-sonnet-4-6")
+                .max_tokens(1)
+                .build_options(),
+        );
+        assert_eq!(explicit.config().max_tokens, Some(1));
+
+        let overridden = build(
+            AnthropicModel::builder()
+                .model_id("global.anthropic.claude-sonnet-4-6")
+                .model_info(ModelInfo {
+                    limits: ModelLimits {
+                        max_output_tokens: Some(2_000),
+                        ..ModelLimits::default()
+                    },
+                    ..ModelInfo::default()
+                })
+                .build_options(),
+        );
+        assert_eq!(overridden.config().max_tokens, Some(2_000));
+        assert_eq!(overridden.model_info().limits.max_output_tokens, Some(2_000));
     }
 
     #[test]
