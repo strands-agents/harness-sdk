@@ -1,0 +1,9 @@
+name: TinyFish MCP
+description: Hosted MCP server giving Strands agents live web search, clean page extraction, goal-based browser automation, cloud browsers and page monitoring.
+integrationType: tool
+maintainedBy: partner
+languages:
+  python: {}
+github: https://github.com/tinyfish-io/tinyfish-cookbook
+docsUrl: https://github.com/tinyfish-io/tinyfish-cookbook/tree/main/strands-tinyfish-mcp
+addedDate: 2026-12-22
