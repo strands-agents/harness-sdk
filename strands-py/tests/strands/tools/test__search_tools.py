@@ -153,6 +153,24 @@ def test_search_tools_bounds_limit_from_1_to_20_in_its_input_schema():
     assert (limit["type"], limit["minimum"], limit["maximum"]) == ("integer", 1, 20)
 
 
+def test_search_tools_input_schema_offers_no_null_default_since_the_tool_rejects_null():
+    schema = create_search_tools(lambda agent: []).tool_spec["inputSchema"]["json"]
+
+    assert schema == {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Words to search the tools for."},
+            "names": {"type": "array", "items": {"type": "string"}, "description": "Exact names of tools to load."},
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "description": "Most tools a query loads; 5 by default, 20 at most.",
+            },
+        },
+    }
+
+
 def test_splits_names_into_words_as_strands_ts_does():
     # Expected values are what strands-ts's `words` returns for the same text.
     assert _words("getWeather HTTPServer2Go v2Api 一Abc aⅧb snake_case-kebab Straße") == [

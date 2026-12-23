@@ -182,8 +182,10 @@ def create_search_tools(
             "content": [{"toolReference": {"name": name}} for name in [*loaded, *found]],
         }
 
-    limit_schema = search_tools.tool_spec["inputSchema"]["json"]["properties"]["limit"]
-    limit_schema.update(minimum=1, maximum=_MAX_LIMIT)  # the decorator can't express it
+    properties = search_tools.tool_spec["inputSchema"]["json"]["properties"]
+    properties["limit"].update(minimum=1, maximum=_MAX_LIMIT)  # the decorator can't express it
+    for schema in properties.values():
+        schema.pop("default", None)  # a null default invites the null the tool rejects
     _SEARCH_TOOLS.add(search_tools)
     return search_tools
 
