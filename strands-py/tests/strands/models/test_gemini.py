@@ -1439,6 +1439,49 @@ async def test_stream_response_none_candidates(gemini_client, model, messages, a
     assert tru_chunks == exp_chunks
 
 
+@pytest.mark.parametrize(
+    ("block_reason", "exp_stop_reason"),
+    [
+        ("SAFETY", "guardrail_intervened"),
+        ("BLOCKLIST", "content_filtered"),
+        ("PROHIBITED_CONTENT", "content_filtered"),
+        ("IMAGE_SAFETY", "content_filtered"),
+        ("MODEL_ARMOR", "content_filtered"),
+        ("JAILBREAK", "content_filtered"),
+        ("OTHER", "content_filtered"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_response_blocked_prompt(
+    block_reason, exp_stop_reason, gemini_client, model, messages, agenerator, alist
+):
+    """A blocked prompt has no candidates, so its stop reason comes from the prompt feedback in the first chunk.
+
+    Regression test for https://github.com/strands-agents/harness-sdk/issues/7478.
+    """
+    gemini_client.aio.models.generate_content_stream.return_value = agenerator(
+        [
+            genai.types.GenerateContentResponse(
+                prompt_feedback=genai.types.GenerateContentResponsePromptFeedback(block_reason=block_reason),
+            ),
+            genai.types.GenerateContentResponse(
+                usage_metadata=genai.types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=1,
+                    total_token_count=1,
+                ),
+            ),
+        ]
+    )
+
+    tru_chunks = await alist(model.stream(messages))
+    exp_chunks = [
+        {"messageStart": {"role": "assistant"}},
+        {"messageStop": {"stopReason": exp_stop_reason}},
+        {"metadata": {"usage": {"inputTokens": 1, "outputTokens": 0, "totalTokens": 1}, "metrics": {"latencyMs": 0}}},
+    ]
+    assert tru_chunks == exp_chunks
+
+
 @pytest.mark.asyncio
 async def test_stream_response_empty_stream(gemini_client, model, messages, agenerator, alist):
     """Test that empty stream doesn't raise UnboundLocalError.
