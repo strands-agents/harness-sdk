@@ -12,13 +12,14 @@ from tests_integ.models import providers
 SMOKE_MODELS = [
     pytest.param(provider, model_id, expected_window, id=f"{provider.id}-{model_id}", marks=provider.mark)
     for provider, model_id, expected_window in [
+        (providers.anthropic, "claude-opus-5-6", 1_000_000),
+        (providers.anthropic, "claude-sonnet-5-6", 1_000_000),
         (providers.anthropic, "claude-opus-5-5", 1_000_000),
         (providers.anthropic, "claude-sonnet-5-5", 1_000_000),
         (providers.anthropic, "claude-haiku-5-5", 1_000_000),
         (providers.gemini, "gemini-4-neon", 1_048_576),
         (providers.gemini, "gemini-4-hydrogen", 1_048_576),
         (providers.gemini, "gemini-4-carbon", 1_048_576),
-        (providers.gemini, "gemini-4-argon", 1_048_576),
         (providers.gemini, "gemini-3.8-flash", 1_048_576),
         (providers.bedrock, "us.xai.grok-4.7", 524_288),
         (providers.bedrock, "mistral.mistral-large-3-675b-instruct", 256_000),
@@ -42,6 +43,8 @@ SMOKE_MODELS = [
 TOOL_USE_MARKS: dict[str, list[pytest.MarkDecorator]] = {
     # Bedrock serves some grok-4.7 turns in 20-120 s instead of about 1 s, which ran past the 90 s default timeout.
     "us.xai.grok-4.7": [pytest.mark.timeout(240), pytest.mark.flaky(reruns=2, reruns_delay=10)],
+    # mistral-large-4-0 sometimes ends the turn with a text answer instead of calling the echo tool.
+    "mistral-large-4-0": [pytest.mark.flaky(reruns=2, reruns_delay=10)],
 }
 
 TOOL_USE_MODELS = [

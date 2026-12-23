@@ -3,9 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use schemars::JsonSchema as SchemarsJsonSchema;
-
-use super::schema::{SchemaValidator, schema_for};
+use super::schema::SchemaValidator;
 use super::tool::{Tool, ToolContext, ToolStream};
 use crate::error::{Result, StructuredOutputError};
 use crate::types::{ContentBlock, JsonSchema, JsonValue, Message, ToolResultBlock, ToolResultContent, ToolSpec};
@@ -26,7 +24,7 @@ const INSTRUCTION: &str =
 /// violations, so the model can retry. The schema's top-level `description` is added to the tool
 /// description.
 #[derive(Clone)]
-pub struct StructuredOutputTool {
+pub(crate) struct StructuredOutputTool {
     spec: ToolSpec,
     validator: Arc<SchemaValidator>,
 }
@@ -37,7 +35,7 @@ impl StructuredOutputTool {
     /// # Errors
     ///
     /// When `schema` is not a valid JSON Schema.
-    pub fn new(schema: JsonSchema) -> Result<Self> {
+    pub(crate) fn new(schema: JsonSchema) -> Result<Self> {
         let validator = Arc::new(SchemaValidator::new(&schema)?);
         let description = match schema.get("description").and_then(JsonValue::as_str) {
             Some(description) => format!("{INSTRUCTION}\n<description>{description}</description>"),
@@ -45,15 +43,6 @@ impl StructuredOutputTool {
         };
         let spec = ToolSpec::new(STRUCTURED_OUTPUT_TOOL_NAME, description).with_input_schema(schema);
         Ok(Self { spec, validator })
-    }
-
-    /// Creates the tool for the normalized schema of `T`.
-    ///
-    /// # Errors
-    ///
-    /// When the generated schema does not compile.
-    pub fn for_type<T: SchemarsJsonSchema>() -> Result<Self> {
-        Self::new(schema_for::<T>())
     }
 
     /// Validates the text of an assistant message as structured output, for
@@ -64,7 +53,7 @@ impl StructuredOutputTool {
     ///
     /// [`StructuredOutputError`] when the text is not a JSON object, or the object does not
     /// validate (`Structured output failed validation: ...`).
-    pub fn result_from_text(&self, message: &Message) -> Result<JsonValue> {
+    pub(crate) fn result_from_text(&self, message: &Message) -> Result<JsonValue> {
         let text: String = message.content.iter().filter_map(ContentBlock::as_text).collect();
         let data = serde_json::from_str::<JsonValue>(&text)
             .ok()
@@ -122,7 +111,7 @@ mod tests {
     use super::*;
     use crate::Error;
     use crate::testing::tool_context;
-    use crate::tools::ToolOutcome;
+    use crate::tools::{ToolOutcome, schema_for};
     use crate::types::{ReasoningBlock, Role, ToolResultStatus, ToolUse};
 
     fn person_schema() -> JsonSchema {
@@ -177,7 +166,7 @@ mod tests {
         struct Person {
             name: String,
         }
-        let tool = StructuredOutputTool::for_type::<Person>().unwrap();
+        let tool = StructuredOutputTool::new(schema_for::<Person>()).unwrap();
         assert!(tool.description().ends_with("<description>A person.</description>"));
     }
 

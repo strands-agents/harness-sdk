@@ -106,16 +106,21 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
         expect(deltaEvents.length).toBeGreaterThan(0)
         expect(stopEvents.length).toBeGreaterThan(0)
 
-        const startIndex = events.findIndex((e) => e.type === 'modelContentBlockStartEvent')
-        const firstDeltaIndex = events.findIndex((e) => e.type === 'modelContentBlockDeltaEvent')
-        expect(startIndex).toBeLessThan(firstDeltaIndex)
-
-        const stopIndex = events.findIndex((e) => e.type === 'modelContentBlockStopEvent')
-        const lastDeltaIndex = events
-          .map((e, i) => (e.type === 'modelContentBlockDeltaEvent' ? i : -1))
-          .filter((i) => i !== -1)
-          .pop()!
-        expect(stopIndex).toBeGreaterThan(lastDeltaIndex)
+        // Gemini may close the answer text and then emit a signature-only reasoning block, so check
+        // that every delta falls inside an open block rather than assuming a single block.
+        let blockOpen = false
+        for (const event of events) {
+          if (event.type === 'modelContentBlockStartEvent') {
+            expect(blockOpen).toBe(false)
+            blockOpen = true
+          } else if (event.type === 'modelContentBlockDeltaEvent') {
+            expect(blockOpen).toBe(true)
+          } else if (event.type === 'modelContentBlockStopEvent') {
+            expect(blockOpen).toBe(true)
+            blockOpen = false
+          }
+        }
+        expect(blockOpen).toBe(false)
       })
     })
 

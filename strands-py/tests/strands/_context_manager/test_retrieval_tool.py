@@ -59,6 +59,18 @@ class TestRetrievalTool:
         assert "match" in _text(result)
 
     @pytest.mark.asyncio
+    async def test_no_match_keeps_pagination_notice(self, archive):
+        notice = "[Showing lines 1-20 of 4001. Use offset/limit to read more.]"
+        lines = "\n".join(f"line {index + 1}" for index in range(20)) + "\n" + notice
+        reference = await _store(archive, "tool-1", 0, {"text": lines})
+
+        result = await _invoke(archive, {"reference": reference, "pattern": "needle"})
+
+        assert result["status"] == "success"
+        assert _text(result).startswith("No matches found for pattern 'needle' (searched 21 lines).\n\n")
+        assert "only a window of the original output" in _text(result)
+
+    @pytest.mark.asyncio
     async def test_searches_with_no_surrounding_context(self, archive):
         lines = "\n".join(f"line {index + 1}: {'ERROR' if index % 3 == 0 else 'ok'}" for index in range(20))
         reference = await _store(archive, "tool-1", 0, {"text": lines})
@@ -290,6 +302,16 @@ class TestRemovedMessages:
 
         assert "[1 match for /ERROR/]" in _text(result)
         assert "> 2| beta ERROR" in _text(result)
+
+    @pytest.mark.asyncio
+    async def test_a_span_ending_in_a_window_notice_gets_no_note(self, archive):
+        notice = "[Showing lines 91-120 of 901. Use offset/limit to read more.]"
+        messages = [{"role": "user", "content": [{"text": "alpha"}]}, {"role": "user", "content": [{"text": notice}]}]
+        await _store(archive, "removed-m1", 0, messages)
+
+        result = await _invoke(archive, {"reference": "removed-m1", "pattern": "needle"})
+
+        assert _text(result) == "No matches found for pattern 'needle' (searched 2 lines)."
 
     @pytest.mark.asyncio
     async def test_returns_media_in_the_stored_messages_as_media_and_cuts_only_their_text(self, archive):

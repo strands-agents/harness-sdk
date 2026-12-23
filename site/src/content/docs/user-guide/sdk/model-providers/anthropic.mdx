@@ -100,7 +100,7 @@ The `client_args` configure the underlying Anthropic client. For a complete list
 </Tab>
 <Tab label="TypeScript">
 
-The `clientConfig` configures the underlying Anthropic client. You can also pass a pre-configured `client` instance directly (see [Custom Client](#custom-client)). For a complete list of available options, please refer to the [Anthropic TypeScript SDK docs](https://platform.claude.com/docs/en/api/sdks/typescript).
+The `clientConfig` configures the underlying Anthropic client. You can pass a pre-configured `client` instance instead (see [Custom Client](#custom-client)); combining it with `apiKey` or `clientConfig` throws an error. For a complete list of available options, please refer to the [Anthropic TypeScript SDK docs](https://platform.claude.com/docs/en/api/sdks/typescript).
 </Tab>
 <Tab label="Rust">
 
@@ -122,11 +122,11 @@ The `model_config` configures the underlying model selected for inference. The s
 
 |  Parameter | Description | Example | Options |
 |------------|-------------|---------|---------|
-| `max_tokens` | Maximum number of tokens to generate. Defaults to the model's output limit from the model info; required when that limit is unknown | `1028` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.max_tokens)
+| `max_tokens` | Maximum number of tokens to generate. Defaults to the model's output limit from the model info, else `64000` with a warning | `1028` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.max_tokens)
 | `model_id` | ID of a model to use | `claude-sonnet-5` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.model)
 | `params` | Additional pass-through parameters | `{"metadata": {"user_id": "u1"}}` | [reference](https://platform.claude.com/docs/en/api/messages/create)
 | `anthropic_tools` | [Built-in tools](#built-in-tools), appended to the agent's function tools | `[{"type": "web_search_20260318", "name": "web_search"}]` | [reference](https://platform.claude.com/docs/en/docs/agents-and-tools/tool-use/overview)
-| `cache_config` | Enables [prompt caching](#prompt-caching) on the system prompt and the conversation | `CacheConfig(ttl="1h")` | [reference](https://docs.claude.com/en/docs/build-with-claude/prompt-caching)
+| `cache_config` | Enables [prompt caching](#prompt-caching) on the tool definitions, the system prompt, and the conversation | `CacheConfig(ttl="1h")` | [reference](https://docs.claude.com/en/docs/build-with-claude/prompt-caching)
 | `cache_tools` | Caches the tool definitions (deprecated, use `cache_config` with `tools_ttl`) | `"default"` or `CacheToolsConfig(ttl="1h")` | [reference](https://docs.claude.com/en/docs/build-with-claude/prompt-caching)
 </Tab>
 <Tab label="TypeScript">
@@ -134,7 +134,7 @@ The `model_config` configures the underlying model selected for inference. The s
 |  Parameter | Description | Example | Options |
 |------------|-------------|---------|---------|
 | `modelId` | ID of a model to use | `'claude-sonnet-5'` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.model) |
-| `maxTokens` | Maximum tokens to generate | `1028` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.max_tokens) |
+| `maxTokens` | Maximum tokens to generate. Defaults to the model's output limit from the model info, else `64000` with a warning | `1028` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.max_tokens) |
 | `stopSequences` | Sequences that stop generation | `['END']` | [reference](https://platform.claude.com/docs/en/api/messages/create#create.stop_sequences) |
 | `params` | Additional pass-through parameters | `{ metadata: { user_id: 'u1' } }` | [reference](https://platform.claude.com/docs/en/api/messages/create) |
 | `anthropicTools` | [Built-in tools](#built-in-tools), appended to the agent's function tools | `[{ type: 'web_search_20260318', name: 'web_search' }]` | [reference](https://platform.claude.com/docs/en/docs/agents-and-tools/tool-use/overview) |
@@ -519,15 +519,14 @@ Cache activity is reported in the usage metrics, in the same fields Bedrock uses
 <Tabs>
 <Tab label="Python">
 
-`cache_config` caches the system prompt and the conversation; set `system_prompt_ttl=False`
-to leave the system prompt uncached, or a TTL string (`system_prompt_ttl="1h"`) to give it its
-own duration. `messages_ttl` works the same way for the conversation: `False` leaves it uncached,
-and a TTL string gives it its own duration. Add `tools_ttl` to the same `cache_config` to cache
-the tool definitions as well:
-a TTL string sets the duration, `True` uses the provider default. The model-level `cache_tools`
-parameter (and `CacheToolsConfig`) is deprecated in favor of `tools_ttl`; it still works, and
-unlike `tools_ttl` it caches the tool definitions on its own, without a `cache_config`. Passing
-a plain string (`"default"`) to `cache_tools` only switches it on: the value is not a TTL.
+`cache_config` caches the tool definitions, the system prompt, and the conversation; set
+`system_prompt_ttl=False` to leave the system prompt uncached, or a TTL string
+(`system_prompt_ttl="1h"`) to give it its own duration. `tools_ttl` and `messages_ttl` work the
+same way for the tool definitions and the conversation. The model-level `cache_tools` parameter
+(and `CacheToolsConfig`) is deprecated in favor of `tools_ttl`; it still works, decides tool
+caching while `tools_ttl` is unset, and unlike `tools_ttl` it caches the tool definitions on its
+own, without a `cache_config`. Passing a plain string (`"default"`) to `cache_tools` only switches
+it on: the value is not a TTL.
 
 `strategy` is ignored by this provider.
 </Tab>
@@ -566,8 +565,11 @@ Two constraints are specific to this API:
   automatic placement applies instead.
 - **Maximum of four cache points per request**, shared across the tool definitions, the
   system prompt, and the messages. Automatic placement uses one per part it caches, so
-  hand-placing several of your own alongside it can exceed the limit, and the API rejects
-  the request.
+  hand-placing several of your own alongside it can exceed the limit. In Python and
+  TypeScript, Strands then drops the earliest points and logs a warning. It always keeps
+  the last point ahead of the conversation, the last one in it, and the last point with a
+  1-hour TTL, so a 1-hour TTL you set is not lost. Each dropped point's content is still
+  cached by a later point.
 
 A prompt below the model's minimum cacheable length is not cached: if both cache metrics
 stay at zero, that is the likely cause. See

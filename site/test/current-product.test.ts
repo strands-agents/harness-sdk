@@ -90,13 +90,15 @@ describe('product identity wiring', () => {
 
     const decider = products.find((product) => product.label === 'Decider')
     expect(decider?.href).toBe('/decider/')
-    expect(decider?.docsHref).toBe('/docs/labs/strands-decider/overview/')
+    expect(decider?.docsHref).toBe('/docs/labs/strands-decider/quickstart/')
   })
 })
 
 describe('docs footer links', () => {
-  it('filters the changelog for a product and leaves site-wide links generic', () => {
-    expect(changelogHrefForProduct('/changelog/', 'box')).toBe('/changelog/?sdk=box')
+  it('links to the product changelog page and leaves site-wide links generic', () => {
+    expect(changelogHrefForProduct('/changelog/', 'box')).toBe('/changelog/box/')
+    expect(changelogHrefForProduct('/changelog/', 'sdk')).toBe('/changelog/sdk/')
+    expect(changelogHrefForProduct('/preview/changelog/', 'shell')).toBe('/preview/changelog/shell/')
     expect(changelogHrefForProduct('/changelog/', undefined)).toBe('/changelog/')
   })
 
@@ -119,7 +121,7 @@ describe('docs footer links', () => {
   })
 
   it('routes Decider issues to the strands-labs repository', () => {
-    const pageUrl = 'https://strandsagents.com/docs/labs/strands-decider/overview/'
+    const pageUrl = 'https://strandsagents.com/docs/labs/strands-decider/quickstart/'
     const url = new URL(documentationIssueHref(issueRepositoryForProduct('Decider'), pageUrl))
     expect(url.pathname).toBe('/strands-labs/strands-decider/issues/new')
     expect(url.searchParams.get('body')).toContain(pageUrl)

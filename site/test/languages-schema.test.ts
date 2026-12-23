@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { docsLanguagesSchema, docsLanguageSupportSchema, docsUnsupportedLanguagesSchema } from '../src/content.config'
-import { DEFAULT_DOC_LANGUAGES, sdkLanguageAvailability } from '../src/config/languages'
+import { DEFAULT_DOC_LANGUAGES, documentedSdkLanguages, sdkLanguageAvailability } from '../src/config/languages'
 
 describe('docsLanguagesSchema', () => {
   it('accepts a single language string', () => {
@@ -105,5 +105,19 @@ describe('sdkLanguageAvailability', () => {
 
   it('keeps unsupported status even when a counterpart route exists', () => {
     expect(sdkLanguageAvailability('rust', ['python'], ['rust'], true)).toBe('unsupported')
+  })
+})
+
+describe('documentedSdkLanguages', () => {
+  it('uses languages when given', () => {
+    expect(documentedSdkLanguages(['python'], ['TypeScript', 'Rust'])).toEqual(['python'])
+  })
+
+  it('drops unsupported languages from the defaults', () => {
+    expect(documentedSdkLanguages(undefined, 'Rust')).toEqual(['python', 'typescript'])
+  })
+
+  it('defaults to every language', () => {
+    expect(documentedSdkLanguages(undefined, undefined)).toEqual([...DEFAULT_DOC_LANGUAGES])
   })
 })

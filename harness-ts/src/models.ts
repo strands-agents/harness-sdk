@@ -65,6 +65,12 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 }
 
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
+const BEDROCK_GPT_NO_NONE_PREFIXES = [
+  'openai.gpt-6-astra',
+  'openai.gpt-6.1-sol',
+  'openai.gpt-6.2-astra',
+  'openai.gpt-6.2-sol',
+] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
 const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-', 'xai.grok-'] as const
 
@@ -96,6 +102,9 @@ const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 // Gemma 4 on Mantle only reasons at `high`.
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) / 6.3 Astra on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
   google: [
     ['gemini-4-neon', GOOGLE_XHIGH_LEVELS],
@@ -105,6 +114,12 @@ const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
     ['gemini-3.5-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_LEVELS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_LEVELS],
+  ],
+  openai: [
+    ['gpt-6-astra', OPENAI_GPT6_LEVELS],
+    ['gpt-6.1-sol', OPENAI_GPT6_LEVELS],
+    ['gpt-6.2-', OPENAI_GPT6_LEVELS],
+    ['gpt-6.3-astra', OPENAI_GPT6_LEVELS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
@@ -186,7 +201,7 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('openai.gpt-5.4') || family.startsWith('openai.gpt-5.5')) {
     return BEDROCK_GPT_NO_MAX_LEVELS
   }
-  if (family.startsWith('openai.gpt-6-astra') || family.startsWith('openai.gpt-6.1-sol')) {
+  if (BEDROCK_GPT_NO_NONE_PREFIXES.some((prefix) => family.startsWith(prefix))) {
     return BEDROCK_GPT_NO_NONE_LEVELS
   }
   if (isBedrockGpt(family)) {

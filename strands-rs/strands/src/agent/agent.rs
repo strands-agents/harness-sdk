@@ -710,7 +710,8 @@ impl Agent {
         self.local.model_state()
     }
 
-    /// The agent's tools.
+    /// The agent's tools. While the agent is idle, an MCP tool-list change shows here only after
+    /// the next model call, direct tool call or [`tool_registry_mut`](Self::tool_registry_mut).
     #[must_use]
     pub fn tool_registry(&self) -> &ToolRegistry {
         self.local.tool_registry()
@@ -718,10 +719,12 @@ impl Agent {
 
     /// The agent's tools, to add or remove some.
     pub fn tool_registry_mut(&mut self) -> &mut ToolRegistry {
+        self.mcp.apply_changes(self.local.tool_registry_mut());
         self.local.tool_registry_mut()
     }
 
-    /// The registered tools (`tools`).
+    /// The registered tools (`tools`). Like [`tool_registry`](Self::tool_registry), these can lag an
+    /// MCP tool-list change while the agent is idle.
     #[must_use]
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         self.local.tool_registry().list()
@@ -752,6 +755,12 @@ impl Agent {
 
     /// A handle that cancels the agent's current invocation (`agent.cancel`). Cancels while the
     /// agent is idle do nothing; the invocation in progress ends with `StopReason::Cancelled`.
+    ///
+    /// It also reports whether an invocation runs ([`CancelHandle::is_invoking`], `agent.isInvoking`).
+    /// Both live on the handle rather than on `Agent` because an invocation borrows the agent
+    /// mutably: no other code can call the agent while it runs, so `agent.is_invoking()` could only
+    /// ever return `false`. Clone the handle before invoking and read it from another task. Hooks and
+    /// tools read it through `event.agent().is_invoking()` and `ctx.agent().is_invoking()`.
     ///
     /// ```
     /// use strands::{Agent, CancelOptions};

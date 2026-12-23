@@ -202,6 +202,7 @@ def test_end_span_with_error(mock_span):
 
     mock_span.set_status.assert_called_once_with(StatusCode.ERROR, str(error))
     mock_span.record_exception.assert_called_once_with(error)
+    mock_span.set_attribute.assert_any_call("error.type", "Exception")
     mock_span.end.assert_called_once()
 
 
@@ -534,6 +535,7 @@ def test_end_model_invoke_span(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.server.time_to_first_token": 10,
             "gen_ai.server.request.duration": 20,
         }
@@ -565,6 +567,7 @@ def test_end_model_invoke_span_latest_conventions(mock_span, monkeypatch):
                 "gen_ai.usage.completion_tokens": 20,
                 "gen_ai.usage.output_tokens": 20,
                 "gen_ai.usage.total_tokens": 30,
+                "gen_ai.response.finish_reasons": ["end_turn"],
                 "gen_ai.server.time_to_first_token": 10,
                 "gen_ai.server.request.duration": 20,
             }
@@ -629,6 +632,49 @@ def test_end_model_invoke_span_latest_conventions_does_not_export_redacted_reaso
     output_messages = mock_span.add_event.call_args.kwargs["attributes"]["gen_ai.output.messages"]
     parts = json.loads(output_messages)[0]["parts"]
     assert parts == [{"type": "reasoningContent"}, {"type": "text", "content": "done"}]
+
+
+def test_end_model_invoke_span_stable_conventions_maps_reasoning_text_to_reasoning_part(mock_span):
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"text": "391"},
+        ],
+    }
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={
+            "finish_reason": "end_turn",
+            "message": json.dumps([{"type": "reasoning", "text": "Multiply 17 by 23."}, {"text": "391"}]),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "reasoning_content",
+    [
+        {"redactedContent": b"\x01\x02\x03"},
+        {"reasoningText": None},
+        {"reasoningText": {"text": "", "signature": "sig-secret"}},
+    ],
+)
+def test_end_model_invoke_span_stable_conventions_does_not_export_reasoning_without_text(mock_span, reasoning_content):
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"reasoningContent": reasoning_content}, {"text": "done"}]}
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={"finish_reason": "end_turn", "message": json.dumps([{"text": "done"}])},
+    )
 
 
 def test_start_tool_call_span(mock_tracer):
@@ -1121,6 +1167,31 @@ def test_end_event_loop_cycle_span_latest_conventions(mock_span, monkeypatch):
     mock_span.end.assert_called_once()
 
 
+def test_end_event_loop_cycle_span_stable_conventions_maps_reasoning_text_to_reasoning_part(mock_span):
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"toolUse": {"toolUseId": "calc-1", "name": "calc", "input": {"expression": "17 * 23"}}},
+        ],
+    }
+    tool_result_message = {
+        "role": "user",
+        "content": [{"toolResult": {"toolUseId": "calc-1", "status": "success", "content": [{"text": "391"}]}}],
+    }
+
+    tracer.end_event_loop_cycle_span(mock_span, message, tool_result_message)
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={
+            "message": json.dumps([{"type": "reasoning", "text": "Multiply 17 by 23."}, message["content"][1]]),
+            "tool.result": json.dumps(tool_result_message["content"]),
+        },
+    )
+
+
 def test_start_agent_span(mock_tracer):
     """Test starting an agent span."""
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
@@ -1509,6 +1580,7 @@ def test_end_model_invoke_span_with_cache_metrics(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.usage.cache_read.input_tokens": 5,
             "gen_ai.usage.cache_creation.input_tokens": 3,
             "gen_ai.usage.cache_read_input_tokens": 5,
@@ -1549,6 +1621,7 @@ def test_end_model_invoke_span_counts_disjoint_cache_tokens(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 58,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.usage.cache_read.input_tokens": 25,
             "gen_ai.usage.cache_creation.input_tokens": 3,
             "gen_ai.usage.cache_read_input_tokens": 25,
@@ -2224,6 +2297,7 @@ def test_end_model_invoke_span_langfuse_adds_attributes(mock_span, monkeypatch):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.server.time_to_first_token": 10,
             "gen_ai.server.request.duration": 20,
         }

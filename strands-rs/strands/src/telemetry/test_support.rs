@@ -8,20 +8,22 @@ use opentelemetry::{KeyValue, Value};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 use tracing::Metadata;
 use tracing::subscriber::DefaultGuard;
-use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, registry};
 
 use super::config::{BaggageProcessor, BaggageSpanProcessor, otel_layer};
+use crate::test_support::Captured;
 
 /// A second dispatcher keeps callsite interest from being cached as never enabled by another
 /// test's thread (see `crate::test_support`).
 static KEEP_INTEREST: LazyLock<tracing::Dispatch> = LazyLock::new(|| tracing::Dispatch::new(registry()));
 
-/// Records the spans finished on this thread until it drops.
+/// Records the spans finished and the warnings logged on this thread until it drops.
 pub(crate) struct SpanCapture {
     exporter: InMemorySpanExporter,
     provider: SdkTracerProvider,
+    logs: Captured,
     _guard: DefaultGuard,
 }
 
@@ -49,11 +51,20 @@ fn capture(keep: impl Fn(&Metadata<'_>) -> bool + Send + Sync + 'static, baggage
     }
     let provider = builder.with_simple_exporter(exporter.clone()).build();
     let layer = otel_layer(provider.tracer("test")).with_filter(filter_fn(move |metadata| keep(metadata)));
-    let guard = tracing::subscriber::set_default(registry().with(layer));
+    let logs = Captured::default();
+    let writer = logs.clone();
+    let log_layer = tracing_subscriber::fmt::layer()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_filter(LevelFilter::WARN);
+    let guard = tracing::subscriber::set_default(registry().with(layer).with(log_layer));
     tracing::callsite::rebuild_interest_cache();
     SpanCapture {
         exporter,
         provider,
+        logs,
         _guard: guard,
     }
 }
@@ -69,6 +80,16 @@ impl SpanCapture {
     pub(crate) fn reset(&self) {
         let _ = self.provider.force_flush();
         self.exporter.reset();
+    }
+
+    /// The warning messages logged so far.
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        self.logs
+            .text()
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("WARN "))
+            .map(|message| message.trim().to_owned())
+            .collect()
     }
 
     /// The finished spans with `name`.

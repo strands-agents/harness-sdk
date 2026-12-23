@@ -79,4 +79,24 @@ describe('writeLegacyRedirectPages', () => {
     expect(count).toBe(0)
     expect(fs.existsSync(path.join(outputDir, 'docs/old/index.html'))).toBe(false)
   })
+
+  it('serves the destination Markdown at a published legacy endpoint under a preview base', async () => {
+    const markdown = '# Strands Decider\n'
+    writePage(outputDir, 'decider/index.html', '<body><main>Strands Decider</main></body>')
+    fs.writeFileSync(path.join(outputDir, 'decider/index.md'), markdown)
+
+    await writeLegacyRedirectPages(outputDir, { '/docs/overview': '/pull-123/decider/' }, '/pull-123/', [
+      '/docs/overview',
+    ])
+
+    expect(fs.readFileSync(path.join(outputDir, 'docs/overview/index.md'), 'utf-8')).toBe(markdown)
+  })
+
+  it('links from a published Markdown endpoint to the relocated external page', async () => {
+    const target = 'https://example.com/designs/vision.md'
+
+    await writeLegacyRedirectPages(outputDir, { '/docs/images': target }, '/', ['/docs/images'])
+
+    expect(fs.readFileSync(path.join(outputDir, 'docs/images/index.md'), 'utf-8')).toContain(`<${target}>`)
+  })
 })

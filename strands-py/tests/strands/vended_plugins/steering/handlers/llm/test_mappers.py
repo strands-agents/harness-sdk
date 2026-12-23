@@ -1,7 +1,49 @@
 """Unit tests for LLM steering prompt mappers."""
 
+import pytest
+
 from strands.vended_plugins.steering.core.context import SteeringContext
-from strands.vended_plugins.steering.handlers.llm.mappers import _STEERING_PROMPT_TEMPLATE, DefaultPromptMapper
+from strands.vended_plugins.steering.handlers.llm.mappers import (
+    _STEERING_INSTRUCTIONS_TEMPLATE,
+    _STEERING_PROMPT_TEMPLATE,
+    DefaultPromptMapper,
+    _split_cacheable_instructions,
+)
+
+_TOOL_CALL_INSTRUCTIONS = _STEERING_INSTRUCTIONS_TEMPLATE.format(action_type="tool call", action_type_title="Tool Call")
+
+
+def test_split_cacheable_instructions_separates_the_per_call_data():
+    # guards against a steering prompt whose instructions cannot be cached apart from the ledger (#6356)
+    mapper = DefaultPromptMapper()
+    pending, done = SteeringContext(), SteeringContext()
+    pending.data.set("ledger", {"tool_calls": [{"status": "pending"}]})
+    done.data.set("ledger", {"tool_calls": [{"status": "success"}]})
+
+    tru_prompt = _split_cacheable_instructions(
+        mapper.create_steering_prompt(pending, tool_use={"name": "search", "input": {"q": "a"}})
+    )
+    later_prompt = _split_cacheable_instructions(
+        mapper.create_steering_prompt(done, tool_use={"name": "search", "input": {"q": "b"}})
+    )
+
+    exp_prompt = [
+        {"text": _TOOL_CALL_INSTRUCTIONS},
+        {
+            "text": "## Context\n\n<context>\n"
+            '{\n  "ledger": {\n    "tool_calls": [\n      {\n        "status": "pending"\n      }\n    ]\n  }\n}'
+            "\n</context>\n\n## Event to Evaluate\n\n<tool_call_data>\n"
+            '{\n  "name": "search",\n  "input": {\n    "q": "a"\n  }\n}'
+            "\n</tool_call_data>\n"
+        },
+    ]
+    assert tru_prompt == exp_prompt
+    assert later_prompt[0] == tru_prompt[0]
+
+
+@pytest.mark.parametrize("prompt", ["custom prompt", _TOOL_CALL_INSTRUCTIONS])
+def test_split_cacheable_instructions_returns_other_prompts_unchanged(prompt):
+    assert _split_cacheable_instructions(prompt) == prompt
 
 
 def test_create_steering_prompt_with_tool_use():

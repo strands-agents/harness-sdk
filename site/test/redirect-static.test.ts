@@ -114,6 +114,14 @@ describe('buildStaticRedirects', () => {
     expect(() => buildStaticRedirects(contentDir, '/', { 'docs/old/page': 'docs/new/missing' })).toThrow(/has no page/)
   })
 
+  it('registers a redirect to a generated SDK reference before its content exists', () => {
+    const redirects = buildStaticRedirects(contentDir, '/', {
+      'docs/old/hooks': 'docs/api/python/strands.hooks.events',
+    })
+
+    expect(redirects).toEqual({ '/docs/old/hooks': '/docs/api/python/strands.hooks.events/' })
+  })
+
   it('accepts a custom Astro page as a redirect target', () => {
     // Pages like integrations.astro are routable but live outside the docs
     // content collection; redirect rules must be able to target them so
@@ -199,6 +207,14 @@ describe('buildStaticRedirects', () => {
       '/docs/user-guide/box/guides/run-codex-cli': '/docs/user-guide/box/profiles/',
       '/docs/user-guide/box/guides/run-pi': '/docs/user-guide/box/profiles/',
       '/docs/user-guide/box/security/agent-and-tool-containment': '/docs/user-guide/box/security/',
+      '/docs/labs/strands-decider': '/decider/',
+      '/docs/labs/strands-decider/architecture':
+        'https://github.com/strands-labs/strands-decider/blob/main/designs/architecture.md',
+      '/docs/labs/strands-decider/images':
+        'https://github.com/strands-labs/strands-decider/blob/main/designs/images.md',
+      '/docs/labs/strands-decider/model-names':
+        'https://github.com/strands-labs/strands-decider/blob/main/designs/naming.md',
+      '/docs/labs/strands-decider/overview': '/decider/',
     })
     expect(Object.keys(redirects).length).toBeGreaterThan(0)
   })
