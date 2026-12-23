@@ -17,7 +17,6 @@ import type { Tool, ToolContext } from '../tools/tool.js'
 import { ToolStreamEvent } from '../tools/tool.js'
 import type { ToolUse } from '../tools/types.js'
 import type { Agent } from './agent.js'
-import { ConcurrentInvocationError } from '../errors.js'
 
 /**
  * Options for direct tool call execution.
@@ -26,8 +25,8 @@ export interface DirectToolCallOptions {
   /**
    * Whether to record this tool call in the agent's message history.
    * Defaults to `true`. Set to `false` to execute the tool without
-   * affecting conversation context. In the default `'throw'` mode, a recorded
-   * call made while the agent is invoking throws `ConcurrentInvocationError`.
+   * affecting conversation context. Only one direct call can record at a time.
+   * In the default `'throw'` mode a recorded call also excludes agent invocations.
    */
   recordDirectToolCall?: boolean
 }
@@ -206,16 +205,7 @@ export class ToolCaller {
   ): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
     const shouldRecord = options?.recordDirectToolCall ?? true
 
-    // If recording, check that the agent is not currently invoking
-    if (shouldRecord && this._agent.concurrentInvocationMode === 'throw' && this._agent.isInvoking) {
-      throw new ConcurrentInvocationError(
-        'Direct tool call cannot be made while the agent is in the middle of an invocation. ' +
-          'Set recordDirectToolCall: false to allow direct tool calls during agent invocation.'
-      )
-    }
-
-    // Counted as running so agent.cancel() reaches the tool through its cancelSignal.
-    const releaseDirectToolCall = this._agent._enterDirectToolCall()
+    const releaseDirectToolCall = this._agent._enterDirectToolCall(shouldRecord)
     try {
       // Resolve the tool via the registry's normalization (exact → hyphen → case-insensitive)
       const tool = this._agent.toolRegistry.resolve(name)

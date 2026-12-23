@@ -367,6 +367,7 @@
     "@smithy/fetch-http-handler": "^5.8.0",
     "@smithy/signature-v4": "^5.7.4",
     "@types/json-schema": "^7.0.15",
+    "es-toolkit": "^1.54.0",
     "uuid": "^14.0.3",
     "yaml": "^2.9.1"
   },

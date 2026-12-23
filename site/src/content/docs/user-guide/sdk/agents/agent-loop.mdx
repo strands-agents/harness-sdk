@@ -526,16 +526,22 @@ Sometimes more than one request targets the same agent instance at once: a retri
   </Tab>
   <Tab label="TypeScript">
 
-  To retry work on the same agent, pass the same string token to `invoke()` or `stream()`,
+  To retry work on the same agent, pass the same `idempotencyToken` to `invoke()` or `stream()`,
   for example `agent.invoke("Process order 1234", { idempotencyToken: "order-1234" })`.
-  While that request is running, a matching call receives its final result or error.
-  A duplicate stream yields only the final result event. If the original stream closes before producing
-  a result, waiting callers receive `IdempotencyAbortedError`. After the request ends, you can reuse its token.
+  Numbers, arrays, and plain objects compare by value. If you use a custom class instance as the token, reuse the same
+  instance for the retry.
+  While the request is running, a matching call receives its final result or error. The original invocation controls
+  cancellation. A waiting retry ignores its own `cancelSignal`.
+  Result hooks fire once for each successful caller. A duplicate stream yields only the final result event. If the original
+  stream closes before producing a result, waiting callers receive `IdempotencyAbortedError`. After the request ends,
+  you can reuse its token.
 
   By default (`concurrentInvocationMode: 'throw'`), any other overlapping call throws `ConcurrentInvocationError`.
+  You can also import `ConcurrentInvocationMode` from `@strands-agents/sdk` and use its `THROW` or `UNSAFE_REENTRANT` member.
   To allow calls to run at the same time, construct the agent with `new Agent({ concurrentInvocationMode: 'unsafeReentrant' })`.
   This mode ignores tokens. Overlapping calls share conversation history and cancellation state,
   so a call that starts while a cancelled call is still running starts cancelled.
+  In either mode, if an `AfterInvocationEvent` hook requests another pass after cancellation, that pass observes the same cancellation signal.
   Use separate agent instances for independent conversations.
   </Tab>
   <Tab label="Rust">
