@@ -64,9 +64,8 @@ harness-rs/
 `.github/workflows/release-harness-rs.yml`, separately from the SDK crates. The process, the placeholder `0.0.0` version
 and the `strands_version` input are in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md#releasing).
 
-PR CI tests a harness-only change against the newest published `strands` from crates.io, as a user's build resolves it
-(Linux only; Windows runs after merge). A change that also touches `strands-rs/` or the root `Cargo.toml`/`Cargo.lock`
-(so any dependency bump) is gated on the repo's `strands`, and an allowed-to-fail job shows whether it also passes
-against the published one. The release tests against exactly the `strands` version the published harness will require. A
-harness change that needs unreleased SDK code therefore waits for an SDK release: land the SDK part first, or
-harness-only CI is red until the SDK ships.
+PR CI tests every harness change against the newest published `strands` from crates.io, as a user's build resolves it
+(Linux only; Windows runs after merge). This check is required. A change that also touches `strands-rs/` or the root
+`Cargo.toml`/`Cargo.lock` is tested against the repo's `strands` too, and must pass both. The release tests against
+exactly the `strands` version the published harness will require. A harness change that needs unreleased SDK code
+therefore lands in two PRs: the SDK part, then an SDK release, then the harness part.

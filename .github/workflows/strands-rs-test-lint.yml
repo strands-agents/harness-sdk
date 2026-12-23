@@ -12,7 +12,7 @@ on:
         default: true
         type: boolean
       test-harness:
-        description: Run the strands-harness tests too. PR CI turns this off when only the harness changed; it is tested against the published `strands` instead.
+        description: Run the strands-harness tests too. PR CI turns this off when the SDK source is unchanged; the harness is then tested against the published `strands` only.
         required: false
         default: true
         type: boolean

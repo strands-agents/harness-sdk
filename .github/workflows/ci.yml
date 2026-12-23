@@ -85,8 +85,8 @@ jobs:
               - 'clippy.toml'
               - '.github/workflows/strands-rs-*'
               - '.github/workflows/ci.yml'
-            # A harness-only change tests the harness against the published `strands`; any of
-            # strands-rs-src tests it against the repo's `strands` instead.
+            # A harness change is tested against the published `strands`. If it also changes SDK source
+            # (strands-rs-src), the `rust` job tests it against the repo's `strands` too, so it needs both.
             harness-rs:
               - 'harness-rs/**/!(*.md)'
               - '.github/workflows/harness-rs-*'
@@ -96,8 +96,6 @@ jobs:
               - 'shared/model-info.json'
               - 'Cargo.toml'
               - 'Cargo.lock'
-              - 'rust-toolchain.toml'
-              - '.github/workflows/strands-rs-*'
             # TS sources and packages strands-rs/conformance/generate.ts writes the Rust fixtures from. On their
             # own they run only the Rust "Conformance fixtures" job, not the Rust build and tests.
             rust-ts-fixtures:
@@ -247,20 +245,7 @@ jobs:
   harness-rust:
     name: Harness Rust
     needs: detect-changes
-    if: needs.detect-changes.outputs.harness-rs == 'true' && needs.detect-changes.outputs.strands-rs-src != 'true'
-    uses: ./.github/workflows/harness-rs-test-lint.yml
-    permissions:
-      contents: read
-    with:
-      ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      strands-version: latest
-
-  # A change to both crates is gated on the repo's `strands`; this shows whether the harness part also works against
-  # the published one, i.e. whether it can be released before the SDK. Allowed to fail.
-  harness-rust-published:
-    name: Harness Rust (published strands)
-    needs: detect-changes
-    if: needs.detect-changes.outputs.harness-rs == 'true' && needs.detect-changes.outputs.strands-rs-src == 'true'
+    if: needs.detect-changes.outputs.harness-rs == 'true'
     uses: ./.github/workflows/harness-rs-test-lint.yml
     permissions:
       contents: read
@@ -392,7 +377,6 @@ jobs:
         harness-typescript,
         rust,
         harness-rust,
-        harness-rust-published,
         cli,
         cli-tui-integration,
         cli-package,
@@ -406,6 +390,5 @@ jobs:
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, harness-rust, harness-rust-published, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
-          allowed-failures: harness-rust-published
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, harness-rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
           jobs: ${{ toJSON(needs) }}

@@ -51,7 +51,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$STRANDS_VERSION" = latest ]; then
-            STRANDS_VERSION=$(curl -sSf https://index.crates.io/st/ra/strands | jq -r 'select(.yanked | not).vers' \
+            STRANDS_VERSION=$(curl -sSf --retry 3 --retry-all-errors -A "strands-agents/harness-sdk CI" \
+              https://index.crates.io/st/ra/strands | jq -r 'select(.yanked | not).vers' \
               | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
           fi
           if ! [[ "$STRANDS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
