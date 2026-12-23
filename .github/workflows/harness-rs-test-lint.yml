@@ -6,6 +6,11 @@ on:
       ref:
         required: true
         type: string
+      strands-version:
+        description: Published `strands` to test against (`latest` for the newest release). Empty uses the repo's.
+        required: false
+        default: ''
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,6 +26,8 @@ jobs:
         include:
           - { os: strands-agents_ubuntu-latest_4-core, name: Test and Lint }
     timeout-minutes: 45
+    env:
+      SKIP: ${{ inputs.strands-version != '' && '--skip model_info::tests::matches_each_id_to_the_same_entry_as_the_sdk' || '' }}
     permissions:
       contents: read
     steps:
@@ -35,11 +42,39 @@ jobs:
         run: |
           rustup toolchain install  # from rust-toolchain.toml
 
+      # Swaps the path to strands-rs/strands for an exact crates.io version, the one a user's build can resolve.
+      - name: Use published strands
+        if: inputs.strands-version != ''
+        shell: bash
+        env:
+          STRANDS_VERSION: ${{ inputs.strands-version }}
+        run: |
+          set -euo pipefail
+          if [ "$STRANDS_VERSION" = latest ]; then
+            STRANDS_VERSION=$(curl -sSf https://index.crates.io/st/ra/strands | jq -r 'select(.yanked | not).vers' \
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+          fi
+          if ! [[ "$STRANDS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::strands version '$STRANDS_VERSION' is not bare semver."
+            exit 1
+          fi
+          sed -i -E "s|^strands = \{ path = \"strands-rs/strands\", version = \"[^\"]*\"|strands = { version = \"=$STRANDS_VERSION\"|" Cargo.toml
+          if ! grep -q "^strands = { version = \"=$STRANDS_VERSION\"" Cargo.toml; then
+            echo "::error::could not point the strands dependency in Cargo.toml at '$STRANDS_VERSION'."
+            exit 1
+          fi
+          echo "Testing against published strands $STRANDS_VERSION" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Clippy
         run: cargo clippy -p strands-harness --all-targets --all-features -- -D warnings
 
+      # Against a published `strands`, skip the check that its model table equals the repo's shared/model-info.json:
+      # that only holds until model info changes after the SDK release.
       - name: Test
-        run: cargo test -p strands-harness --all-features --no-fail-fast
+        run: cargo test -p strands-harness --all-features --no-fail-fast -- ${{ env.SKIP }}
+
+      - name: Test (no default features)
+        run: cargo test -p strands-harness --no-default-features --no-fail-fast -- ${{ env.SKIP }}
 
       - name: Docs
         shell: bash
