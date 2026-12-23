@@ -30,6 +30,7 @@ import {
 import { zodSchemaToJsonSchema } from '../tools/zod-utils.js'
 import { loaderFor, loaderListing, SEARCH_TOOLS_TOOL_NAME, withToolListing } from '../tools/search-tools.js'
 import type { ToolSpec } from '../tools/types.js'
+import { bedrockModelInfo } from './bedrock-model-info.js'
 import { acceptsMimeType, lookupModelInfo, ModelInfo } from './model-info.js'
 import { withToolReferenceText } from './tool-references.js'
 import { Message, ServerToolBlock, SummaryBlock } from '../types/messages.js'
@@ -634,6 +635,7 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
 export class AnthropicModel extends Model<AnthropicModelConfig> {
   private _config: AnthropicModelConfig
   private _client: AnthropicMessagesClient
+  private _bedrockRuntime: boolean
   private _staleThinking = new Set<string>()
   private _clientBetas: string[]
   // Unknown for an injected client, which may not be this SDK's `Anthropic` (e.g. a Bedrock or Vertex client).
@@ -652,6 +654,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       modelId: MODEL_DEFAULTS.anthropic.modelId,
       ...modelConfig,
     }
+    this._bedrockRuntime = client !== undefined && isBedrockRuntimeClient(client)
 
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
     if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
@@ -663,7 +666,11 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     // Warn only on the fixed fallback, not when the model info supplies the limit.
     if (
       paramsMaxTokens(this._config) === undefined &&
-      resolveMaxTokens(this._config, this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId) === undefined
+      resolveMaxTokens(
+        this._config,
+        this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId,
+        this._providerModelInfo()
+      ) === undefined
     ) {
       warnOnce(logger, defaultMaxTokensWarningMessage(MODEL_DEFAULTS.anthropic.maxTokens))
     }
@@ -680,9 +687,15 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
   }
 
+  /** Bedrock-specific model facts, only when this client calls Bedrock Runtime. */
+  private _providerModelInfo(): ModelInfo | undefined {
+    const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
+    return this._bedrockRuntime ? bedrockModelInfo(modelId) : undefined
+  }
+
   /**
-   * Turns temporary messages and native deferred tools back on for the models the shared model info lists, and narrows
-   * the accepted media types to those this provider sends.
+   * Reports Bedrock-specific limits when routed there, turns temporary messages and native deferred tools back on for
+   * the models the shared model info lists, and narrows the accepted media types to those this provider sends.
    */
   override get modelInfo(): ModelInfo {
     const shared = lookupModelInfo(this.modelId ?? '')
@@ -692,6 +705,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     const acceptedMimeTypes = [...SENDABLE_MIME_TYPES.filter((type) => acceptsMimeType(shared, type)), ...asText]
     return ModelInfo.merge(
       super.modelInfo,
+      this._providerModelInfo(),
       {
         capabilities: {
           temporaryMessages: capabilities.temporaryMessages,
@@ -727,7 +741,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     const fromParams = paramsMaxTokens(this._config)
     if (fromParams !== undefined) return fromParams
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
-    return resolveMaxTokens(this._config, modelId) ?? MODEL_DEFAULTS.anthropic.maxTokens
+    return resolveMaxTokens(this._config, modelId, this._providerModelInfo()) ?? MODEL_DEFAULTS.anthropic.maxTokens
   }
 
   /**

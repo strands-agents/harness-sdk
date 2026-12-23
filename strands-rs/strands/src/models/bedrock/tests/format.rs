@@ -99,7 +99,7 @@ async fn formats_tool_result_messages() {
     assert_eq!(
         transport.last(),
         json!({
-            "inferenceConfig": {"maxTokens": 128_000},
+            "inferenceConfig": {"maxTokens": 64_000},
             "messages": [{"content": [{"toolResult": {
                 "content": [{"text": "Result: 8"}, {"json": {"hello": "world"}}],
                 "status": "success",
@@ -122,7 +122,7 @@ async fn skips_unknown_blocks() {
     assert_eq!(
         transport.last(),
         json!({
-            "inferenceConfig": {"maxTokens": 128_000},
+            "inferenceConfig": {"maxTokens": 64_000},
             "modelId": "global.anthropic.claude-sonnet-4-6",
             "messages": [{"role": "user", "content": [{"text": "Hello"}]}]
         })
@@ -524,7 +524,7 @@ async fn formats_reasoning_messages_properly() {
     assert_eq!(
         transport.last(),
         json!({
-            "inferenceConfig": {"maxTokens": 128_000},
+            "inferenceConfig": {"maxTokens": 64_000},
             "messages": [{"role": "user", "content": [
                 {"reasoningContent": {"reasoningText": {"signature": "World", "text": "Hello"}}},
                 {"reasoningContent": {"redactedContent": "AA=="}}
@@ -1236,7 +1236,7 @@ mod blocks {
         assert_eq!(
             status_request(config, ToolResultStatus::Success).await,
             json!({
-                "inferenceConfig": {"maxTokens": 128_000},
+                "inferenceConfig": {"maxTokens": 64_000},
                 "messages": [{"content": [{"toolResult": {"content": [{"text": "Result"}], "status": "success", "toolUseId": "tool-123"}}], "role": "user"}],
                 "toolConfig": noop_tool_config(),
                 "modelId": "global.anthropic.claude-sonnet-4-6"

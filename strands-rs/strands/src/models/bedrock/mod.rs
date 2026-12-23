@@ -42,11 +42,10 @@ use self::format::{FormatOptions, Formatter};
 use self::parse::{StreamState, map_converse_output};
 use self::transport::{BedrockError, BedrockTransport, ChunkStream, SdkTransport};
 use super::bedrock_cache::bedrock_cache_model_info;
+use super::bedrock_model_info::bedrock_model_info as bedrock_provider_model_info;
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
 use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountTokensOptions, Model, ModelRequest};
-use super::model::{
-    base_model_info, estimate_tokens, resolve_cache_sections, resolve_config_metadata, resolve_max_tokens,
-};
+use super::model::{base_model_info, estimate_tokens, resolve_cache_sections, resolve_config_metadata};
 use super::model_info::{
     DeferredToolLoading, ModelCapabilities, ModelInfo, accepts_mime_type, server_side_summary_off,
 };
@@ -206,8 +205,8 @@ pub struct BedrockModelConfig {
     /// `global.anthropic.claude-sonnet-4-6`.
     #[builder(into)]
     pub model_id: Option<String>,
-    /// Maximum number of tokens to generate. Default: the model's output ceiling from the shared
-    /// model info when known, otherwise unset so Bedrock's per-model default applies.
+    /// Maximum number of tokens to generate. Default: the resolved model info's output ceiling
+    /// when known, otherwise unset so Bedrock's per-model default applies.
     pub max_tokens: Option<u64>,
     /// Controls randomness in generation.
     pub temperature: Option<f64>,
@@ -709,8 +708,8 @@ pub(crate) fn default_bedrock_model() -> Arc<dyn Model> {
     Arc::new(BedrockModel::default())
 }
 
-/// The warnings a new provider logs once: the default model id, and a `max_tokens` that comes
-/// from the shared model info rather than the user (through `max_tokens` or `model_info`).
+/// The warnings a new provider logs once: the default model id, and a resolved `max_tokens` that
+/// does not come from the user (through `max_tokens` or `model_info`).
 fn construction_warnings(config: &BedrockModelConfig) -> Vec<String> {
     let mut warnings = Vec::new();
     if config.model_id.is_none() {
@@ -730,7 +729,9 @@ fn construction_warnings(config: &BedrockModelConfig) -> Vec<String> {
 fn resolve_config(raw: &BedrockModelConfig) -> BedrockModelConfig {
     let model_id = raw.model_id_or_default().to_owned();
     let base = raw.to_base();
-    let max_tokens = resolve_max_tokens(&base, &model_id);
+    let max_tokens = raw
+        .max_tokens
+        .or_else(|| bedrock_model_info(raw).limits.max_output_tokens);
     let resolved = resolve_config_metadata(base, &model_id);
     let mut config = raw.clone();
     config.model_id = Some(model_id);
@@ -739,8 +740,8 @@ fn resolve_config(raw: &BedrockModelConfig) -> BedrockModelConfig {
     config
 }
 
-/// Bedrock's model info: the shared info, server-side summary off, how Converse caches the model,
-/// the document MIME types it sends as text, and the user's override on top.
+/// Bedrock's model info: the shared info, Bedrock-specific limits, server-side summary off, how
+/// Converse caches the model, the document MIME types it sends as text, and the user's override on top.
 fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
     let mut base = config.to_base();
     base.model_id
@@ -767,6 +768,7 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
         },
         ..ModelInfo::default()
     });
+    let provider = bedrock_provider_model_info(config.model_id_or_default());
     let caching = bedrock_cache_model_info(config.model_id_or_default());
     // Claude-signed reasoning is taken back on a Claude model id, and on one that names no vendor
     // (an application inference profile ARN); reasoning produced through the latter is not tagged,
@@ -788,6 +790,7 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
     });
     ModelInfo::merge([
         Some(&info),
+        provider.as_ref(),
         Some(&server_side_summary_off()),
         caching.as_ref(),
         reasoning.as_ref(),

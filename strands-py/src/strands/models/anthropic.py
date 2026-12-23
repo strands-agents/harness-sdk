@@ -38,6 +38,7 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
+from ._bedrock_model_info import bedrock_model_info
 from ._cache_points import (
     SectionTTLs,
     cache_control,
@@ -417,6 +418,7 @@ class AnthropicModel(Model):
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
+        self._bedrock_runtime = isinstance(client, anthropic.AsyncAnthropicBedrock)
         if self._known_max_tokens(self.config) is None:
             warnings.warn(
                 f"max_tokens=<{_DEFAULT_MAX_TOKENS}> | using default max_tokens, which is subject to change"
@@ -450,10 +452,14 @@ class AnthropicModel(Model):
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
 
+    def _provider_model_info(self) -> ModelInfo | None:
+        """Return Bedrock facts only when this model uses the Bedrock Runtime client."""
+        return bedrock_model_info(self.config["model_id"]) if self._bedrock_runtime else None
+
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
+        """Everything the SDK knows about the configured model, including Bedrock-specific limits when routed there.
 
         ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
         accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
@@ -468,6 +474,7 @@ class AnthropicModel(Model):
             accepted_mime_types += ("application/json", "application/xml")
         return ModelInfo.merge(
             super().model_info,
+            self._provider_model_info(),
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
@@ -492,14 +499,12 @@ class AnthropicModel(Model):
         config = resolve_config_metadata(self.config, self.config["model_id"])
         return {**config, "max_tokens": self._resolve_max_tokens(self.config)}
 
-    @staticmethod
-    def _resolve_max_tokens(config: AnthropicConfig) -> int:
+    def _resolve_max_tokens(self, config: AnthropicConfig) -> int:
         """The ``max_tokens`` to send: the known value, else the fixed default."""
-        max_tokens = AnthropicModel._known_max_tokens(config)
+        max_tokens = self._known_max_tokens(config)
         return _DEFAULT_MAX_TOKENS if max_tokens is None else max_tokens
 
-    @staticmethod
-    def _known_max_tokens(config: AnthropicConfig) -> int | None:
+    def _known_max_tokens(self, config: AnthropicConfig) -> int | None:
         """``params["max_tokens"]``, else configured, else the model info's limit, else None.
 
         ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire. An
@@ -510,7 +515,7 @@ class AnthropicModel(Model):
             return cast(int, params_max_tokens)
 
         without_none = {key: value for key, value in config.items() if key != "max_tokens" or value is not None}
-        return resolve_max_tokens(without_none, config["model_id"])
+        return resolve_max_tokens(without_none, config["model_id"], self._provider_model_info())
 
     def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
         """Format an Anthropic content block.

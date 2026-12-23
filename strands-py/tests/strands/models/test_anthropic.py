@@ -196,6 +196,31 @@ def test__init__no_default_max_tokens_warning_when_the_model_info_has_a_limit(an
     assert not [w for w in captured_warnings if "using default max_tokens" in str(w.message)]
 
 
+@pytest.mark.parametrize(
+    ("route", "model_config", "exp_max_tokens", "exp_model_info_max_tokens"),
+    [
+        ("anthropic", {}, 128_000, 128_000),
+        ("vertex", {}, 128_000, 128_000),
+        ("bedrock", {}, 64_000, 64_000),
+        ("bedrock", {"max_tokens": 1}, 1, 64_000),
+        ("bedrock", {"model_info": ModelInfo(limits=ModelLimits(max_output_tokens=2_000))}, 2_000, 2_000),
+    ],
+)
+def test__init__uses_the_output_limit_for_the_injected_clients_route(
+    messages, route, model_config, exp_max_tokens, exp_model_info_max_tokens
+):
+    client_factories = {
+        "anthropic": lambda: anthropic.AsyncAnthropic(api_key="k"),
+        "vertex": lambda: anthropic.AsyncAnthropicVertex(region="us-east5", project_id="p", access_token="t"),
+        "bedrock": lambda: anthropic.AsyncAnthropicBedrock(aws_region="us-west-2"),
+    }
+    model = AnthropicModel(client=client_factories[route](), model_id="claude-sonnet-4-6", **model_config)
+
+    assert model.get_config()["max_tokens"] == exp_max_tokens
+    assert model.model_info.limits.max_output_tokens == exp_model_info_max_tokens
+    assert model.format_request(messages)["max_tokens"] == exp_max_tokens
+
+
 def test_default_max_tokens_warning_is_emitted_once_at_construction(anthropic_client, messages):
     _ = anthropic_client
 

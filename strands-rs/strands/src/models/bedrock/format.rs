@@ -12,7 +12,7 @@ use crate::logging::warn_once;
 use crate::models::bedrock_cache::bedrock_limits_cache_points;
 use crate::models::model::{
     CacheSection, CacheSectionSetting, MAX_CACHE_POINTS, ModelRequest, ResolvedCacheSection, limit_cache_points,
-    resolve_cache_section, resolve_cache_section_of, resolve_cache_sections, resolve_max_tokens,
+    resolve_cache_section, resolve_cache_section_of, resolve_cache_sections,
 };
 use crate::models::model_info::{ModelInfo, PromptCaching};
 use crate::models::native_output::to_native_output_schema;
@@ -215,8 +215,7 @@ impl<'a> Formatter<'a> {
     /// `additional_args` merged over it per key.
     fn inference_config(&self) -> Option<JsonObject> {
         let mut config = JsonObject::new();
-        let base = self.config.to_base();
-        if let Some(max_tokens) = resolve_max_tokens(&base, self.model_id()) {
+        if let Some(max_tokens) = self.config.max_tokens.or(self.model_info.limits.max_output_tokens) {
             config.insert("maxTokens".to_owned(), json!(max_tokens));
         }
         if let Some(temperature) = self.config.temperature {

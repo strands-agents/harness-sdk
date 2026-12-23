@@ -66,6 +66,7 @@ import {
   resolveMaxTokens,
   type ResolvedCacheSection,
 } from '../models/model.js'
+import { bedrockModelInfo } from './bedrock-model-info.js'
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
 import {
@@ -758,11 +759,6 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     applyDefaultRegion(this._client.config)
   }
 
-  private _providerModelInfo(): ModelInfo | undefined {
-    const modelId = (this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId).toLowerCase()
-    return modelId.includes('claude-sonnet-4-6') ? { limits: { maxOutputTokens: 64_000 } } : undefined
-  }
-
   /**
    * Turns `serverSideSummary` off, reports Bedrock-specific limits and Converse caching, and turns deferred tool
    * loading off under `strictTools`; a `modelInfo` override still wins over all of them. Strict mode needs each tool's
@@ -782,7 +778,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         : undefined
     return ModelInfo.merge(
       info,
-      this._providerModelInfo(),
+      bedrockModelInfo(this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId),
       SERVER_SIDE_SUMMARY_OFF,
       this._takesGptCachePoints(info) ? undefined : bedrockCacheModelInfo(this.modelId ?? ''),
       { capabilities: { ...reasoning, acceptedMimeTypes: acceptedMimeTypesWithTextAliases } },
@@ -1017,7 +1013,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   getConfig(): BedrockModelConfig {
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId
     const config = resolveConfigMetadata(this._config, modelId)
-    const maxTokens = resolveMaxTokens(this._config, modelId, this._providerModelInfo())
+    const maxTokens = resolveMaxTokens(this._config, modelId, bedrockModelInfo(modelId))
     return maxTokens === undefined || config.maxTokens !== undefined ? config : { ...config, maxTokens }
   }
 

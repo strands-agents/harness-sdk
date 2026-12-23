@@ -42,6 +42,7 @@ from ..types.exceptions import (
 )
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolSpec
+from ._bedrock_model_info import bedrock_model_info
 from ._cache_points import (
     MAX_CACHE_POINTS,
     SectionTTLs,
@@ -53,7 +54,7 @@ from ._cache_points import (
     step_back_over_documents,
 )
 from ._defaults import resolve_config_metadata, resolve_max_tokens
-from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo, ModelLimits, _accepts_mime_type
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo, _accepts_mime_type
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
@@ -649,13 +650,6 @@ class BedrockModel(Model):
 
         logger.debug("region=<%s> | bedrock client created", self.client.meta.region_name)
 
-    def _provider_model_info(self) -> ModelInfo | None:
-        """Return model facts specific to Amazon Bedrock."""
-        model_id = str(self.config.get("model_id", "")).lower()
-        if "claude-sonnet-4-6" in model_id:
-            return ModelInfo(limits=ModelLimits(max_output_tokens=64_000))
-        return None
-
     @property
     @override
     def model_info(self) -> ModelInfo:
@@ -682,7 +676,7 @@ class BedrockModel(Model):
         )
         return ModelInfo.merge(
             info,
-            self._provider_model_info(),
+            bedrock_model_info(str(self.config.get("model_id", ""))),
             SERVER_SIDE_SUMMARY_OFF,
             None
             if self._takes_gpt_cache_points(info)
@@ -775,7 +769,7 @@ class BedrockModel(Model):
         """
         model_id = self.config.get("model_id", "")
         config = resolve_config_metadata(self.config, model_id)
-        max_tokens = resolve_max_tokens(self.config, model_id, self._provider_model_info())
+        max_tokens = resolve_max_tokens(self.config, model_id, bedrock_model_info(model_id))
         if max_tokens is None or "max_tokens" in config:
             return config
         return {**config, "max_tokens": max_tokens}
