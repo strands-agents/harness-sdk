@@ -82,7 +82,7 @@ export STRANDS_TEST_INFRA_CODEBUILD_REPOSITORIES=harness-sdk,evals
 npx cdk deploy StrandsCodeBuildStack StrandsCodeBuildMacosStack
 ```
 
-`StrandsCodeBuildMacosStack` is a `strands-agents-macos` project on a one-instance reserved macOS fleet, which
+`StrandsCodeBuildMacosStack` is a `strands-agents-macos` project on a five-instance reserved macOS fleet, which
 bills while it exists. macOS jobs use that project's label.
 
 `StrandsCodeBuildStack` holds two projects: `strands-agents-linux` (Linux) and `strands-agents-windows` (Windows EC2,
