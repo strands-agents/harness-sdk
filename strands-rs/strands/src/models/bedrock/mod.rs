@@ -74,6 +74,9 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: [&str; 9] = [
     "image inputs but this model supports at most",
 ];
 
+/// Bedrock's generic rejection, which it also returns for an oversized Claude request.
+const BEDROCK_INVALID_REQUEST_MESSAGE: &str = "The provided request is not valid";
+
 /// Default per-attempt and stream inactivity timeout (`DEFAULT_REQUEST_TIMEOUT_MS`). The AWS SDK
 /// has none, so a stuck connection would otherwise hang forever.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -847,7 +850,25 @@ impl Call {
         Box::pin(async_stream::try_stream! {
             let model_id = self.config.model_id_or_default().to_owned();
             let api = if self.config.stream == Some(false) { Api::Converse } else { Api::ConverseStream };
-            match self.send_request(&request, api).await.map_err(Error::from)? {
+            let response = self.send_request(&request, api).await.map_err(|error| {
+                let error = Error::from(error);
+                let message = error.to_string();
+                // The chars/4 estimate can miss a real overflow, which then keeps the original error.
+                if message.contains(BEDROCK_INVALID_REQUEST_MESSAGE)
+                    && self.model_info.limits.context_window.is_some_and(|window| {
+                        let options = CountTokensOptions {
+                            system_prompt: request.system_prompt.clone(),
+                            tool_specs: request.tool_specs.clone(),
+                        };
+                        estimate_tokens(&request.messages, &options) > window
+                    })
+                {
+                    ContextWindowOverflowError::new(message).into()
+                } else {
+                    error
+                }
+            })?;
+            match response {
                 Response::Stream(mut chunks) => {
                     let mut state = StreamState::new(self.config.guardrail_config.as_ref());
                     while let Some(chunk) = chunks.next().await {

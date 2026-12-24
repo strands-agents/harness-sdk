@@ -2013,18 +2013,44 @@ describe('BedrockModel', () => {
         await expect(collectIterator(provider.stream(messages))).rejects.toThrow(expected)
       })
 
-      it('preserves the Bedrock error as the cause of ContextWindowOverflowError', async () => {
-        const cause = new ValidationException({ message: 'Input is too long for requested model', $metadata: {} })
-        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
+      it.each([
+        { text: 'x'.repeat(400), config: { contextWindowLimit: 50 }, expected: ContextWindowOverflowError },
+        { text: 'hi', config: { contextWindowLimit: 50 }, expected: ValidationException },
+        { text: 'x'.repeat(400), config: { modelId: 'us.example.unknown-model-v1:0' }, expected: ValidationException },
+      ])(
+        'treats the generic invalid-request error as an overflow only past the context window: $expected.name',
+        async ({ text, config, expected }) => {
+          const cause = new ValidationException({
+            message: 'The model returned the following errors: The provided request is not valid',
+            $metadata: {},
+          })
+          mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
 
-        const provider = new BedrockModel()
-        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+          const provider = new BedrockModel(config)
+          const messages = [new Message({ role: 'user', content: [new TextBlock(text)] })]
 
-        const error = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+          await expect(collectIterator(provider.stream(messages))).rejects.toThrow(expected)
+        }
+      )
 
-        expect(error).toBeInstanceOf(ContextWindowOverflowError)
-        expect((error as Error).cause).toBe(cause)
-      })
+      it.each([
+        { message: 'Input is too long for requested model', text: 'Hello' },
+        { message: 'The provided request is not valid', text: 'x'.repeat(400) },
+      ])(
+        'preserves the Bedrock error as the cause of ContextWindowOverflowError: $message',
+        async ({ message, text }) => {
+          const cause = new ValidationException({ message, $metadata: {} })
+          mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
+
+          const provider = new BedrockModel({ contextWindowLimit: 50 })
+          const messages = [new Message({ role: 'user', content: [new TextBlock(text)] })]
+
+          const error = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+
+          expect(error).toBeInstanceOf(ContextWindowOverflowError)
+          expect((error as Error).cause).toBe(cause)
+        }
+      )
 
       it('throws for a reasoning block with no text, signature, or redacted content', async () => {
         const provider = new BedrockModel()

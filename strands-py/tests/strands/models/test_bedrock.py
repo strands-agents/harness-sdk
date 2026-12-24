@@ -3509,6 +3509,32 @@ async def test_stream_context_window_overflow(overflow_message, bedrock_client, 
         await alist(model.stream(messages))
 
 
+@pytest.mark.parametrize(
+    ("text", "model_config", "expected"),
+    [
+        ("x" * 400, {"context_window_limit": 50}, ContextWindowOverflowException),
+        ("hi", {"context_window_limit": 50}, ClientError),
+        ("x" * 400, {"model_id": "us.example.unknown-model-v1:0"}, ClientError),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_invalid_request_is_overflow_only_past_context_window(
+    text, model_config, expected, bedrock_client, alist
+):
+    """Bedrock's generic rejection is an overflow only when the request is larger than the context window."""
+    error_response = {
+        "Error": {
+            "Code": "ValidationException",
+            "Message": "The model returned the following errors: The provided request is not valid",
+        }
+    }
+    bedrock_client.converse_stream.side_effect = ClientError(error_response, "ConverseStream")
+    model = BedrockModel(**model_config)
+
+    with pytest.raises(expected):
+        await alist(model.stream([{"role": "user", "content": [{"text": text}]}]))
+
+
 @pytest.mark.asyncio
 async def test_agent_recovers_from_media_limit_error(bedrock_client):
     """Replace old tool result images and retry when Bedrock rejects the request for too much media (#6402)."""

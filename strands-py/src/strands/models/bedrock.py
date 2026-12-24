@@ -71,7 +71,14 @@ from ._thinking_binding import (
     thinking_with_drop_block,
 )
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
-from .model import _CANCEL_POLL_INTERVAL, BaseModelConfig, CacheConfig, CacheToolsConfig, Model
+from .model import (
+    _CANCEL_POLL_INTERVAL,
+    BaseModelConfig,
+    CacheConfig,
+    CacheToolsConfig,
+    Model,
+    _estimate_tokens_with_heuristic,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +104,9 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
     "too many images and documents",
     "image inputs but this model supports at most",
 ]
+
+# Bedrock's generic rejection, which it also returns for an oversized Claude request.
+_BEDROCK_INVALID_REQUEST_MESSAGE = "The provided request is not valid"
 
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
@@ -2273,7 +2283,16 @@ class BedrockModel(Model):
             ):
                 raise ModelThrottledException(error_message) from e
 
-            if any(overflow_message in error_message for overflow_message in BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES):
+            # The chars/4 estimate can miss a real overflow, which then keeps the original error.
+            context_window = self.context_window_limit
+            if any(
+                overflow_message in error_message for overflow_message in BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES
+            ) or (
+                _BEDROCK_INVALID_REQUEST_MESSAGE in error_message
+                and context_window is not None
+                and _estimate_tokens_with_heuristic(messages, tool_specs, system_prompt_content=system_prompt_content)
+                > context_window
+            ):
                 logger.warning("bedrock threw context window overflow error")
                 raise ContextWindowOverflowException(e) from e
 
