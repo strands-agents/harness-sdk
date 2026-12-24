@@ -93,7 +93,6 @@ pub use plugins::{EnvironmentContext, EnvironmentContextConfig};
 pub use prompt::{HARNESS_CONTRACT, build_system_prompt};
 pub use strands::multiagent::{AgentSpec, ChildAgentBuilder, Choice, ChoiceOption, Fixed, Inherit, Open, Preset};
 pub use strands::vended_tools::subagent::{MakeSubagentOptions, SubagentTool, make_subagent};
-pub use tools::file_tools::{edit_tool, read_tool, write_tool};
 pub use tools::programmatic_tool_caller::{
     DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION, Isolation, MakeProgrammaticToolCallerOptions, ProgrammaticToolCaller,
     ProgrammaticToolCallerConfig, make_programmatic_tool_caller, programmatic_tool_caller,

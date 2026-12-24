@@ -26,6 +26,8 @@ jobs:
       harness-ts: ${{ steps.filter.outputs.harness-ts }}
       rust: ${{ steps.filter.outputs.rust }}
       rust-ts-fixtures: ${{ steps.filter.outputs.rust-ts-fixtures }}
+      harness-rs: ${{ steps.filter.outputs.harness-rs }}
+      strands-rs-src: ${{ steps.filter.outputs.strands-rs-src }}
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
@@ -83,6 +85,17 @@ jobs:
               - 'clippy.toml'
               - '.github/workflows/strands-rs-*'
               - '.github/workflows/ci.yml'
+            # A harness change is tested against the published `strands`. If it also changes SDK source
+            # (strands-rs-src), the `rust` job tests it against the repo's `strands` too, so it needs both.
+            harness-rs:
+              - 'harness-rs/**/!(*.md)'
+              - '.github/workflows/harness-rs-*'
+              - '.github/workflows/ci.yml'
+            strands-rs-src:
+              - 'strands-rs/**/!(*.md)'
+              - 'shared/model-info.json'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
             # TS sources and packages strands-rs/conformance/generate.ts writes the Rust fixtures from. On their
             # own they run only the Rust "Conformance fixtures" job, not the Rust build and tests.
             rust-ts-fixtures:
@@ -229,6 +242,18 @@ jobs:
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
       rust-checks: ${{ needs.detect-changes.outputs.rust == 'true' }}
+      test-harness: ${{ needs.detect-changes.outputs.harness-rs != 'true' || needs.detect-changes.outputs.strands-rs-src == 'true' }}
+
+  harness-rust:
+    name: Harness Rust
+    needs: detect-changes
+    if: needs.detect-changes.outputs.harness-rs == 'true'
+    uses: ./.github/workflows/harness-rs-test-lint.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      strands-version: latest
 
   cli:
     name: Strands CLI
@@ -355,6 +380,7 @@ jobs:
         harness-python,
         harness-typescript,
         rust,
+        harness-rust,
         cli,
         cli-tui-integration,
         cli-package,
@@ -368,5 +394,5 @@ jobs:
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, harness-rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
           jobs: ${{ toJSON(needs) }}
