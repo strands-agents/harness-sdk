@@ -71,6 +71,7 @@ import type {
 } from './types.js'
 import type { ContentBlock, Message, SystemPrompt } from '../types/messages.js'
 import type { JSONSerializable } from '../types/json.js'
+import type { ToolSpec } from '../tools/types.js'
 import { jsonReplacer } from './json.js'
 import { getServiceName, telemetryDisabled } from './utils.js'
 import { totalPromptTokens } from '../models/streaming.js'
@@ -253,6 +254,8 @@ export class Tracer {
    * Enabled via `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_tool_definitions`.
    * When enabled, `gen_ai.tool.definitions` is set on the agent span and on
    * each `chat` span that has tools, so the payload repeats once per model call.
+   * Both spans use the semconv shape with `gen_ai_latest_experimental`, and the
+   * Strands shape (`inputSchema`, `outputSchema`) without it.
    * Useful for debugging tool configuration issues. Disabled by default to
    * reduce span payload size and observability costs.
    *
@@ -371,13 +374,8 @@ export class Tracer {
       }
 
       if (this._includeToolDefinitions && toolsConfig) {
-        const toolDefinitions = Object.entries(toolsConfig).map(([name, spec]) => ({
-          name,
-          description: spec.description,
-          inputSchema: spec.inputSchema ?? null,
-          outputSchema: spec.outputSchema ?? null,
-        }))
-        attributes['gen_ai.tool.definitions'] = JSON.stringify(toolDefinitions, jsonReplacer)
+        const toolSpecs = Object.entries(toolsConfig).map(([name, spec]) => ({ ...spec, name }))
+        attributes['gen_ai.tool.definitions'] = this._serializeToolDefinitions(toolSpecs)
       }
 
       if (systemPrompt !== undefined) {
@@ -457,13 +455,7 @@ export class Tracer {
       if (modelId) attributes['gen_ai.request.model'] = modelId
 
       if (this._includeToolDefinitions && toolSpecs?.length) {
-        const toolDefinitions = toolSpecs.map(({ name, description, inputSchema }) => ({
-          type: 'function',
-          name,
-          description,
-          parameters: inputSchema,
-        }))
-        attributes['gen_ai.tool.definitions'] = JSON.stringify(toolDefinitions, jsonReplacer)
+        attributes['gen_ai.tool.definitions'] = this._serializeToolDefinitions(toolSpecs)
       }
 
       const span = this._startSpan({
@@ -1172,6 +1164,20 @@ export class Tracer {
     }
 
     return attributes
+  }
+
+  /**
+   * Serialize tool specs for `gen_ai.tool.definitions` based on semantic convention version:
+   * - Stable: `name`, `description`, `inputSchema`, `outputSchema`
+   * - Latest experimental: `type`, `name`, `description`, `parameters`, plus `outputSchema` when the tool has one
+   */
+  private _serializeToolDefinitions(toolSpecs: readonly ToolSpec[]): string {
+    const toolDefinitions = toolSpecs.map(({ name, description, inputSchema, outputSchema }) =>
+      this._useLatestConventions
+        ? { type: 'function', name, description, parameters: inputSchema, outputSchema }
+        : { name, description, inputSchema: inputSchema ?? null, outputSchema: outputSchema ?? null }
+    )
+    return JSON.stringify(toolDefinitions, jsonReplacer)
   }
 
   /**

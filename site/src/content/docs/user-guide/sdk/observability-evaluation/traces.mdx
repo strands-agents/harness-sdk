@@ -187,7 +187,8 @@ export OTEL_EXPORTER_OTLP_HEADERS="key1=value1,key2=value2"
 
 # Opt into the latest OTEL semantic conventions, and send tool definitions as spans.
 # Setting gen_ai_latest_experimental also drops the deprecated cache-token aliases
-# (see Captured Attributes below).
+# (see Captured Attributes below), and in TypeScript records gen_ai.tool.definitions
+# in the semantic convention shape (type, name, description, parameters).
 export OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental,gen_ai_tool_definitions"
 
 # Values combine, comma-separated. Adding gen_ai_usage_on_model_spans_only records token usage

@@ -48,8 +48,8 @@ describe('Tracer', () => {
   })
 
   /** Get the [spanName, options] from the startSpan call for the span under test. */
-  function getStartSpanCall(): [string, { attributes: Record<string, SpanAttributeValue | undefined> }] {
-    return mockStartSpan.mock.calls[0] as [string, { attributes: Record<string, SpanAttributeValue | undefined> }]
+  function getStartSpanCall(index = 0): [string, { attributes: Record<string, SpanAttributeValue | undefined> }] {
+    return mockStartSpan.mock.calls[index] as [string, { attributes: Record<string, SpanAttributeValue | undefined> }]
   }
 
   describe('constructor', () => {
@@ -381,27 +381,6 @@ describe('Tracer', () => {
       const [, options] = getStartSpanCall()
       expect(options.attributes['session.id']).toBe('sess-1')
       expect(options.attributes['gen_ai.request.model']).toBe('override')
-    })
-
-    it('records tool definitions in the semconv shape when gen_ai_tool_definitions opt-in is set', () => {
-      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_tool_definitions')
-      const tracer = new Tracer()
-      const inputSchema = { type: 'object' as const, properties: { expression: { type: 'string' as const } } }
-      const outputSchema = { type: 'object' as const, properties: { value: { type: 'number' as const } } }
-
-      tracer.startModelInvokeSpan({
-        messages: [textMessage('user', 'Hello')],
-        toolSpecs: [
-          { name: 'calc', description: 'Calculator', inputSchema, outputSchema },
-          { name: 'clock', description: 'Current time' },
-        ],
-      })
-
-      const [, options] = getStartSpanCall()
-      expect(JSON.parse(options.attributes['gen_ai.tool.definitions'] as string)).toStrictEqual([
-        { type: 'function', name: 'calc', description: 'Calculator', parameters: inputSchema },
-        { type: 'function', name: 'clock', description: 'Current time' },
-      ])
     })
 
     it.each([
@@ -1415,6 +1394,44 @@ describe('Tracer', () => {
         tracer.endToolCallSpan(null, { error: new Error('test') })
         tracer.endAgentLoopSpan(null, { error: new Error('test') })
       }).not.toThrow()
+    })
+  })
+
+  describe('tool definitions shape', () => {
+    const inputSchema = { type: 'object' as const, properties: { expression: { type: 'string' as const } } }
+    const outputSchema = { type: 'object' as const, properties: { value: { type: 'number' as const } } }
+    const calc = { name: 'calc', description: 'Calculator', inputSchema, outputSchema }
+    const clock = { name: 'clock', description: 'Current time' }
+
+    it.each([
+      [
+        'Strands',
+        'gen_ai_tool_definitions',
+        [
+          { name: 'calc', description: 'Calculator', inputSchema, outputSchema },
+          { name: 'clock', description: 'Current time', inputSchema: null, outputSchema: null },
+        ],
+      ],
+      [
+        'semconv',
+        'gen_ai_latest_experimental,gen_ai_tool_definitions',
+        [
+          { type: 'function', name: 'calc', description: 'Calculator', parameters: inputSchema, outputSchema },
+          { type: 'function', name: 'clock', description: 'Current time' },
+        ],
+      ],
+    ])('records the %s shape on the agent and chat spans with %s', (_, optIn, expected) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', optIn)
+      const tracer = new Tracer()
+      const messages = [textMessage('user', 'Hello')]
+
+      tracer.startAgentSpan({ messages, agentName: 'test-agent', toolsConfig: { calc, clock } })
+      tracer.startModelInvokeSpan({ messages, toolSpecs: [calc, clock] })
+
+      const definitions = [getStartSpanCall(0), getStartSpanCall(1)].map(([, options]) =>
+        JSON.parse(options.attributes['gen_ai.tool.definitions'] as string)
+      )
+      expect(definitions).toStrictEqual([expected, expected])
     })
   })
 
