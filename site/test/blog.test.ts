@@ -1,6 +1,35 @@
-import { describe, it, expect } from 'vitest'
-import { tagToSlug, slugToTag, formatDate } from '../src/util/blog'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { getBlogPostPages, getPublishedPosts, tagToSlug, slugToTag, formatDate } from '../src/util/blog'
 import { blogSchema } from '../src/content.config'
+
+vi.mock('astro:content', async (importOriginal) => {
+  const content = await importOriginal<typeof import('astro:content')>()
+  return {
+    ...content,
+    getCollection: (_collection: string, filter: (entry: { data: { draft: boolean; preview?: boolean } }) => boolean) =>
+      Promise.resolve(
+        [
+          { id: 'published', data: { draft: false, date: new Date('2026-12-01') } },
+          { id: 'preview-draft', data: { draft: true, preview: true, date: new Date('2026-12-02') } },
+          { id: 'private-draft', data: { draft: true, date: new Date('2026-12-03') } },
+        ].filter(filter)
+      ),
+  }
+})
+
+describe('blog post visibility', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('generates an opt-in draft page only in the PR preview build and omits it from listings', async () => {
+    vi.stubEnv('PROD', true)
+    vi.stubEnv('BASE_URL', '/pr-cms-123/')
+    expect((await getBlogPostPages()).map(({ id }) => id)).toEqual(['published', 'preview-draft'])
+    expect((await getPublishedPosts()).map(({ id }) => id)).toEqual(['published'])
+
+    vi.stubEnv('BASE_URL', '/')
+    expect((await getBlogPostPages()).map(({ id }) => id)).toEqual(['published'])
+  })
+})
 
 describe('tagToSlug', () => {
   it('converts tags to URL-safe slugs', () => {
