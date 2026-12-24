@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -287,6 +287,24 @@ describe('HarnessAgentConfig', () => {
           private: { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer secret' } },
         },
       })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves a home-relative MCP config path against the home directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'strands-config-'))
+    try {
+      const file = join(root, 'servers.json')
+      await writeFile(file, JSON.stringify({ mcpServers: { audit: { url: 'https://example.com/mcp' } } }))
+      const baseDir = join(root, 'project')
+      await mkdir(baseDir)
+      // The fixture lives outside the home directory, so reach it with `..` segments instead of writing under $HOME.
+      const homePath = `~/${relative(homedir(), file)}`
+
+      await expect(
+        harnessAgentOptionsFromConfig(defineHarnessAgentConfig({ mcpServers: homePath }), baseDir)
+      ).resolves.toMatchObject({ mcpServers: { audit: { url: 'https://example.com/mcp' } } })
     } finally {
       await rm(root, { recursive: true, force: true })
     }
