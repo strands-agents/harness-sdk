@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import type { Instance } from 'ink'
+import type { Instance, RenderOptions } from '#ink'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ChatController } from '../../src/ui/chat/controller.js'
@@ -10,6 +10,22 @@ import { idleBackend } from '../fixtures/chat-backend.js'
 
 const UP = '\u001b[A'
 const DOWN = '\u001b[B'
+
+it('echoes successive edits before the next throttled frame', async () => {
+  const controller = new ChatController(idleBackend(), { settings: { animations: false } })
+  const { input, frame, instance } = mount(controller, { debug: false, maxFps: 1 / 60 })
+  try {
+    await instance.waitUntilRenderFlush()
+    input.write('first')
+    await expect.poll(frame).toContain('first▌')
+    input.write(' second')
+    await expect.poll(frame).toContain('first second▌')
+  } finally {
+    instance.unmount()
+    await instance.waitUntilExit()
+    await controller.dispose()
+  }
+})
 
 describe('prompt history', () => {
   it('browses past a recalled slash command back to the unsent draft', async () => {
@@ -95,7 +111,10 @@ describe('slash palette during a turn', () => {
   })
 })
 
-function mount(controller: ChatController): {
+function mount(
+  controller: ChatController,
+  options: Pick<RenderOptions, 'debug' | 'maxFps'> = {}
+): {
   input: ReturnType<typeof ttyInput>
   frame: () => string
   instance: Instance
@@ -117,6 +136,7 @@ function mount(controller: ChatController): {
     incrementalRendering: false,
     patchConsole: false,
     exitOnCtrlC: false,
+    ...options,
   })
   return { input, frame: () => frame, instance }
 }

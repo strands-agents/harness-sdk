@@ -1,5 +1,5 @@
 import { type ReactElement } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import { type ChatPanelRow, type ChatPermissionPanel, type ChatPermissionsPanel } from '../chat/controller.js'
 import { type ChatPermissionPreset } from '../../agent/types.js'
 import {

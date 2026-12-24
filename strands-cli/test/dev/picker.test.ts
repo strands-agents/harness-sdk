@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { createElement } from 'react'
-import { Box } from 'ink'
+import { Box } from '#ink'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceFolderInUse } from '../../src/dev/errors.js'
 import {

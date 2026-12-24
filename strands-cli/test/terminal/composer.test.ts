@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { createElement } from 'react'
-import { renderToString, type Key } from 'ink'
+import { renderToString, type Key } from '#ink'
 import stringWidth from 'string-width'
 import { describe, expect, it } from 'vitest'
 
@@ -156,6 +156,13 @@ describe('prompt editor input', () => {
     } finally {
       chalk.level = level
     }
+  })
+
+  it.each([{ meta: true }, { super: true }])('moves a word with modified arrows (%o)', (modifier) => {
+    const end = { ...emptyEditor(), input: 'hello world', cursor: 11 }
+    const left = reduceInput(end, '', { ...modifier, leftArrow: true }, 'idle').state
+    expect(left.cursor).toBe(6)
+    expect(reduceInput(left, '', { ...modifier, rightArrow: true }, 'idle').state.cursor).toBe(11)
   })
 
   it('does not insert command-modified text', () => {

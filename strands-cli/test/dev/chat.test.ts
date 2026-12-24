@@ -1,5 +1,5 @@
 import { createElement, type ReactElement } from 'react'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text, useInput } from '#ink'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RequestSetup } from '../../src/agent/configuration.js'
 import type { ChatConversation } from '../../src/agent/types.js'

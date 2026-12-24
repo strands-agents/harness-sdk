@@ -24,7 +24,6 @@ if (process.argv[2] === '--editor') {
   process.exit(0)
 }
 
-await import('../../dist/src/terminal/ink.js')
 const sourceRoot = process.env.STRANDS_CLI_TEST_DIST === 'true' ? '../../dist/src' : '../../src'
 const [{ WorkspaceSandbox }, { ChatController }, { runInkChat }, { ConversationManager }] = await Promise.all([
   import(`${sourceRoot}/agent/sandbox.js`),

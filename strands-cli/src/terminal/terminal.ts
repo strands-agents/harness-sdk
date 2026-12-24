@@ -18,7 +18,7 @@ const RESTORE_CURSOR = '\u001b8'
 const CURSOR_HOME = '\u001b[H'
 const HIDE_CURSOR = '\u001b[?25l'
 const SHOW_CURSOR = '\u001b[?25h'
-const ERASE_SCREEN = '\u001b[2J'
+const HOME_AND_ERASE_DOWN = '\u001b[1;1H\u001b[J'
 
 export interface TerminalOutput {
   isTTY?: boolean
@@ -130,10 +130,10 @@ interface CursorPosition {
   y: number
 }
 
-const inputCursors = new WeakMap<NodeJS.WriteStream, (position: CursorPosition | undefined) => void>()
+const inputCursors = new WeakMap<NodeJS.WritableStream, (position: CursorPosition | undefined) => void>()
 
 /** Rests the cursor where text is edited, because terminals draw unfinished input method text at the cursor. */
-export function setInputCursor(position: CursorPosition | undefined, output: NodeJS.WriteStream): void {
+export function setInputCursor(position: CursorPosition | undefined, output: NodeJS.WritableStream): void {
   inputCursors.get(output)?.(position)
 }
 
@@ -163,7 +163,8 @@ export function createInkOutputs(
               if (parkCursor && text && text !== SYNCHRONIZED_OUTPUT_START && text !== SYNCHRONIZED_OUTPUT_END) {
                 // Ink hides the cursor to draw, or on Windows clears the screen for each full frame,
                 // and shows the cursor before another program such as an editor takes over.
-                drawing = text === HIDE_CURSOR || text.startsWith(ERASE_SCREEN) || (drawing && text !== SHOW_CURSOR)
+                drawing =
+                  text === HIDE_CURSOR || text.startsWith(HOME_AND_ERASE_DOWN) || (drawing && text !== SHOW_CURSOR)
                 // The cursor rests on the prompt caret, where terminals draw unfinished input method text.
                 // Near the bottom row, a height shrink can briefly scroll the screen before the next repaint.
                 // Both streams must resume from the last write to their shared terminal.

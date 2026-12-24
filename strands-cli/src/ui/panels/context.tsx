@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 
 import type { ChatContextBreakdown, ChatContextUsage } from '../../agent/types.js'
 import { PanelHelpFooter } from '../footer.js'

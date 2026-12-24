@@ -1,5 +1,5 @@
 import { type ReactElement, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { Box, useStdout } from 'ink'
+import { Box, useStdout } from '#ink'
 import { useTerminalInput } from './input.js'
 import { sanitizeTerminalText } from '../terminal/text.js'
 import { pauseMouseReporting } from '../terminal/terminal.js'

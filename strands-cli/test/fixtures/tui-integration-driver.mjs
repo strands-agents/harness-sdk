@@ -272,7 +272,7 @@ async function main() {
       }
       await clickText('Delete')
       await waitForStableScreen(['keep this'], 8_000, 0, ['delete by mouse'])
-      terminal.write('\u001b[1;3A')
+      terminal.write('\u001b[1;9A')
       await waitForStableScreen(['keep this · editing'])
       terminal.write('\u001b[1;3A')
       await waitForStableScreen(['clear with enter · editing'])
