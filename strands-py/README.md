@@ -146,8 +146,6 @@ A keyless remote-server example lives in [examples/battle_training_mcp.py](examp
 
 Support for various model providers:
 
-
-
 ```python
 from strands import Agent
 from strands.models import BedrockModel
