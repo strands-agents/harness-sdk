@@ -1,0 +1,10 @@
+name: VERNOT
+description: "Signs each tool call and result with the agent's own post-quantum key (ML-DSA-44) into a tamper-evident trail anyone can verify offline."
+integrationType: observability
+maintainedBy: partner
+languages:
+  python:
+    package: vernot[strands]
+github: https://github.com/cipherandrowhq/vernot-protocol
+docsUrl: https://vernot.dev/blog/strands-agents-bedrock-agentcore-signed-tool-calls
+addedDate: 2026-12-22
