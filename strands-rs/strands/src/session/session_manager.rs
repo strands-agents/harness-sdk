@@ -32,8 +32,10 @@ const NO_STORAGE_ERROR: &str =
 /// [`snapshot_trigger`](SessionManagerConfig::snapshot_trigger) fires.
 ///
 /// Under [`Invocation`](Self::Invocation) and [`Message`](Self::Message) a guardrail redaction is
-/// saved at once, so pre-redaction content never sits at rest. Under [`Trigger`](Self::Trigger)
-/// the trigger stays in control.
+/// saved to `snapshot_latest` at once. Under [`Trigger`](Self::Trigger) the trigger stays in
+/// control. Of the snapshots, a redaction rewrites `snapshot_latest` only: an immutable snapshot
+/// keeps what it held when it was written, so one saved before the redaction still holds the
+/// original content.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SaveLatestStrategy {
