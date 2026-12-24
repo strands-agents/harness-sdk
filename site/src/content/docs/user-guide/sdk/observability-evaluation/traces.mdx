@@ -197,6 +197,16 @@ export OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental,gen_ai_tool_def
 
 ```
 
+To turn telemetry off in Python or TypeScript, set one of these before creating your first agent:
+
+```bash
+# Silence only Strands' spans and metrics
+export STRANDS_OTEL_DISABLED="true"
+
+# Standard OpenTelemetry flag: also affects your app's own telemetry
+export OTEL_SDK_DISABLED="true"
+```
+
 ### Code Configuration
 
 <Tabs>
