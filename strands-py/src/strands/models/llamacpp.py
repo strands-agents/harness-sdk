@@ -15,7 +15,7 @@ import logging
 import mimetypes
 import time
 from collections import Counter
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Collection
 from typing import (
     Any,
     TypeVar,
@@ -26,6 +26,7 @@ import httpx
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
+from ..tools._search_tools import ToolSearchMode
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
@@ -575,6 +576,9 @@ class LlamaCppModel(Model):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Count tokens using llama.cpp's native /tokenize endpoint.
 
@@ -589,12 +593,21 @@ class LlamaCppModel(Model):
             tool_specs: List of tool specifications to include in the count.
             system_prompt: Plain string system prompt. Ignored if system_prompt_content is provided.
             system_prompt_content: Structured system prompt content blocks.
+            deferred_tools: Set by the SDK: names of the tools in ``tool_specs`` the request defers.
+            tool_search: Set by the SDK: how the request's deferred tools are searched.
 
         Returns:
             Total input token count.
         """
         if self.config.get("use_native_token_count") is not True:
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
         try:
             # system_prompt_content is not used; this provider only accepts system_prompt as a plain string,
@@ -623,7 +636,14 @@ class LlamaCppModel(Model):
                 self.config.get("model_id", "default"),
                 e,
             )
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
     @override
     async def stream(

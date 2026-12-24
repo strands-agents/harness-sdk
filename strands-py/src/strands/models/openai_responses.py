@@ -97,7 +97,6 @@ from ._tool_references import (  # noqa: E402
     reference_text,
     stub,
     with_tool_reference_text,
-    without_server_tools,
 )
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
@@ -579,6 +578,9 @@ class OpenAIResponsesModel(Model):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Count tokens using the OpenAI Responses API input_tokens.count endpoint.
 
@@ -590,20 +592,34 @@ class OpenAIResponsesModel(Model):
             tool_specs: List of tool specifications to include in the count.
             system_prompt: Plain string system prompt. Ignored if system_prompt_content is provided.
             system_prompt_content: Structured system prompt content blocks.
+            deferred_tools: Set by the SDK: names of the tools in ``tool_specs`` the request defers.
+            tool_search: Set by the SDK: how the request's deferred tools are searched.
 
         Returns:
             Total input token count.
         """
+        if tool_specs and deferred_tools:
+            sent_specs = _with_stubs(tool_specs, deferred_tools, tool_search, self.model_info)
+            # A call that loads by name sends stubs, so the count measures them in place of the deferred specs.
+            if sent_specs is not tool_specs:
+                tool_specs, deferred_tools = sent_specs, frozenset()
         if self.config.get("use_native_token_count") is not True:
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
         try:
             # system_prompt_content is not used; this provider only accepts system_prompt as a plain string,
             # matching the behavior of stream(). The caller always provides system_prompt alongside
             # system_prompt_content, so the plain string is always available.
-            # The count request sends no tool search; the tool specs already hold the tools a search loaded in full.
-            counted = without_server_tools(messages)
-            request = self._format_request(counted, tool_specs, system_prompt)
+            request = self._format_request(
+                messages, tool_specs, system_prompt, deferred_tools=deferred_tools, tool_search=tool_search
+            )
             # Keep only fields accepted by input_tokens.count
             count_tokens_fields = {"model", "input", "instructions", "tools"}
             request = {k: request[k] for k in request.keys() & count_tokens_fields}
@@ -624,7 +640,14 @@ class OpenAIResponsesModel(Model):
                 self.config["model_id"],
                 e,
             )
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
     @override
     async def stream(

@@ -105,18 +105,6 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
   ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
 - Wire impact: None
 
-### Token counts of deferred tools
-
-- Difference: When the context manager counts a request that defers tools, `ModelProxy` passes the model's
-  `count_tokens` each deferred tool as its stub or its name and description. strands-ts passes the deferred tools to the
-  provider, so a native count (`AnthropicModel` with `use_native_token_count`) includes `defer_loading` and the
-  provider's tool search, and `OpenAIModel` on Responses counts its stubs on a call that loads by name. A native
-  Python count leaves the provider's own tool search blocks out of history and counts each tool they loaded once, as
-  its full spec
-- Reason: `Model.count_tokens` takes no deferred tools, and adding them changes every provider's signature
-  ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
-- Wire impact: None
-
 ### Where deferral renders, and its search strategy
 
 - Difference: `Offload.defer` renders the deferred tools in `InvokeModelStage`'s Wrap phase, where strands-ts renders

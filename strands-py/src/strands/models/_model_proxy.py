@@ -48,7 +48,6 @@ from ._model_info import ModelInfo, _accepts_mime_type
 from ._provider_name import _model_key
 from ._tool_references import (
     has_tool_references,
-    owns_server_tool,
     stub,
     with_foreign_server_tool_loads,
     with_tool_reference_schemas,
@@ -192,8 +191,8 @@ class ModelProxy:
     ) -> int:
         """Delegate to the model's ``count_tokens`` with the messages and tool specs :meth:`stream` would send.
 
-        A deferred tool counts as the model sees it before loading it: its stub, or its name and description until a
-        tool search block the model owns loads it.
+        A model that takes stubs counts them in place of the deferred specs; any other model gets the deferred tools
+        and the tool search, and reshapes them as it would to send them.
 
         Args:
             messages: The messages to count.
@@ -206,7 +205,11 @@ class ModelProxy:
             The model's count.
         """
         if tool_specs is not None:
-            kwargs["tool_specs"] = self._unloaded_specs(messages, tool_specs, deferred_tools, tool_search)
+            counted = self._with_stubs(tool_specs, deferred_tools, tool_search)
+            kwargs["tool_specs"] = counted
+            # The stubs stand in for the deferred specs, so the model counts them as sent.
+            if counted is tool_specs and deferred_tools:
+                kwargs.update(deferred_tools=deferred_tools, tool_search=tool_search)
         return await self._model.count_tokens(self._prepare(messages, tool_specs)[0], **kwargs)
 
     def _with_stubs(
@@ -219,34 +222,6 @@ class ModelProxy:
             return tool_specs
         loader = loader_for(tool_search)
         return [stub(spec, loader) if spec["name"] in deferred_tools else spec for spec in tool_specs]
-
-    def _unloaded_specs(
-        self,
-        messages: Messages,
-        tool_specs: list[ToolSpec],
-        deferred_tools: frozenset[str],
-        tool_search: ToolSearchMode | None,
-    ) -> list[ToolSpec]:
-        """Each deferred spec as the model sees it before loading it: a stub, or its name and description.
-
-        On a native model, a tool its own tool search loaded in the messages counts in full.
-        """
-        if not deferred_tools or self._model.model_info.capabilities.deferred_tool_loading != "native":
-            return self._with_stubs(tool_specs, deferred_tools, tool_search) or tool_specs
-        model_info = self._model.model_info
-        searched = {
-            name
-            for message in messages
-            for block in message["content"]
-            if "serverTool" in block and owns_server_tool(block["serverTool"], model_info)
-            for name in block["serverTool"]["loadedTools"]
-        }
-        return [
-            {"name": spec["name"], "description": spec["description"], "inputSchema": {"json": {"type": "object"}}}
-            if spec["name"] in deferred_tools and spec["name"] not in searched
-            else spec
-            for spec in tool_specs
-        ]
 
     def _without_unaccepted_media(self, messages: Messages) -> Messages:
         """Send media the model doesn't accept as a text saying so; reads ``model_info`` only when there is media."""

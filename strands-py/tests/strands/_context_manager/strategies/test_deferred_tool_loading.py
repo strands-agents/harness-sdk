@@ -101,6 +101,12 @@ def make_agent(
     return agent, model
 
 
+async def counted_with(model: Any, call: Any, tool_specs: list) -> int:
+    """What the model counts for a ``count_tokens`` call's request with these tool specs and none deferred."""
+    kwargs = {k: v for k, v in call.kwargs.items() if k not in ("deferred_tools", "tool_search", "tool_specs")}
+    return await model.count_tokens(*call.args, tool_specs=tool_specs, **kwargs)
+
+
 def sent_tool_specs(model: ConfiguredModelProvider) -> list[list[dict]]:
     """The tool specs the model received on each call."""
     return [call["tool_specs"] or [] for call in model.calls]
@@ -461,7 +467,7 @@ def test_loads_no_tool_the_target_keeps_in_full_when_an_interrupted_load_resumes
             "native",
             ["shell", "read", "write", "retrieve_context", "load_tools"],
             ["shell", "read", "write"],
-            lambda spec: {**spec, "inputSchema": {"json": {"type": "object"}}},
+            lambda spec: {"name": spec["name"], "description": spec["description"]},
         ),
         (
             "stubs",
@@ -492,8 +498,7 @@ async def test_counts_tools_when_the_context_manager_measures_the_next_request(
 
     registered = {spec["name"]: spec for spec in agent.tool_registry.get_all_tool_specs()}
     tool_specs = [unloaded(registered[name]) if name in deferred else registered[name] for name in sent]
-    assert count_tokens.call_args.kwargs["tool_specs"] == tool_specs
-    assert counted == await model.count_tokens([], tool_specs, agent.system_prompt)
+    assert counted == await counted_with(model, count_tokens.call_args, tool_specs)
 
 
 @pytest.mark.asyncio
@@ -1392,11 +1397,7 @@ def test_runs_an_approved_call_on_a_restored_agent_behind_a_router_whose_default
     ("deferred_tool_loading", "reasoning_provider", "counted"),
     [
         ("native", "anthropic", lambda spec: spec),
-        (
-            "native",
-            "openai_responses",
-            lambda spec: {"name": "shell", "description": "Run shell.", "inputSchema": {"json": {"type": "object"}}},
-        ),
+        ("native", "openai_responses", lambda spec: {"name": "shell", "description": "Run shell."}),
         (
             "stubs",
             "anthropic",
@@ -1424,11 +1425,19 @@ async def test_counts_a_tool_the_providers_search_loaded_when_the_context_manage
     await agent.invoke_async("List the files.")
 
     with unittest.mock.patch.object(model, "count_tokens", wraps=model.count_tokens) as count_tokens:
-        await _count_request_tokens(agent, agent.messages)
+        total = await _count_request_tokens(agent, agent.messages)
 
-    registered = {spec["name"]: spec for spec in agent.tool_registry.get_all_tool_specs()}
-    shell_spec = next(spec for spec in count_tokens.call_args.kwargs["tool_specs"] if spec["name"] == "shell")
-    assert shell_spec == counted(registered["shell"])
+    call = count_tokens.call_args
+    deferred = call.kwargs.get("deferred_tools", frozenset())
+    tool_specs = [
+        counted(spec)
+        if spec["name"] == "shell"
+        else {"name": spec["name"], "description": spec["description"]}
+        if spec["name"] in deferred
+        else spec
+        for spec in call.kwargs["tool_specs"]
+    ]
+    assert total == await counted_with(model, call, tool_specs)
 
 
 def test_exports_the_search_types_from_strands_context_manager():

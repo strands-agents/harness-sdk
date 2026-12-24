@@ -4958,23 +4958,21 @@ class TestToolSearch:
         assert request["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
 
     @pytest.mark.asyncio
-    async def test_counts_natively_a_tool_its_tool_search_loaded_once_in_full(self, anthropic_client):
+    async def test_counts_the_tools_system_prompt_and_messages_a_request_with_tool_search_sends(self, anthropic_client):
         response = unittest.mock.MagicMock(input_tokens=7)
         anthropic_client.messages.count_tokens = unittest.mock.AsyncMock(return_value=response)
         model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1, use_native_token_count=True)
-        deferred = frozenset({"get_weather", "get_forecast"})
-        city = {"type": "object", "properties": {"city": {"type": "string"}}}
-        weather = {**self.weather, "inputSchema": {"json": city}}
+        options = {"deferred_tools": frozenset({"get_weather", "get_forecast"}), "tool_search": "auto"}
 
-        count = await ModelProxy(model).count_tokens(
-            self.history(), [self.search_tools, weather, self.forecast], deferred_tools=deferred, tool_search="auto"
-        )
+        proxy = ModelProxy(model)
+        count = await proxy.count_tokens(self.history(), self.tool_specs, system_prompt="Be brief.", **options)
 
         assert count == 7
-        request = anthropic_client.messages.count_tokens.call_args.kwargs
-        assert request["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
-        assert request["tools"] == [
-            {"name": "search_tools", "description": "Load tools.", "input_schema": {"type": "object"}},
-            {"name": "get_weather", "description": "Get the weather.", "input_schema": city},
-            {"name": "get_forecast", "description": "Get a forecast.", "input_schema": {"type": "object"}},
-        ]
+        counted = anthropic_client.messages.count_tokens.call_args.kwargs
+        sent = model.format_request(self.history(), self.tool_specs, "Be brief.", **options)
+        assert self.bm25 in counted["tools"]
+        deferred = [tool["name"] for tool in counted["tools"] if tool.get("defer_loading")]
+        assert deferred == ["get_weather", "get_forecast"]
+        assert {key: counted[key] for key in ("tools", "system", "messages")} == {
+            key: sent[key] for key in ("tools", "system", "messages")
+        }

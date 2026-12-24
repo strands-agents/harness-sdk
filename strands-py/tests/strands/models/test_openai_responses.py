@@ -3732,7 +3732,7 @@ class TestToolSearch:
         assert model.model_info.capabilities.deferred_tool_loading == expected
 
     @pytest.mark.asyncio
-    async def test_counts_natively_a_tool_its_tool_search_loaded_once_in_full(self):
+    async def test_counts_the_tools_instructions_and_input_a_request_with_tool_search_sends(self):
         client = unittest.mock.AsyncMock()
         client.base_url = self.openai_api
         client.responses.input_tokens.count = unittest.mock.AsyncMock(return_value=SimpleNamespace(input_tokens=7))
@@ -3764,34 +3764,44 @@ class TestToolSearch:
             self.sunny(),
         ]
 
-        deferred = frozenset({"get_weather", "get_forecast"})
+        options = {"deferred_tools": frozenset({"get_weather", "get_forecast"}), "tool_search": "auto"}
 
-        count = await ModelProxy(model).count_tokens(
-            messages, self.tool_specs, deferred_tools=deferred, tool_search="auto"
-        )
+        count = await ModelProxy(model).count_tokens(messages, self.tool_specs, system_prompt="Be brief.", **options)
 
         assert count == 7
-        request = client.responses.input_tokens.count.call_args.kwargs
-        assert request["tools"] == [
-            self.function_tool(self.search_tools),
-            self.function_tool(self.weather),
-            {**self.function_tool(self.forecast), "parameters": {"type": "object"}},
-        ]
-        assert request["input"] == [
-            {"role": "user", "content": [{"type": "input_text", "text": "Hi"}]},
-            {
-                "type": "function_call",
-                "call_id": "call_1",
-                "name": "get_weather",
-                "arguments": '{"city": "Paris"}',
-                "namespace": "get_weather",
-            },
-            {
-                "type": "function_call_output",
-                "call_id": "call_1",
-                "output": "Sunny.",
-            },
-        ]
+        counted = client.responses.input_tokens.count.call_args.kwargs
+        sent = model._format_request(messages, self.tool_specs, "Be brief.", **options)
+        assert {"type": "tool_search"} in counted["tools"]
+        assert {key: counted[key] for key in ("tools", "input", "instructions")} == {
+            key: sent[key] for key in ("tools", "input", "instructions")
+        }
+
+    @pytest.mark.parametrize(
+        "tool_search", [None, "auto"], ids=["as its stub when loading by name", "by name and description with search"]
+    )
+    @pytest.mark.asyncio
+    async def test_estimates_each_deferred_function(self, tool_search):
+        model = OpenAIResponsesModel(client=SimpleNamespace(base_url=self.openai_api), model_id="gpt-5.4")
+        loader = {**self.search_tools, "name": "search_tools" if tool_search else "load_tools"}
+        messages = [self.user("Hi")]
+
+        counted = await model.count_tokens(
+            messages,
+            [loader, self.weather, self.forecast],
+            deferred_tools=frozenset({"get_weather", "get_forecast"}),
+            tool_search=tool_search,
+        )
+
+        def unloaded(spec: dict) -> dict:
+            if tool_search:
+                return {"name": spec["name"], "description": spec["description"]}
+            return {
+                "name": spec["name"],
+                "description": f"{spec['description']}\nCall load_tools with this name for its parameters first.",
+                "inputSchema": {"json": {"type": "object"}},
+            }
+
+        assert counted == await model.count_tokens(messages, [loader, unloaded(self.weather), unloaded(self.forecast)])
 
     def test_defers_tools_natively_with_an_httpx_url_base_url_in_client_args(self):
         model = OpenAIResponsesModel(client_args={"base_url": httpx.URL(self.openai_api)}, model_id="gpt-5.4")

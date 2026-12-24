@@ -8,7 +8,7 @@ import logging
 import math
 import threading
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
 
@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from ..hooks.events import AfterInvocationEvent
 from ..plugins.plugin import Plugin
+from ..tools._search_tools import ToolSearchMode
 from ..types.citations import SearchResultBlock
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.streaming import StreamEvent
@@ -25,6 +26,7 @@ from ._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT
 from ._model_info import ModelCapabilities, ModelInfo, ModelLimits, lookup_model_info
 from ._model_proxy import _latest_user_index
 from ._summarize import SummarizeResult, _summarize_with_stream
+from ._tool_references import owns_server_tool
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -199,6 +201,9 @@ def _estimate_tokens_with_heuristic(
     tool_specs: list[ToolSpec] | None = None,
     system_prompt: str | None = None,
     system_prompt_content: list[SystemContentBlock] | None = None,
+    *,
+    deferred_tools: Collection[str] = frozenset(),
+    model_info: ModelInfo | None = None,
 ) -> int:
     """Estimate tokens using character-based heuristics (text: chars/4, JSON: chars/2).
 
@@ -220,11 +225,32 @@ def _estimate_tokens_with_heuristic(
                 continue
             total += _count_content_block_tokens(block, _heuristic_estimate_text, _heuristic_estimate_json)
 
-    if tool_specs:
-        for spec in tool_specs:
-            total += _heuristic_estimate_json(spec)
+    return total + _estimate_tool_tokens(messages, tool_specs or [], deferred_tools, model_info)
 
-    return total
+
+def _estimate_tool_tokens(
+    messages: Messages, tool_specs: list[ToolSpec], deferred_tools: Collection[str], model_info: ModelInfo | None
+) -> int:
+    """Count the tool specs, each deferred one by its name and description until a block this model owns loads it."""
+    loaded = (
+        {
+            name
+            for message in messages
+            for block in message["content"]
+            if "serverTool" in block and owns_server_tool(block["serverTool"], model_info)
+            for name in block["serverTool"]["loadedTools"]
+        }
+        if deferred_tools and model_info is not None
+        else set()
+    )
+    return sum(
+        _heuristic_estimate_json(
+            {"name": spec["name"], "description": spec["description"]}
+            if spec["name"] in deferred_tools and spec["name"] not in loaded
+            else spec
+        )
+        for spec in tool_specs
+    )
 
 
 class BaseModelConfig(TypedDict, total=False):
@@ -500,6 +526,9 @@ class Model(abc.ABC):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Estimate token count for the given input before sending to the model.
 
@@ -517,11 +546,21 @@ class Model(abc.ABC):
             tool_specs: List of tool specifications to include in the estimate.
             system_prompt: Plain string system prompt. Ignored if system_prompt_content is provided.
             system_prompt_content: Structured system prompt content blocks. Takes priority over system_prompt.
+            deferred_tools: Set by the SDK's deferred tool loading: names of the tools in ``tool_specs`` the request
+                defers, so the count measures them as the request sends them. Only a native model gets them.
+            tool_search: Set by the SDK: how the request's deferred tools are searched, as in :meth:`stream`.
 
         Returns:
             Estimated total input tokens.
         """
-        return _estimate_tokens_with_heuristic(messages, tool_specs, system_prompt, system_prompt_content)
+        return _estimate_tokens_with_heuristic(
+            messages,
+            tool_specs,
+            system_prompt,
+            system_prompt_content,
+            deferred_tools=deferred_tools,
+            model_info=self.model_info if deferred_tools else None,
+        )
 
     async def summarize(
         self,

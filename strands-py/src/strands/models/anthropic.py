@@ -73,7 +73,7 @@ from ._thinking_binding import (
     replayed_thinking_keys,
     thinking_with_drop_block,
 )
-from ._tool_references import with_tool_reference_text, without_server_tools
+from ._tool_references import with_tool_reference_text
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -1590,6 +1590,9 @@ class AnthropicModel(Model):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Count tokens using Anthropic's native count_tokens API.
 
@@ -1601,6 +1604,8 @@ class AnthropicModel(Model):
             tool_specs: List of tool specifications to include in the count.
             system_prompt: Plain string system prompt. Ignored if system_prompt_content is provided.
             system_prompt_content: Structured system prompt content blocks.
+            deferred_tools: Set by the SDK: names of the tools in ``tool_specs`` the request defers.
+            tool_search: Set by the SDK: how the request's deferred tools are searched.
 
         Returns:
             Total input token count.
@@ -1609,13 +1614,23 @@ class AnthropicModel(Model):
             # Count what a request sends, which starts at the last compaction block.
             messages = _from_last_compaction(messages)
         if self.config.get("use_native_token_count") is not True:
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
         try:
-            # The count request sends no tool search; the tool specs already hold the tools a search loaded in full.
-            counted = without_server_tools(messages)
             request = self.format_request(
-                counted, tool_specs, system_prompt, system_prompt_content=system_prompt_content
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content=system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
             )
             # Keep only fields accepted by count_tokens; strip inference params (max_tokens, temperature, etc.)
             count_tokens_fields = {"model", "messages", "tools", "tool_choice", "system", "extra_headers"}
@@ -1636,7 +1651,14 @@ class AnthropicModel(Model):
                 self.config["model_id"],
                 e,
             )
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
     @override
     async def stream(

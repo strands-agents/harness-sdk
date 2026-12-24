@@ -9,7 +9,7 @@ import logging
 import os
 import threading
 import warnings
-from collections.abc import AsyncGenerator, Callable, Iterable, ValuesView
+from collections.abc import AsyncGenerator, Callable, Collection, Iterable, ValuesView
 from typing import Any, Literal, TypeVar, cast
 
 import boto3
@@ -24,6 +24,7 @@ from strands.types.media import S3Location, SourceLocation
 from .._exception_notes import add_exception_note
 from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
+from ..tools._search_tools import ToolSearchMode
 from ..tools._tool_helpers import noop_tool
 from ..tools.structured_output._structured_output_context import json_object_from_message
 from ..tools.structured_output.structured_output_utils import _output_json_schema
@@ -1970,6 +1971,9 @@ class BedrockModel(Model):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Count tokens using Bedrock's native CountTokens API.
 
@@ -1981,17 +1985,33 @@ class BedrockModel(Model):
             tool_specs: List of tool specifications to include in the count.
             system_prompt: Plain string system prompt. Ignored if system_prompt_content is provided.
             system_prompt_content: Structured system prompt content blocks.
+            deferred_tools: Set by the SDK: names of the tools in ``tool_specs`` the request defers.
+            tool_search: Set by the SDK: how the request's deferred tools are searched.
 
         Returns:
             Total input token count.
         """
         if self.config.get("use_native_token_count") is not True:
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
         model_id: str = self.config["model_id"]
 
         if model_id in _SKIP_COUNT_TOKENS_MODELS:
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
         try:
             if system_prompt and system_prompt_content is None:
@@ -2043,7 +2063,14 @@ class BedrockModel(Model):
                     model_id,
                     e,
                 )
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
     @override
     async def stream(
