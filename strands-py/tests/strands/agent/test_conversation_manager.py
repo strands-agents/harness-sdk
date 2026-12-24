@@ -1204,3 +1204,84 @@ def test_agent_hands_the_conversation_manager_a_handle_that_joins_the_request_us
         handle._record_usage({"inputTokens": 1, "outputTokens": 2, "totalTokens": 3})
         assert _reached_limit(handle) is None
     assert set(captured) == {"apply_management", "reduce_context"}
+
+
+# ==============================================================================
+# Legacy session migration to context_manager (issue #7429)
+# ==============================================================================
+
+
+def test_null_conversation_manager_restores_summarizing_state_with_summary():
+    """A session saved by SummarizingConversationManager continues under context_manager."""
+    manager = NullConversationManager()
+    summary = {"role": "user", "content": [{"text": "Summary of earlier conversation."}]}
+
+    prepend = manager.restore_from_session(
+        {
+            "__name__": "SummarizingConversationManager",
+            "removed_message_count": 12,
+            "summary_message": summary,
+        }
+    )
+
+    assert prepend == [summary]
+    # Preserved, not reset: repository session managers use this as the offset
+    # of already-removed messages.
+    assert manager.removed_message_count == 12
+    # The next save is written under the new manager's name and round-trips.
+    state = manager.get_state()
+    assert state == {"__name__": "NullConversationManager", "removed_message_count": 12}
+    assert NullConversationManager().restore_from_session(state) is None
+
+
+def test_null_conversation_manager_restores_sliding_window_state():
+    """Sliding-window state (incl. its model_call_count) is adopted, not rejected."""
+    manager = NullConversationManager()
+
+    prepend = manager.restore_from_session(
+        {
+            "__name__": "SlidingWindowConversationManager",
+            "removed_message_count": 4,
+            "model_call_count": 9,
+        }
+    )
+
+    assert prepend is None
+    assert manager.removed_message_count == 4
+
+
+def test_null_conversation_manager_restores_summarizing_state_without_summary():
+    manager = NullConversationManager()
+
+    prepend = manager.restore_from_session(
+        {"__name__": "SummarizingConversationManager", "removed_message_count": 0, "summary_message": None}
+    )
+
+    assert prepend is None
+    assert manager.removed_message_count == 0
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"__name__": "SomeOtherConversationManager", "removed_message_count": 1},
+        {"__name__": "SummarizingConversationManager", "removed_message_count": -1},
+        {"__name__": "SummarizingConversationManager", "removed_message_count": "12"},
+        {"__name__": "SummarizingConversationManager", "removed_message_count": True},
+        {
+            "__name__": "SummarizingConversationManager",
+            "removed_message_count": 1,
+            "summary_message": "not-a-message",
+        },
+        {
+            "__name__": "SummarizingConversationManager",
+            "removed_message_count": 1,
+            "summary_message": {"role": "user"},
+        },
+    ],
+)
+def test_null_conversation_manager_rejects_unknown_or_malformed_legacy_state(state):
+    manager = NullConversationManager()
+
+    with pytest.raises(ValueError, match="Invalid conversation manager state"):
+        manager.restore_from_session(state)
