@@ -91,11 +91,10 @@ export async function* streamProcess(
   }
 
   // SIGTERM now, SIGKILL a second later. The timer outlives the generator, so a command that ignores SIGTERM still dies.
+  // It does not check `done`: a child whose output is redirected can still be running after `close`.
   const killTree = (): void => {
     signalTree(proc, 'SIGTERM')
-    setTimeout(() => {
-      if (!done) signalTree(proc, 'SIGKILL')
-    }, 1000).unref()
+    setTimeout(() => signalTree(proc, 'SIGKILL'), 1000).unref()
   }
 
   const terminate = (reason: Error): void => {
