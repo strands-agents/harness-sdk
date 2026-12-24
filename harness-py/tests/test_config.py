@@ -417,6 +417,150 @@ def test_config_loads_executable_module_references(tmp_path):
     assert len(kwargs["interventions"]) == 3
 
 
+def test_config_loads_subagent_instances_without_invoking_them(tmp_path):
+    (tmp_path / "specialists.py").write_text(
+        "from strands import Agent, Plugin, tool\n"
+        "from strands.models.model import Model\n\n"
+        "class CountingModel(Model):\n"
+        "    calls = 0\n"
+        "    def update_config(self, **kwargs):\n"
+        "        pass\n"
+        "    def get_config(self):\n"
+        "        return {}\n"
+        "    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):\n"
+        "        CountingModel.calls += 1\n"
+        "        yield {'messageStart': {'role': 'assistant'}}\n"
+        "        yield {'contentBlockStart': {'start': {}}}\n"
+        "        yield {'contentBlockDelta': {'delta': {'text': 'unexpected'}}}\n"
+        "        yield {'contentBlockStop': {}}\n"
+        "        yield {'messageStop': {'stopReason': 'end_turn'}}\n"
+        "    async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):\n"
+        "        pass\n\n"
+        "class CustomProtocolSubagent:\n"
+        "    async def invoke_async(self, prompt=None, **kwargs):\n"
+        "        raise AssertionError('custom subagent must not be invoked')\n"
+        "    def __call__(self, prompt=None, **kwargs):\n"
+        "        raise AssertionError('custom subagent must not be invoked')\n"
+        "    async def stream_async(self, prompt=None, **kwargs):\n"
+        "        raise AssertionError('custom subagent must not be invoked')\n"
+        "        if False:\n"
+        "            yield {}\n"
+        "    def as_tool(self):\n"
+        "        @tool(name='protocol_specialist')\n"
+        "        def protocol_specialist(task: str) -> str:\n"
+        "            '''Delegates to custom protocol subagent.'''\n"
+        "            return task\n"
+        "        return protocol_specialist\n\n"
+        "class CallablePlugin(Plugin):\n"
+        "    name = 'callable-plugin'\n"
+        "    def init_agent(self, agent):\n"
+        "        pass\n"
+        "    def __call__(self):\n"
+        "        raise AssertionError('plugin instance must not be called')\n\n"
+        "agent = Agent(name='reviewer', description='Reviews diffs', model=CountingModel())\n"
+        "auditor = Agent(name='auditor', description='Audits policies', model=CountingModel())\n"
+        "protocol_agent = CustomProtocolSubagent()\n"
+        "plugin = CallablePlugin()\n"
+    )
+    (tmp_path / "default_specialist.py").write_text(
+        "from strands import Agent\n"
+        "from strands.models.model import Model\n\n"
+        "class GuardModel(Model):\n"
+        "    def update_config(self, **kwargs):\n"
+        "        pass\n"
+        "    def get_config(self):\n"
+        "        return {}\n"
+        "    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):\n"
+        "        raise AssertionError('subagent model must not run during config loading')\n"
+        "        if False:\n"
+        "            yield {}\n"
+        "    async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):\n"
+        "        pass\n\n"
+        "default = Agent(name='triager', description='Triages issues', model=GuardModel())\n"
+    )
+    config = define_harness_agent_config(
+        {
+            "subagents": [
+                {"kind": "subagent", "module": "./specialists.py", "language": "python"},
+                {"kind": "subagent", "module": "./specialists.py", "export": "auditor", "language": "python"},
+                {"kind": "subagent", "module": "./specialists.py", "export": "protocol_agent", "language": "python"},
+                {"kind": "subagent", "module": "./default_specialist.py", "language": "python"},
+            ],
+            "plugins": [
+                {"kind": "plugin", "module": "./specialists.py", "export": "plugin", "language": "python"},
+            ],
+        }
+    )
+
+    kwargs = harness_agent_kwargs_from_config(config, tmp_path)
+
+    assert [tool.tool_name for tool in kwargs["tools"]] == [
+        "reviewer",
+        "auditor",
+        "protocol_specialist",
+        "triager",
+    ]
+    assert len(kwargs["plugins"]) == 1
+    loaded_module = next(
+        mod
+        for name, mod in sys.modules.items()
+        if name.startswith("_strands_project_") and hasattr(mod, "CountingModel")
+    )
+    assert loaded_module.CountingModel.calls == 0
+
+
+def test_config_invokes_subagent_factories_returning_single_or_multiple_agents(tmp_path):
+    (tmp_path / "factories.py").write_text(
+        "from strands import Agent\n"
+        "from strands.models.model import Model\n\n"
+        "factory_calls = 0\n\n"
+        "class GuardModel(Model):\n"
+        "    def update_config(self, **kwargs):\n"
+        "        pass\n"
+        "    def get_config(self):\n"
+        "        return {}\n"
+        "    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):\n"
+        "        raise AssertionError('subagent model must not run during config loading')\n"
+        "        if False:\n"
+        "            yield {}\n"
+        "    async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):\n"
+        "        pass\n\n"
+        "def default():\n"
+        "    global factory_calls\n"
+        "    factory_calls += 1\n"
+        "    return Agent(name='planner', description='Plans tasks', model=GuardModel())\n\n"
+        "def create_team():\n"
+        "    global factory_calls\n"
+        "    factory_calls += 1\n"
+        "    return [\n"
+        "        Agent(name='writer', description='Writes drafts', model=GuardModel()),\n"
+        "        Agent(name='editor', description='Edits drafts', model=GuardModel()),\n"
+        "    ]\n\n"
+        "class SpecialistAgent(Agent):\n"
+        "    def __init__(self):\n"
+        "        super().__init__(name='verifier', description='Verifies output', model=GuardModel())\n"
+    )
+    config = define_harness_agent_config(
+        {
+            "subagents": [
+                {"kind": "subagent", "module": "./factories.py", "language": "python"},
+                {"kind": "subagent", "module": "./factories.py", "export": "create_team", "language": "python"},
+                {"kind": "subagent", "module": "./factories.py", "export": "SpecialistAgent", "language": "python"},
+            ]
+        }
+    )
+
+    kwargs = harness_agent_kwargs_from_config(config, tmp_path)
+
+    assert [tool.tool_name for tool in kwargs["tools"]] == ["planner", "writer", "editor", "verifier"]
+    loaded_module = next(
+        mod
+        for name, mod in sys.modules.items()
+        if name.startswith("_strands_project_") and hasattr(mod, "factory_calls")
+    )
+    assert loaded_module.factory_calls == 2
+
+
 def test_config_registers_and_reuses_local_dataclass_modules(tmp_path):
     (tmp_path / "tool.py").write_text(
         "from __future__ import annotations\n"
