@@ -1166,11 +1166,6 @@ export class Tracer {
     return attributes
   }
 
-  /**
-   * Serialize tool specs for `gen_ai.tool.definitions` based on semantic convention version:
-   * - Stable: `name`, `description`, `inputSchema`, `outputSchema`
-   * - Latest experimental: `type`, `name`, `description`, `parameters`, plus `outputSchema` when the tool has one
-   */
   private _serializeToolDefinitions(toolSpecs: readonly ToolSpec[]): string {
     const toolDefinitions = toolSpecs.map(({ name, description, inputSchema, outputSchema }) =>
       this._useLatestConventions
