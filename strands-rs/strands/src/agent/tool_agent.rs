@@ -613,7 +613,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn call_tool_without_interrupts_returns_the_interrupt_without_recording_it() {
+    async fn removes_an_interrupt_the_tool_registered_on_the_agent_and_rejects_with_it() {
         let view = ToolAgent::new("agent-1", "s-1", Arc::new(MockModel::new()))
             .with_tool_registry(Arc::new(asking_registry()))
             .for_tool_call("outer");
