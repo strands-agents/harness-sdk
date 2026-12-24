@@ -129,6 +129,8 @@ describe('resolveModel', () => {
     vi.stubEnv('AWS_DEFAULT_REGION', undefined)
     vi.stubEnv('AWS_PROFILE', undefined)
     vi.stubEnv('AWS_CONFIG_FILE', configFile)
+    // On EC2 the SDK would otherwise take the region from instance metadata.
+    vi.stubEnv('AWS_EC2_METADATA_DISABLED', 'true')
     for (const spec of [DEFAULT, 'bedrock/amazon.nova-pro-v1:0']) {
       expect(await region(await resolve(spec))).toBe(expected)
     }

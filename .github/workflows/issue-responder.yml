@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   respond-to-issue:
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     # Only run for repository-affiliated authors. This is intentional: the job
     # assumes an AWS role via OIDC and forwards issue text to a Bedrock AgentCore
     # runtime, so an arbitrary account opening an issue must not be able to drive

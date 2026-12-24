@@ -19,43 +19,46 @@ jobs:
       matrix:
        include:
         # Linux
-        - os: strands-agents_ubuntu-latest_4-core
+        - os: ubuntu
           os-name: 'linux'
           python-version: "3.10"
-        - os: strands-agents_ubuntu-latest_4-core
+        - os: ubuntu
           os-name: 'linux'
           python-version: "3.11"
-        - os: strands-agents_ubuntu-latest_4-core
+        - os: ubuntu
           os-name: 'linux'
           python-version: "3.12"
-        - os: strands-agents_ubuntu-latest_4-core
+        - os: ubuntu
           os-name: 'linux'
           python-version: "3.13"
-        - os: strands-agents_ubuntu-latest_4-core
+        - os: ubuntu
           os-name: 'linux'
           python-version: "3.14"
         # Windows
-        - os: strands-agents_windows-latest_4-core
+        - os: windows
           os-name: 'windows'
           python-version: "3.10"
-        - os: strands-agents_windows-latest_4-core
+        - os: windows
           os-name: 'windows'
           python-version: "3.11"
-        - os: strands-agents_windows-latest_4-core
+        - os: windows
           os-name: 'windows'
           python-version: "3.12"
-        - os: strands-agents_windows-latest_4-core
+        - os: windows
           os-name: 'windows'
           python-version: "3.13"
-        - os: strands-agents_windows-latest_4-core
+        - os: windows
           os-name: 'windows'
           python-version: "3.14"
         # MacOS - latest only; not enough runners for macOS
-        - os: macos-latest
+        - os: macos
           os-name: 'macOS'
           python-version: "3.14"
       fail-fast: true
-    runs-on: ${{ matrix.os }}
+    runs-on:
+      - ${{ format(matrix.os == 'ubuntu' && 'codebuild-strands-agents-linux-{0}-{1}' || 'codebuild-strands-agents-{2}-{0}-{1}', github.run_id, github.run_attempt, matrix.os) }}
+      - ${{ github.job }}-${{ strategy.job-index }}-${{ matrix.os }}
+      - buildspec-override:true
     # Successful unit-test legs run in ~3-4 min (slowest observed ~16 min);
     # 25 min caps a hung step instead of letting it run to the 6-hour default.
     timeout-minutes: 25
@@ -95,7 +98,7 @@ jobs:
     # 1.x to verify against the real package that `import strands` succeeds and the MCP client suite passes, including
     # the legacy 2025-11-25 task workflow, which is 1.x-only. The modern-protocol integ tests
     # (tests_integ/mcp/test_mcp_client_v2.py) require 2.x, so they run in the integration-test workflow's main scope.
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 10
     permissions:
       contents: read
@@ -140,7 +143,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     # Lint typically runs in ~2 min; 20 min caps a hung step instead of
     # letting it run to the 6-hour default.
     timeout-minutes: 20

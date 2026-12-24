@@ -57,7 +57,7 @@ env:
 jobs:
   scan-commits:
     name: Resolve SHA and validate version
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     outputs:
@@ -206,7 +206,7 @@ jobs:
   package:
     name: Package crates
     needs: scan-commits
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 60
     permissions:
       contents: read
@@ -254,7 +254,7 @@ jobs:
   inspect:
     name: Inspect crates
     needs: package
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -329,7 +329,7 @@ jobs:
   draft-notes:
     name: Draft release notes (grouped by commit type)
     needs: [scan-commits, test-lint, security-audit, package, inspect]
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     steps:
@@ -394,7 +394,7 @@ jobs:
     name: Wait for reviewer approvals
     needs: [scan-commits, draft-notes]
     if: inputs.dry_run != true
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     environment:
       # Shared with the other releases. On forks the environment has no reviewer
       # config, so this just passes -- the publish step is the one that fails there.
@@ -415,7 +415,7 @@ jobs:
     name: Create GitHub release
     needs: [scan-commits, draft-notes, approve-release]
     if: inputs.dry_run != true
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: write
       # Lets this job dispatch the changelog-sync workflow below.
@@ -473,7 +473,7 @@ jobs:
     name: Publish to crates.io
     needs: [scan-commits, inspect, approve-release, create-gh-release]
     if: inputs.dry_run != true
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 30
     environment:
       name: crates-io
@@ -532,7 +532,7 @@ jobs:
     name: Verify versions on crates.io
     needs: [publish-crates]
     if: inputs.dry_run != true
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions: {}
     steps:
       - name: Poll crates.io for the new versions

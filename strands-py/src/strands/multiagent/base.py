@@ -247,7 +247,7 @@ class MultiAgentBase(ABC):
     """
 
     id: str
-    # Wall-clock start of the active invocation, or None when no invocation is running. Set at
+    # time.perf_counter() at the start of the active invocation, or None when no invocation is running. Set at
     # invocation start; folded into the orchestrator's committed execution-time total exactly once
     # at finalization.
     _invocation_start_time: float | None
@@ -277,7 +277,7 @@ class MultiAgentBase(ABC):
         """
         if self._invocation_start_time is None:
             return committed_time
-        return committed_time + round((time.time() - self._invocation_start_time) * 1000)
+        return committed_time + round((time.perf_counter() - self._invocation_start_time) * 1000)
 
     def _commit_active_interval(self, committed_time: int) -> int:
         """Fold the active invocation's interval into committed_time and end the interval.

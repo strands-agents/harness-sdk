@@ -55,9 +55,10 @@ describe('cross-platform exported agent E2E', () => {
     })
   })
 
+  // Deleting the temp tree can take over 45 s on CodeBuild's Windows image.
   afterAll(async () => {
     await rm(root, { recursive: true, force: true })
-  })
+  }, 180_000)
 
   it.each(['fresh', 'interrupted'])('serializes concurrent imports after a %s installation', async (state) => {
     const concurrentHome = join(root, `concurrent-${state}`)
