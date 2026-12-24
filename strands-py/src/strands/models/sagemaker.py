@@ -1,6 +1,7 @@
 """Amazon SageMaker model provider."""
 
 import asyncio
+import base64
 import codecs
 import dataclasses
 import json
@@ -17,6 +18,7 @@ from mypy_boto3_sagemaker_runtime import SageMakerRuntimeClient
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
+from ..types._mime import _MEDIA_MIME_TYPES
 from ..types.content import ContentBlock, Messages
 from ..types.exceptions import ModelThrottledException
 from ..types.streaming import StreamEvent
@@ -398,11 +400,6 @@ class SageMakerAIModel(OpenAIModel):
                 content = message.get("content", "")
                 message["role"] = "user"
                 message["content"] = f"Tool call ID '{tool_call_id}' returned: {content}"
-            # Cannot have both reasoning_text and text - if "text", content becomes an array of content["text"]
-            for c in message.get("content", []):
-                if "text" in c:
-                    message["content"] = [c]
-                    break
             # Cast message content to string for TGI compatibility
             # message["content"] = str(message.get("content", ""))
 
@@ -726,11 +723,17 @@ class SageMakerAIModel(OpenAIModel):
             content.pop("reasoningContent", None)
 
         if "video" in content:
+            # Typed as bytes, but callers also pass a URL string, which goes out as is.
+            url: Any = content["video"]["source"]["bytes"]
+            if not isinstance(url, str):
+                mime_type = _MEDIA_MIME_TYPES["video"].get(content["video"]["format"], "application/octet-stream")
+                url = f"data:{mime_type};base64,{base64.b64encode(url).decode('utf-8')}"
+
             return {
                 "type": "video_url",
                 "video_url": {
                     "detail": "auto",
-                    "url": content["video"]["source"]["bytes"],
+                    "url": url,
                 },
             }
 
