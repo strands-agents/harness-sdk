@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 import strands
+from strands import Agent
 from strands._context_manager.placeholder import (
     REMOVED_MESSAGES,
     format_offloaded,
@@ -20,11 +21,13 @@ from strands._context_manager.strategies.offload.summarize import BLOCK_SUMMARY_
 from strands._context_manager.types import ContextState
 from strands.agent.invocation_context import ModelUsage, _create_invocation_context
 from strands.models import Model, SummarizeResult
-from strands.models._model_proxy import _latest_tools
+from strands.models._model_proxy import ModelProxy, _latest_tools
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
+from strands.models.routing import ModelRouter, RoutingCandidate
 from strands.tools.registry import ToolRegistry
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.event_loop import Usage
+from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.tools import ToolResult, ToolUse
 from tests.fixtures.context_manager_helpers import (
     heuristic_count_tokens,
@@ -1449,3 +1452,126 @@ class TestSummarizerDiagnosticsAndModelChoice:
 
         main_model.summarize.assert_awaited_once()
         aux_model.summarize.assert_not_awaited()
+
+
+class TestRoutedModelSummarization:
+    """Regression tests for https://github.com/strands-agents/harness-sdk/issues/6394."""
+
+    @staticmethod
+    def _routed_model(label: str, log: list[str], calls: list[str], *, overflow_on_call: int | None = None) -> Model:
+        class _RoutedModel(Model):
+            def update_config(self, **model_config: Any) -> None:
+                pass
+
+            def get_config(self) -> dict[str, Any]:
+                return {"model_id": f"test-{label}"}
+
+            def structured_output(
+                self, output_model: Any, prompt: Messages, system_prompt: str | None = None, **kwargs: Any
+            ):
+                raise NotImplementedError
+
+            async def count_tokens(self, messages: Messages, **kwargs: Any) -> int:
+                return 100
+
+            async def stream(self, messages: Messages, tool_specs=None, system_prompt=None, **kwargs: Any):
+                last_content = messages[-1]["content"]
+                if any(block.get("text", "").startswith(_SUMMARIZE_GUARD[:20]) for block in last_content):
+                    log.append(label)
+                    text = "SUMMARY of earlier turns."
+                else:
+                    calls.append(label)
+                    if overflow_on_call is not None and len(calls) == overflow_on_call:
+                        raise ContextWindowOverflowException("overflow")
+                    text = "answer " + "detail " * 100
+                yield {"messageStart": {"role": "assistant"}}
+                yield {"contentBlockStart": {"start": {}}}
+                yield {"contentBlockDelta": {"delta": {"text": text}}}
+                yield {"contentBlockStop": {}}
+                yield {"messageStop": {"stopReason": "end_turn"}}
+                yield {"metadata": {"usage": STREAM_USAGE}}
+
+        return _RoutedModel()
+
+    def test_summary_replay_runs_on_routed_candidate_rather_than_router_default(self):
+        log: list[str] = []
+        calls: list[str] = []
+        cheap = self._routed_model("cheap", log, calls)
+        strong = self._routed_model("strong", log, calls, overflow_on_call=4)
+
+        class _PickStrong:
+            async def select(self, context, **kwargs):
+                return None if context.attempts else context.candidates[-1]
+
+        router = ModelRouter(
+            [RoutingCandidate(model=cheap, name="cheap"), RoutingCandidate(model=strong, name="strong")],
+            strategy=_PickStrong(),
+        )
+        agent = Agent(
+            model=router,
+            system_prompt="You are a test agent.",
+            callback_handler=None,
+            context_manager={"strategies": ["proactive_summarization"]},
+        )
+
+        for turn in range(1, 5):
+            agent(f"user turn {turn} " + "background " * 100)
+
+        assert set(calls) == {"strong"}
+        assert log == ["strong"]
+
+    @pytest.mark.asyncio
+    async def test_routed_model_keeps_own_reasoning_and_explicit_override_strips_it(self, alist):
+        messages = _replay_messages()
+        agent, default_model = _mock_agent(messages)
+        routed_model = _base_model(text="routed summary")
+        await alist(ModelProxy(routed_model, agent).stream(messages, AGENT_TOOLS, "You are a coding agent."))
+
+        # Without an explicit strategy model, replay runs on the routed model and keeps its signed reasoning.
+        assert await _per_message().apply(_agent_context(messages, agent, 0.9)) is True
+        routed_model.summarize.assert_awaited_once()
+        default_model.summarize.assert_not_awaited()
+        assert routed_model.summarize.await_args.args[0] == _replay_messages()[:4]
+
+        # With an explicit override matching agent.model (not the routed model), reasoning is stripped.
+        messages_override = _replay_messages()
+        strategy = Offload.summarize("*", {"model": default_model}).when(context_utilization="80%", preserve_recent=1)
+        assert await strategy.apply(_agent_context(messages_override, agent, 0.9)) is True
+        default_model.summarize.assert_awaited_once()
+        exp_stripped = _replay_messages()[:4]
+        exp_stripped[1] = _text("assistant", "old1")
+        assert default_model.summarize.await_args.args[0] == exp_stripped
+
+    @pytest.mark.asyncio
+    async def test_server_side_summary_checks_routed_conversation_model(self, alist):
+        # Routed model supports server-side summary while router default (agent.model) does not.
+        messages = _server_side_messages()
+        agent, default_model = _mock_agent(messages, server_side_summary=False)
+        routed_model = _base_model(server_side_summary=True)
+        summary = ContentBlock(summary={"provider": "anthropic", "text": "compacted"})
+        routed_model.summarize = unittest.mock.AsyncMock(return_value=SummarizeResult(content=[summary]))
+        await alist(ModelProxy(routed_model, agent).stream(messages, AGENT_TOOLS, "You are a coding agent."))
+
+        assert await _per_message().apply(_agent_context(messages, agent, 0.9)) is True
+        routed_model.summarize.assert_awaited_once()
+        default_model.summarize.assert_not_awaited()
+        assert without_tracking_ids(messages) == [
+            _text("user", "task"),
+            Message(role="assistant", content=[summary]),
+            _text("user", "recent"),
+        ]
+
+        # Explicit override supports server-side summary, but the routed conversation model does not:
+        # falls back to client-side summary instead of emitting a provider block the routed model cannot replay.
+        messages_fallback = _server_side_messages()
+        agent2, capable_default = _mock_agent(messages_fallback, server_side_summary=True)
+        plain_routed = _base_model(server_side_summary=False)
+        await alist(ModelProxy(plain_routed, agent2).stream(messages_fallback, AGENT_TOOLS, "You are a coding agent."))
+        strategy = Offload.summarize("*", {"model": capable_default}).when(context_utilization="80%", preserve_recent=1)
+
+        assert await strategy.apply(_agent_context(messages_fallback, agent2, 0.9)) is True
+        assert without_tracking_ids(messages_fallback) == [
+            _text("user", "task"),
+            Message(role="assistant", content=[_marker("Summary of content.")]),
+            _text("user", "recent"),
+        ]

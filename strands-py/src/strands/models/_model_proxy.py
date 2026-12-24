@@ -14,8 +14,8 @@ leaves out is sent as a text saying it was omitted, in a message or a tool resul
 block. A block of a type this version does not recognize, which a newer version saved, reaches no model, and a tool
 result left with only such content is sent as a text saying so, since some providers reject an empty one.
 
-A proxy for an agent's own model calls records the tools each call sends, which a summary replays to share the call's
-prompt cache.
+A proxy for an agent's own model calls records the model and tools each call sends, which a summary replays to share
+the call's prompt cache.
 """
 
 import contextlib
@@ -54,7 +54,7 @@ class ModelProxy:
 
     Args:
         model: The model to call.
-        agent: The agent whose own model calls these are, which records the tools each call sends; unset for
+        agent: The agent whose own model calls these are, which records the model and tools each call sends; unset for
             auxiliary calls.
     """
 
@@ -112,6 +112,7 @@ class ModelProxy:
         logger.debug("model=<%s> | streaming messages", self._model)
         if self._agent is not None:
             _latest_tools[self._agent] = list(tool_specs or [])
+            _latest_models[self._agent] = (self._model, self._agent.model)
         messages = _normalize_messages(messages)
         # Only role and content reach the provider, so metadata and any future non-model fields never leak.
         messages = [Message(role=message["role"], content=message["content"]) for message in messages]
@@ -219,6 +220,9 @@ async def _count_request_tokens(agent: "Agent", messages: Messages) -> int:
 _latest_tools: "weakref.WeakKeyDictionary[Agent, list[ToolSpec]]" = weakref.WeakKeyDictionary()
 """Each agent's latest model call tool specs, as the call passed them."""
 
+_latest_models: "weakref.WeakKeyDictionary[Agent, tuple[Model, Model]]" = weakref.WeakKeyDictionary()
+"""Each agent's latest model call paired with ``agent.model`` at that call."""
+
 
 def _latest_call_tools(agent: "Agent") -> list[ToolSpec] | None:
     """The tool specs the agent's latest model call sent.
@@ -230,6 +234,22 @@ def _latest_call_tools(agent: "Agent") -> list[ToolSpec] | None:
         The tool specs, or None before the agent's first model call.
     """
     return _latest_tools.get(agent)
+
+
+def _latest_call_model(agent: "Agent") -> "Model | None":
+    """The model the agent's latest model call ran on.
+
+    Args:
+        agent: The agent whose calls were recorded.
+
+    Returns:
+        The model, or None before the first call or after ``agent.model`` was reassigned.
+    """
+    recorded = _latest_models.get(agent)
+    if recorded is None:
+        return None
+    model, agent_model = recorded
+    return model if agent.model is agent_model else None
 
 
 def _without_offload_marks(messages: Messages) -> Messages:

@@ -23,15 +23,17 @@ import {
   makeToolResultMessage,
   placeholdersIn,
 } from '../../../__fixtures__/context-manager-helpers.js'
+import { ContextWindowOverflowError } from '../../../errors.js'
 import { DEFAULT_SUMMARIZE_INSTRUCTIONS, SUMMARIZE_GUARD, type SummarizeResult } from '../../../models/summarize.js'
 import type { ModelStreamEvent, Usage } from '../../../models/streaming.js'
-import type { Agent } from '../../../agent/agent.js'
+import { Agent } from '../../../agent/agent.js'
 import type { LocalAgent } from '../../../types/agent.js'
 import type { ContextState } from '../../types.js'
 import { ToolRegistry } from '../../../registry/tool-registry.js'
 import { createMockTool } from '../../../__fixtures__/tool-helpers.js'
 import type { Model } from '../../../models/model.js'
 import { ModelProxy } from '../../../models/model-proxy.js'
+import { ModelRouter, RoutingCandidate } from '../../../models/routing/index.js'
 
 const summaryResult = (text: string, provider?: string): SummarizeResult => ({
   content: [new SummaryBlock({ text, ...(provider && { provider }) })],
@@ -592,8 +594,7 @@ describe('a summarized run replays the agent request', () => {
     const { agent, summarize } = mockAgent(messages)
     const loader = { name: 'load_tools', description: 'Load tools.', inputSchema: { type: 'object' as const } }
     const callTools = { toolSpecs: [AGENT_TOOL, loader], deferredTools: new Set(['shell']) }
-    const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
-    await collectGenerator(new ModelProxy(model, agent).streamAggregated(messages, callTools))
+    await collectGenerator(new ModelProxy(agent.model, agent).streamAggregated(messages, callTools))
 
     expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
 
@@ -1355,5 +1356,128 @@ describe('client-side summaries use Model.summarize', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('summary held no text'))
     expect(turns(messages)).toEqual(turns(toolResultMessages()))
     warnSpy.mockRestore()
+  })
+})
+
+// Regression tests for https://github.com/strands-agents/harness-sdk/issues/6394.
+describe('routed model summarization', () => {
+  const reasoningMessages = (): Message[] => [
+    new Message({ role: 'user', content: [new TextBlock('task')] }),
+    new Message({
+      role: 'assistant',
+      content: [new ReasoningBlock({ text: 'think', signature: 'sig' }), new TextBlock('old1')],
+    }),
+    new Message({ role: 'user', content: [new TextBlock('old2')] }),
+    new Message({ role: 'assistant', content: [new TextBlock('old3')] }),
+    new Message({ role: 'user', content: [new TextBlock('recent')] }),
+  ]
+
+  function routedProvider(label: string, log: string[], calls: string[], overflowOnCall?: number): TestModelProvider {
+    const model = new TestModelProvider(streamEvents('unused'))
+    vi.spyOn(model, 'stream').mockImplementation(async function* (messages) {
+      const last = messages.at(-1)!.content
+      let text: string
+      if (last.some((block) => block.type === 'textBlock' && block.text.startsWith(SUMMARIZE_GUARD.slice(0, 20)))) {
+        log.push(label)
+        text = 'SUMMARY of earlier turns.'
+      } else {
+        calls.push(label)
+        if (overflowOnCall !== undefined && calls.length === overflowOnCall) {
+          throw new ContextWindowOverflowError('overflow')
+        }
+        text = 'answer ' + 'detail '.repeat(100)
+      }
+      yield* streamEvents(text)()
+    })
+    vi.spyOn(model, 'countTokens').mockResolvedValue(100)
+    return model
+  }
+
+  it('replays summaries on the routed candidate rather than the router default model', async () => {
+    const log: string[] = []
+    const calls: string[] = []
+    const cheap = routedProvider('cheap', log, calls)
+    const strong = routedProvider('strong', log, calls, 4)
+    const router = new ModelRouter(
+      [new RoutingCandidate({ model: cheap, name: 'cheap' }), new RoutingCandidate({ model: strong, name: 'strong' })],
+      {
+        strategy: {
+          async select(context) {
+            return context.attempts.length ? undefined : context.candidates.at(-1)
+          },
+        },
+      }
+    )
+    const agent = new Agent({
+      model: router,
+      systemPrompt: 'You are a test agent.',
+      printer: false,
+      contextManager: { strategies: ['proactiveSummarization'] },
+    })
+
+    for (let turn = 1; turn <= 4; turn++) {
+      await agent.invoke(`user turn ${turn} ` + 'background '.repeat(100))
+    }
+
+    expect([...new Set(calls)]).toEqual(['strong'])
+    expect(log).toEqual(['strong'])
+  })
+
+  it('keeps reasoning for the routed model and strips it when an explicit strategy model differs', async () => {
+    const messages = reasoningMessages()
+    const { agent, summarize: defaultSummarize } = mockAgent(messages)
+    const routed = baseModel()
+    await collectGenerator(new ModelProxy(routed.model, agent).streamAggregated(messages, { toolSpecs: [AGENT_TOOL] }))
+
+    // Without an explicit strategy model, replay runs on the routed model and keeps its signed reasoning.
+    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+    expect(routed.summarize).toHaveBeenCalledTimes(1)
+    expect(defaultSummarize).not.toHaveBeenCalled()
+    expect(turns(routed.summarize.mock.calls[0]![0])).toEqual(turns(reasoningMessages().slice(0, 4)))
+
+    // With an explicit override matching agent.model (not the routed model), reasoning is stripped.
+    const overrideMessages = reasoningMessages()
+    expect(await perMessage(agent.model).apply({ messages: overrideMessages, agent, utilization: 0.9 })).toBe(true)
+    expect(defaultSummarize).toHaveBeenCalledTimes(1)
+    const expectedStripped = reasoningMessages().slice(0, 4)
+    expectedStripped[1] = new Message({ role: 'assistant', content: [new TextBlock('old1')] })
+    expect(turns(defaultSummarize.mock.calls[0]![0])).toEqual(turns(expectedStripped))
+  })
+
+  it('checks server-side summary capability against the routed conversation model', async () => {
+    // Routed model supports server-side summary while router default (agent.model) does not.
+    const messages = serverSideMessages()
+    const { agent, summarize: defaultSummarize } = mockAgent(messages, { serverSideSummary: false })
+    const routed = baseModel(true)
+    const summary = new SummaryBlock({ provider: 'anthropic', text: 'compacted' })
+    routed.summarize.mockResolvedValue({ content: [summary] })
+    await collectGenerator(new ModelProxy(routed.model, agent).streamAggregated(messages, { toolSpecs: [AGENT_TOOL] }))
+
+    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+    expect(routed.summarize).toHaveBeenCalledTimes(1)
+    expect(defaultSummarize).not.toHaveBeenCalled()
+    expect(turns(messages)).toEqual([
+      { role: 'user', content: [new TextBlock('task')] },
+      { role: 'assistant', content: [summary] },
+      { role: 'user', content: [new TextBlock('recent')] },
+    ])
+
+    // Explicit override supports server-side summary, but the routed conversation model does not:
+    // falls back to client-side summary instead of emitting a provider block the routed model cannot replay.
+    const fallbackMessages = serverSideMessages()
+    const { agent: agent2 } = mockAgent(fallbackMessages, { serverSideSummary: true })
+    const plainRouted = baseModel(false)
+    await collectGenerator(
+      new ModelProxy(plainRouted.model, agent2).streamAggregated(fallbackMessages, { toolSpecs: [AGENT_TOOL] })
+    )
+
+    expect(await perMessage(agent2.model).apply({ messages: fallbackMessages, agent: agent2, utilization: 0.9 })).toBe(
+      true
+    )
+    expect(turns(fallbackMessages)).toEqual([
+      { role: 'user', content: [new TextBlock('task')] },
+      { role: 'assistant', content: [marker('Summary of content.')] },
+      { role: 'user', content: [new TextBlock('recent')] },
+    ])
   })
 })

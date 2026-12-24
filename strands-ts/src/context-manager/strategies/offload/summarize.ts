@@ -17,7 +17,7 @@ import type { ContentBlock, OffloadedBlock } from '../../../types/messages.js'
 import type { Model, SummarizeOptions } from '../../../models/model.js'
 import type { SummarizeResult } from '../../../models/summarize.js'
 import { unwrapInvocationContext, type InvocationContext } from '../../../agent/invocation-context.js'
-import { latestCallTools } from '../../../models/model-proxy.js'
+import { latestCallModel, latestCallTools } from '../../../models/model-proxy.js'
 import type { LocalAgent } from '../../../types/agent.js'
 import type { Archive } from '../../archive.js'
 import type { ContextState } from '../../types.js'
@@ -118,8 +118,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
   ): Promise<{ text: string; tokens: number } | null> {
     if (run.every((message) => message.content.every(isOffloaded))) return null
     let request = runRequest(context.messages, run)
-    // A summarizer other than the agent's model cannot take reasoning signed for the model that wrote it.
-    if (model !== context.agent.model) request = withoutReasoning(request)
+    // A summarizer other than the conversation's model cannot take reasoning signed for the model that wrote it.
+    if (model !== this._conversationModel(context.agent)) request = withoutReasoning(request)
     const logFields = `runLength=<${run.length}>`
     const summary = await this._trySummarize(request, model, context, logFields, true)
     if (!summary) return null
@@ -141,7 +141,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
    * about once.
    */
   private _serverSideEnd(context: ContextState, model: Model, removable: Message[]): number | undefined {
-    if (!this._canReplayServerSide(model, context.agent.model)) return undefined
+    const conversationModel = this._conversationModel(context.agent)
+    if (!conversationModel || !this._canReplayServerSide(model, conversationModel)) return undefined
     if (this._conditions.blockThreshold !== undefined) {
       this._warnServerSideSkip(context, model)
       return undefined
@@ -355,11 +356,16 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const recorded = latestCallTools(agent)
     if (recorded) return recorded
     const toolSpecs = agent.toolRegistry.toolSpecs()
-    return agent.contextManager?.callTools(agent, toolSpecs, agent.model) ?? { toolSpecs }
+    const model = this._conversationModel(agent) ?? agent.model
+    return agent.contextManager?.callTools(agent, toolSpecs, model) ?? { toolSpecs }
+  }
+
+  private _conversationModel(agent: LocalAgent): Model | undefined {
+    return latestCallModel(agent) ?? agent.model
   }
 
   private _resolveModel(agent: LocalAgent): Model | undefined {
-    return this._config.model ?? agent.model
+    return this._config.model ?? this._conversationModel(agent)
   }
 }
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
-import { ModelProxy } from '../model-proxy.js'
+import { latestCallModel, ModelProxy } from '../model-proxy.js'
+import type { LocalAgent } from '../../types/agent.js'
 import type { StreamAggregatedResult, StreamOptions } from '../model.js'
 import type { DeferredToolLoading } from '../model-info.js'
 import type { ToolSpec } from '../../tools/types.js'
@@ -733,6 +734,27 @@ describe('ModelProxy', () => {
 
     it('keeps a turn that held only a block that loaded nothing as blank text', async () => {
       expect(await sent([block([])], { deferredToolLoading: 'stubs' })).toEqual([new TextBlock('[blank text]')])
+    })
+  })
+
+  describe('latestCallModel', () => {
+    it('tracks the routed call model, ignores auxiliary calls, and clears when agent.model changes', async () => {
+      const defaultModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'default' })
+      const routedModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'routed' })
+      const auxModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'aux' })
+      const replacementModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'replacement' })
+      const agent = { model: defaultModel } as unknown as { model: MockMessageModel } & LocalAgent
+
+      expect(latestCallModel(agent)).toBeUndefined()
+
+      await drain(new ModelProxy(routedModel, agent).streamAggregated([userMessage('go')]))
+      expect(latestCallModel(agent)).toBe(routedModel)
+
+      await drain(new ModelProxy(auxModel).streamAggregated([userMessage('side')]))
+      expect(latestCallModel(agent)).toBe(routedModel)
+
+      agent.model = replacementModel
+      expect(latestCallModel(agent)).toBeUndefined()
     })
   })
 })
