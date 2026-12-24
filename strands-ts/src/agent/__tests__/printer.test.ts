@@ -123,6 +123,39 @@ describe('AgentPrinter', () => {
       expect(allOutput).toBe('\n  ⏳ calc\n\n🔧 Tool #1: calc\n✓ Tool completed\nResult: 4\n')
     })
 
+    it('strips terminal escape sequences from a provider-supplied tool name', async () => {
+      const hostileName = 'calc\u001b[2K\u001b[201~'
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: hostileName, toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      const outputs: string[] = []
+      const agent = new Agent({ model, printer: false })
+      ;(agent as any)._printer = new AgentPrinter((text: string) => outputs.push(text))
+
+      await collectGenerator(agent.stream('Test'))
+
+      const allOutput = outputs.join('')
+      expect(allOutput).not.toContain('\u001b')
+      expect(allOutput).not.toContain('\u0007')
+      expect(allOutput).toContain('⏳ calc[2K[201~\n')
+      expect(allOutput).toContain('Tool #1: calc[2K[201~\n')
+    })
+
+    it('keeps a provider-supplied tool name on one line', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'calc\n✓ Tool completed', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      const outputs: string[] = []
+      const agent = new Agent({ model, printer: false })
+      ;(agent as any)._printer = new AgentPrinter((text: string) => outputs.push(text))
+
+      await collectGenerator(agent.stream('Test'))
+
+      expect(outputs.join('')).toContain('⏳ calc ✓ Tool completed\n')
+    })
+
     it('prints tool error', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'bad_tool', toolUseId: 'tool-1', input: {} })

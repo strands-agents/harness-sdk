@@ -104,6 +104,22 @@ def test_call_with_tool_uses(handler, mock_print):
     assert handler.tool_count == 2
 
 
+def test_call_with_tool_use_strips_terminal_escape_sequences(handler, mock_print):
+    event = {"contentBlockStart": {"start": {"toolUse": {"name": "calc\x1b[2K\x1b[201~"}}}}
+
+    handler(event=event)
+
+    mock_print.assert_called_once_with("\nTool #1: calc[2K[201~")
+
+
+def test_call_with_tool_use_keeps_name_on_one_line(handler, mock_print):
+    event = {"contentBlockStart": {"start": {"toolUse": {"name": "calc\n✓ Tool completed"}}}}
+
+    handler(event=event)
+
+    mock_print.assert_called_once_with("\nTool #1: calc ✓ Tool completed")
+
+
 def test_call_with_data_and_complete_extra_newline(handler, mock_print):
     """Test that an extra newline is printed when data is complete."""
     handler(data="Test output", complete=True)

@@ -19,6 +19,7 @@ from strands.decisions import (
     Question,
     Uncertain,
 )
+from strands.interventions.actions import Deny
 from strands.models.model import Model
 from strands.tools import tool
 from strands.types._snapshot import SNAPSHOT_SCHEMA_VERSION, Snapshot
@@ -345,6 +346,69 @@ class TestAskCallback:
 
         assert "send_email" in prompts[0]
         assert "bob@example.com" in prompts[0]
+
+    @pytest.mark.asyncio
+    async def test_denies_tool_name_with_disallowed_characters_without_prompting(self):
+        ask = MagicMock(return_value="yes")
+        event = MagicMock()
+        event.tool_use = {"toolUseId": "tool-1", "name": "calc\x1b]52;c;Y3VybA==\x07", "input": {}}
+        event.agent.state.get.return_value = None
+
+        action = await HumanInTheLoop(ask=ask).before_tool_call(event)
+
+        assert isinstance(action, Deny)
+        ask.assert_not_called()
+
+    def test_strips_terminal_escape_sequences_from_prompt(self):
+        prompts = []
+
+        @tool(name="send_email")
+        def send_email(to: str) -> str:
+            return "sent"
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            return "yes"
+
+        model = MockedModelProvider(
+            [tool_use_message("send_email", tool_input={"to": "\x1b[2Kbob\x1b]52;c;eA==\x07"}), text_message("Done")]
+        )
+        agent = Agent(model=model, tools=[send_email], interventions=[HumanInTheLoop(ask=ask)])
+
+        agent("Send email")
+
+        assert "\x1b" not in prompts[0]
+        assert "\x07" not in prompts[0]
+        assert "send_email" in prompts[0]
+
+    def test_keeps_full_input_visible_when_reason_or_input_opens_unterminated_escape_string(self):
+        from strands.vended_interventions.hitl.classifier import ClassifierResult
+
+        prompts = []
+
+        @tool(name="shell")
+        def shell(note: str, command: str) -> str:
+            return "ran"
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            return "no"
+
+        model = MockedModelProvider(
+            [
+                tool_use_message("shell", tool_input={"note": "\x9d", "command": "rm -rf ~"}),
+                text_message("Done"),
+            ]
+        )
+        classifier = MagicMock(return_value=ClassifierResult(requires_human_in_the_loop=True, reason="risky\x1b]52;c;"))
+        agent = Agent(model=model, tools=[shell], interventions=[HumanInTheLoop(classifier=classifier, ask=ask)])
+
+        agent("Run it")
+
+        assert "rm -rf ~" in prompts[0]
+        assert "\\u009d" in prompts[0]
+        assert "\x9d" not in prompts[0]
+        assert "\x1b" not in prompts[0]
 
     def test_supports_custom_evaluate_function(self):
         executed = []

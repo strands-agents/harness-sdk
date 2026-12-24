@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from .._terminal_text import sanitize_terminal_label
 from ..agent.agent_result import AgentResult
 
 
@@ -43,7 +44,7 @@ class PrintingCallbackHandler:
         if tool_use:
             self.tool_count += 1
             if self._verbose_tool_use:
-                tool_name = tool_use["name"]
+                tool_name = sanitize_terminal_label(tool_use["name"])
                 print(f"\nTool #{self.tool_count}: {tool_name}")
 
         if complete and data:
