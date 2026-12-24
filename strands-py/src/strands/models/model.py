@@ -8,7 +8,7 @@ import logging
 import math
 import threading
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
 
@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from ..hooks.events import AfterInvocationEvent
 from ..plugins.plugin import Plugin
+from ..tools._search_tools import ToolSearchMode
 from ..types.citations import SearchResultBlock
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.streaming import StreamEvent
@@ -25,6 +26,7 @@ from ._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT
 from ._model_info import ModelCapabilities, ModelInfo, ModelLimits, lookup_model_info
 from ._model_proxy import _latest_user_index
 from ._summarize import SummarizeResult, _summarize_with_stream
+from ._tool_references import owns_server_tool
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -150,6 +152,9 @@ def _count_content_block_tokens(
     if "injected" in block:
         total += count_text(block["injected"]["text"])
 
+    if "serverTool" in block:
+        total += count_json(block["serverTool"]["providerData"]["data"])
+
     if "toolUse" in block:
         tool_use = block["toolUse"]
         total += count_text(tool_use.get("name", ""))
@@ -196,6 +201,9 @@ def _estimate_tokens_with_heuristic(
     tool_specs: list[ToolSpec] | None = None,
     system_prompt: str | None = None,
     system_prompt_content: list[SystemContentBlock] | None = None,
+    *,
+    deferred_tools: Collection[str] = frozenset(),
+    model_info: ModelInfo | None = None,
 ) -> int:
     """Estimate tokens using character-based heuristics (text: chars/4, JSON: chars/2).
 
@@ -217,11 +225,32 @@ def _estimate_tokens_with_heuristic(
                 continue
             total += _count_content_block_tokens(block, _heuristic_estimate_text, _heuristic_estimate_json)
 
-    if tool_specs:
-        for spec in tool_specs:
-            total += _heuristic_estimate_json(spec)
+    return total + _estimate_tool_tokens(messages, tool_specs or [], deferred_tools, model_info)
 
-    return total
+
+def _estimate_tool_tokens(
+    messages: Messages, tool_specs: list[ToolSpec], deferred_tools: Collection[str], model_info: ModelInfo | None
+) -> int:
+    """Count the tool specs, each deferred one by its name and description until a block this model owns loads it."""
+    loaded = (
+        {
+            name
+            for message in messages
+            for block in message["content"]
+            if "serverTool" in block and owns_server_tool(block["serverTool"], model_info)
+            for name in block["serverTool"]["loadedTools"]
+        }
+        if deferred_tools and model_info is not None
+        else set()
+    )
+    return sum(
+        _heuristic_estimate_json(
+            {"name": spec["name"], "description": spec["description"]}
+            if spec["name"] in deferred_tools and spec["name"] not in loaded
+            else spec
+        )
+        for spec in tool_specs
+    )
 
 
 class BaseModelConfig(TypedDict, total=False):
@@ -341,9 +370,10 @@ class Model(abc.ABC):
         """Everything the SDK knows about the configured model, resolved on each read.
 
         Layers, later ones winning: the shared model info for the configured model id,
-        ``temporary_messages`` off (a provider that can send them turns it back on), the
-        ``context_window_limit`` config value, and the ``model_info`` config override. Each read
-        returns a new record, so do not compare reads by identity.
+        ``temporary_messages`` off (a provider that can send them turns it back on),
+        ``deferred_tool_loading`` as ``"stubs"`` unless the shared info says ``"unsupported"`` (a provider that
+        defers natively says ``"native"``), the ``context_window_limit`` config value, and the ``model_info``
+        config override. Each read returns a new record, so do not compare reads by identity.
 
         A provider that knows better than the shared model info overrides this property: put its
         facts over ``super().model_info``, then the user's ``self.get_config().get("model_info")``
@@ -372,10 +402,14 @@ class Model(abc.ABC):
             context_window_limit = getattr(config, "context_window_limit", None)
             override = getattr(config, "model_info", None)
 
+        shared = lookup_model_info(model_id)
+        unsupported = shared.capabilities.deferred_tool_loading == "unsupported"
         return ModelInfo.merge(
-            lookup_model_info(model_id),
+            shared,
             ModelInfo(
-                capabilities=ModelCapabilities(temporary_messages=False),
+                capabilities=ModelCapabilities(
+                    temporary_messages=False, deferred_tool_loading="unsupported" if unsupported else "stubs"
+                ),
                 limits=ModelLimits(context_window=context_window_limit),
             ),
             override,
@@ -492,6 +526,9 @@ class Model(abc.ABC):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Estimate token count for the given input before sending to the model.
 
@@ -509,11 +546,21 @@ class Model(abc.ABC):
             tool_specs: List of tool specifications to include in the estimate.
             system_prompt: Plain string system prompt. Ignored if system_prompt_content is provided.
             system_prompt_content: Structured system prompt content blocks. Takes priority over system_prompt.
+            deferred_tools: Set by the SDK's deferred tool loading: names of the tools in ``tool_specs`` the request
+                defers, so the count measures them as the request sends them. Only a native model gets them.
+            tool_search: Set by the SDK: how the request's deferred tools are searched, as in :meth:`stream`.
 
         Returns:
             Estimated total input tokens.
         """
-        return _estimate_tokens_with_heuristic(messages, tool_specs, system_prompt, system_prompt_content)
+        return _estimate_tokens_with_heuristic(
+            messages,
+            tool_specs,
+            system_prompt,
+            system_prompt_content,
+            deferred_tools=deferred_tools,
+            model_info=self.model_info if deferred_tools else None,
+        )
 
     async def summarize(
         self,
@@ -568,6 +615,8 @@ class Model(abc.ABC):
             instructions=instructions,
             cancel_signal=cancel_signal,
             agent_metadata=agent_metadata,
+            deferred_tools=kwargs.get("deferred_tools", frozenset()),
+            tool_search=kwargs.get("tool_search"),
         )
 
     def estimate_utilization(self, input_tokens: int) -> float:

@@ -97,6 +97,33 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
     ([#3163](https://github.com/strands-agents/harness-sdk/issues/3163#issuecomment-7783032737))
 - Wire impact: None
 
+### `search_tools` keyword search and MCP server names
+
+- Difference: `KeywordToolSearchStrategy` matches a query against a tool's name and description. strands-ts also
+  matches an MCP tool's server name. Set `search_strategy` in `Offload.defer`'s config to search on more
+- Reason: `MCPClient` does not keep the server name from the MCP handshake
+  ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
+- Wire impact: None
+
+### Where deferral renders, and its search strategy
+
+- Difference: `Offload.defer` renders the deferred tools in `InvokeModelStage`'s Wrap phase, where strands-ts renders
+  them before every Wrap middleware, so a Wrap middleware registered ahead of it sees the call before rendering. Its
+  `search_strategy.search` must be `async def`, where strands-ts awaits whatever `search` returns
+- Reason: background tasks change the call's tool schemas in an Input handler that registers after the context
+  manager, and the rendering must see the final tools; an `async` protocol keeps the contract typed
+  ([#6404](https://github.com/strands-agents/harness-sdk/pull/6404))
+- Wire impact: None
+
+### A `"native"` `deferred_tool_loading` override on other providers
+
+- Difference: On a provider without the deferral flag, a `model_info` override of `deferred_tool_loading="native"`
+  makes `GeminiModel`, `OllamaModel`, `LlamaCppModel`, `LlamaAPIModel` and `WriterModel` raise `TypeError` on a
+  loader's tool reference, where strands-ts leaves the reference out
+- Reason: these providers already reject content they can't send; the override is a misconfiguration either way
+  ([#5699](https://github.com/strands-agents/harness-sdk/pull/5699))
+- Wire impact: None
+
 ## Interrupts
 
 ### Interrupt id format

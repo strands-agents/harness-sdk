@@ -13,6 +13,7 @@ from ._model_proxy import ModelProxy
 
 if TYPE_CHECKING:
     from ..agent.agent_metadata import AgentMetadata
+    from ..tools._search_tools import ToolSearchMode
     from .model import Model
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,8 @@ async def _summarize_with_stream(
     instructions: str | None = None,
     cancel_signal: threading.Event | None = None,
     agent_metadata: "AgentMetadata | None" = None,
+    deferred_tools: frozenset[str] = frozenset(),
+    tool_search: "ToolSearchMode | None" = None,
 ) -> SummarizeResult:
     """Summarize ``messages`` by sending them as a request that ends with one summarize instruction.
 
@@ -84,6 +87,8 @@ async def _summarize_with_stream(
         system_prompt_content=system_prompt_content,
         cancel_signal=cancel_signal,
         agent_metadata=agent_metadata,
+        deferred_tools=deferred_tools,
+        tool_search=tool_search,
     )
 
     if stop_reason == "tool_use" and tool_specs:
@@ -132,6 +137,8 @@ async def _stream_summary(
     system_prompt_content: list[SystemContentBlock] | None = None,
     cancel_signal: threading.Event | None = None,
     agent_metadata: "AgentMetadata | None" = None,
+    deferred_tools: frozenset[str] = frozenset(),
+    tool_search: "ToolSearchMode | None" = None,
 ) -> tuple[str | None, Message | None, Usage | None]:
     """Return the stop reason, the reply and the usage of one summary request."""
     stop_reason = None
@@ -144,6 +151,8 @@ async def _stream_summary(
         system_prompt_content=system_prompt_content,
         cancel_signal=cancel_signal,
         agent_metadata=agent_metadata,
+        deferred_tools=deferred_tools,
+        tool_search=tool_search,
     ):
         if "stop" in event:
             stop_reason, reply, usage, _ = event["stop"]

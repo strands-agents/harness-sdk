@@ -1026,6 +1026,73 @@ class TestToolResultsThatAlreadyHoldAPlaceholder:
         _SUMMARIZE.assert_not_called()
 
 
+class TestToolResultsThatHoldAToolReference:
+    @staticmethod
+    def _calls(*tool_uses: tuple[str, str], results: list[ToolResult]) -> Messages:
+        return [
+            Message(
+                role="assistant",
+                content=[
+                    ContentBlock(toolUse=ToolUse(name=name, toolUseId=tool_use_id, input={}))
+                    for name, tool_use_id in tool_uses
+                ],
+            ),
+            Message(role="user", content=[ContentBlock(toolResult=result) for result in results]),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_drop_keeps_tool_results_made_of_tool_references_which_hold_the_loaded_schemas(self):
+        reference = {"toolReference": {"name": "bash"}}
+        messages = self._calls(
+            ("load_tools", "load-1"),
+            ("bash", "bash-1"),
+            results=[
+                ToolResult(toolUseId="load-1", status="success", content=[reference]),
+                ToolResult(toolUseId="bash-1", status="success", content=[{"text": "x" * 100}]),
+            ],
+        )
+
+        assert await Offload.drop("tool_results").when().apply(_context(messages)) is True
+
+        load_result, bash_result = (block["toolResult"] for block in messages[1]["content"])
+        assert load_result["content"] == [reference]
+        assert bash_result["content"][0]["text"] == "[Dropped: ~25 tokens]"
+
+    @pytest.mark.asyncio
+    async def test_drop_tool_result_errors_keeps_the_answer_to_an_early_call_of_a_deferred_tool_which_holds_its_reference(  # noqa: E501
+        self,
+    ):
+        answer = [
+            {"text": "Not run: bash was called before its parameters were loaded. They are loaded now; call it again."},
+            {"toolReference": {"name": "bash"}},
+        ]
+        messages = self._calls(
+            ("bash", "bash-1"),
+            ("read", "read-1"),
+            results=[
+                ToolResult(toolUseId="bash-1", status="error", content=answer),
+                ToolResult(toolUseId="read-1", status="error", content=[{"text": "x" * 100}]),
+            ],
+        )
+
+        assert await Offload.drop("tool_result_errors").when().apply(_context(messages)) is True
+
+        bash_result, read_result = (block["toolResult"] for block in messages[1]["content"])
+        assert bash_result["content"] == answer
+        assert read_result["content"][0]["text"] == "[Dropped: ~25 tokens]"
+
+    @pytest.mark.asyncio
+    async def test_drop_drops_a_load_tools_result_that_holds_text_like_any_other_tool_result(self):
+        messages = self._calls(
+            ("load_tools", "load-1"),
+            results=[ToolResult(toolUseId="load-1", status="success", content=[{"text": "x" * 100}])],
+        )
+
+        assert await Offload.drop("tool_results").when().apply(_context(messages)) is True
+
+        assert _result_texts(messages) == ["[Dropped: ~25 tokens]"]
+
+
 class TestToolResultWithoutItems:
     """Tests that a result holding nothing is left alone, since a placeholder for it would reference nothing."""
 
@@ -1468,3 +1535,12 @@ class TestEagerHook:
 
         assert "eager hook failed, continuing" in caplog.text
         assert _result_methods([message]) == [None]
+
+
+def test_offload_package_resolves_the_deferral_names_and_no_other():
+    from strands._context_manager.strategies import offload
+    from strands._context_manager.strategies.deferred_tool_loading import DeferConfig
+
+    assert offload.DeferConfig is DeferConfig
+    with pytest.raises(AttributeError, match="has no attribute 'Nope'"):
+        offload.Nope  # noqa: B018

@@ -244,6 +244,19 @@ def test__init__rejects_invalid_policies(tools: list[Any], config: dict[str, Any
         Agent(model=MockedModelProvider([]), tools=tools, background_tasks=config, callback_handler=None)
 
 
+def test__init__lets_a_user_tool_named_load_tools_run_in_the_background() -> None:
+    load_tools = tool(name="load_tools")(lambda: "done")
+
+    agent = Agent(
+        model=MockedModelProvider([]),
+        tools=[load_tools],
+        background_tasks={"always": [load_tools]},
+        callback_handler=None,
+    )
+
+    assert agent.tool_registry.registry["load_tools"] is load_tools
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("policy", "late_tool"),
