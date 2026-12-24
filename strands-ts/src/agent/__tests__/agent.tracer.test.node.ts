@@ -805,6 +805,34 @@ describe('Agent tracer integration', () => {
       expect(tracer.startAgentSpan).toHaveBeenCalledTimes(2)
       expect(tracer.endAgentSpan).toHaveBeenCalledTimes(2)
     })
+
+    it('keeps one agent span for a hook-resumed invocation', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'One' }, { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
+        .addTurn({ type: 'textBlock', text: 'Two' }, { usage: { inputTokens: 20, outputTokens: 7, totalTokens: 27 } })
+      const agent = new Agent({ model })
+      let resumed = false
+      agent.addHook(AfterInvocationEvent, (event) => {
+        if (!resumed) {
+          resumed = true
+          event.resume = 'continue'
+        }
+      })
+      const tracer = getLatestTracer()
+      // The meter hands out its live accumulated usage, so copy the options at call time.
+      const endOptions: unknown[] = []
+      tracer.endAgentSpan.mockImplementation((_span, options) => endOptions.push(JSON.parse(JSON.stringify(options))))
+
+      await agent.invoke('First')
+
+      expect(tracer.startAgentSpan).toHaveBeenCalledTimes(1)
+      expect(endOptions).toStrictEqual([
+        expect.objectContaining({
+          accumulatedUsage: { inputTokens: 30, outputTokens: 12, totalTokens: 42 },
+          latestInvocationUsage: { inputTokens: 30, outputTokens: 12, totalTokens: 42 },
+        }),
+      ])
+    })
   })
 
   describe('structured output and telemetry interaction', () => {
