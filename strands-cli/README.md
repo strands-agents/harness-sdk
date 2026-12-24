@@ -999,7 +999,11 @@ disable the feature.
 ## Cross-session messaging
 
 Separate interactive Strands sessions on the same machine can discover and message one another. This works with the
-built-in agent and authored TypeScript agents, including their live subagents. No relay or cloud account is needed.
+built-in agent and authored TypeScript agents, including their live subagents. It is **off by default**. No relay or cloud account is needed.
+
+To opt in, open `/settings` → **Auto-Discovery** → **Cross-session messaging** and turn it on in each session.
+When off, the session opens no inbox, is not advertised to other sessions, and cannot discover or message them.
+Messaging between agents in the same CLI process is unchanged.
 
 Ask your agent to find another running session and send it a message, for example:
 
@@ -1014,9 +1018,10 @@ If several sessions match, the agent can use their unique IDs to select the reci
 In the receiving terminal, open `/settings`, choose **Auto-Discovery**, and set **Messages from other sessions** to
 **Accept** to release held messages and allow new messages through.
 
-The inbound setting defaults to **Hold**. A notice shows the sender and a short preview. Held messages do not start model calls. **Accept** releases them in order;
+After you opt in, the inbound setting defaults to **Hold**. A notice shows the sender and a short preview. Held messages do not start model calls. **Accept** releases them in order;
 **Refuse** drops held messages and rejects new ones. Turning **Agents (peer-to-peer messaging)** off also refuses
-cross-session messages. Local conversations within one terminal keep their existing behavior.
+cross-session messages. Turning **Cross-session messaging** off closes the inbox and removes its registration.
+Local conversations within one terminal keep their existing behavior.
 
 An accepted message starts a turn when the recipient is idle, or enters the active turn at the next model boundary.
 The transcript identifies its sender and includes a reply address. Messages are plain text: paths, `@` mentions, and

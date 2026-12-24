@@ -152,6 +152,26 @@ describe('settings', () => {
   })
 })
 
+describe('crossSessionMessaging setting', () => {
+  it('shouldDisableCrossSessionMessagingWhenNoPreferenceIsSaved', () => {
+    expect(DEFAULT_CHAT_SETTINGS.crossSessionMessaging).toBe(false)
+    expect(parseSettings(undefined).crossSessionMessaging).toBe(false)
+    expect(parseSettings({}).crossSessionMessaging).toBe(false)
+    expect(parseSettings({ crossSessionMessaging: 'true' }).crossSessionMessaging).toBe(false)
+    expect(DEFAULT_CHAT_SETTINGS.agentMessaging).toBe(true)
+    expect(settingDescription(DEFAULT_CHAT_SETTINGS, 'crossSessionMessaging')).toBe('off · local conversations only')
+  })
+
+  it('shouldEnableCrossSessionMessagingWhenExplicitlySelected', () => {
+    expect(parseSettings({ crossSessionMessaging: true }).crossSessionMessaging).toBe(true)
+    expect(parseSettingUpdate('crossSessionMessaging', DEFAULT_CHAT_SETTINGS)).toEqual({ crossSessionMessaging: true })
+    expect(SETTING_DEFINITIONS.find(({ key }) => key === 'crossSessionMessaging')).toMatchObject({
+      label: 'Cross-session messaging',
+      control: 'toggle',
+    })
+  })
+})
+
 describe('crossSessionInbound setting', () => {
   it('defaults to holding messages from other sessions', () => {
     expect(DEFAULT_CHAT_SETTINGS.crossSessionInbound).toBe('hold')

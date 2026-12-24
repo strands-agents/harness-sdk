@@ -14,7 +14,7 @@ import { ConversationManager, type InitialConversations } from './conversations.
 import type { ConversationManagerOptions } from './conversations.js'
 import { CliConfigStore } from '../../config/store.js'
 import { AgentMessaging } from '../../agent/messaging.js'
-import { CrossSessionMessaging } from '../../agent/cross-session-messaging.js'
+import { CrossSessionRouter } from '../../agent/cross-session-router.js'
 import { AgentModelRuntime } from '../../model/runtime.js'
 import { discoverAwsConfiguration } from '../../model/aws-config.js'
 import {
@@ -867,18 +867,18 @@ export async function createInteractiveChat(
 const watchCrossSessionMessaging = (
   controller: ChatController,
   config: CliConfigStore,
-  messaging: CrossSessionMessaging
+  messaging: CrossSessionRouter
 ): (() => void) => {
-  const policy = (): ChatSettings['crossSessionInbound'] => {
+  const policy = (): { enabled: boolean; inbound: ChatSettings['crossSessionInbound'] } => {
     const { settings } = config.snapshot()
-    return settings.agentMessaging ? settings.crossSessionInbound : 'refuse'
+    return { enabled: settings.agentMessaging && settings.crossSessionMessaging, inbound: settings.crossSessionInbound }
   }
   let previous = policy()
   return controller.subscribe(() => {
     const next = policy()
-    if (next === previous) return
+    if (next.enabled === previous.enabled && next.inbound === previous.inbound) return
     previous = next
-    void messaging.setInbound(next).catch((error: unknown) => {
+    void messaging.configure(next.enabled, next.inbound).catch((error: unknown) => {
       controller.showError('Cross-session messaging', errorMessage(error))
     })
   })
@@ -887,11 +887,9 @@ const watchCrossSessionMessaging = (
 const startCrossSessionMessaging = async (
   config: CliConfigStore,
   messaging: AgentMessaging
-): Promise<CrossSessionMessaging> => {
+): Promise<CrossSessionRouter> => {
   const { settings } = config.snapshot()
-  const crossSession = await CrossSessionMessaging.start({
-    messaging,
-    inbound: settings.agentMessaging ? settings.crossSessionInbound : 'refuse',
+  const crossSession = new CrossSessionRouter(messaging, {
     onHeld: (to, message): void => {
       const preview = message.body.split('\n')[0]!.slice(0, 160)
       messaging
@@ -901,6 +899,7 @@ const startCrossSessionMessaging = async (
         )
     },
   })
+  await crossSession.configure(settings.agentMessaging && settings.crossSessionMessaging, settings.crossSessionInbound)
   messaging.connect(crossSession)
   return crossSession
 }

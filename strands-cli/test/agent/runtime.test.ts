@@ -55,6 +55,7 @@ import { CliConfigStore } from '../../src/config/store.js'
 import { sessionId, SessionRootCatalog } from '../../src/session/sessions.js'
 import { StrandsChatBackend } from '../../src/agent/backend.js'
 import { LiveSteering } from '../../src/agent/messaging.js'
+import { CrossSessionMessaging } from '../../src/agent/cross-session-messaging.js'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
 import * as providerDiscovery from '../../src/model/discovery.js'
 import * as projectWatch from '../../src/project/watch.js'
@@ -1042,6 +1043,20 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('shouldNotStartACrossSessionInboxWhenTheSettingIsDisabled', async () => {
+    const start = vi.spyOn(CrossSessionMessaging, 'start')
+    mocks.createHarness.mockResolvedValue(fakeAgent('old', 'default-session'))
+    let chat: Awaited<ReturnType<typeof createInteractiveChat>> | undefined
+    try {
+      chat = await createInteractiveChat({ agentOptions: { skills: false } })
+
+      expect(start).not.toHaveBeenCalled()
+    } finally {
+      await chat?.dispose()
+      start.mockRestore()
+    }
+  })
+
   it('shouldRouteBetweenIndependentChatsAndReleaseHeldMessagesWhenAccepted', async () => {
     const firstAgent = fakeAgent('old', 'first')
     const secondAgent = fakeAgent('old', 'second')
@@ -1053,11 +1068,11 @@ describe('interactive runtime lifecycle', () => {
     }
     mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(secondAgent)
     const first = await createInteractiveChat({
-      config: CliConfigStore.memory({}, { crossSessionInbound: 'accept' }),
+      config: CliConfigStore.memory({}, { crossSessionMessaging: true, crossSessionInbound: 'accept' }),
       agentOptions: { skills: false },
     })
     const second = await createInteractiveChat({
-      config: CliConfigStore.memory({}, { crossSessionInbound: 'hold' }),
+      config: CliConfigStore.memory({}, { crossSessionMessaging: true, crossSessionInbound: 'hold' }),
       agentOptions: { skills: false },
     })
     try {
@@ -1088,6 +1103,19 @@ describe('interactive runtime lifecycle', () => {
       )
       expect(second.getSnapshot().exitCode).toBeUndefined()
 
+      await second.setSettings({ crossSessionMessaging: false })
+      await expect(messageAgent.invoke({ action: 'list' }, context)).resolves.toEqual({ agents: [] })
+      await second.setSettings({ crossSessionMessaging: true })
+      await vi.waitFor(async () => {
+        const roster = (await messageAgent.invoke({ action: 'list' }, context)) as {
+          agents: Array<{ id: string; name: string }>
+        }
+        expect(roster.agents.some(({ name }) => name === 'Receiver')).toBe(true)
+      })
+      const resumed = (await messageAgent.invoke({ action: 'list' }, context)) as {
+        agents: Array<{ id: string; name: string }>
+      }
+      receiver!.id = resumed.agents.find(({ name }) => name === 'Receiver')!.id
       await second.setSettings({ crossSessionInbound: 'refuse' })
       await expect(
         messageAgent.invoke({ action: 'send', to: receiver!.id, message: 'blocked' }, context)

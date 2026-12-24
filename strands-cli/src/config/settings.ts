@@ -98,6 +98,7 @@ export interface ChatSettings {
   skillDiscovery: boolean
   /** Allow agents to discover and message other live conversations. */
   agentMessaging: boolean
+  crossSessionMessaging: boolean
   crossSessionInbound: 'accept' | 'hold' | 'refuse'
   /** Send one anonymous usage ping per interactive start (see README → Telemetry). */
   telemetry: boolean
@@ -123,6 +124,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   disabledMcpServers: [],
   skillDiscovery: false,
   agentMessaging: true,
+  crossSessionMessaging: false,
   crossSessionInbound: 'hold',
   telemetry: true,
   updatePrompts: true,
@@ -145,6 +147,7 @@ export type SettingKey =
   | 'mcpDiscovery'
   | 'skillDiscovery'
   | 'agentMessaging'
+  | 'crossSessionMessaging'
   | 'crossSessionInbound'
   | 'telemetry'
   | 'updatePrompts'
@@ -242,6 +245,16 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     ],
   },
   {
+    key: 'crossSessionMessaging',
+    label: 'Cross-session messaging',
+    section: 'Auto-Discovery',
+    control: 'toggle',
+    options: [
+      { label: 'On', value: true },
+      { label: 'Off', value: false },
+    ],
+  },
+  {
     key: 'crossSessionInbound',
     label: 'Messages from other sessions',
     section: 'Auto-Discovery',
@@ -322,6 +335,10 @@ export function settingDescription(settings: ChatSettings, key: SettingKey): str
       return settings.agentMessaging
         ? 'on · lets live conversations discover and message each other · applies at next launch'
         : 'off · conversations stay isolated · applies at next launch'
+    case 'crossSessionMessaging':
+      return settings.crossSessionMessaging
+        ? 'on · discover and message other local sessions'
+        : 'off · local conversations only'
     case 'crossSessionInbound':
       return {
         accept: 'accept · deliver messages from other sessions to the agent',
@@ -406,6 +423,7 @@ export function parseSettings(saved: unknown): ChatSettings {
     disabledMcpServers,
     skillDiscovery: booleanSetting('skillDiscovery'),
     agentMessaging: booleanSetting('agentMessaging'),
+    crossSessionMessaging: booleanSetting('crossSessionMessaging'),
     crossSessionInbound:
       value.crossSessionInbound === 'accept' ||
       value.crossSessionInbound === 'hold' ||
@@ -449,6 +467,7 @@ export function parseSettingUpdate(setting: string, current: ChatSettings): Part
     case 'mcpDiscovery':
     case 'skillDiscovery':
     case 'agentMessaging':
+    case 'crossSessionMessaging':
     case 'telemetry':
     case 'updatePrompts':
     case 'autoAcceptOptimizationResults':
