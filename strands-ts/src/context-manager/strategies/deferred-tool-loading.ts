@@ -19,7 +19,7 @@ import {
 } from '../../middleware/stages.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from '../../models/defaults.js'
 import { heuristicJson, type Model, type StreamOptions } from '../../models/model.js'
-import { lookupModel, type DeferredToolLoading } from '../../models/model-info.js'
+import { isListedModel, type DeferredToolLoading } from '../../models/model-info.js'
 import { ownsServerTool } from '../../models/tool-references.js'
 import { createLoadTools, isLoadTools } from '../../tools/load-tools.js'
 import {
@@ -558,7 +558,7 @@ function takesStubsByDefault(model: Model): boolean {
   return (
     model.modelInfo.capabilities?.deferredToolLoading === 'stubs' &&
     model.getConfig().modelInfo?.capabilities?.deferredToolLoading === undefined &&
-    lookupModel(model.modelId ?? '') === undefined
+    !isListedModel(model.modelId ?? '')
   )
 }
 

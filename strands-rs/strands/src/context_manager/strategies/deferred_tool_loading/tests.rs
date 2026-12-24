@@ -791,6 +791,8 @@ async fn warns_once_when_it_sends_stubs_to_a_model_the_shared_model_info_does_no
         (Some(DeferredToolLoading::Stubs), "unlisted-b", 0),
         // Does not warn when the shared model info lists the model.
         (None, "gpt-5.4", 0),
+        // Warns when only a family in the shared model info matches the model.
+        (None, "gpt-6.9-unlisted", 1),
     ];
     for (deferred_tool_loading, model_id, warnings) in cases {
         let (logs, _guard) = record_logs();

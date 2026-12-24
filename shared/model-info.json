@@ -5,6 +5,18 @@
       "contextWindow": 200000
     }
   },
+  "families": {
+    "gpt-6*": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "systemPromptPlacement": "message",
+        "defaultEffort": "low"
+      }
+    }
+  },
   "models": {
     "claude-sonnet-4-6": {
       "limits": {
