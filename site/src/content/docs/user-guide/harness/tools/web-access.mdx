@@ -30,6 +30,21 @@ A binary or undecodable response (an image, a PDF) never reaches a model: with o
 prompt, the tool returns a short marker such as `[binary image/png, 48,213 bytes; not shown]`
 (`[undecodable text/...]` for `text/*` types).
 
+In Python and TypeScript, `web_fetch` follows redirects itself, up to 5 per call, and checks
+each hop before it follows it. For now the tool does this by firing your `BeforeToolCallEvent`
+and `AfterToolCallEvent` hooks for the target as a `web_fetch` call with the tool use ID
+`<id>-redirect-<n>`, so interventions and permission rules decide each hop the same way they
+decide the first URL: an allowed hop is followed in the same call, and a denied hop ends the
+call with an error that names the target. A hop that needs approval that can't be asked
+during a call (an interrupt-based approval) is not read either; the tool returns the target
+so the agent can request it with a new call. Each hop counts as a tool call for hooks, so
+call-count limits and LLM evaluators run once per hop. This is a stopgap, not a contract: a
+dedicated resource-access event is planned
+([#7351](https://github.com/strands-agents/harness-sdk/issues/7351)).
+
+In Rust, `web_fetch` doesn't follow redirects: it returns the target, and the agent requests
+it with a new call, which the hooks check like any other.
+
 ### The summarizer model
 
 By default the summarizer runs on the small, fast model for the main agent's provider, so
