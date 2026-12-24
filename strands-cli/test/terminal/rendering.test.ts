@@ -123,7 +123,7 @@ describe('terminal output cursor', () => {
     const output = ttyOutput(20, 5)
     const write = vi.spyOn(output, 'write')
     const { stdout } = createInkOutputs(output, output, true)
-    stdout.write('\x1b[2J\x1b[3J\x1b[Hprompt')
+    stdout.write('\x1b[1;1H\x1b[Jprompt')
     setInputCursor({ x: 4, y: 2 }, stdout)
     expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
     output.destroy()

@@ -16,7 +16,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "prepare": "node --input-type=module -e \"import {existsSync} from 'node:fs'; if (existsSync('scripts/patch-ink.mjs')) await import('./scripts/patch-ink.mjs')\"",
+    "prepare": "node --input-type=module -e \"import {existsSync} from 'node:fs'; if (existsSync('scripts/patch-ink.mjs') && process.env.NODE_ENV !== 'production') await import('./scripts/patch-ink.mjs')\"",
     "build": "node scripts/patch-ink.mjs && tsc --project src/tsconfig.json && node scripts/copy-python-runtime.js",
     "clean:dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "prepack": "npm run clean:dist && npm run build",
@@ -128,7 +128,10 @@
     "vitest": "^4.1.10"
   },
   "imports": {
-    "#ink": "./dist/ink/build/index.js"
+    "#ink": {
+      "types": "ink",
+      "default": "./dist/ink/build/index.js"
+    }
   },
   "peerDependencies": {
     "react-devtools-core": ">=6.1.2"

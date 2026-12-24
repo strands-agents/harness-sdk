@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import { useTerminalSize } from '../../src/ui/terminal-size.js'
+import { TerminalScreen } from '../fixtures/terminal-screen.mjs'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
 it('skips ANSI parsing for invisible writes and keeps the visible rows of partial writes', async () => {
@@ -37,4 +38,62 @@ it.each([1, 30])('writes only the new width when a %i-row view shrinks', async (
   await app.waitUntilRenderFlush()
   expect(written).toContain('width=60')
   expect(written).not.toContain('width=100')
+})
+
+it('repaints changed text after emoji at the columns used by the terminal', async () => {
+  const stdout = ttyOutput(40, 6)
+  const screen = new TerminalScreen(40, 6)
+  stdout.on('data', (chunk: Buffer) => screen.terminal.write(chunk))
+  try {
+    const app = render(createElement(Text, null, '✔️ Step 23 done'), {
+      stdin: ttyInput(),
+      stdout,
+      debug: false,
+      incrementalRendering: true,
+    })
+    await app.waitUntilRenderFlush()
+    await screen.write('')
+    expect(screen.text.trimEnd()).toBe('✔️ Step 23 done')
+    app.rerender(createElement(Text, null, '✔️ Step 17 done'))
+    await app.waitUntilRenderFlush()
+    await screen.write('')
+    expect(screen.text.trimEnd()).toBe('✔️ Step 17 done')
+  } finally {
+    screen.dispose()
+  }
+})
+
+it('keeps a fullscreen view visible through a width shrink', async () => {
+  const stdout = ttyOutput(40, 6)
+  const screen = new TerminalScreen(40, 6)
+  const frames: string[] = []
+  let pending = Promise.resolve()
+  stdout.on('data', (chunk: Buffer) => {
+    pending = pending.then(async () => {
+      await screen.write(chunk)
+      frames.push(screen.text)
+    })
+  })
+  function View() {
+    return createElement(Box, { height: 6 }, createElement(Text, null, `width=${useTerminalSize().columns}`))
+  }
+  const app = render(createElement(View), { stdin: ttyInput(), stdout, debug: false, incrementalRendering: true })
+  try {
+    await app.waitUntilRenderFlush()
+    await pending
+    expect(screen.text.trimEnd()).toBe('width=40')
+    frames.length = 0
+    screen.resize(30, 6)
+    stdout.columns = 30
+    stdout.emit('resize')
+    await app.waitUntilRenderFlush()
+    await pending
+    expect(screen.text.trimEnd()).toBe('width=30')
+    expect(frames.map((frame) => frame.trim())).not.toContain('')
+  } finally {
+    app.unmount()
+    await app.waitUntilExit()
+    await pending
+    screen.dispose()
+  }
 })

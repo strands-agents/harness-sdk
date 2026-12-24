@@ -290,6 +290,7 @@ export function ChatApp({
     (next: EditorState): void => {
       editorRef.current = next
       setEditorState(next)
+      // Echo input before the next throttled transcript frame.
       void waitUntilRenderFlush()
     },
     [waitUntilRenderFlush]
@@ -2057,7 +2058,7 @@ export function ChatApp({
         return
       }
 
-      if (key.meta && (key.upArrow || key.downArrow)) {
+      if ((key.meta || key.super) && (key.upArrow || key.downArrow)) {
         const prompts = snapshot.queuedPrompts.filter((prompt) => prompt.source !== 'peer')
         const index = prompts.findIndex((prompt) => prompt.id === editingQueuedPromptId)
         const next = index < 0 ? (key.upArrow ? prompts.length - 1 : 0) : index + (key.upArrow ? -1 : 1)

@@ -1069,7 +1069,7 @@ Contributions are welcome: bug reports, features, docs, or a well-scoped PR. See
 we work, and the pull-request flow. Please also review our
 [Code of Conduct](https://github.com/strands-agents/harness-sdk/blob/main/CODE_OF_CONDUCT.md).
 
-The CLI ships a patched Ink 8 renderer. See [patches/ink](patches/ink/README.md) for the changes and upgrade instructions.
+The CLI ships a patched Ink 8 renderer. See [patches/ink](https://github.com/strands-agents/harness-sdk/blob/main/strands-cli/patches/ink/README.md) for the changes and upgrade instructions.
 
 ## Security
 
