@@ -1,0 +1,80 @@
+---
+title: 'From Self Managed to One-Click: Decide the best way to host Strands Decider Models'
+date: 2026-12-22
+description: 'Run Strands Decider v2 on an Amazon SageMaker AI endpoint, AWS Lambda on CPU or GPU, your own containers, or your laptop, and find where each option fits on cost, latency, and GPU capacity.'
+authors:
+  - spencer-romo
+  - joshua-samuel
+  - nicholas-clegg
+  - jonathan-buck
+tags:
+  - Strands Labs
+  - Strands Decider
+  - Deployment
+product:
+  - decider
+draft: false
+---
+
+Builders of agentic systems often ask us how to make their systems faster. One common slowdown is simple decisions, like labeling a ticket, that an LLM still works through by writing out a full response. System one models are built for these decisions. They decide faster than an LLM by producing a single output instead of generating a response token by token, which cuts both model-server cost and the latency of the service that calls them. In a recent post, [a team at Amazon saved millions by replacing Claude Sonnet with Strands Decider](/blog/amazon-saves-millions-replacing-sonnet-with-strands-decider/) for ticket labeling, cutting cost by 98% and making each call 78% faster. The next question customers face is where to run one. Cost per decision and end-to-end latency are the two metrics that matter most, and both depend on how you deploy the model.
+
+In this post, we show how to host [Strands Decider v2](/blog/introducing-strands-decider-v2/) on AWS. We start with what drives cost and latency: how you structure requests, which model size you pick, and what hardware you run it on. Then we compare four ways to deploy it (Amazon SageMaker AI, AWS Lambda, Amazon EKS, and Amazon EC2) and end with a step-by-step guide to picking the right setup for your application.
+
+## What drives cost and latency
+
+When you own hosting any kind of machine-learning model, the two main metric optimizations that will reduce cost are: **reducing latency** and **increasing throughput.** Understanding how a model server works gives us the base understanding on how to best utilize the underlying compute.
+
+The more input (text, image, or other modalities) the model has to read, the longer a decision takes. A request to a Strands Decider model contains a state, which describes the situation, and one or more questions about it, each with its candidate options. The model reads the state and a question in one pass, then scores every option at once, with the final result being the highest-scoring option. If a request asks several questions about the same state, the strands-decider server reads the state once and reuses it for every question. It also groups requests that arrive at the same time, so one pass through the model can answer several of them.
+
+> **Comparison with generative LLMs** Strands Decider models are themselves large language models, built on Gemma 4, but they are trained to answer by scoring the options rather than by generating text. A general-purpose LLM such as Claude makes the same decision by generating its answer one token at a time, for example as a short JSON object that names the option. Each generated token requires another pass through the model, and these passes run one after another. A 20-token answer therefore adds 20 sequential passes after the model has read the prompt, whereas a Decider model returns its decision after reading the prompt once.
+
+We designed the `strands-decider` server to handle the serving work that every deployment needs, so you don't have to build it yourself. On a GPU it batches requests that arrive at the same time, and when a request asks several questions about one state, it reads the state once. It limits how many requests run at once and how long a request can wait in the queue. However, three choices that affect the cost per decision depend on your application and budget, so you have to make them yourself: how you shape the request, which model you pick, and the hardware you run it on. We work through them in that order.
+
+### Request structure
+
+The time a Decider model takes to answer grows with the size of the request's inputs. On AWS Lambda with Graviton3 CPUs, one question to the E2B model took 1.5 seconds at 250 input tokens, 7.8 seconds at 1,100 input tokens, and 48 seconds at 4,100 input tokens. A GPU answers much faster, but a longer input still takes longer. Images add to the input as well. Gemma 4 reads an image as 280 tokens at its lowest resolution and 1,120 at its highest, and the image encoder takes time of its own. Trimming your inputs to only the information the decision depends on is the easiest way to lower cost per decision, because it needs no new hardware and no redeploy.
+
+In addition to the size of the request, its structure also affects latency. With the latest design of our inference engine, the model encodes the state once, images included, and then runs each question over it. A second, third, or thirtieth question about the same state adds only its own tokens. On one NVIDIA H100 GPU, the E2B model's median request took 62 ms with one question and 92 ms with 30 questions about the same state. So put all the relevant information in the state and ask every question you need in one request, instead of making a separate call for each question.
+
+Request shape is the only factor that lowers cost regardless of your compute or model choice. Trim unnecessary context in your application code, and ask as many questions as you can about the same state in one request.
+
+### Model choice
+
+Sometimes no model size gives you both the speed and the accuracy you need. A model that is fast enough may not be accurate enough for your task, and a model that is accurate enough may not fit on the GPU you have. Fine-tuning addresses the first problem, and quantization addresses the second.
+
+Because the Strands Decider training recipes are open source as well as the weights, you can fine-tune a smaller model on decisions from your own application. This can raise its accuracy on your task while keeping the speed of the smaller model. [See the Strands Decider training docs to get started](/docs/labs/strands-decider/training/).
+
+A quantized model stores its weights with fewer bits, which makes it smaller in memory at some cost to accuracy. Quantization does not speed up a response. Instead, it lets you fit a larger model on an instance with less memory, often a cheaper one. Which brings us to hardware.
+
+### Compute hardware
+
+Choosing hardware is a tradeoff between price and performance. A GPU answers far faster than a CPU. At 1,100 input tokens, the E2B model took 7.8 seconds on AWS Lambda with Graviton3 CPUs and 59 ms on one NVIDIA H100 GPU. With steady, high traffic, a GPU is usually also the cheaper option per decision, because it serves so many more decisions each hour. If performance is your priority, use an AWS GPU instance such as the G6 or newer G7 instance types. If cost matters more and your application can wait several seconds for each decision, you can run the model on CPUs you already have, such as instances that run alongside your application, or even on an end user's MacBook. Whichever instance you choose needs enough memory to hold the model, or you lose the gains to weights being loaded from disk. The 31B model needs about 80 GB at its default precision, so you need either a single GPU with enough memory to hold it, or to split the model across multiple GPUs on the same instance.
+
+Decision models can run on AWS in three main ways: serverless with AWS Lambda, managed endpoints and containers with Amazon SageMaker AI or Amazon EKS, or instances you manage yourself on Amazon EC2. Lambda on CPU runs on Graviton, AWS's custom silicon. With the other options, you choose your own instances, including GPU instances. Which option works best for you depends as much on how much of the hosting you want AWS to manage as it does on performance.
+
+#### AWS deployment targets
+
+- [**Amazon SageMaker AI**](/docs/labs/strands-decider/deployment/sagemaker/): The most straightforward way to host a Decider model. You can deploy with [one click from SageMaker JumpStart](/docs/labs/strands-decider/deployment/sagemaker/#jumpstart), or deploy a SageMaker real-time endpoint using our CDK example. SageMaker uses instances from its own capacity pool (prefixed with `ml`, see [available instance types](https://docs.aws.amazon.com/sagemaker/latest/dg/notebooks-available-instance-types.html)), so which instance type you end up on depends on what's available to your account.
+- [**AWS Lambda**](/docs/labs/strands-decider/deployment/lambda/): Lambda charges for each request and its duration instead of by the hour, and you pay nothing while no requests arrive. On CPU, Lambda runs on Graviton, so each decision takes seconds, but throughput scales with the number of concurrent functions. If your traffic is bursty and latency isn't critical, Lambda on CPU is a good fit.
+
+  - [**Lambda with GPUs**](/docs/labs/strands-decider/deployment/lambda/#lambda-managed-instances-gpu): [GPU support for Lambda launched in November 2026](https://aws.amazon.com/blogs/aws/aws-lambda-now-supports-gpu-instances-for-event-functions-on-lambda-managed-instances/). Compared with SageMaker, this option gives up one-click setup and the largest GPUs. In return, it draws from a different capacity pool, uses a different pricing model, and works with native Lambda event triggers. Lambda can scale based on GPU utilization and can scale to zero to cut idle costs.
+- [**Amazon EKS**](/docs/labs/strands-decider/deployment/eks/): Many customers already run their applications on Amazon EKS, AWS's managed Kubernetes service. Deploying to EKS puts the model in a pod alongside the application that calls it, so you deploy, scale, and monitor it with the tools your team already uses. You choose the nodes the pod runs on, so you know what performance to expect. The tradeoff is that the GPU nodes are yours to manage. If you run more than one replica, routing is yours to configure too: send requests about the same state to the same pod, or each pod will encode that state again.
+- [**Self-hosted (Amazon EC2)**](/docs/labs/strands-decider/deployment/terraform/): If none of the managed options fit, you can deploy and serve the model from an EC2 instance using the example Terraform in our docs. You're free to use any compute you can get, at the cost of managing it yourself.
+
+### Bringing it all together
+
+With all of this in mind, here is how to choose a combination that fits your application. It helps to work through the choices in order: traffic pattern, then instance (which your budget caps), then model, then fine-tuning, then hosting target. The flowchart below sketches the path, and the steps that follow explain each decision.
+
+![Decision flowchart: start at traffic pattern, split into CPU and GPU instance paths, rejoin at sizing to fit your budget and largest input, check if the model fits in memory (quantize if not), check if it meets your quality bar (fine-tune if not), then pick one of SageMaker JumpStart, SageMaker via CDK, Lambda with GPUs, EKS pod, or EC2 with Terraform.](./resources/strands-decider/decision-flowchart.svg)
+
+Here is how each step maps to your application:
+
+1. **Start with your traffic pattern.** If traffic is bursty or infrequent, and your application can wait seconds on each decision, AWS Lambda on CPU is the cheapest option. You pay per request, and nothing runs while the function is idle. Stop here. Otherwise, keep going.
+2. **Pick a GPU instance that fits your budget and your largest expected input.** Your monthly compute budget sets the most you can spend on an instance running 24/7. For current prices in your Region, use the [AWS Pricing Calculator](https://calculator.aws/#/). Within that budget, more GPU memory gives you room for longer inputs and larger models, and more throughput per dollar once the GPU is busy. If you already know where you'll host, make sure that target offers the instance. SageMaker's instance types depend on what's available to your account, and Lambda with GPUs doesn't offer the largest GPUs.
+3. **Choose the model that best fits your quality bar and your instance.** Bigger models usually decide better but take longer. E2B and E4B fit a 24 GB L4; 12B needs a 48 GB L40S; 26B-A4B and 31B need about 80 GB of GPU memory — either a single 80 GB H100 or two 48 GB L40Ss on a multi-GPU instance such as `g6e.48xlarge`. If the model size you want doesn't fit in memory, try a quantized version before dropping a size. A quantized larger model often beats a smaller full-precision one on quality at the same memory footprint.
+4. **If no model that fits clears your quality bar, fine-tune.** The v2 training recipes are open source. Fine-tune the model on decisions from your own application, then test it against your quality bar again. Fine-tuning can also bring a smaller model up to a larger one's accuracy on your specific task while keeping the smaller model's speed and cost. If fine-tuning doesn't get you there, move up a model size.
+5. **Pick the hosting target by operational preference.** SageMaker JumpStart is one click, and the CDK example gives you the same managed endpoint as code. Lambda with GPUs works with native Lambda event triggers and can scale to zero. If you already run EKS, a pod in your cluster keeps everything in one place. If none of those fit, self-host on EC2 with the Terraform example.
+
+## Start hosting Strands Decider
+
+With the information above, you can choose how to host Strands Decider for your use case. Try hosting the model yourself today. Detailed instructions are in our [deployment documentation](/docs/labs/strands-decider/deployment/sagemaker/), and code samples for both deployment and inference are in our [source repository](https://github.com/strands-labs/strands-decider). If you run into a problem or have a question, [open an issue](https://github.com/strands-labs/strands-decider/issues/new/choose) on our public GitHub repository, or join our [Discord](https://discord.com/invite/strands) to chat with the team behind the project. Strands Decider is open source. If you have a bug fix or an idea, discuss it with us on Discord, or experiment in your own fork before contributing back.
