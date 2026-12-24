@@ -121,6 +121,7 @@ Cargo features select the providers and integrations. Everything except `otel` i
 | `mcp` | `mcp_servers` and the Exa-backed `web_search` |
 | `cedar` | `.cedar` interventions |
 | `monty-pool` | runs `programmatic_tool_caller` code in a `monty` worker subprocess |
+| `strands-shell` | `strands::sandbox::StrandsShellSandbox`, to run the built-in tools in an in-process Strands Shell through `sandbox` |
 | `otel` | span export selected by `OTEL_TRACES_EXPORTER` |
 
 To leave out the AWS SDK, turn off the defaults and pick a provider. A model string whose provider feature is off

@@ -5,6 +5,8 @@
 //! - [`PosixShellSandbox`]: a sandbox that only needs a POSIX shell; code execution and file
 //!   operations run as shell commands.
 //! - [`NotASandboxLocalEnvironment`]: the host itself, with no isolation, and the agent's default.
+//! - `StrandsShellSandbox` (feature `strands-shell`): an in-process Strands Shell, whose commands
+//!   are Rust code running over a virtual filesystem.
 //!
 //! Sandbox failures are the [`SandboxTimeoutError`](crate::SandboxTimeoutError),
 //! [`SandboxAbortError`](crate::SandboxAbortError),
@@ -18,6 +20,8 @@ mod default;
 mod not_a_sandbox_local_environment;
 mod posix_shell;
 pub(crate) mod process_group;
+#[cfg(feature = "strands-shell")]
+mod strands_shell_sandbox;
 mod stream_process;
 mod types;
 
@@ -27,6 +31,12 @@ pub use constants::{ENV_KEY_PATTERN, LANGUAGE_PATTERN, shell_quote};
 pub(crate) use default::default_sandbox;
 pub use not_a_sandbox_local_environment::NotASandboxLocalEnvironment;
 pub use posix_shell::{PosixShellSandbox, build_shell_env_prefix, validate_env_keys};
+/// The `strands-shell` crate [`StrandsShellSandbox`] is built against; configure the shell with its
+/// `ShellBuilder` so the versions match.
+#[cfg(feature = "strands-shell")]
+pub use strands_shell;
+#[cfg(feature = "strands-shell")]
+pub use strands_shell_sandbox::StrandsShellSandbox;
 pub use types::{ExecutionResult, ExecutionStreamItem, FileInfo, OutputFile, StreamChunk, StreamType};
 
 /// Tests for the sandbox errors, which live in [`crate::error`].

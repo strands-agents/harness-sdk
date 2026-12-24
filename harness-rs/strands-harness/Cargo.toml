@@ -16,7 +16,7 @@ homepage.workspace = true
 authors.workspace = true
 
 [features]
-default = ["bedrock", "anthropic", "openai", "mantle", "mcp", "cedar", "monty-pool"]
+default = ["bedrock", "anthropic", "openai", "mantle", "mcp", "cedar", "monty-pool", "strands-shell"]
 bedrock = ["strands/bedrock", "strands/anthropic", "dep:aws-config", "dep:aws-credential-types", "dep:aws-sdk-bedrockagentcore"]
 anthropic = ["strands/anthropic"]
 openai = ["strands/openai"]
@@ -26,6 +26,8 @@ otel = ["strands/otel"]
 cedar = ["strands/cedar"]
 # Runs programmatic_tool_caller code in `monty` worker subprocesses when a worker binary is found.
 monty-pool = ["dep:monty-pool"]
+# Makes `strands::sandbox::StrandsShellSandbox` available as `HarnessAgentOptions::sandbox`.
+strands-shell = ["strands/strands-shell"]
 
 [dependencies]
 strands.workspace = true

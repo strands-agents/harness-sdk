@@ -24,6 +24,7 @@ mcp = ["dep:rmcp", "rmcp/client", "rmcp/transport-child-process", "rmcp/transpor
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-stdout", "dep:tracing-opentelemetry", "dep:tracing-subscriber"]
 cedar = ["dep:cedar-policy", "dep:cedar-policy-mcp-schema-generator", "dep:mcp-tools-sdk"]
 dogwood = ["dep:dogwood-ops"]
+strands-shell = ["dep:strands-shell"]
 
 [dependencies]
 strands-macros.workspace = true
@@ -55,6 +56,7 @@ cedar-policy = { workspace = true, optional = true }
 cedar-policy-mcp-schema-generator = { workspace = true, optional = true }
 dogwood-ops = { workspace = true, optional = true }
 mcp-tools-sdk = { workspace = true, optional = true }
+strands-shell = { workspace = true, optional = true }
 
 aws-config = { workspace = true, optional = true }
 aws-credential-types = { workspace = true, optional = true }
