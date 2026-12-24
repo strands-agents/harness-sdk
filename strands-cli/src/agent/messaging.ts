@@ -291,7 +291,7 @@ export class AgentMessaging {
   ): Required<Pick<Plugin, 'name' | 'initAgent' | 'getTools'>> {
     const messageAgent = tool({
       name: 'message_agent',
-      description: 'List the other live agents or send one an asynchronous message.',
+      description: 'Discover live agents in this and other local CLI sessions, or send one an asynchronous message.',
       inputSchema: {
         type: 'object',
         properties: {

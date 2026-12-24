@@ -97,9 +97,13 @@ strands --model anthropic/claude-sonnet-5      # use a different model for this 
 ### Message another CLI session
 
 For the built-in agent and TypeScript-authored agents, separate interactive sessions
-on the same machine can exchange messages. Give each session a name with `/rename`,
-then use `/peers` (or `/list-agents`) to find the other sessions. Ask the agent to send
-a message; it uses the `message_agent` tool.
+on the same machine can exchange messages. Ask your agent to find another running
+session and message it, for example: "Find the session working on the API and ask
+whether the schema migration is ready."
+
+The agent uses `message_agent` to discover peers and send messages. This extends
+messaging within one terminal to separate CLI sessions. There are no new slash
+commands to learn.
 
 Incoming messages default to **Hold**: the receiving terminal shows a preview but
 does not start a model call. In `/settings`, open **Auto-Discovery** and set

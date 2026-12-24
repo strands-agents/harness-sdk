@@ -372,7 +372,6 @@ export async function createTypescriptChat(
           await crossSession.close()
         },
         agentMessaging: messaging,
-        peerMessageRouter: crossSession,
         voice: new PythonVoiceSession({ cwd: options.initialWorkspace }),
         project,
         projectPrivatePaths: entries.some(
@@ -839,7 +838,6 @@ export async function createInteractiveChat(
           await owner.dispose()
         },
         agentMessaging,
-        peerMessageRouter: crossSession,
         voice: new PythonVoiceSession({ cwd: initialWorkspace }),
         ...(project && options.requestSetup
           ? {

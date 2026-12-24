@@ -25,6 +25,7 @@ describe('AgentMessaging', () => {
     await plugin.initAgent(sender)
     const messageAgent = plugin.getTools()[0] as FunctionTool
 
+    expect(messageAgent.description).toContain('other local CLI sessions')
     await expect(messageAgent.invoke({ action: 'list' }, { agent: sender } as ToolContext)).resolves.toEqual({
       agents: [{ id: 'remote:agent-1', name: 'Reviewer', status: 'idle' }],
     })

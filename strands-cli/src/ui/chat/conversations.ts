@@ -19,14 +19,14 @@ import type { ChatConversations, ChatInput, ChatTurn } from '../../agent/types.j
 import { parseCommandInvocation, unquote, type CommandAssistance } from './commands.js'
 import { isUnresolvedBackgroundTask, conversationStatus, conversationTitle, readConversationValue } from './state.js'
 import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
-import type { AgentMessaging, PeerMessageRouter } from '../../agent/messaging.js'
+import type { AgentMessaging } from '../../agent/messaging.js'
 import type { ImportedAgentProject } from '../../project/import.js'
 import { watchConfigFile } from '../../config/watch.js'
 import { isAgentSourceFile, watchAgentProject } from '../../project/watch.js'
 import { sessionWorkspaceLabel, type SessionTarget } from '../../session/sessions.js'
 import type { VoiceInput } from '../../agent/voice.js'
 
-const MANAGER_COMMANDS = new Set(['agents', 'peers', 'list-agents', 'fork', 'voice', 'rename'])
+const MANAGER_COMMANDS = new Set(['agents', 'fork', 'voice', 'rename'])
 const AGENTS_PANEL_TITLE = 'Agents'
 
 interface ConversationRecord {
@@ -46,7 +46,6 @@ export interface ConversationManagerOptions {
   resume?(source: ChatController, target: SessionTarget): Promise<ChatController>
   dispose?(): void | Promise<void>
   agentMessaging?: AgentMessaging
-  peerMessageRouter?: PeerMessageRouter
   voice?: VoiceInput
   project?: ImportedAgentProject
   projectPrivatePaths?: readonly string[] | null
@@ -71,7 +70,6 @@ export class ConversationManager implements ChatControllerApi {
   private readonly _resume: ConversationManagerOptions['resume']
   private readonly _disposeShared: ConversationManagerOptions['dispose']
   private readonly _agentMessaging: AgentMessaging | undefined
-  private readonly _peerMessageRouter: PeerMessageRouter | undefined
   private readonly _stopAgentMessaging: (() => void) | undefined
   private readonly _voice: ConversationVoice
   private readonly _reloadProject: ConversationManagerOptions['reloadProject']
@@ -109,7 +107,6 @@ export class ConversationManager implements ChatControllerApi {
     this._resume = options.resume
     this._disposeShared = options.dispose
     this._agentMessaging = options.agentMessaging
-    this._peerMessageRouter = options.peerMessageRouter
     this._reloadProject = options.reloadProject
     this._reloadProjectFiles = options.reloadProjectFiles
     this._voice = new ConversationVoice(options.voice, () => this._active, {
@@ -298,10 +295,6 @@ export class ConversationManager implements ChatControllerApi {
     const argument = invocation?.argument ?? ''
     if (command === 'agents') {
       this._openAgentsPanel()
-      return undefined
-    }
-    if (command === 'peers' || command === 'list-agents') {
-      await this._openPeersPanel()
       return undefined
     }
     if (command === 'rename') {
@@ -767,37 +760,6 @@ export class ConversationManager implements ChatControllerApi {
     this._panel = undefined
     this._emit()
     return true
-  }
-
-  private async _openPeersPanel(): Promise<void> {
-    const panel = this._makePanel({
-      kind: 'detail',
-      title: 'Reachable agents',
-      rows: [],
-      body: 'Discovering reachable agents…',
-    })
-    this._panel = panel
-    this._emit()
-    try {
-      const peers = await (this._peerMessageRouter ?? this._agentMessaging)?.list(this._activeId)
-      if (this._closed || this._disposed || this._panel?.id !== panel.id) return
-      this._panel = {
-        ...this._makePanel({
-          kind: 'detail',
-          title: panel.title,
-          rows: (peers ?? []).map((peer) => ({
-            label: peer.name,
-            description: `${peer.id} · ${peer.status}${peer.description ? ` · ${peer.description}` : ''}`,
-          })),
-          ...(!peers?.length ? { body: 'No reachable agents.' } : {}),
-        }),
-        id: panel.id,
-      }
-      this._emit()
-    } catch (error) {
-      if (this._closed || this._disposed || this._panel?.id !== panel.id) return
-      this._openError('Agent discovery failed', 'Reachable agents', errorMessage(error))
-    }
   }
 
   private _openAgentsPanel(emit = true): void {

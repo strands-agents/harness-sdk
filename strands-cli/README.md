@@ -846,7 +846,6 @@ These commands are local to the full-screen Ink UI:
 | `/effort [level]`              | Open the effort slider or set the reasoning effort directly        |
 | `/fork [request]`              | Fork the current conversation into an independent agent            |
 | `/agents`                      | View conversations and live subagents                              |
-| `/peers`, `/list-agents`       | List reachable agents in this and other local sessions             |
 | `/rename [name]`               | Rename the active agent                                            |
 | `/sessions`                    | Browse and resume saved sessions                                   |
 | `/skills`                      | Browse available and active Agent Skills                           |
@@ -1002,12 +1001,18 @@ disable the feature.
 Separate interactive Strands sessions on the same machine can discover and message one another. This works with the
 built-in agent and authored TypeScript agents, including their live subagents. No relay or cloud account is needed.
 
-1. In each terminal, use `/rename api-worker` or another name to identify the session.
-2. Use `/peers` (alias `/list-agents`) to see reachable agents and their IDs. `/agents` still manages conversations in
-   the current terminal only.
-3. Ask the agent to message a listed peer. It uses `message_agent` with `action: "list"` or `action: "send"`.
-4. In the receiving terminal, open `/settings`, choose **Auto-Discovery**, and set **Messages from other sessions** to
-   **Accept** to release held messages and allow new messages through.
+Ask your agent to find another running session and send it a message, for example:
+
+```text
+Find the session working on the API and ask whether the schema migration is ready.
+```
+
+The agent discovers reachable peers and sends messages with the `message_agent` tool. This extends the existing
+messaging between agents within one terminal to agents in separate CLI sessions; there are no new slash commands.
+If several sessions match, the agent can use their unique IDs to select the recipient.
+
+In the receiving terminal, open `/settings`, choose **Auto-Discovery**, and set **Messages from other sessions** to
+**Accept** to release held messages and allow new messages through.
 
 The inbound setting defaults to **Hold**. A notice shows the sender and a short preview. Held messages do not start model calls. **Accept** releases them in order;
 **Refuse** drops held messages and rejects new ones. Turning **Agents (peer-to-peer messaging)** off also refuses
@@ -1016,7 +1021,7 @@ cross-session messages. Local conversations within one terminal keep their exist
 An accepted message starts a turn when the recipient is idle, or enters the active turn at the next model boundary.
 The transcript identifies its sender and includes a reply address. Messages are plain text: paths, `@` mentions, and
 slash commands in a message do not attach files or execute commands. Replies use the same `message_agent` tool. When
-names collide, use the exact ID from `/peers`.
+names collide, the agent uses the exact ID returned by discovery.
 
 Discovery uses a private directory under `~/.strands/peers` and per-process Unix sockets on Linux/macOS or named pipes
 on Windows. Messages are limited to 20,000 characters; each process can hold up to 100 messages. Exiting removes that
