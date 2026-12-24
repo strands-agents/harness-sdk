@@ -11,13 +11,10 @@ jobs:
   triage:
     runs-on: strands-agents_ubuntu-latest_4-core
     timeout-minutes: 5
-    env:
-      # Only strandly-the-agent's own bug issues get labels.
-      LABEL_ISSUE: ${{ github.event.issue.user.login == 'strandly-the-agent' && (github.event.issue.type.name == 'Bug' || contains(github.event.issue.labels.*.name, 'bug')) }}
     steps:
       - uses: strands-agents/devtools/strands-factory/action@main
         with:
           url: ${{ vars.STRANDLY_ACTIONS_URL }}
           prompt: |
             Use the first-response skill on issue #${{ github.event.issue.number }} in this repository, then post the draft reply as one comment on the issue.
-            ${{ env.LABEL_ISSUE == 'true' && 'Also apply the recommended labels that already exist in this repository. Do not close the issue.' || 'Do not apply labels or close the issue.' }}
+            Do not apply labels or close the issue.
