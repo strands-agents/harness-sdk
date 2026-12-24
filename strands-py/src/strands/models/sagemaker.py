@@ -21,9 +21,10 @@ from ..types.content import ContentBlock, Messages
 from ..types.exceptions import ModelThrottledException
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec
+from ._structured_output import _load_json_allowing_repeats
 from ._validation import validate_config_keys, warn_on_cache_config_not_supported, warn_on_tool_choice_not_supported
 from .model import BaseModelConfig, CacheConfig
-from .openai import OpenAIModel, _load_json_allowing_repeats
+from .openai import OpenAIModel
 
 T = TypeVar("T", bound=BaseModel)
 

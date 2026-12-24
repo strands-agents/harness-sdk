@@ -906,7 +906,10 @@ class LlamaCppModel(Model):
                 yield cast(dict[str, T | Any], event)
 
             # Parse and validate the JSON response
-            data = json.loads(response_text.strip())
+            try:
+                data = json.loads(response_text.strip())
+            except RecursionError as e:
+                raise json.JSONDecodeError(f"Too deeply nested: {e}", response_text, 0) from e
             output_instance = output_model.model_validate(data)
             yield {"output": output_instance}
 
