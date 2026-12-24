@@ -12,13 +12,14 @@ interface Props {
   title: string
   /** Height in px used until the embed reports its real height. */
   initialHeight?: number
+  fullWidth?: boolean
 }
 
-const { src, title, initialHeight = 480 } = Astro.props
+const { src, title, initialHeight = 480, fullWidth = false } = Astro.props
 ---
 
 <iframe
-  class="embed-figure"
+  class:list={['embed-figure', { 'embed-figure--full': fullWidth }]}
   src={`${import.meta.env.BASE_URL}${src}`}
   title={title}
   loading="lazy"
@@ -45,5 +46,9 @@ const { src, title, initialHeight = 480 } = Astro.props
     transform: translateX(-50%);
     border: 0;
     margin: 2.5rem 0;
+  }
+
+  .embed-figure--full {
+    width: calc(100vw - 48px);
   }
 </style>
