@@ -43,8 +43,11 @@ export {
   MaxTokensError,
   JsonValidationError,
   ConcurrentInvocationError,
+  RetryableModelError,
   ModelThrottledError,
   ModelNetworkError,
+  EmptyToolUseError,
+  DecisionProviderResponseError,
   ToolValidationError,
   StructuredOutputError,
   ToolNotFoundError,
@@ -164,6 +167,9 @@ export type { InvokableTool, ToolContext, ToolStreamEventData, ToolStreamGenerat
 
 // Tool base class and event classes
 export { Tool, ToolStreamEvent } from './tools/tool.js'
+
+// ToolProvider base class
+export { ToolProvider } from './tools/tool-provider.js'
 
 // FunctionTool implementation
 export { FunctionTool } from './tools/function-tool.js'

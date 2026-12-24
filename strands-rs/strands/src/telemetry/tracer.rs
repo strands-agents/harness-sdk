@@ -185,7 +185,10 @@ pub(crate) struct StartAgentSpanOptions<'a> {
 pub(crate) struct EndAgentSpanOptions<'a> {
     pub(crate) response: Option<&'a Message>,
     pub(crate) error: Option<SpanError>,
+    /// Token usage accumulated across every invocation of the agent.
     pub(crate) accumulated_usage: Option<Usage>,
+    /// Token usage of this invocation only, reported when `gen_ai_use_latest_invocation_tokens` is set.
+    pub(crate) latest_invocation_usage: Option<Usage>,
     pub(crate) stop_reason: Option<&'a str>,
 }
 
@@ -274,6 +277,12 @@ impl Tracer {
         baggage_attributes: BTreeMap<String, String>,
     ) -> Self {
         Self::with_settings(TracerSettings::from_env(), trace_attributes, baggage_attributes)
+    }
+
+    /// A tracer with default settings that doesn't read the environment, for the placeholder
+    /// `Agent::new` replaces, so environment warnings log once per agent.
+    pub(crate) fn unconfigured() -> Self {
+        Self::with_settings(TracerSettings::default(), BTreeMap::new(), BTreeMap::new())
     }
 
     pub(crate) fn with_settings(
@@ -660,8 +669,20 @@ impl Tracer {
             return;
         }
         let mut attributes = Attributes::new();
-        if let Some(usage) = &options.accumulated_usage {
-            self.usage_attributes(&mut attributes, usage);
+        if let Some(accumulated) = options.accumulated_usage
+            && !self.settings.usage_on_model_spans_only
+        {
+            let usage = if self.settings.use_latest_invocation_tokens {
+                options.latest_invocation_usage.unwrap_or_else(|| {
+                    tracing::warn!(
+                        "latest_invocation_usage is None despite gen_ai_use_latest_invocation_tokens being set"
+                    );
+                    Usage::default()
+                })
+            } else {
+                accumulated
+            };
+            self.usage_attributes(&mut attributes, &usage);
         }
         if self.settings.is_langfuse {
             attributes.set("langfuse.observation.type", "span");
@@ -829,8 +850,8 @@ impl Tracer {
     }
 }
 
-/// An open `invoke_agent` span; dropping it, as a consumer that stops early does, ends it with the
-/// accumulated usage only.
+/// An open `invoke_agent` span; dropping it, as a consumer that stops early does, ends it without a
+/// response.
 pub(crate) struct AgentSpan {
     tracer: Arc<Tracer>,
     span: Option<Span>,
@@ -838,7 +859,8 @@ pub(crate) struct AgentSpan {
 }
 
 impl AgentSpan {
-    /// Reads the accumulated usage from `meter` when the span ends without one.
+    /// Reads the accumulated and latest invocation usage from `meter` when the span ends without
+    /// usage.
     pub(crate) fn with_meter(mut self, meter: Arc<Mutex<super::Meter>>) -> Self {
         self.meter = Some(meter);
         self
@@ -853,15 +875,14 @@ impl AgentSpan {
         let Some(span) = self.span.take() else {
             return;
         };
-        if options.accumulated_usage.is_none()
+        if (options.accumulated_usage.is_none() || options.latest_invocation_usage.is_none())
             && let Some(meter) = &self.meter
         {
-            let usage = meter
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .metrics()
-                .accumulated_usage;
-            options.accumulated_usage = Some(usage);
+            let metrics = meter.lock().unwrap_or_else(PoisonError::into_inner).metrics();
+            options.accumulated_usage.get_or_insert(metrics.accumulated_usage);
+            if options.latest_invocation_usage.is_none() {
+                options.latest_invocation_usage = metrics.latest_agent_invocation().map(|invocation| invocation.usage);
+            }
         }
         self.tracer.end_agent_span(&span, options);
     }
@@ -909,6 +930,11 @@ pub(crate) struct ModelSpan {
 }
 
 impl ModelSpan {
+    /// The span the model call runs in.
+    pub(crate) fn span(&self) -> Span {
+        self.span.clone().unwrap_or_else(Span::none)
+    }
+
     /// Ends the span.
     pub(crate) fn end(mut self, options: EndModelSpanOptions<'_>) {
         self.finish(options);

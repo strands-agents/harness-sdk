@@ -34,9 +34,9 @@
 //! # Models
 //!
 //! `model` takes a model or router, or a string: `bedrock/<id>`, `bedrock-mantle/<id>`,
-//! `anthropic/<id>`, `openai/<id>`, or a bare Bedrock model id. The default is
-//! `bedrock/global.anthropic.claude-opus-5-5`. [`Effort`] maps to each provider's reasoning fields,
-//! and prompt caching is on by default.
+//! `anthropic/<id>`, `openai/<id>`, `ollama/<id>`, `litellm/<id>`, or a bare Bedrock model id.
+//! The default is `bedrock/global.anthropic.claude-opus-5-5`. [`Effort`] maps to each provider's
+//! reasoning fields, and prompt caching is on by default.
 //!
 //! # Features
 //!
@@ -44,7 +44,7 @@
 //! |---|---|
 //! | `bedrock` (default) | `bedrock/` model strings and the default model |
 //! | `anthropic` (default) | `anthropic/` model strings |
-//! | `openai` (default) | `openai/` model strings |
+//! | `openai` (default) | `openai/`, `ollama/` and `litellm/` model strings |
 //! | `mantle` (default) | `bedrock-mantle/` model strings; turns on `openai` |
 //! | `mcp` (default) | `mcp_servers` |
 //! | `cedar` (default) | `.cedar` interventions |
@@ -93,7 +93,6 @@ pub use plugins::{EnvironmentContext, EnvironmentContextConfig};
 pub use prompt::{HARNESS_CONTRACT, build_system_prompt};
 pub use strands::multiagent::{AgentSpec, ChildAgentBuilder, Choice, ChoiceOption, Fixed, Inherit, Open, Preset};
 pub use strands::vended_tools::subagent::{MakeSubagentOptions, SubagentTool, make_subagent};
-pub use tools::file_tools::{edit_tool, read_tool, write_tool};
 pub use tools::programmatic_tool_caller::{
     DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION, Isolation, MakeProgrammaticToolCallerOptions, ProgrammaticToolCaller,
     ProgrammaticToolCallerConfig, make_programmatic_tool_caller, programmatic_tool_caller,

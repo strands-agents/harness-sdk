@@ -6,7 +6,6 @@ use std::sync::Arc;
 use strands::Tool;
 use strands::types::JsonValue;
 
-use super::file_tools::{edit_tool, read_tool, write_tool};
 use super::programmatic_tool_caller::{
     MakeProgrammaticToolCallerOptions, ProgrammaticToolCallerConfig, make_programmatic_tool_caller,
     programmatic_tool_caller,
@@ -55,10 +54,6 @@ fn default_harness_subagent() -> Arc<dyn Tool> {
 
 fn tool(name: &str) -> Arc<dyn Tool> {
     match name {
-        "read" => Arc::new(read_tool(true)),
-        "read_media_off" => Arc::new(read_tool(false)),
-        "write" => Arc::new(write_tool()),
-        "edit" => Arc::new(edit_tool()),
         "web_fetch" => Arc::new(web_fetch_tool(WebFetchConfig::default(), None).unwrap()),
         "web_search" => Arc::new(search_tool(Arc::new(NoBackend))),
         "programmatic_tool_caller" => Arc::new(programmatic_tool_caller(ProgrammaticToolCallerConfig::default())),
@@ -75,7 +70,7 @@ fn tool(name: &str) -> Arc<dyn Tool> {
 #[test]
 fn harness_tool_specs_match_the_ts_fixture() {
     let cases = fixtures();
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 5);
     for (name, json) in cases {
         let spec = serde_json::to_string(&tool(&name).tool_spec()).unwrap();
         assert_eq!(spec, json, "{name}");

@@ -77,6 +77,11 @@ pub(crate) struct TracerSettings {
     /// `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED`: no Strands spans; the caller's span stays
     /// current.
     pub(crate) disabled: bool,
+    /// `gen_ai_usage_on_model_spans_only`: `gen_ai.usage.*` only on `chat` spans.
+    pub(crate) usage_on_model_spans_only: bool,
+    /// `gen_ai_use_latest_invocation_tokens`: the agent span reports its own invocation's usage
+    /// instead of the agent's accumulated usage.
+    pub(crate) use_latest_invocation_tokens: bool,
 }
 
 impl TracerSettings {
@@ -88,6 +93,13 @@ impl TracerSettings {
         let opt_in = env("OTEL_SEMCONV_STABILITY_OPT_IN").unwrap_or_default();
         let has = |value: &str| opt_in.split(',').map(str::trim).any(|entry| entry == value);
         let is_langfuse = detect_langfuse(env);
+        let usage_on_model_spans_only = has("gen_ai_usage_on_model_spans_only");
+        let use_latest_invocation_tokens = has("gen_ai_use_latest_invocation_tokens");
+        if usage_on_model_spans_only && use_latest_invocation_tokens {
+            tracing::warn!(
+                "gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set"
+            );
+        }
         Self {
             service_name: service_name_from(env),
             use_latest_conventions: has("gen_ai_latest_experimental"),
@@ -95,6 +107,8 @@ impl TracerSettings {
             is_langfuse,
             span_attributes_only: is_langfuse || has("gen_ai_span_attributes_only"),
             disabled: telemetry_disabled_from(env),
+            usage_on_model_spans_only,
+            use_latest_invocation_tokens,
         }
     }
 }

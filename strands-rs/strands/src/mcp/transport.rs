@@ -49,7 +49,7 @@ impl<T: Transport<RoleClient> + 'static> ErasedTransport for T {
 /// A transport error, carrying the underlying transport's error.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub(crate) struct TransportError(BoxError);
+pub(crate) struct TransportError(#[source] BoxError);
 
 /// A started transport of any type.
 pub(crate) struct BoxedTransport(Box<dyn ErasedTransport>);
@@ -173,6 +173,21 @@ impl McpTransport {
         Self {
             source: Source::Factory(factory),
             kind,
+        }
+    }
+
+    /// Whether `auto_reconnect` rebuilds a session on this transport. A stdio server that exits
+    /// has crashed or been killed and a restart would lose its state; a dropped SSE connection is
+    /// not rebuilt either.
+    pub(crate) fn auto_reconnects(&self) -> bool {
+        !matches!(self.kind, "stdio" | "sse")
+    }
+
+    /// Whether [`start`](Self::start) can still succeed: a one-shot transport starts only once.
+    pub(crate) fn can_start(&self) -> bool {
+        match &self.source {
+            Source::Factory(_) => true,
+            Source::Once(slot) => slot.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
         }
     }
 
