@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  carriedRefs,
   formatDropped,
   formatDroppedMessages,
   formatElided,
@@ -8,7 +9,7 @@ import {
   formatTruncated,
   offloadPlaceholder,
 } from '../placeholder.js'
-import { OffloadedBlock } from '../../types/messages.js'
+import { Message, OffloadedBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
 
 describe('offloadPlaceholder', () => {
   it('appends the archive ref and records what the placeholder stands for', () => {
@@ -21,6 +22,51 @@ describe('offloadPlaceholder', () => {
     expect(offloadPlaceholder('drop', '[Dropped]', undefined)).toStrictEqual(
       new OffloadedBlock({ text: '[Dropped]', method: 'drop' })
     )
+  })
+
+  it('carries the refs it replaced before its own, so its text still ends in its own ref', () => {
+    expect(offloadPlaceholder('summarize', '[Summarized]', 'removed-c', 90, ['removed-a', 'removed-b'])).toStrictEqual(
+      new OffloadedBlock({
+        text: '[Summarized] [earlier refs: removed-a, removed-b] [ref: removed-c]',
+        method: 'summarize',
+        ref: 'removed-c',
+        priorRefs: ['removed-a', 'removed-b'],
+        tokens: 90,
+      })
+    )
+  })
+
+  it('keeps the oldest refs once a chain grows past the cap', () => {
+    const refs = Array.from({ length: 25 }, (_unused, index) => `removed-${index}`)
+    const placeholder = offloadPlaceholder('summarize', '[Summarized]', 'removed-new', 0, refs)
+    expect(placeholder.priorRefs).toStrictEqual(refs.slice(0, 20))
+  })
+
+  it('carries no refs when the content it replaced had none', () => {
+    expect(offloadPlaceholder('drop', '[Dropped]', 'removed-abc', 0, []).priorRefs).toBeUndefined()
+  })
+})
+
+describe('carriedRefs', () => {
+  it('collects refs from placeholders, including ones inside a tool result, oldest first', () => {
+    const blocks = [
+      new TextBlock('kept'),
+      new OffloadedBlock({ text: '', method: 'summarize', ref: 'removed-b', priorRefs: ['removed-a'] }),
+      new ToolResultBlock({
+        toolUseId: 'tool_1',
+        status: 'success',
+        content: [new OffloadedBlock({ text: '', method: 'truncate', ref: 'tool_1' })],
+      }),
+    ]
+    expect(carriedRefs(blocks)).toStrictEqual(['removed-a', 'removed-b', 'tool_1'])
+  })
+
+  it('leaves out a placeholder whose content was never archived', () => {
+    const message = new Message({
+      role: 'assistant',
+      content: [new OffloadedBlock({ text: '[Dropped]', method: 'drop' })],
+    })
+    expect(carriedRefs(message.content)).toStrictEqual([])
   })
 })
 

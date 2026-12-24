@@ -29,11 +29,18 @@ async function archiveAll(archive: Archive, messages: Message[]): Promise<void> 
   for (const message of messages) await archive.storeMessage(message)
 }
 
+/** The offload placeholder `messages` carries. */
+function placeholderIn(messages: Message[]): OffloadedBlock {
+  const placeholder = messages.flatMap((message) => message.content).find((block) => block instanceof OffloadedBlock)
+  expect(placeholder).toBeDefined()
+  return placeholder!
+}
+
 /** The reference the offload placeholder in `messages` carries, which is fresh for every removal. */
 function referenceOf(messages: Message[]): string {
-  const placeholder = messages.flatMap((message) => message.content).find((block) => block instanceof OffloadedBlock)
-  expect(placeholder?.ref).toMatch(/^removed-[0-9a-f-]{36}$/)
-  return placeholder!.ref!
+  const placeholder = placeholderIn(messages)
+  expect(placeholder.ref).toMatch(/^removed-[0-9a-f-]{36}$/)
+  return placeholder.ref!
 }
 
 describe('ContextManager tool registration', () => {
@@ -276,6 +283,30 @@ describe('Offload strategies with archive', () => {
         new TextBlock('second question'),
       ])
       expect(await invokeRetrievalTool(retrieve, { reference, pattern: 'second' })).toContain('second question')
+    })
+
+    it('keeps the first round retrievable after three rounds of compression', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const text = (role: 'user' | 'assistant', content: string): Message =>
+        new Message({ role, content: [new TextBlock(content)] })
+      const messages = [text('user', 'start'), text('assistant', 'first answer')]
+      const strategy = Offload.drop('*').when({ contextUtilization: '50%' })
+      const refs: string[] = []
+
+      for (const round of ['second', 'third', 'fourth']) {
+        messages.push(text('user', `${round} question`), text('assistant', `${round} answer`))
+        expect(await strategy.apply(makeContext(messages, { archive, utilization: 0.9 }))).toBe(true)
+        refs.push(referenceOf(messages))
+      }
+
+      const placeholder = placeholderIn(messages)
+      expect(placeholder.priorRefs).toStrictEqual(refs.slice(0, -1))
+      expect(placeholder.text).toContain(`[earlier refs: ${refs.slice(0, -1).join(', ')}]`)
+      expect(placeholder.text.endsWith(`[ref: ${refs.at(-1)}]`)).toBe(true)
+      // Two rounds of compression stand between the window and this content, and only the carried reference reaches it.
+      expect(await invokeRetrievalTool(createRetrievalTool(archive), { reference: refs[0]! })).toContainEqual(
+        new TextBlock('first answer')
+      )
     })
 
     describe('a server-side summary', () => {

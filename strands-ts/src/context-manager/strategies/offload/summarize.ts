@@ -22,7 +22,7 @@ import type { LocalAgent } from '../../../types/agent.js'
 import type { Archive } from '../../archive.js'
 import type { ContextState } from '../../types.js'
 import { formatToolResultLabel, toolResultToContentBlocks } from '../../content-rendering.js'
-import { formatOffloaded, formatSummarized, isOffloaded, REMOVED_MESSAGES } from '../../placeholder.js'
+import { carriedRefs, formatOffloaded, formatSummarized, isOffloaded, REMOVED_MESSAGES } from '../../placeholder.js'
 import {
   holdsRun,
   placeholderFor,
@@ -239,7 +239,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const archiveRef = await archiveRemoved(archive, removed, this._method)
     if (archiveRef === undefined) return undefined
     const tokens = await removedTokens(removed, model)
-    return this._placeholder(formatSummarized(REMOVED_MESSAGES, tokens), archiveRef, tokens)
+    const priorRefs = carriedRefs(removed.flatMap((message) => message.content))
+    return this._placeholder(formatSummarized(REMOVED_MESSAGES, tokens), archiveRef, tokens, priorRefs)
   }
 
   /**
