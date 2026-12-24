@@ -147,8 +147,13 @@ async def test_openai_injections_preserve_durable_cache_boundaries(monkeypatch, 
     assert client.responses.create.await_count == 4
     assert [len(history) for history in histories_after_invocation] == [2, 6, 8]
     assert agent.model.stateful is False
-    # The system prompt starts the cached prefix, so per-turn context must never reach it.
+    # The system prompt starts the cached prefix: static environment and AGENTS.md live there, while
+    # per-turn values stay out so instructions remain identical across every call.
     assert len({request["instructions"] for request in requests}) == 1
+    instructions = requests[0]["instructions"]
+    assert f"<AGENTS.md>\n{project_context}\n</AGENTS.md>" in instructions
+    assert "Working directory:" in instructions
+    assert "Date:" not in instructions
     for request in requests:
         assert request["model"] == model_id
         assert request["stream"] is True
@@ -157,14 +162,14 @@ async def test_openai_injections_preserve_durable_cache_boundaries(monkeypatch, 
         assert request["prompt_cache_options"]["mode"] == "explicit"
         assert {spec["name"] for spec in request["tools"]} == {"read_status", "todo_write", "search_memory"}
 
-    # Every invocation gets fresh environment/todo context; only todos resurface on
-    # the tool-result continuation because environment's trigger is userTurn.
+    # Every invocation gets a fresh date/todo reminder; only todos resurface on
+    # the tool-result continuation because environment's date injector trigger is userTurn.
     for request_index, label_index in enumerate([0, 1, 1, 2]):
         request = requests[request_index]
         blocks = _input_text_blocks(request)
         reminders = [block for block in blocks if _is_temporary(block)]
         memories = [block for block in reminders if MEMORY in block["text"]]
-        # Memory, like environment, is injected on user turns only, never on the tool continuation.
+        # Memory, like environment's date reminder, is injected on user turns only, never on the tool continuation.
         assert len(memories) == (0 if request_index == 2 else 1)
         todo_reminders = [block for block in reminders if "Your current todo list:" in block["text"]]
         assert len(todo_reminders) == 1
@@ -172,13 +177,13 @@ async def test_openai_injections_preserve_durable_cache_boundaries(monkeypatch, 
         assert all(
             label not in json.dumps(request["input"]) for label in todo_labels if label != todo_labels[label_index]
         )
+        assert project_context not in json.dumps(request["input"])
         environment = [block for block in reminders if "<environment>" in block["text"]]
         if request_index == 2:
             assert environment == []
         else:
             assert len(environment) == 1
-            assert project_context in environment[0]["text"]
-            assert "Working directory:" in environment[0]["text"]
+            assert "Working directory:" not in environment[0]["text"]
             assert "Date:" in environment[0]["text"]
         assert all("prompt_cache_breakpoint" not in block for block in reminders)
         assert any("prompt_cache_breakpoint" in block for block in blocks), blocks

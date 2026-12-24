@@ -146,8 +146,8 @@ describe('OpenAI and Bedrock Mantle harness prompt caching (offline)', () => {
             temporaryText(memoryEntry)
           ),
         ])
-        expect(JSON.stringify(requests[0]?.input)).toContain(projectDoc)
-        expect(JSON.stringify(requests[0]?.input)).toContain('Working directory: ')
+        expect(JSON.stringify(requests[0]?.input)).not.toContain(projectDoc)
+        expect(JSON.stringify(requests[0]?.input)).not.toContain('Working directory: ')
         const firstHistory = durableHistoryOf(agent)
         expect(firstHistory).toEqual([
           { role: 'user', content: [{ text: 'First question' }], trackingId: expect.any(String) },
@@ -244,12 +244,17 @@ describe('OpenAI and Bedrock Mantle harness prompt caching (offline)', () => {
         for (const seededTodos of [firstTodos, secondTodos, thirdTodos]) {
           expect(durableHistory).not.toContain(seededTodos[0]!.content)
         }
+        const expectedInstructions = requests[0]?.instructions
+        expect(expectedInstructions).toContain('Keep this system prompt stable.\n\n<environment>\n')
+        expect(expectedInstructions).toContain('Working directory: ')
+        expect(expectedInstructions).toContain(`<AGENTS.md>\n${projectDoc}\n</AGENTS.md>`)
+        expect(expectedInstructions).not.toContain('Date:')
         for (const request of requests) {
           expect(request).toMatchObject({
             model: modelId,
             stream: true,
             store: false,
-            instructions: 'Keep this system prompt stable.',
+            instructions: expectedInstructions,
             prompt_cache_options: { mode: 'explicit' },
           })
           expect(request).not.toHaveProperty('previous_response_id')
