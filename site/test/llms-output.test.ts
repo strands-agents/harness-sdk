@@ -11,7 +11,7 @@ import type { CollectionEntry } from 'astro:content'
 import { leafSlugs, type GeneratedExternalDocsNavigation } from '../src/external-docs-navigation'
 import type { StarlightSidebarItem } from '../src/sidebar'
 
-function doc(id: string, title: string, status?: 'preview' | 'stable'): CollectionEntry<'docs'> {
+function doc(id: string, title: string, status?: 'preview' | 'stable', pageType?: 'api'): CollectionEntry<'docs'> {
   return {
     id,
     collection: 'docs',
@@ -19,6 +19,7 @@ function doc(id: string, title: string, status?: 'preview' | 'stable'): Collecti
       title,
       description: `${title} description`,
       draft: false,
+      ...(pageType && { pageType }),
       ...(status && {
         externalDocs: {
           product: 'Fixture',
@@ -68,7 +69,7 @@ describe('llms.txt builder', () => {
 
   it('does not duplicate sidebar or API docs in the fallback section', () => {
     const sidebarDoc = doc('docs/live/sidebar', 'Sidebar')
-    const apiDoc = doc('docs/api/python/example', 'API')
+    const apiDoc = doc('docs/api/python/example', 'API', undefined, 'api')
     const sidebar: StarlightSidebarItem[] = [
       {
         label: 'Product',
@@ -83,8 +84,17 @@ describe('llms.txt builder', () => {
     expect(content).not.toContain('## Additional documentation')
   })
 
+  it('lists a page under docs/api/ in an API section only when it is marked as an API page', () => {
+    const unmarked = doc('docs/api/python/unmarked', 'Unmarked')
+    const content = buildLlmsTxt([unmarked], [], [], [], [])
+
+    expect(content).not.toContain('## Api Python')
+    expect(content).toContain('## Additional documentation')
+    expect(occurrences(content, `/${unmarked.id}/index.md`)).toBe(1)
+  })
+
   it('groups an SDK API landing page with its language', () => {
-    const rustApi = doc('docs/api/rust', 'Rust API')
+    const rustApi = doc('docs/api/rust', 'Rust API', undefined, 'api')
     const content = buildLlmsTxt([rustApi], [], [], [], [])
 
     expect(content).toContain('## Api Rust')
@@ -93,7 +103,7 @@ describe('llms.txt builder', () => {
   })
 
   it('does not duplicate an API landing page already included in the sidebar', () => {
-    const rustApi = doc('docs/api/rust', 'Rust API')
+    const rustApi = doc('docs/api/rust', 'Rust API', undefined, 'api')
     const sidebar: StarlightSidebarItem[] = [
       {
         label: 'SDK',

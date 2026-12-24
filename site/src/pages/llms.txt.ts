@@ -120,7 +120,7 @@ export function buildLlmsTxt(
   }
 
   // API sections - group by SDK language
-  const apiDocs = publishedDocs.filter((doc) => doc.id.startsWith('docs/api/') && !includedSlugs.has(doc.id))
+  const apiDocs = publishedDocs.filter((doc) => doc.data.pageType === 'api' && !includedSlugs.has(doc.id))
   const apiDocsForLanguage = (language: string) =>
     apiDocs.filter((doc) => doc.id === `docs/api/${language}` || doc.id.startsWith(`docs/api/${language}/`))
   const pythonApi = apiDocsForLanguage('python')
