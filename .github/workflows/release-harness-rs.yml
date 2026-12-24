@@ -219,6 +219,7 @@ jobs:
       contents: read
     with:
       ref: ${{ needs.scan-commits.outputs.release_sha }}
+      strands-version: ${{ needs.scan-commits.outputs.strands_version }}
 
   # ── Security audit (informational) ─────────────────────────────────────
   security-audit:
