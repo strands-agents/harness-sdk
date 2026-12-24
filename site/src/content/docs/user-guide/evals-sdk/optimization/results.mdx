@@ -83,8 +83,10 @@ champion.values                    # every value of the champion, changed or not
 ```
 
 Text from a file marker appears in the diff on its real file path; text from your code
-appears as a hunk headed by its key. `result.improved` is `False` when the champion is
-your current agent.
+appears as a hunk headed by its key. A `DynamicSkillLibrary` shows each skill's `SKILL.md`
+on its real path: a new skill as an added file, a retired one as a deleted file. A retired
+skill's other files aren't in the diff, so remove its folder when you apply it.
+`result.improved` is `False` when the champion is your current agent.
 
 ## Apply the champion
 
