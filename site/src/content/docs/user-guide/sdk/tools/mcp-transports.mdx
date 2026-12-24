@@ -145,6 +145,10 @@ authorization server the MCP server advertises, and `MCPClient` emits a warning.
 `issuer` requires `mcp` 1.30.0 or later on the 1.x line, or 2.2.0 or later; on an
 older version, `MCPClient` raises a `ValueError` instead of ignoring it.
 
+The authorization server's token endpoint must use `https`, or plain `http` on a
+loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`); otherwise connecting
+fails before the client secret is sent.
+
 `scopes` is joined with spaces and is advisory only: if the server advertises its
 own scopes (via the `WWW-Authenticate` header or its protected-resource or
 authorization-server metadata), those scopes are used instead and this value is

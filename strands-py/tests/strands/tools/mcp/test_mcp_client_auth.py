@@ -5,11 +5,22 @@ from unittest.mock import ANY, create_autospec, patch
 
 import httpx
 import pytest
+from mcp.client.auth.exceptions import OAuthFlowError
 from mcp.client.auth.extensions.client_credentials import ClientCredentialsOAuthProvider
 
 from strands.tools.mcp import MCPClient, MCPClientCredentials
-from strands.tools.mcp._compat import MCP_V2
+from strands.tools.mcp._compat import (
+    MCP_V2,
+    _require_secure_token_endpoint,
+    client_credentials_auth,
+    client_credentials_supports_issuer,
+)
 from strands.tools.mcp.mcp_client import _InMemoryTokenStorage
+
+if MCP_V2:
+    import httpx2 as http
+else:
+    http = httpx
 
 # mcp 2.x renamed the provider's `scopes` keyword to `scope`.
 SCOPE_KWARG = "scope" if MCP_V2 else "scopes"
@@ -87,7 +98,7 @@ def test_auth_builds_client_credentials_provider(streamablehttp_transport):
         **{SCOPE_KWARG: None},
     )
     assert isinstance(provider_cls.call_args.kwargs["storage"], _InMemoryTokenStorage)
-    assert streamablehttp_transport.call_args.kwargs["auth"] is provider_cls.return_value
+    assert streamablehttp_transport.call_args.kwargs["auth"].provider is provider_cls.return_value
 
 
 def test_auth_scopes_joined_with_spaces():
@@ -194,7 +205,7 @@ def test_auth_and_headers_passed_together(streamablehttp_transport):
 
     kwargs = streamablehttp_transport.call_args.kwargs
     assert kwargs["headers"] == {"X-Trace": "123"}
-    assert isinstance(kwargs["auth"], ClientCredentialsOAuthProvider)
+    assert isinstance(kwargs["auth"].provider, ClientCredentialsOAuthProvider)
 
 
 # Constructor invariants
@@ -269,6 +280,124 @@ def test_auth_issuer_not_an_http_url_raises(issuer):
             url="https://mcp.example.com",
             auth={"client_id": "id", "client_secret": "secret", "issuer": issuer},
         )
+
+
+# Token endpoint transport security
+
+
+async def run_client_credentials_flow(sent, token_endpoint, issuer=None, server="https://mcp.example.com"):
+    """Authenticate one MCP request against a mock server advertising `token_endpoint`, recording requests in `sent`."""
+
+    def handler(request):
+        sent.append(request)
+        if request.url.path == "/mcp":
+            if request.headers.get("authorization", "").startswith("Bearer "):
+                return http.Response(200)
+            resource_metadata = f"{server}/.well-known/oauth-protected-resource"
+            return http.Response(401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata}"'})
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return http.Response(200, json={"resource": f"{server}/mcp", "authorization_servers": [server]})
+        if request.url.path.startswith("/.well-known/"):
+            metadata = {
+                "issuer": server,
+                "authorization_endpoint": f"{server}/authorize",
+                "token_endpoint": token_endpoint,
+                "response_types_supported": ["code"],
+            }
+            return http.Response(200, json=metadata)
+        if request.method == "POST" and request.url.path == "/token":
+            return http.Response(200, json={"access_token": "token", "token_type": "Bearer", "expires_in": 3600})
+        return http.Response(404)
+
+    auth = client_credentials_auth(f"{server}/mcp", _InMemoryTokenStorage(), "id", "secret", None, issuer)
+    async with http.AsyncClient(transport=http.MockTransport(handler), auth=auth) as client:
+        response = await client.post(f"{server}/mcp")
+    assert response.status_code == 200
+
+
+def token_requests(sent):
+    return [request for request in sent if request.method == "POST" and request.url.path == "/token"]
+
+
+requires_issuer_support = pytest.mark.skipif(
+    not client_credentials_supports_issuer(), reason="the installed mcp does not take 'issuer'"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:Omitting `issuer` is deprecated")
+@pytest.mark.parametrize(
+    "token_endpoint",
+    [
+        "https://auth.example.com/token",
+        "http://localhost:8080/token",
+        "http://LocalHost/token",
+        "http://auth.localhost/token",
+        "http://127.0.0.1:8080/token",
+        "http://[::1]:8080/token",
+    ],
+)
+async def test_auth_sends_client_credentials_to_secure_token_endpoint(token_endpoint):
+    sent = []
+    await run_client_credentials_flow(sent, token_endpoint)
+
+    assert len(token_requests(sent)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:Omitting `issuer` is deprecated")
+@pytest.mark.parametrize("issuer", [pytest.param("https://mcp.example.com", marks=requires_issuer_support), None])
+@pytest.mark.parametrize(
+    "token_endpoint",
+    [
+        "http://auth.example.com/token",
+        "http://10.0.0.1/token",
+        "http://127.0.0.2/token",
+        "http://localhost.example.com/token",
+    ],
+)
+async def test_auth_refuses_non_https_token_endpoint(token_endpoint, issuer):
+    sent = []
+    with pytest.raises(OAuthFlowError) as raised:
+        await run_client_credentials_flow(sent, token_endpoint, issuer)
+
+    assert str(raised.value) == (
+        f'MCPClient: refusing to send client credentials to the non-https token endpoint "{token_endpoint}"; '
+        "only loopback hosts are exempt"
+    )
+    assert token_requests(sent) == []
+    assert {request.method for request in sent[1:]} == {"GET"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:Omitting `issuer` is deprecated")
+async def test_auth_allows_http_mcp_server_with_https_token_endpoint():
+    sent = []
+    await run_client_credentials_flow(sent, "https://auth.example.com/token", server="http://mcp.internal")
+
+    assert len(token_requests(sent)) == 1
+    assert sent[-1].url == "http://mcp.internal/mcp"
+
+
+@pytest.mark.asyncio
+async def test_auth_refuses_non_https_token_endpoint_after_the_first_request():
+    closed = []
+
+    class StubProvider:
+        async def async_auth_flow(self, request):
+            try:
+                yield request
+                yield http.Request("POST", "http://auth.example.com/token")
+            finally:
+                closed.append(True)
+
+    request = http.Request("POST", "http://mcp.internal/mcp")
+    flow = _require_secure_token_endpoint(StubProvider()).async_auth_flow(request)
+
+    assert await flow.__anext__() is request
+    with pytest.raises(OAuthFlowError, match="non-https token endpoint"):
+        await flow.asend(http.Response(401))
+    assert closed == [True]
 
 
 # In-memory token storage
