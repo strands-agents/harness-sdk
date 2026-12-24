@@ -7,6 +7,13 @@ import pytest
 
 from strands.vended_interventions.cedar import CedarAuthorization
 
+try:
+    from cedar_mcp_schema_generator import generate_schema_or_raise  # noqa: F401
+
+    HAS_SCHEMA_GENERATOR = True
+except ImportError:
+    HAS_SCHEMA_GENERATOR = False
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -666,3 +673,116 @@ class TestEntities:
                 policies="permit(principal, action, resource);",
                 entities=[{"uid": {"type": "", "id": "test"}}],
             )
+
+
+class TestNamespace:
+    def test_namespaced_action_and_resource_types(self):
+        entities = [
+            {"uid": {"type": "Agent::Role", "id": "admin"}, "attrs": {}, "parents": []},
+            {
+                "uid": {"type": "Agent::User", "id": "alice"},
+                "attrs": {},
+                "parents": [{"type": "Agent::Role", "id": "admin"}],
+            },
+            {"uid": {"type": "Agent::Resource", "id": "default"}, "attrs": {}, "parents": []},
+        ]
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal in Agent::Role::"admin", action == Agent::Action::"search", resource);',
+            entities=entities,
+            principal_resolver=lambda state: (
+                {"type": "Agent::User", "id": state["user_id"]} if state.get("user_id") else None
+            ),
+        )
+        result = cedar.before_tool_call(_make_event("search", invocation_state={"user_id": "alice"}))
+        assert result.type == "proceed"
+
+    def test_namespaced_deny_when_principal_not_in_role(self):
+        entities = [
+            {"uid": {"type": "Agent::Role", "id": "admin"}, "attrs": {}, "parents": []},
+            {"uid": {"type": "Agent::User", "id": "bob"}, "attrs": {}, "parents": []},
+            {"uid": {"type": "Agent::Resource", "id": "default"}, "attrs": {}, "parents": []},
+        ]
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal in Agent::Role::"admin", action == Agent::Action::"search", resource);',
+            entities=entities,
+            principal_resolver=lambda state: (
+                {"type": "Agent::User", "id": state["user_id"]} if state.get("user_id") else None
+            ),
+        )
+        result = cedar.before_tool_call(_make_event("search", invocation_state={"user_id": "bob"}))
+        assert result.type == "deny"
+
+    def test_default_principal_is_namespaced(self):
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal == Agent::User::"anonymous", action, resource);',
+        )
+        result = cedar.before_tool_call(_make_event("search"))
+        assert result.type == "proceed"
+
+    def test_empty_namespace_is_same_as_unset(self):
+        cedar = CedarAuthorization(
+            namespace="",
+            policies='permit(principal, action == Action::"search", resource);',
+        )
+        result = cedar.before_tool_call(_make_event("search"))
+        assert result.type == "proceed"
+
+    @pytest.mark.parametrize(
+        "bad_namespace",
+        ['Evil"Namespace', "My App", "Agent::", "A{", "MyApp::Agent", "1Agent", "Agent-X"],
+    )
+    def test_invalid_namespace_rejected(self, bad_namespace):
+        with pytest.raises(ValueError, match="single identifier"):
+            CedarAuthorization(
+                namespace=bad_namespace,
+                policies="permit(principal, action, resource);",
+            )
+
+    @pytest.mark.skipif(not HAS_SCHEMA_GENERATOR, reason="cedar-policy-mcp-schema-generator not installed")
+    def test_namespaced_tools_autogen_schema_validates(self):
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            }
+        ]
+        cedar = CedarAuthorization(
+            namespace="MyApp",
+            policies='permit(principal, action == MyApp::Action::"search", resource);',
+            tools=tools,
+            entities=[{"uid": {"type": "MyApp::Resource", "id": "default"}, "attrs": {}, "parents": []}],
+        )
+        result = cedar.before_tool_call(_make_event("search", tool_input={"query": "test"}))
+        assert result.type == "proceed"
+
+    @pytest.mark.skipif(not HAS_SCHEMA_GENERATOR, reason="cedar-policy-mcp-schema-generator not installed")
+    def test_reload_threads_namespace_through_tools_schema(self, tmp_path):
+        policy_file = tmp_path / "policies.cedar"
+        policy_file.write_text('permit(principal, action == MyApp::Action::"search", resource);')
+
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+            }
+        ]
+        cedar = CedarAuthorization(
+            namespace="MyApp",
+            policies=str(policy_file),
+            tools=tools,
+            entities=[{"uid": {"type": "MyApp::Resource", "id": "default"}, "attrs": {}, "parents": []}],
+        )
+
+        # A namespaced policy references MyApp::Action; validation would reject it against a
+        # flat (non-namespaced) auto-generated schema as an unrecognized action. Passing
+        # reload() proves `_tools` is re-validated against a namespaced schema.
+        policy_file.write_text('permit(principal, action == MyApp::Action::"search", resource);')
+        cedar.reload()
+        assert cedar.before_tool_call(_make_event("search", tool_input={"query": "x"})).type == "proceed"
