@@ -1,0 +1,9 @@
+name: raivana
+description: Intervention that denies egress tool calls after the session reads private data and ingests untrusted input
+integrationType: intervention
+languages:
+  python:
+    package: raivana[strands]
+github: https://github.com/michaelcgood/raivana
+docsUrl: https://github.com/michaelcgood/raivana/blob/main/docs/strands.md
+addedDate: 2026-12-23
