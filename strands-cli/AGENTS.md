@@ -117,6 +117,8 @@ npm run check        # lint + format:check + type-check + test:coverage
   never send it. It is CLI-private state like `mcpDiscovery` (setting + `STRANDS_CLI_TELEMETRY=off` / `DO_NOT_TRACK=1`),
   not a `createHarness` option, so it has no flag. Keep the payload in step with the collector's schema
   (`strands-telemetry` repo) — it drops anything it does not recognize.
+- **Tests send no usage events.** The collector cannot tell a test run from a user, so every test entry point sets
+  `DO_NOT_TRACK=1`; see [Usage reporting](test/README.md#usage-reporting) before adding one.
 - **Renderer reads the typed event union.** `TurnRenderer` switches on `AgentStreamEvent.type` (`modelStreamUpdateEvent`
   deltas, `beforeToolCallEvent`, `toolResultEvent`, and the returned `AgentResult` for usage). Prefer
   `beforeToolCallEvent` over the streaming `toolUseStart` for tool calls: it carries the fully-assembled input.
