@@ -348,7 +348,7 @@ def _ollama(model_id: str, effort: str | None, web_search: bool, caching: bool) 
     api_key = os.environ.get("OLLAMA_API_KEY")
     client_args = {"headers": {"Authorization": f"Bearer {api_key}"}} if api_key else None
     return OllamaModel(
-        host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
+        host=os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434",
         ollama_client_args=client_args,
         model_id=model_id,
     )
