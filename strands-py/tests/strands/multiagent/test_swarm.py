@@ -2400,6 +2400,56 @@ def test_swarm_interrupt_on_before_node_call_event(interrupt_hook):
     assert multiagent_result.execution_time >= first_execution_time
 
 
+def test_swarm_hook_interrupt_on_revisit_resets_node_on_resume():
+    def handoff(target, tool_use_id):
+        tool_use = {
+            "toolUseId": tool_use_id,
+            "name": "handoff_to_agent",
+            "input": {"agent_name": target, "message": "go"},
+        }
+        return {"role": "assistant", "content": [{"toolUse": tool_use}]}
+
+    first_agent = Agent(
+        name="first",
+        callback_handler=None,
+        model=MockedModelProvider(
+            [
+                handoff("second", "h1"),
+                {"role": "assistant", "content": [{"text": "first visit"}]},
+                {"role": "assistant", "content": [{"text": "second visit"}]},
+            ]
+        ),
+    )
+    second_agent = Agent(
+        name="second",
+        callback_handler=None,
+        model=MockedModelProvider([handoff("first", "h2"), {"role": "assistant", "content": [{"text": "second"}]}]),
+    )
+    visits = []
+
+    def gate_revisit(event):
+        if event.node_id != "first":
+            return
+        visits.append(event.node_id)
+        if len(visits) == 2:
+            event.interrupt("gate", reason="approve revisit")
+
+    swarm = Swarm([first_agent, second_agent])
+    swarm.hooks.add_callback(BeforeNodeCallEvent, gate_revisit)
+
+    result = swarm("task")
+    assert result.status == Status.INTERRUPTED
+
+    responses = [{"interruptResponse": {"interruptId": result.interrupts[0].id, "response": "yes"}}]
+    result = swarm(responses)
+
+    assert result.status == Status.COMPLETED
+    assert [node.node_id for node in result.node_history] == ["first", "second", "first"]
+    # Same as a revisit without the gate: the node starts from its initial messages.
+    assert len(first_agent.messages) == 2
+    assert first_agent.messages[-1]["content"] == [{"text": "second visit"}]
+
+
 def test_swarm_interrupt_on_agent(agenerator):
     exp_interrupts = [
         Interrupt(
