@@ -977,10 +977,7 @@
       },
       "capabilities": {
         "systemPromptPlacement": "message",
-        "acceptedMimeTypes": [
-          "application/*",
-          "text/*"
-        ]
+        "acceptedMimeTypes": ["application/*", "text/*"]
       }
     },
     "gpt-6-cyber": {
