@@ -5,7 +5,7 @@
  */
 
 import { z } from 'zod'
-import { Message, TextBlock } from '../../../types/messages.js'
+import { TextBlock, type Message } from '../../../types/messages.js'
 import { createAuxiliaryInvocationContext } from '../../../agent/invocation-context.js'
 import { tool } from '../../../tools/tool-factory.js'
 import { pinMessage, unpinMessage, isPinned } from '../../../conversation-manager/compression/pin-message.js'
@@ -209,10 +209,9 @@ export function createTokenUsageMiddleware(): MiddlewareInputHandler<InvokeModel
       return context
     }
 
-    messages[messages.length - 1] = new Message({
-      role: lastMessage.role,
+    // Later middleware, such as ContextInjector, finds the stored message by its tracking id.
+    messages[messages.length - 1] = lastMessage.with({
       content: [...lastMessage.content, new TextBlock(statusText)],
-      ...(lastMessage.metadata && { metadata: lastMessage.metadata }),
     })
 
     // The live token count makes this block per-call, so a cache point must stay ahead of it. Only
