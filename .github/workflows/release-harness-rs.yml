@@ -28,9 +28,16 @@ name: "Harness Rust: Release"
 on:
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'Version bump.'
+        required: false
+        default: patch
+        type: choice
+        options: [patch, minor, major]
       version:
-        description: 'Explicit version, e.g. 0.2.0 (no leading v, no prefix).'
-        required: true
+        description: 'Optional version override, e.g. 1.4.0 (no leading v, no prefix).'
+        required: false
+        default: ''
         type: string
       sha:
         description: 'Optional commit SHA to release (must be an ancestor of origin/main). Defaults to current origin/main.'
@@ -39,6 +46,11 @@ on:
         type: string
       strands_version:
         description: 'Optional `strands` version the harness requires (caret), e.g. 0.2.0. Must be on crates.io. Defaults to the latest rust/v* tag.'
+        required: false
+        default: ''
+        type: string
+      requested_by:
+        description: 'Set by Release: All. Leave empty.'
         required: false
         default: ''
         type: string
@@ -68,6 +80,7 @@ jobs:
       contents: read
     outputs:
       release_sha: ${{ steps.scan.outputs.release_sha }}
+      version: ${{ steps.scan.outputs.version }}
       prev_tag: ${{ steps.scan.outputs.prev_tag }}
       notes_base: ${{ steps.scan.outputs.notes_base }}
       new_tag: ${{ steps.scan.outputs.new_tag }}
@@ -83,13 +96,14 @@ jobs:
         id: scan
         env:
           NEW_VERSION: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump }}
           SHA_INPUT: ${{ inputs.sha }}
           STRANDS_INPUT: ${{ inputs.strands_version }}
         run: |
           set -euo pipefail
 
-          # 1. Validate the typed version (bare semver, no prefix).
-          if ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          # 1. Validate the typed version (bare semver, no prefix); empty is computed below.
+          if [ -n "$NEW_VERSION" ] && ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version '$NEW_VERSION' is not bare semver (expected MAJOR.MINOR.PATCH, no 'v')."
             exit 1
           fi
@@ -113,6 +127,11 @@ jobs:
           #    initial version may release, with notes drawn from the first
           #    commit that added the Rust SDK.
           TAG_PREFIX="harness-rust/v"
+          # Empty version: apply the bump to the latest tag with this prefix.
+          if [ -z "$NEW_VERSION" ]; then
+            NEW_VERSION=$(.github/scripts/bump-version.sh "$TAG_PREFIX" "$BUMP")
+            echo "Computed version $NEW_VERSION ($BUMP bump)."
+          fi
           INITIAL_VERSION="0.1.0"
           NEW_TAG="${TAG_PREFIX}${NEW_VERSION}"
           PREV_TAG=$(git tag --list "${TAG_PREFIX}*" --sort=-v:refname | head -n1)
@@ -191,6 +210,7 @@ jobs:
 
           {
             echo "release_sha=$RELEASE_SHA"
+            echo "version=$NEW_VERSION"
             echo "prev_tag=$PREV_TAG"
             echo "notes_base=$NOTES_BASE"
             echo "new_tag=$NEW_TAG"
@@ -252,7 +272,7 @@ jobs:
 
       - name: Stamp the version and copy the shared model info in
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.scan-commits.outputs.version }}
           STRANDS_VERSION: ${{ needs.scan-commits.outputs.strands_version }}
         run: |
           set -euo pipefail
@@ -307,7 +327,7 @@ jobs:
 
       - name: Assert the release crates are stamped with the typed version
         env:
-          EXPECTED: ${{ inputs.version }}
+          EXPECTED: ${{ needs.scan-commits.outputs.version }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -341,7 +361,7 @@ jobs:
 
       - name: Assert the crates that embed model info ship it
         env:
-          EXPECTED: ${{ inputs.version }}
+          EXPECTED: ${{ needs.scan-commits.outputs.version }}
         run: |
           set -euo pipefail
           errors=0
@@ -359,7 +379,7 @@ jobs:
 
       - name: Assert the harness requires the resolved strands version
         env:
-          EXPECTED: ${{ inputs.version }}
+          EXPECTED: ${{ needs.scan-commits.outputs.version }}
           STRANDS_VERSION: ${{ needs.scan-commits.outputs.strands_version }}
         run: |
           set -euo pipefail
@@ -446,8 +466,23 @@ jobs:
       # Shared with the other releases. On forks the environment has no reviewer
       # config, so this just passes -- the publish step is the one that fails there.
       name: release-gate
-    permissions: {}
+    permissions:
+      actions: read
     steps:
+      # Release: All dispatches as github-actions[bot], so the gate's self-review rule can't see who asked.
+      - name: Check the approver didn't request this release
+        if: github.actor == 'github-actions[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_BY: ${{ inputs.requested_by }}
+        run: |
+          [ -n "$REQUESTED_BY" ] || { echo "::error::requested_by is empty."; exit 1; }
+          APPROVERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" --jq '.[] | select(.state == "approved") | .user.login')
+          if grep -qixF "$REQUESTED_BY" <<< "$APPROVERS"; then
+            echo "::error::$REQUESTED_BY requested this release through Release: All, so they can't approve it. Start a new release run and have someone else approve."
+            exit 1
+          fi
+
       - name: Acknowledge approval
         env:
           NEW_TAG: ${{ needs.scan-commits.outputs.new_tag }}
@@ -539,7 +574,7 @@ jobs:
 
       - name: Stamp the version and copy the shared model info in
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.scan-commits.outputs.version }}
           STRANDS_VERSION: ${{ needs.scan-commits.outputs.strands_version }}
         run: |
           set -euo pipefail
@@ -558,7 +593,7 @@ jobs:
       - name: Publish in dependency order
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.scan-commits.outputs.version }}
         run: |
           set -euo pipefail
           read -ra crates <<< "$RELEASE_CRATES"
@@ -577,14 +612,14 @@ jobs:
   # ── Post-publish smoke check ───────────────────────────────────────────
   verify-published:
     name: Verify versions on crates.io
-    needs: [publish-crates]
+    needs: [scan-commits, publish-crates]
     if: inputs.dry_run != true
     runs-on: strands-agents_ubuntu-latest_4-core
     permissions: {}
     steps:
       - name: Poll crates.io for the new versions
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.scan-commits.outputs.version }}
         run: |
           set -euo pipefail
           read -ra crates <<< "$RELEASE_CRATES"

@@ -1,0 +1,163 @@
+name: "Release: All"
+
+# Dispatches the per-package release workflows from one form. Each release
+# still runs its own scan, gates and approval; this only starts them.
+# Dispatches don't wait on each other, so a real run can't pick both `rust`
+# and `harness_rs`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      python:
+        description: 'Python SDK'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      typescript:
+        description: 'TypeScript SDK'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      rust:
+        description: 'Rust SDK'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      mcp:
+        description: 'MCP server'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      harness_py:
+        description: 'Python harness'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      harness_ts:
+        description: 'TypeScript harness'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      harness_rs:
+        description: 'Rust harness'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      harness_cli:
+        description: 'Strands CLI'
+        default: skip
+        type: choice
+        options: [skip, patch, minor, major]
+      dry_run:
+        description: 'Passed to every dispatched release. Skips approval + tag + publish.'
+        required: true
+        default: true
+        type: boolean
+      run_integ_tests:
+        description: 'Passed to the releases that have this input (fork-only effect).'
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-all
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch harness-sdk releases
+    runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      RUN_INTEG: ${{ inputs.run_integ_tests }}
+      REQUESTED_BY: ${{ github.triggering_actor }}
+      ACTIONS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows
+    # Dispatch steps share the &dispatch script defined in the first one.
+    steps:
+      # release-harness-rs pins the latest rust/v* tag, so a same-run rust release would be missed.
+      - name: Check release order
+        if: inputs.rust != 'skip' && inputs.harness_rs != 'skip' && !inputs.dry_run
+        run: |
+          echo "::error::Release rust first and wait for it to publish, then release harness_rs in a separate run."
+          exit 1
+
+      - name: Dispatch release-python.yml
+        if: inputs.python != 'skip'
+        env:
+          BUMP: ${{ inputs.python }}
+          FILE: release-python.yml
+          LABEL: Python SDK
+          INTEG: "yes"
+        run: &dispatch |
+          args=(-f bump="$BUMP" -f dry_run="$DRY_RUN" -f requested_by="$REQUESTED_BY")
+          if [ "$INTEG" = yes ]; then args+=(-f run_integ_tests="$RUN_INTEG"); fi
+          gh workflow run "$FILE" -R "$GITHUB_REPOSITORY" --ref main "${args[@]}"
+          echo "- $LABEL ($BUMP): $ACTIONS_URL/$FILE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispatch release-typescript.yml
+        if: inputs.typescript != 'skip'
+        env:
+          BUMP: ${{ inputs.typescript }}
+          FILE: release-typescript.yml
+          LABEL: TypeScript SDK
+          INTEG: "yes"
+        run: *dispatch
+
+      - name: Dispatch release-rust.yml
+        if: inputs.rust != 'skip'
+        env:
+          BUMP: ${{ inputs.rust }}
+          FILE: release-rust.yml
+          LABEL: Rust SDK
+          INTEG: "no"
+        run: *dispatch
+
+      - name: Dispatch release-mcp.yml
+        if: inputs.mcp != 'skip'
+        env:
+          BUMP: ${{ inputs.mcp }}
+          FILE: release-mcp.yml
+          LABEL: MCP server
+          INTEG: "no"
+        run: *dispatch
+
+      - name: Dispatch release-harness-py.yml
+        if: inputs.harness_py != 'skip'
+        env:
+          BUMP: ${{ inputs.harness_py }}
+          FILE: release-harness-py.yml
+          LABEL: Python harness
+          INTEG: "yes"
+        run: *dispatch
+
+      - name: Dispatch release-harness-ts.yml
+        if: inputs.harness_ts != 'skip'
+        env:
+          BUMP: ${{ inputs.harness_ts }}
+          FILE: release-harness-ts.yml
+          LABEL: TypeScript harness
+          INTEG: "yes"
+        run: *dispatch
+
+      - name: Dispatch release-harness-rs.yml
+        if: inputs.harness_rs != 'skip'
+        env:
+          BUMP: ${{ inputs.harness_rs }}
+          FILE: release-harness-rs.yml
+          LABEL: Rust harness
+          INTEG: "no"
+        run: *dispatch
+
+      - name: Dispatch release-harness-cli.yml
+        if: inputs.harness_cli != 'skip'
+        env:
+          BUMP: ${{ inputs.harness_cli }}
+          FILE: release-harness-cli.yml
+          LABEL: Strands CLI
+          INTEG: "yes"
+        run: *dispatch

@@ -26,12 +26,24 @@ name: "Harness Python: Release"
 on:
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'Version bump.'
+        required: false
+        default: patch
+        type: choice
+        options: [patch, minor, major]
       version:
-        description: 'Explicit version, e.g. 1.4.0 (no leading v, no prefix).'
-        required: true
+        description: 'Optional version override, e.g. 1.4.0 (no leading v, no prefix).'
+        required: false
+        default: ''
         type: string
       sha:
         description: 'Optional commit SHA to release (must be an ancestor of origin/main). Defaults to current origin/main.'
+        required: false
+        default: ''
+        type: string
+      requested_by:
+        description: 'Set by Release: All. Leave empty.'
         required: false
         default: ''
         type: string
@@ -58,6 +70,7 @@ jobs:
       contents: read
     outputs:
       release_sha: ${{ steps.scan.outputs.release_sha }}
+      version: ${{ steps.scan.outputs.version }}
       prev_tag: ${{ steps.scan.outputs.prev_tag }}
       new_tag: ${{ steps.scan.outputs.new_tag }}
     steps:
@@ -71,12 +84,13 @@ jobs:
         id: scan
         env:
           NEW_VERSION: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump }}
           SHA_INPUT: ${{ inputs.sha }}
         run: |
           set -euo pipefail
 
-          # 1. Validate the typed version (bare semver, no prefix).
-          if ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          # 1. Validate the typed version (bare semver, no prefix); empty is computed below.
+          if [ -n "$NEW_VERSION" ] && ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version '$NEW_VERSION' is not bare semver (expected MAJOR.MINOR.PATCH, no 'v')."
             exit 1
           fi
@@ -99,6 +113,11 @@ jobs:
           # 3. Pick tag prefix and resolve previous tag. A baseline is required.
           #    The prefix must match harness-py/pyproject.toml's hatch-vcs tag_regex.
           TAG_PREFIX="harness-python/v"
+          # Empty version: apply the bump to the latest tag with this prefix.
+          if [ -z "$NEW_VERSION" ]; then
+            NEW_VERSION=$(.github/scripts/bump-version.sh "$TAG_PREFIX" "$BUMP")
+            echo "Computed version $NEW_VERSION ($BUMP bump)."
+          fi
           PREV_TAG=$(git tag --list "${TAG_PREFIX}*" --sort=-v:refname | head -n1)
           if [ -z "$PREV_TAG" ]; then
             echo "::error::No prior tag matching ${TAG_PREFIX}* -- refusing to release without a baseline. (Fork-testing? Push a baseline tag first, e.g. \`git tag ${TAG_PREFIX}0.0.1 <sha> && git push origin ${TAG_PREFIX}0.0.1\`.)"
@@ -144,6 +163,7 @@ jobs:
 
           {
             echo "release_sha=$RELEASE_SHA"
+            echo "version=$NEW_VERSION"
             echo "prev_tag=$PREV_TAG"
             echo "new_tag=$NEW_TAG"
           } >> "$GITHUB_OUTPUT"
@@ -205,7 +225,7 @@ jobs:
       contents: read
     with:
       ref: ${{ needs.scan-commits.outputs.release_sha }}
-      version: ${{ inputs.version }}
+      version: ${{ needs.scan-commits.outputs.version }}
 
   # ── Inspect the built artifact ─────────────────────────────────────────
   # Downloads harness-pypi-build-output, checks metadata and version, re-uploads
@@ -213,7 +233,7 @@ jobs:
   # bytes on the run page are the bytes uploaded to PyPI.
   inspect:
     name: Inspect Python dists
-    needs: package-build
+    needs: [scan-commits, package-build]
     runs-on: strands-agents_ubuntu-latest_4-core
     permissions:
       contents: read
@@ -243,7 +263,7 @@ jobs:
         # them. package-build already checks the installed metadata -- this catches
         # the filename side.
         env:
-          EXPECTED: ${{ inputs.version }}
+          EXPECTED: ${{ needs.scan-commits.outputs.version }}
         run: |
           python - <<'PYEOF'
           import os
@@ -375,8 +395,23 @@ jobs:
       # branches in repo settings. On forks the environment has no reviewer
       # config, so this just passes -- the publish step is the one that fails there.
       name: release-gate
-    permissions: {}
+    permissions:
+      actions: read
     steps:
+      # Release: All dispatches as github-actions[bot], so the gate's self-review rule can't see who asked.
+      - name: Check the approver didn't request this release
+        if: github.actor == 'github-actions[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_BY: ${{ inputs.requested_by }}
+        run: |
+          [ -n "$REQUESTED_BY" ] || { echo "::error::requested_by is empty."; exit 1; }
+          APPROVERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" --jq '.[] | select(.state == "approved") | .user.login')
+          if grep -qixF "$REQUESTED_BY" <<< "$APPROVERS"; then
+            echo "::error::$REQUESTED_BY requested this release through Release: All, so they can't approve it. Start a new release run and have someone else approve."
+            exit 1
+          fi
+
       - name: Acknowledge approval
         env:
           NEW_TAG: ${{ needs.scan-commits.outputs.new_tag }}
@@ -471,14 +506,14 @@ jobs:
   # ── Post-publish smoke check ───────────────────────────────────────────
   verify-published:
     name: Verify version on PyPI
-    needs: [publish-pypi]
+    needs: [scan-commits, publish-pypi]
     if: inputs.dry_run != true
     runs-on: strands-agents_ubuntu-latest_4-core
     permissions: {}
     steps:
       - name: Poll PyPI for the new version
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.scan-commits.outputs.version }}
         run: |
           set -euo pipefail
           for i in $(seq 1 30); do
