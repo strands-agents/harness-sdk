@@ -156,6 +156,7 @@ describe('shared model info data', () => {
   it.each([
     ['gpt-6.2-sol', 'message'],
     ['openai.gpt-6.2-astra', 'message'],
+    ['us.openai.gpt-6.2-cyber', 'message'],
     ['gpt-6.1-sol', undefined],
     ['unknown-model', undefined],
   ])('reads the systemPromptPlacement fact for %s from the entry the id resolves to', (modelId, placement) => {
