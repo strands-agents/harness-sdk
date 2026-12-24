@@ -624,3 +624,35 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<3> | Location sources are not supported by LlamaAPI" in messages_logged[0]
+
+
+def test_format_request_sends_citations_content_as_text(model):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7230."""
+    messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 10, "end": 52}},
+                                "sourceContent": [{"text": "renews automatically every 12 months"}],
+                            }
+                        ],
+                        "content": [{"text": "It renews every 12 months."}],
+                    }
+                }
+            ],
+        },
+    ]
+
+    tru_messages = model.format_request(messages)["messages"]
+    exp_messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?", "type": "text"}]},
+        {"role": "assistant", "content": {"text": "It renews every 12 months.", "type": "text"}},
+    ]
+
+    assert tru_messages == exp_messages

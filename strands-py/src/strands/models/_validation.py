@@ -144,6 +144,22 @@ def _log_skipped_blocks(logger: logging.Logger, skipped: Counter[str]) -> None:
         logger.warning("count=<%d> | %s", count, message)
 
 
+def _citations_as_text(content: ContentBlock) -> ContentBlock:
+    """Return a citationsContent block as a text block of its cited answer, and any other block unchanged.
+
+    Providers that do not accept citations still need the answer the model gave, so they send its text.
+
+    Args:
+        content: Content block to convert.
+
+    Returns:
+        A text block for a citations block, otherwise the content block unchanged.
+    """
+    if "citationsContent" not in content:
+        return content
+    return {"text": "".join(item["text"] for item in content["citationsContent"].get("content", []) if "text" in item)}
+
+
 def _has_location_source(content: ContentBlock) -> bool:
     """Check if a content block contains a location source.
 

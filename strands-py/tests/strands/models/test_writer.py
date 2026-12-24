@@ -942,3 +942,35 @@ async def test_structured_output_leaves_a_caller_http_client_open(model_id, mess
     await alist(model.structured_output(Person, messages))
 
     assert not http_client.is_closed
+
+
+def test_format_request_sends_citations_content_as_text(model):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7230."""
+    messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 10, "end": 52}},
+                                "sourceContent": [{"text": "renews automatically every 12 months"}],
+                            }
+                        ],
+                        "content": [{"text": "It renews every 12 months."}],
+                    }
+                }
+            ],
+        },
+    ]
+
+    tru_messages = model.format_request(messages)["messages"]
+    exp_messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?", "type": "text"}]},
+        {"role": "assistant", "content": [{"text": "It renews every 12 months.", "type": "text"}]},
+    ]
+
+    assert tru_messages == exp_messages

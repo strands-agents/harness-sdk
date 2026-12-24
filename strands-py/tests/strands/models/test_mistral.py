@@ -1253,3 +1253,35 @@ async def test_stream_non_streaming_model_length_is_max_tokens(mistral_client, m
     tru_chunks = await alist(model.stream([{"role": "user", "content": [{"text": "q"}]}]))
 
     assert tru_chunks[-1] == {"messageStop": {"stopReason": "max_tokens"}}
+
+
+def test_format_request_messages_sends_citations_content_as_text(model):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7230."""
+    messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 10, "end": 52}},
+                                "sourceContent": [{"text": "renews automatically every 12 months"}],
+                            }
+                        ],
+                        "content": [{"text": "It renews every 12 months."}],
+                    }
+                }
+            ],
+        },
+    ]
+
+    tru_messages = model._format_request_messages(messages)
+    exp_messages = [
+        {"role": "user", "content": "What does the contract say about renewal?"},
+        {"role": "assistant", "content": "It renews every 12 months."},
+    ]
+
+    assert tru_messages == exp_messages
