@@ -1,5 +1,4 @@
-import page from '../../config/product-landings/stash'
-import { productLandingMarkdownResponse } from '../../config/product-landing'
 import type { APIRoute } from 'astro'
+import { landingMarkdownResponse } from '@util/llms'
 
-export const GET: APIRoute = () => productLandingMarkdownResponse(page)
+export const GET: APIRoute = () => landingMarkdownResponse('stash')
