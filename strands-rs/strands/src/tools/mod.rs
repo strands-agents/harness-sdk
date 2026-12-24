@@ -1,4 +1,4 @@
-//! Tools: the [`Tool`] trait and its stream, [`ToolContext`], [`ToolError`], [`FunctionTool`], the
+//! Tools: the [`Tool`] trait and its stream, [`ToolContext`], [`ToolError`], [`FunctionTool`], [`ClientTool`], the
 //! [`ToolRegistry`], structured output, input schemas and the [`executors`].
 //!
 //! # Converting errors
@@ -35,6 +35,7 @@
 //! assert_eq!(CheckStockBoxed.name(), "check_stock_boxed");
 //! ```
 
+mod client_tool;
 mod error;
 pub mod executors;
 mod function_tool;
@@ -46,6 +47,7 @@ mod source;
 mod structured_output_tool;
 mod tool;
 
+pub use client_tool::{CLIENT_TOOL_INTERRUPT_NAME, ClientTool, ClientToolConfig};
 pub use error::ToolError;
 pub use executors::{ConcurrentToolExecutor, SequentialToolExecutor, ToolExecutorStrategy};
 pub(crate) use function_tool::wrap_in_tool_result;

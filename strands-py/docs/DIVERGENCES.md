@@ -97,6 +97,17 @@ Python-native differences that the porting rules call for are in [PORTING.md](./
     ([#3163](https://github.com/strands-agents/harness-sdk/issues/3163#issuecomment-7783032737))
 - Wire impact: None
 
+### `ClientTool` responses
+
+- Difference:
+  - A plain-value response such as `{"city": "Seattle"}` becomes a `text` block holding its JSON dump; strands-ts and
+    strands-rs send a `json` block.
+  - A `None` response raises `ValueError` on resume; strands-ts and strands-rs send the model the text `null`.
+- Reason: Each SDK follows its own `@tool` / `tool()` conversion of plain values, and Python uses `None` to mark an
+  interrupt unanswered ([#6603](https://github.com/strands-agents/harness-sdk/pull/6603)). To get the strands-ts
+  result, respond with `{"status": "success", "content": [{"json": ...}]}`
+- Wire impact: Model-facing tool result content only
+
 ## Interrupts
 
 ### Interrupt id format
