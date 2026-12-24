@@ -1,0 +1,10 @@
+name: Sidehop
+description: Run Strands agents on Sidehop's hosted open models, uncensored ones included, through the OpenAI provider.
+integrationType: model-provider
+maintainedBy: partner
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/SidehopAI/strands-examples
+docsUrl: https://sidehop.com/docs/integrations/strands/
+addedDate: 2026-12-24
