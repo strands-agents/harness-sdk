@@ -142,7 +142,7 @@ export class CodeBuildRunnerStack extends cdk.Stack {
         environmentType: 'MAC_ARM',
         computeType: 'BUILD_GENERAL1_MEDIUM',
         imageId: 'aws/codebuild/macos-arm-base:26',
-        baseCapacity: 1,
+        baseCapacity: 5,
         overflowBehavior: 'QUEUE',
       });
       fleet.applyRemovalPolicy(cdk.RemovalPolicy.DESTROY);

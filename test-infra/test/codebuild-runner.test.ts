@@ -59,9 +59,9 @@ test('creates a runner project on the given connection and organization with no 
   });
 });
 
-test('runs a macOS project on its own one-instance fleet as cbuser', () => {
+test('runs a macOS project on its own five-instance fleet as cbuser', () => {
   const macos = synth(true);
-  macos.hasResourceProperties('AWS::CodeBuild::Fleet', { Name: 'runner-fleet', EnvironmentType: 'MAC_ARM', BaseCapacity: 1 });
+  macos.hasResourceProperties('AWS::CodeBuild::Fleet', { Name: 'runner-fleet', EnvironmentType: 'MAC_ARM', BaseCapacity: 5 });
   macos.hasResourceProperties('AWS::CodeBuild::Project', {
     Source: Match.objectLike({ BuildSpec: Match.stringLikeRegexp('run-as: cbuser\\n[\\s\\S]*HOME: /Users/cbuser') }),
     Environment: Match.objectLike({ Type: 'MAC_ARM', Fleet: { FleetArn: Match.anyValue() } }),
