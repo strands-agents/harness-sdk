@@ -1,0 +1,9 @@
+name: toolcue
+description: Ranks the tools behind Offload.defer and finds the right ones among hundreds, in Chinese and Arabic too, in-process and without a model or a network call.
+integrationType: plugin
+languages:
+  typescript:
+    package: toolcue
+github: https://github.com/AbderrhmanAbdellatif/toolcue
+docsUrl: https://github.com/AbderrhmanAbdellatif/toolcue/blob/main/js/README.md#strands-agents
+addedDate: 2026-12-24
