@@ -140,14 +140,17 @@ impl DefaultModelRetryStrategy {
         self.max_attempts
     }
 
-    /// Whether the default classifier retries `error`: a throttle, a network failure or a tool use
-    /// stop with no tool use block.
+    /// Whether the default classifier retries `error`: a throttle, a transient network failure or a tool use stop with no tool use block.
+    ///
+    /// Connection-refused errors (`io::ErrorKind::ConnectionRefused`) are not retried by default
+    /// because an unreachable local or down port will fail immediately on every attempt.
     #[must_use]
     pub fn is_default_retryable(error: &Error) -> bool {
-        matches!(
-            error,
-            Error::ModelThrottled(_) | Error::ModelNetwork(_) | Error::EmptyToolUse(_)
-        )
+        match error {
+            Error::ModelThrottled(_) | Error::EmptyToolUse(_) => true,
+            Error::ModelNetwork(network) => !crate::error::is_connection_refused(network),
+            _ => false,
+        }
     }
 
     /// Whether `error` is retried: the configured classifier, or the default one.
