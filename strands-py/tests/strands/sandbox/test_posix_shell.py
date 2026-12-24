@@ -142,7 +142,7 @@ class _ShellTestSandbox(PosixShellSandbox):
     ) -> AsyncGenerator[StreamChunk | ExecutionResult, None]:
         target_cwd = cwd if cwd is not None else self.working_dir
         env_prefix = build_shell_env_prefix(env)
-        full_command = f"cd {shlex.quote(target_cwd)} && {env_prefix}{command}"
+        full_command = f"cd {shlex.quote(target_cwd)} && {{ {env_prefix}{command}\n}}"
         async for chunk in _stream_process("sh", ["-c", full_command], timeout=timeout):
             yield chunk
 

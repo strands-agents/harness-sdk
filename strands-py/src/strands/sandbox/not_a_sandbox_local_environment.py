@@ -129,7 +129,7 @@ class NotASandboxLocalEnvironment(Sandbox):
                 yield chunk
         else:
             env_prefix = build_shell_env_prefix(env)
-            full_command = f"cd {shlex.quote(target_cwd)} && {env_prefix}{command}"
+            full_command = f"cd {shlex.quote(target_cwd)} && {{ {env_prefix}{command}\n}}"
             async for chunk in _stream_process(
                 "sh", ["-c", full_command], timeout=timeout, cancel_signal=cancel_signal
             ):
