@@ -14,6 +14,7 @@ import { ConversationManager, type InitialConversations } from './conversations.
 import type { ConversationManagerOptions } from './conversations.js'
 import { CliConfigStore } from '../../config/store.js'
 import { AgentMessaging } from '../../agent/messaging.js'
+import { CrossSessionRouter } from '../../agent/cross-session-router.js'
 import { AgentModelRuntime } from '../../model/runtime.js'
 import { discoverAwsConfiguration } from '../../model/aws-config.js'
 import {
@@ -180,6 +181,7 @@ export async function createTypescriptChat(
   const baseCli = dev?.baseCli
   const extension = dev?.extension
   const messaging = new AgentMessaging()
+  const crossSession = await startCrossSessionMessaging(config, messaging)
   const catalog = await SessionRootCatalog.load(
     options.args.dev?.workspace ? resolve(options.args.dev.workspace, '.strands/state/catalog') : undefined
   ).catch(() => undefined)
@@ -262,6 +264,7 @@ export async function createTypescriptChat(
         useExportedProject: (agentProject): void => requestSetup({ agentProject, conversationId: peerEndpointId }),
         peerEndpointId,
       })
+      const stopMessages = watchCrossSessionMessaging(controller, config, crossSession)
       const stopController = controller.subscribe(() => {
         if (controller.busy) return
         const snapshot = controller.getSnapshot()
@@ -284,6 +287,7 @@ export async function createTypescriptChat(
       const stopConfiguration = backend.subscribeConfiguration(() => controller.refreshConfiguration())
       backend.onDispose(() => {
         stopController()
+        stopMessages()
         stopConfiguration()
         messaging.unregister(peerEndpointId)
       })
@@ -291,7 +295,8 @@ export async function createTypescriptChat(
         id: peerEndpointId,
         name: peerEndpointId,
         status: () => (controller.busy ? 'working' : 'idle'),
-        enqueue: (message) => controller.enqueuePeerMessage(message),
+        enqueue: (message) => controller.enqueuePeerMessage(message, true),
+        notify: (text): void => controller.notify('delivered', text),
       })
       return controller
     } catch (error) {
@@ -362,8 +367,9 @@ export async function createTypescriptChat(
             source.getSnapshot().settings
           )
         },
-        dispose: (): void => {
+        dispose: async (): Promise<void> => {
           disposed = true
+          await crossSession.close()
         },
         agentMessaging: messaging,
         voice: new PythonVoiceSession({ cwd: options.initialWorkspace }),
@@ -387,6 +393,7 @@ export async function createTypescriptChat(
   } catch (error) {
     disposed = true
     await Promise.allSettled(entries.map(({ controller }) => controller.dispose()))
+    await crossSession.close()
     throw error
   }
 }
@@ -568,14 +575,19 @@ export async function createInteractiveChat(
   const configuredSessionManager = options.agentOptions?.sessionManager ?? configuredSessionSettings.manager
   const config = options.config ?? (await CliConfigStore.load(options.configPath))
   const agentMessaging = new AgentMessaging()
+  const crossSession = await startCrossSessionMessaging(config, agentMessaging)
   const owner = await createInteractiveRuntime({
     ...options,
     config,
     agentMessaging,
+    peerMessageRouter: crossSession,
     configurationEnabled: options.requestSetup !== undefined,
     onModelChange: async (change): Promise<void> => {
       if (options.persistModelChanges !== false) await config.setProfileModel(change.model, change.effort)
     },
+  }).catch(async (error: unknown) => {
+    await crossSession.close()
+    throw error
   })
   const controllerContexts = new WeakMap<ChatController, { workspace: string; sessionDirectory: string }>()
   const runtimes = new Set<AgentModelRuntime>()
@@ -594,6 +606,7 @@ export async function createInteractiveChat(
     const configSnapshot = config.snapshot()
     let resetConfigurationPreview: (() => void) | undefined
     let stopConfigurationWatch: (() => void) | undefined
+    let stopMessages: (() => void) | undefined
     const {
       runtime,
       backend,
@@ -607,7 +620,10 @@ export async function createInteractiveChat(
         ...request,
         peerEndpointId,
         onConfigurationDiscard: (): void => resetConfigurationPreview?.(),
-        onDispose: (): void => stopConfigurationWatch?.(),
+        onDispose: (): void => {
+          stopConfigurationWatch?.()
+          stopMessages?.()
+        },
       },
       conversation
     )
@@ -631,7 +647,9 @@ export async function createInteractiveChat(
         ...(conversation?.configurationBaseline
           ? { initialConfigurationBaseline: conversation.configurationBaseline }
           : {}),
-        setSettings: (settings): Promise<void> => config.setSettings(settings),
+        setSettings: async (settings): Promise<void> => {
+          await config.setSettings(settings)
+        },
         ...(options.project ? { project: options.project } : {}),
         exportAgentProject: (language, destination, output): Promise<string | undefined> => {
           if (options.project) {
@@ -720,8 +738,10 @@ export async function createInteractiveChat(
         id: peerEndpointId,
         name: peerEndpointId,
         status: () => (controller.backend.streamPeer === undefined ? undefined : controller.busy ? 'working' : 'idle'),
-        enqueue: (message): boolean => controller.enqueuePeerMessage(message),
+        enqueue: (message): boolean => controller.enqueuePeerMessage(message, true),
+        notify: (text): void => controller.notify('delivered', text),
       })
+      stopMessages = watchCrossSessionMessaging(controller, config, crossSession)
       controllerContexts.set(controller, { workspace, sessionDirectory })
       runtimes.add(runtime)
       return controller
@@ -813,7 +833,10 @@ export async function createInteractiveChat(
             settings: source.getSnapshot().settings,
           })
         },
-        dispose: owner.dispose,
+        dispose: async (): Promise<void> => {
+          await crossSession.close()
+          await owner.dispose()
+        },
         agentMessaging,
         voice: new PythonVoiceSession({ cwd: initialWorkspace }),
         ...(project && options.requestSetup
@@ -836,8 +859,49 @@ export async function createInteractiveChat(
   } catch (error) {
     await Promise.allSettled(entries.map(({ controller }) => controller.dispose()))
     await owner.dispose()
+    await crossSession.close()
     throw error
   }
+}
+
+const watchCrossSessionMessaging = (
+  controller: ChatController,
+  config: CliConfigStore,
+  messaging: CrossSessionRouter
+): (() => void) => {
+  const policy = (): { enabled: boolean; inbound: ChatSettings['crossSessionInbound'] } => {
+    const { settings } = config.snapshot()
+    return { enabled: settings.agentMessaging && settings.crossSessionMessaging, inbound: settings.crossSessionInbound }
+  }
+  let previous = policy()
+  return controller.subscribe(() => {
+    const next = policy()
+    if (next.enabled === previous.enabled && next.inbound === previous.inbound) return
+    previous = next
+    void messaging.configure(next.enabled, next.inbound).catch((error: unknown) => {
+      controller.showError('Cross-session messaging', errorMessage(error))
+    })
+  })
+}
+
+const startCrossSessionMessaging = async (
+  config: CliConfigStore,
+  messaging: AgentMessaging
+): Promise<CrossSessionRouter> => {
+  const { settings } = config.snapshot()
+  const crossSession = new CrossSessionRouter(messaging, {
+    onHeld: (to, message): void => {
+      const preview = message.body.split('\n')[0]!.slice(0, 160)
+      messaging
+        .getEndpoint(to)
+        ?.notify?.(
+          `Held message from ${message.from.name}: ${preview}. Set Messages from other sessions to Accept in /settings.`
+        )
+    },
+  })
+  await crossSession.configure(settings.agentMessaging && settings.crossSessionMessaging, settings.crossSessionInbound)
+  messaging.connect(crossSession)
+  return crossSession
 }
 
 function awsProfileSelection(

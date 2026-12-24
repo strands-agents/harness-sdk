@@ -98,6 +98,8 @@ export interface ChatSettings {
   skillDiscovery: boolean
   /** Allow agents to discover and message other live conversations. */
   agentMessaging: boolean
+  crossSessionMessaging: boolean
+  crossSessionInbound: 'accept' | 'hold' | 'refuse'
   /** Send one anonymous usage ping per interactive start (see README → Telemetry). */
   telemetry: boolean
   /** Ask at interactive startup before installing an available CLI update. */
@@ -122,6 +124,8 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   disabledMcpServers: [],
   skillDiscovery: false,
   agentMessaging: true,
+  crossSessionMessaging: false,
+  crossSessionInbound: 'hold',
   telemetry: true,
   updatePrompts: true,
   contextOffloadThreshold: 'default',
@@ -143,6 +147,8 @@ export type SettingKey =
   | 'mcpDiscovery'
   | 'skillDiscovery'
   | 'agentMessaging'
+  | 'crossSessionMessaging'
+  | 'crossSessionInbound'
   | 'telemetry'
   | 'updatePrompts'
   | 'contextOffloadThreshold'
@@ -239,6 +245,27 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     ],
   },
   {
+    key: 'crossSessionMessaging',
+    label: 'Cross-session messaging',
+    section: 'Auto-Discovery',
+    control: 'toggle',
+    options: [
+      { label: 'On', value: true },
+      { label: 'Off', value: false },
+    ],
+  },
+  {
+    key: 'crossSessionInbound',
+    label: 'Messages from other sessions',
+    section: 'Auto-Discovery',
+    control: 'segmented',
+    options: [
+      { label: 'Accept', value: 'accept' },
+      { label: 'Hold', value: 'hold' },
+      { label: 'Refuse', value: 'refuse' },
+    ],
+  },
+  {
     key: 'contextOffloadThreshold',
     label: 'Tool result offloading threshold',
     section: 'Agent',
@@ -308,6 +335,16 @@ export function settingDescription(settings: ChatSettings, key: SettingKey): str
       return settings.agentMessaging
         ? 'on · lets live conversations discover and message each other · applies at next launch'
         : 'off · conversations stay isolated · applies at next launch'
+    case 'crossSessionMessaging':
+      return settings.crossSessionMessaging
+        ? 'on · discover and message other local sessions'
+        : 'off · local conversations only'
+    case 'crossSessionInbound':
+      return {
+        accept: 'accept · deliver messages from other sessions to the agent',
+        hold: 'hold · queue messages from other sessions until Accept is selected',
+        refuse: 'refuse · reject messages from other sessions',
+      }[settings.crossSessionInbound]
     case 'telemetry':
       return settings.telemetry
         ? 'on · one anonymous ping per launch: CLI version, provider, built-in tools and plugins · applies at next launch'
@@ -386,6 +423,13 @@ export function parseSettings(saved: unknown): ChatSettings {
     disabledMcpServers,
     skillDiscovery: booleanSetting('skillDiscovery'),
     agentMessaging: booleanSetting('agentMessaging'),
+    crossSessionMessaging: booleanSetting('crossSessionMessaging'),
+    crossSessionInbound:
+      value.crossSessionInbound === 'accept' ||
+      value.crossSessionInbound === 'hold' ||
+      value.crossSessionInbound === 'refuse'
+        ? value.crossSessionInbound
+        : DEFAULT_CHAT_SETTINGS.crossSessionInbound,
     telemetry: booleanSetting('telemetry'),
     updatePrompts: booleanSetting('updatePrompts'),
     contextOffloadThreshold,
@@ -423,6 +467,7 @@ export function parseSettingUpdate(setting: string, current: ChatSettings): Part
     case 'mcpDiscovery':
     case 'skillDiscovery':
     case 'agentMessaging':
+    case 'crossSessionMessaging':
     case 'telemetry':
     case 'updatePrompts':
     case 'autoAcceptOptimizationResults':
@@ -436,6 +481,10 @@ export function parseSettingUpdate(setting: string, current: ChatSettings): Part
           selected ??
           (current.toolOutput === 'hidden' ? 'compact' : current.toolOutput === 'compact' ? 'full' : 'hidden'),
       }
+    case 'crossSessionInbound':
+      return selected === 'accept' || selected === 'hold' || selected === 'refuse'
+        ? { crossSessionInbound: selected }
+        : undefined
     case 'frogTheme': {
       const frogTheme = FROG_THEMES.find((theme) => theme === selected)
       return frogTheme === undefined ? undefined : { frogTheme }

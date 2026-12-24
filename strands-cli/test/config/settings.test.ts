@@ -151,3 +151,72 @@ describe('settings', () => {
     expect(parseSettings({ uiAutofill: true })).not.toHaveProperty('uiAutofill')
   })
 })
+
+describe('crossSessionMessaging setting', () => {
+  it('shouldDisableCrossSessionMessagingWhenNoPreferenceIsSaved', () => {
+    expect(DEFAULT_CHAT_SETTINGS.crossSessionMessaging).toBe(false)
+    expect(parseSettings(undefined).crossSessionMessaging).toBe(false)
+    expect(parseSettings({}).crossSessionMessaging).toBe(false)
+    expect(parseSettings({ crossSessionMessaging: 'true' }).crossSessionMessaging).toBe(false)
+    expect(DEFAULT_CHAT_SETTINGS.agentMessaging).toBe(true)
+    expect(settingDescription(DEFAULT_CHAT_SETTINGS, 'crossSessionMessaging')).toBe('off · local conversations only')
+  })
+
+  it('shouldEnableCrossSessionMessagingWhenExplicitlySelected', () => {
+    expect(parseSettings({ crossSessionMessaging: true }).crossSessionMessaging).toBe(true)
+    expect(parseSettingUpdate('crossSessionMessaging', DEFAULT_CHAT_SETTINGS)).toEqual({ crossSessionMessaging: true })
+    expect(SETTING_DEFINITIONS.find(({ key }) => key === 'crossSessionMessaging')).toMatchObject({
+      label: 'Cross-session messaging',
+      control: 'toggle',
+    })
+  })
+})
+
+describe('crossSessionInbound setting', () => {
+  it('defaults to holding messages from other sessions', () => {
+    expect(DEFAULT_CHAT_SETTINGS.crossSessionInbound).toBe('hold')
+    expect(parseSettings(undefined).crossSessionInbound).toBe('hold')
+    expect(parseSettings({}).crossSessionInbound).toBe('hold')
+    expect(settingValue(DEFAULT_CHAT_SETTINGS, 'crossSessionInbound')).toBe('hold')
+  })
+
+  it('offers explicit inbound choices in the discovery settings', () => {
+    expect(SETTING_DEFINITIONS.find(({ key }) => key === 'crossSessionInbound')).toEqual({
+      key: 'crossSessionInbound',
+      label: 'Messages from other sessions',
+      section: 'Auto-Discovery',
+      control: 'segmented',
+      options: [
+        { label: 'Accept', value: 'accept' },
+        { label: 'Hold', value: 'hold' },
+        { label: 'Refuse', value: 'refuse' },
+      ],
+    })
+  })
+
+  it.each(['accept', 'hold', 'refuse'] as const)('preserves the saved %s mode', (mode) => {
+    expect(parseSettings({ crossSessionInbound: mode }).crossSessionInbound).toBe(mode)
+    expect(parseSettingUpdate(`crossSessionInbound=${mode}`, DEFAULT_CHAT_SETTINGS)).toEqual({
+      crossSessionInbound: mode,
+    })
+    expect(settingDescription({ ...DEFAULT_CHAT_SETTINGS, crossSessionInbound: mode }, 'crossSessionInbound')).toMatch(
+      new RegExp(`^${mode} · .*messages from other sessions`)
+    )
+  })
+
+  it.each([null, false, true, 0, {}, [], '', 'ACCEPT', 'allow', 'accept '])(
+    'normalizes invalid saved mode %j to hold',
+    (mode) => {
+      expect(parseSettings({ crossSessionInbound: mode }).crossSessionInbound).toBe('hold')
+    }
+  )
+
+  it.each([
+    'crossSessionInbound',
+    'crossSessionInbound=',
+    'crossSessionInbound=allow',
+    'crossSessionInbound=accept=hold',
+  ])('rejects invalid update %s without changing the policy', (update) => {
+    expect(parseSettingUpdate(update, DEFAULT_CHAT_SETTINGS)).toBeUndefined()
+  })
+})

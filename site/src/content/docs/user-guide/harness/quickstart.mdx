@@ -94,6 +94,31 @@ strands --agent ./agent.ts                     # start from an exported agent
 strands --model anthropic/claude-sonnet-5      # use a different model for this run
 ```
 
+### Message another CLI session
+
+For the built-in agent and TypeScript-authored agents, separate interactive sessions
+on the same machine can exchange messages. This is **off by default**. In each
+session, open `/settings` → **Auto-Discovery** and turn on **Cross-session messaging**.
+When off, no inbox is opened or advertised; messaging within one CLI process is unchanged.
+
+Ask your agent to find another running session and message it, for example:
+"Find the session working on the API and ask whether the schema migration is ready."
+
+The agent uses `message_agent` to discover peers and send messages. This extends
+messaging within one terminal to separate CLI sessions. There are no new slash
+commands to learn.
+
+After you opt in, incoming messages default to **Hold**: the receiving terminal shows a preview but
+does not start a model call. In `/settings`, open **Auto-Discovery** and set
+**Messages from other sessions** to **Accept** to release held messages and accept
+new ones, or **Refuse** to drop held messages and reject new ones. Turning off
+**Agents (peer-to-peer messaging)** also rejects cross-session messages.
+
+Messages are plain text, not shared conversation history or attachments. Accepted
+messages wake idle agents or enter an active turn at its next model boundary. This
+works locally, not across machines; print, plain, ACP, and Python-authored sessions
+do not register inboxes.
+
 ### Export it to code
 
 When you're ready to embed the agent in an application, run `/export` in a chat.
