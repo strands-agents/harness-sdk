@@ -1042,6 +1042,64 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('shouldRouteBetweenIndependentChatsAndReleaseHeldMessagesWhenAccepted', async () => {
+    const firstAgent = fakeAgent('old', 'first')
+    const secondAgent = fakeAgent('old', 'second')
+    const received = vi.fn()
+    secondAgent.stream = async function* (input) {
+      received(input)
+      yield* []
+      return { stopReason: 'endTurn' } as AgentResult
+    }
+    mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(secondAgent)
+    const first = await createInteractiveChat({
+      config: CliConfigStore.memory({}, { crossSessionInbound: 'accept' }),
+      agentOptions: { skills: false },
+    })
+    const second = await createInteractiveChat({
+      config: CliConfigStore.memory({}, { crossSessionInbound: 'hold' }),
+      agentOptions: { skills: false },
+    })
+    try {
+      await first.submit('/rename Sender')
+      await second.submit('/rename Receiver')
+      const plugin = mocks.createHarness.mock.calls[0]?.[0].plugins?.find(
+        (candidate: { name?: string }) => candidate.name === 'strands:agent-messaging'
+      )
+      await plugin.initAgent(firstAgent)
+      const messageAgent = plugin.getTools()[0] as FunctionTool
+      const context = { agent: firstAgent } as unknown as ToolContext
+      const roster = (await messageAgent.invoke({ action: 'list' }, context)) as {
+        agents: Array<{ id: string; name: string }>
+      }
+      const receiver = roster.agents.find(({ name }) => name === 'Receiver')
+      expect(receiver?.id).toMatch(/^peer:/)
+
+      await messageAgent.invoke({ action: 'send', to: receiver!.id, message: '/exit stays literal' }, context)
+      expect(received).not.toHaveBeenCalled()
+      expect(second.getSnapshot().notices).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining('Held message from Sender: /exit stays literal') })
+      )
+      await second.setSettings({ crossSessionInbound: 'accept' })
+      await vi.waitFor(() => expect(received).toHaveBeenCalledOnce())
+      const input = received.mock.calls[0]?.[0] as Message[]
+      expect(input[0]?.content[0]).toEqual(
+        expect.objectContaining({ text: expect.stringContaining('/exit stays literal') })
+      )
+      expect(second.getSnapshot().exitCode).toBeUndefined()
+
+      await second.setSettings({ crossSessionInbound: 'refuse' })
+      await expect(
+        messageAgent.invoke({ action: 'send', to: receiver!.id, message: 'blocked' }, context)
+      ).rejects.toThrow()
+      await second.dispose()
+      const remaining = (await messageAgent.invoke({ action: 'list' }, context)) as { agents: unknown[] }
+      expect(remaining.agents).toEqual([])
+    } finally {
+      await Promise.all([first.dispose(), second.dispose()])
+    }
+  })
+
   it.each([true, false])(
     'honors peer messaging in new and forked agents while MCP discovery is off (%s)',
     async (enabled) => {

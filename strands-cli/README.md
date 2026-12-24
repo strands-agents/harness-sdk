@@ -846,6 +846,7 @@ These commands are local to the full-screen Ink UI:
 | `/effort [level]`              | Open the effort slider or set the reasoning effort directly        |
 | `/fork [request]`              | Fork the current conversation into an independent agent            |
 | `/agents`                      | View conversations and live subagents                              |
+| `/peers`, `/list-agents`       | List reachable agents in this and other local sessions             |
 | `/rename [name]`               | Rename the active agent                                            |
 | `/sessions`                    | Browse and resume saved sessions                                   |
 | `/skills`                      | Browse available and active Agent Skills                           |
@@ -995,6 +996,36 @@ Plain, print, and direct library invocations use the normal wait-for-completion 
 client opts in to [background updates](#acp-server). Ink blocks model-family restarts and session replacement while
 Background Tasks are running or waiting for delivery. Use the library's `backgroundTasks` option for custom policy or to
 disable the feature.
+
+## Cross-session messaging
+
+Separate interactive Strands sessions on the same machine can discover and message one another. This works with the
+built-in agent and authored TypeScript agents, including their live subagents. No relay or cloud account is needed.
+
+1. In each terminal, use `/rename api-worker` or another name to identify the session.
+2. Use `/peers` (alias `/list-agents`) to see reachable agents and their IDs. `/agents` still manages conversations in
+   the current terminal only.
+3. Ask the agent to message a listed peer. It uses `message_agent` with `action: "list"` or `action: "send"`.
+4. In the receiving terminal, open `/settings`, choose **Auto-Discovery**, and set **Messages from other sessions** to
+   **Accept** to release held messages and allow new messages through.
+
+The inbound setting defaults to **Hold**. A notice shows the sender and a short preview. Held messages do not start model calls. **Accept** releases them in order;
+**Refuse** drops held messages and rejects new ones. Turning **Agents (peer-to-peer messaging)** off also refuses
+cross-session messages. Local conversations within one terminal keep their existing behavior.
+
+An accepted message starts a turn when the recipient is idle, or enters the active turn at the next model boundary.
+The transcript identifies its sender and includes a reply address. Messages are plain text: paths, `@` mentions, and
+slash commands in a message do not attach files or execute commands. Replies use the same `message_agent` tool. When
+names collide, use the exact ID from `/peers`.
+
+Discovery uses a private directory under `~/.strands/peers` and per-process Unix sockets on Linux/macOS or named pipes
+on Windows. Messages are limited to 20,000 characters; each process can hold up to 100 messages. Exiting removes that
+process's registration. Unreachable registrations left after a crash are ignored. Treat peers as other processes
+running as your user, not as a security boundary against code already running under your account.
+
+This does not connect machines, publish a network listener, or resume offline sessions. Print, plain, ACP, and
+Python-authored sessions do not register cross-session inboxes. Idle-watch notifications and session-name `@`
+completion are not included.
 
 ## Debug logging
 

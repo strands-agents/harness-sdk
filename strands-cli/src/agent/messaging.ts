@@ -190,6 +190,7 @@ export interface PeerMessage {
 interface PeerEndpoint extends Omit<PeerEndpointInfo, 'status'> {
   status(): PeerEndpointInfo['status'] | undefined
   enqueue(message: PeerMessage): boolean | Promise<boolean>
+  notify?(text: string): void
   chat?: {
     attached?: boolean
     backend: ChatBackend
@@ -214,6 +215,15 @@ export class AgentMessaging {
   private readonly _endpoints = new Map<string, PeerEndpoint>()
   private readonly _agentEndpoints = new WeakMap<object, string>()
   private readonly _listeners = new Set<() => void>()
+  private _router: PeerMessageRouter = this
+
+  get router(): PeerMessageRouter {
+    return this._router
+  }
+
+  connect(router: PeerMessageRouter): void {
+    this._router = router
+  }
 
   register(endpoint: PeerEndpoint): void {
     if (this._endpoints.has(endpoint.id)) {
@@ -277,7 +287,7 @@ export class AgentMessaging {
 
   createPlugin(
     endpointId: string,
-    router: PeerMessageRouter = this
+    router: PeerMessageRouter = this.router
   ): Required<Pick<Plugin, 'name' | 'initAgent' | 'getTools'>> {
     const messageAgent = tool({
       name: 'message_agent',
