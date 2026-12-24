@@ -1,4 +1,4 @@
-import type { StorageSearchResult } from '../storage.js'
+import type { StorageSearchOptions, StorageSearchResult } from '../storage.js'
 import type { S3Storage } from '../s3-storage.js'
 import type { SearchStrategy } from './types.js'
 import type { Embedder } from '../embeddings/embedder.js'
@@ -119,11 +119,17 @@ export class S3VectorSearchStrategy implements SearchStrategy<S3Storage> {
   /**
    * Queries the S3 Vectors index for keys similar to the query.
    *
+   * A `prefix` narrows the matches rather than the query: an S3 Vectors query selects on vector
+   * metadata, and these vectors carry none beyond the object key. `topK` therefore still counts
+   * matches from the whole index, so a narrow prefix can return fewer results than match it —
+   * raise `maxResults` to widen the window it filters.
+   *
    * @param storage - The storage to search over
    * @param query - Natural-language search query
+   * @param options - Narrows the search to a key prefix
    * @returns Matched keys under the storage's prefix with similarity scores, ranked best-first
    */
-  async search(storage: S3Storage, query: string): Promise<StorageSearchResult[]> {
+  async search(storage: S3Storage, query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
     const embedder = await this._getEmbedder(storage)
     const queryVector = await embedder.embed(query)
     const { client, sdk } = await this._vectors(storage)
@@ -135,12 +141,14 @@ export class S3VectorSearchStrategy implements SearchStrategy<S3Storage> {
         returnDistance: true,
       })
     )
-    const prefix = storage.prefix
+    const scope = storage.prefix + (options?.prefix ?? '')
     const results: StorageSearchResult[] = []
     for (const vector of response.vectors ?? []) {
-      if (vector.key == null || !vector.key.startsWith(prefix)) continue
+      if (vector.key == null || !vector.key.startsWith(scope)) continue
       results.push({
-        key: vector.key.slice(prefix.length),
+        // Sliced by the storage's own prefix, not the scope: a result's key stays relative to the
+        // backend, and `options.prefix` is the caller's filter on those keys rather than a rebasing.
+        key: vector.key.slice(storage.prefix.length),
         score: vector.distance != null ? 1 / (1 + vector.distance) : 0,
       })
     }

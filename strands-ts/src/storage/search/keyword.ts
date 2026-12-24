@@ -1,5 +1,5 @@
 import { logger } from '../../logging/logger.js'
-import type { Storage, StorageSearchResult } from '../storage.js'
+import type { Storage, StorageSearchOptions, StorageSearchResult } from '../storage.js'
 import type { SearchStrategy } from './types.js'
 
 /** Split text into a set of lowercased word tokens for keyword matching. */
@@ -215,11 +215,12 @@ function stripExtension(key: string): string {
  * ```
  */
 export const KeywordSearchStrategy: SearchStrategy = {
-  async search(storage: Storage, query: string): Promise<StorageSearchResult[]> {
+  async search(storage: Storage, query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
     const queryTokens = new Set([...tokenize(query)].filter((token) => !STOP_WORDS.has(token)).map(stem))
     if (queryTokens.size === 0) return []
 
-    const allKeys = await storage.list('')
+    // The scan reads every entry it lists, so a prefix narrows the listing rather than the results.
+    const allKeys = await storage.list(options?.prefix ?? '')
     const decoder = new TextDecoder()
     const scored: StorageSearchResult[] = []
     for (let offset = 0; offset < allKeys.length; offset += READ_BATCH_SIZE) {

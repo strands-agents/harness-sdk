@@ -1,4 +1,4 @@
-import type { Storage, StorageSearchResult } from '../storage.js'
+import type { Storage, StorageSearchOptions, StorageSearchResult } from '../storage.js'
 
 /**
  * A pluggable search strategy for storage backends.
@@ -38,9 +38,13 @@ export interface SearchStrategy<S extends Storage = Storage, SearchQuery = strin
   /**
    * Searches content in `storage` matching `query`.
    *
+   * A strategy should scope the query it issues to `options.prefix` where its index can express a
+   * prefix, and filter its results where it cannot — see {@link StorageSearchOptions}.
+   *
    * @param storage - The storage to search over
    * @param query - A string query or strategy-specific query object
+   * @param options - Narrows the search to a key prefix
    * @returns Matched keys with relevance scores, ranked best-first
    */
-  search(storage: S, query: SearchQuery): Promise<StorageSearchResult[]>
+  search(storage: S, query: SearchQuery, options?: StorageSearchOptions): Promise<StorageSearchResult[]>
 }

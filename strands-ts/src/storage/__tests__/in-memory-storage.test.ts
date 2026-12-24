@@ -158,6 +158,25 @@ describe('InMemoryStorage', () => {
       await configured.write('notes', new TextEncoder().encode('dark mode'))
       expect((await configured.search('dark')).map((result) => result.key)).toEqual(['notes'])
     })
+
+    it('hands search options to the configured strategy', async () => {
+      const strategy = fakeStrategy()
+      const configured = new InMemoryStorage({ searchStrategy: strategy })
+
+      await configured.search('query', { prefix: 'notes/' })
+
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', { prefix: 'notes/' })
+    })
+
+    it('hands search options to the default keyword scan', async () => {
+      const configured = new InMemoryStorage({})
+      await configured.write('notes/a', new TextEncoder().encode('dark mode'))
+      await configured.write('logs/b', new TextEncoder().encode('dark mode'))
+
+      const results = await configured.search('dark', { prefix: 'notes/' })
+
+      expect(results.map((result) => result.key)).toEqual(['notes/a'])
+    })
   })
 
   describe('namespace', () => {
@@ -200,7 +219,7 @@ describe('InMemoryStorage', () => {
       await scoped.search('query')
 
       expect(strategy.index).toHaveBeenCalledWith(scoped, 'deploy.md', expect.any(Uint8Array))
-      expect(strategy.search).toHaveBeenCalledWith(scoped, 'query')
+      expect(strategy.search).toHaveBeenCalledWith(scoped, 'query', undefined)
     })
 
     it("keeps a subclass's overrides and fields on the scoped instance", async () => {

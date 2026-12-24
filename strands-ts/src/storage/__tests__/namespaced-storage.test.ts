@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { StorageError } from '../../errors.js'
 import { InMemoryStorage } from '../in-memory-storage.js'
 import { NAMESPACED, namespace, resolveNamespace } from '../storage.js'
-import type { Storage } from '../storage.js'
+import type { Storage, StorageSearchOptions, StorageSearchResult } from '../storage.js'
 
 // Preserve relative keys and search hits with trailing slashes: https://github.com/strands-agents/harness-sdk/issues/5685
 describe.each(['prefix', 'prefix/', '/prefix//'])('namespace(%j)', (prefix) => {
@@ -83,6 +83,64 @@ describe.each(['prefix', 'prefix/', '/prefix//'])('namespace(%j)', (prefix) => {
     await backend.write('prefix-other/note.txt', data)
 
     expect(await namespaced.search!('dragonfruit')).toEqual([{ key: 'note.txt', score: 1, data }])
+  })
+
+  describe('search scoping', () => {
+    const recording = (
+      hits: StorageSearchResult[] = [{ key: 'prefix/hit.md', score: 1 }]
+    ): { storage: Storage; calls: Array<[string, StorageSearchOptions | undefined]> } => {
+      const calls: Array<[string, StorageSearchOptions | undefined]> = []
+      return {
+        calls,
+        storage: {
+          write: (key, data) => backend.write(key, data),
+          read: (key) => backend.read(key),
+          delete: (key) => backend.delete(key),
+          list: (query: string) => backend.list(query),
+          search: async (query: string, options?: StorageSearchOptions) => {
+            calls.push([query, options])
+            return hits
+          },
+        },
+      }
+    }
+
+    it('pushes the namespace down as a prefix', async () => {
+      const { storage, calls } = recording()
+
+      const results = await namespace(storage, prefix).search!('query')
+
+      expect(calls).toStrictEqual([['query', { prefix: 'prefix/' }]])
+      expect(results).toStrictEqual([{ key: 'hit.md', score: 1 }])
+    })
+
+    it('appends a caller prefix to the namespace', async () => {
+      const { storage, calls } = recording()
+
+      await namespace(storage, prefix).search!('query', { prefix: 'notes/' })
+
+      expect(calls).toStrictEqual([['query', { prefix: 'prefix/notes/' }]])
+    })
+
+    it('drops results outside the namespace from a backend that ignores the prefix', async () => {
+      const { storage } = recording([
+        { key: 'prefix/notes.md', score: 1 },
+        { key: 'other/secrets.md', score: 1 },
+      ])
+
+      expect(await namespace(storage, prefix).search!('query')).toStrictEqual([{ key: 'notes.md', score: 1 }])
+    })
+
+    it('drops results outside a caller prefix from a backend that ignores it', async () => {
+      const { storage } = recording([
+        { key: 'prefix/notes/a.md', score: 1 },
+        { key: 'prefix/logs/b.md', score: 1 },
+      ])
+
+      expect(await namespace(storage, prefix).search!('query', { prefix: 'notes/' })).toStrictEqual([
+        { key: 'notes/a.md', score: 1 },
+      ])
+    })
   })
 
   it('sets NAMESPACED symbol on returned view', () => {

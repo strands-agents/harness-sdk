@@ -105,6 +105,36 @@ describe('QmdSearchStrategy', () => {
       expect(results).toEqual([])
       expect(mockQmdStore.searchLex).not.toHaveBeenCalled()
     })
+
+    it('narrows results to a key prefix', async () => {
+      mockQmdStore.searchLex.mockResolvedValue([
+        { displayPath: 'storage/other/loud.md', score: -10 },
+        { displayPath: 'storage/notes/auth.md', score: -2 },
+      ])
+      const strategy = new QmdSearchStrategy()
+
+      const results = await strategy.search(mockStorage, 'authentication flow', { prefix: 'notes/' })
+
+      expect(results).toEqual([{ key: 'notes/auth.md', score: 2 / 3 }])
+    })
+
+    it('asks QMD for every match when narrowing to a prefix, rather than filtering its default window', async () => {
+      const strategy = new QmdSearchStrategy()
+
+      await strategy.search(mockStorage, 'authentication flow', { prefix: 'notes/' })
+
+      expect(mockQmdStore.searchLex).toHaveBeenCalledWith('authentication flow', {
+        limit: Number.MAX_SAFE_INTEGER,
+      })
+    })
+
+    it('leaves QMD to its own result window when no prefix narrows the search', async () => {
+      const strategy = new QmdSearchStrategy()
+
+      await strategy.search(mockStorage, 'authentication flow')
+
+      expect(mockQmdStore.searchLex).toHaveBeenCalledWith('authentication flow')
+    })
   })
 
   describe('update', () => {
