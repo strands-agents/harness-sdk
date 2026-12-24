@@ -1955,6 +1955,84 @@ def test_format_request_filters_location_source_document(model, model_id, max_to
     assert "Location sources are not supported by Anthropic" in caplog.text
 
 
+def test_format_request_message_content_skips_location_source_document_in_tool_result(model, caplog):
+    # guards against a KeyError on a location-source document in a tool result (#4018)
+    content = {
+        "toolResult": {
+            "toolUseId": "c4",
+            "status": "success",
+            "content": [
+                {"text": "see attached"},
+                {
+                    "document": {
+                        "format": "pdf",
+                        "name": "report",
+                        "source": {"location": {"type": "s3", "uri": "s3://bucket/report.pdf"}},
+                    },
+                },
+            ],
+        }
+    }
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.anthropic"):
+        tru_result = model._format_request_message_content(content)
+
+    exp_result = {
+        "content": [{"text": "see attached", "type": "text"}],
+        "is_error": False,
+        "tool_use_id": "c4",
+        "type": "tool_result",
+    }
+    assert tru_result == exp_result
+    assert "count=<1> | Location sources are not supported by Anthropic" in caplog.text
+
+
+def test_format_request_logs_skipped_tool_result_blocks_once_per_request(model, caplog):
+    # tool-result skips share the request's counter, so one request logs one line (#4018)
+    caplog.set_level(logging.WARNING, logger="strands.models.anthropic")
+    s3_image = {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}}
+    messages = []
+    for turn in range(3):
+        tool_use_id = f"t{turn}"
+        messages.append(
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": tool_use_id, "name": "fetch", "input": {}}}]}
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "toolResult": {
+                            "toolUseId": tool_use_id,
+                            "status": "success",
+                            "content": [{"text": "ok"}, s3_image],
+                        }
+                    },
+                    s3_image,
+                ],
+            }
+        )
+
+    request = model.format_request(messages)
+
+    tru_contents = [message["content"] for message in request["messages"] if message["role"] == "user"]
+    exp_contents = [
+        [
+            {
+                "content": [{"text": "ok", "type": "text"}],
+                "is_error": False,
+                "tool_use_id": f"t{turn}",
+                "type": "tool_result",
+            }
+        ]
+        for turn in range(3)
+    ]
+    assert tru_contents == exp_contents
+    messages_logged = [record.getMessage() for record in caplog.records]
+    assert len(messages_logged) == 1
+    assert "count=<6> | Location sources are not supported by Anthropic" in messages_logged[0]
+
+
 @pytest.mark.asyncio
 async def test_stream_message_stop_no_pydantic_warnings(anthropic_client, model, alist):
     """Verify no Pydantic serialization warnings are emitted for message_stop events.
