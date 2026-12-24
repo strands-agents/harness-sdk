@@ -1,9 +1,12 @@
 ---
 /**
- * Web font loading, AWS Shortbread cookie consent, and Analytics WebSDK initialization.
- * Included by the shared site heads.
+ * Web font loading, AWS Shortbread cookie consent, Analytics WebSDK initialization,
+ * and the seasonal snowfall. Included by the shared site heads.
  */
+import SeasonalSnow from './SeasonalSnow.astro'
 ---
+
+<SeasonalSnow />
 
 <!-- Web fonts: preconnect + a direct stylesheet link, rather than a CSS @import in
      custom.css, which would chain the fetch (the font CSS request couldn't start until
