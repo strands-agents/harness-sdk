@@ -440,3 +440,12 @@ def test_prepare_passes_messages_without_an_unrecognized_block_through_as_they_a
     sent, _ = ModelProxy(model)._prepare(messages)
 
     assert sent is messages
+
+
+@pytest.mark.parametrize("content", ["<h1>Hello</h1>", {"page": 1}, [{"text": "hi"}, "there"]])
+def test_prepare_passes_a_tool_result_whose_content_is_not_blocks_through_as_it_is(model, content):
+    messages = [user({"toolResult": {"toolUseId": "tool-1", "status": "success", "content": content}})]
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent is messages

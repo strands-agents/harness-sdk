@@ -1490,3 +1490,33 @@ def test_initialize_keeps_a_restored_content_block_of_an_unrecognized_type(exist
 
     assert agent.messages == [{"role": "user", "content": content}]
     assert "block_keys=<futureBlock>" in caplog.text
+
+
+def test_agent_resumes_a_session_holding_a_tool_result_with_string_content(existing_session_manager):
+    """A session an older version saved with a raw string as a tool result's content still takes a turn (#ISSUE)."""
+    session_agent = SessionAgent(
+        agent_id="existing-agent",
+        state={},
+        conversation_manager_state=SlidingWindowConversationManager().get_state(),
+    )
+    existing_session_manager.session_repository.create_agent("test-session", session_agent)
+    saved = [
+        {"role": "user", "content": [{"text": "Fetch it"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "tool-1", "name": "fetch", "input": {}}}]},
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "tool-1", "status": 200, "content": "<h1>Hello</h1>"}}],
+        },
+        {"role": "assistant", "content": [{"text": "Fetched"}]},
+    ]
+    for index, message in enumerate(saved):
+        existing_session_manager.session_repository.create_message(
+            "test-session", "existing-agent", SessionMessage(message=message, message_id=index)
+        )
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "Still here"}]}])
+
+    agent = Agent(agent_id="existing-agent", model=model, session_manager=existing_session_manager)
+    result = agent("Are you there?")
+
+    assert agent.messages[: len(saved)] == saved
+    assert result.message["content"] == [{"text": "Still here"}]
