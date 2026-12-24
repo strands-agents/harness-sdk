@@ -17,9 +17,11 @@ import {
   type ContentBlockDeltaEvent as BedrockContentBlockDeltaEvent,
   type ContentBlockStartEvent as BedrockContentBlockStartEvent,
   ConverseCommand,
-  type ConverseCommandOutput,
+  type ConverseResponse,
   ConverseStreamCommand,
+  type ConverseStreamResponse,
   CountTokensCommand,
+  type CountTokensResponse,
   type ConverseStreamCommandInput,
   type OutputConfig,
   type ConverseStreamMetadataEvent as BedrockConverseStreamMetadataEvent,
@@ -151,10 +153,12 @@ const MODELS_REJECT_REASONING_TEXT = [
 ]
 
 /**
- * Error messages that indicate context window overflow.
- * Used to detect when input exceeds the model's context window.
+ * Error message substrings that indicate a Bedrock context-window overflow.
+ *
+ * Used by {@link BedrockModel} and {@link isBedrockContextWindowOverflow} to detect when an input
+ * exceeds the model's context or media limits and surface {@link ContextWindowOverflowError}.
  */
-const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
+export const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: readonly string[] = Object.freeze([
   'Input is too long for requested model',
   'input length and `max_tokens` exceed context limit',
   'too many total text bytes',
@@ -164,7 +168,22 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   'Too much media',
   'too many images and documents',
   'image inputs but this model supports at most',
-]
+])
+
+/**
+ * Checks whether an error or error message indicates a Bedrock context-window overflow.
+ *
+ * Matches string inputs and objects carrying a string `message` property against
+ * {@link BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES} using the same substring check
+ * {@link BedrockModel} uses to raise {@link ContextWindowOverflowError}.
+ *
+ * @param error - An error message string, `Error` instance, or object with a string `message`
+ * @returns True when the message contains a known Bedrock context-window overflow phrase
+ */
+export function isBedrockContextWindowOverflow(error: unknown): boolean {
+  const message = extractErrorMessage(error)
+  return message !== undefined && BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((phrase) => message.includes(phrase))
+}
 
 /**
  * Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
@@ -528,6 +547,26 @@ export interface BedrockModelConfig extends BaseModelConfig {
 }
 
 /**
+ * Client contract for sending Bedrock Converse and token-counting commands.
+ *
+ * Satisfied by `BedrockRuntimeClient` from `@aws-sdk/client-bedrock-runtime` as well as custom
+ * gateway or proxy transports that accept Converse request inputs.
+ */
+export interface BedrockClient {
+  /**
+   * Sends a Bedrock command and resolves with its response payload.
+   *
+   * @param command - The Converse, ConverseStream, or CountTokens command to execute
+   * @param options - Per-request transport options
+   * @returns The command's response payload
+   */
+  send(
+    command: ConverseStreamCommand | ConverseCommand | CountTokensCommand,
+    options?: { abortSignal?: AbortSignal }
+  ): Promise<ConverseStreamResponse | Partial<ConverseResponse> | Partial<CountTokensResponse>>
+}
+
+/**
  * Options for creating a BedrockModel instance.
  */
 export interface BedrockModelOptions extends BedrockModelConfig {
@@ -535,6 +574,11 @@ export interface BedrockModelOptions extends BedrockModelConfig {
    * AWS region to use for the Bedrock service.
    */
   region?: string
+
+  /**
+   * Pre-built client for sending Bedrock commands; cannot be combined with `region`, `clientConfig`, `requestTimeout`, or `apiKey`.
+   */
+  client?: BedrockClient
 
   /**
    * Configuration for the Bedrock Runtime client.
@@ -665,7 +709,7 @@ function novaCachePointPositions(
  */
 export class BedrockModel extends Model<BedrockModelConfig> {
   private _config: BedrockModelConfig
-  private _client: BedrockRuntimeClient
+  private _client: BedrockClient
   private _staleThinking = new Set<string>()
   /** The client's region, resolved before each request once Converse has refused cache points for this model ID. */
   private _region: string | undefined
@@ -684,6 +728,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Creates a new BedrockModel instance.
    *
    * @param options - Optional configuration for model and client
+   * @throws \{Error\} When `client` is combined with `region`, `clientConfig`, `requestTimeout`, or `apiKey`, or when `cacheConfig` puts a longer TTL after a shorter one
    *
    * @example
    * ```typescript
@@ -708,12 +753,19 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    *     credentials: myCredentials
    *   }
    * })
+   *
+   * // With a pre-built client
+   * const provider = new BedrockModel({
+   *   modelId: 'global.anthropic.claude-sonnet-4-6',
+   *   client: myConverseClient
+   * })
    * ```
    */
   constructor(options?: BedrockModelOptions) {
     super()
 
-    const { region, clientConfig, apiKey, requestTimeout, ...modelConfig } = options ?? {}
+    const { region, client, clientConfig, apiKey, requestTimeout, ...modelConfig } = options ?? {}
+    validateBedrockClientOptions({ region, client, clientConfig, apiKey, requestTimeout })
 
     // Initialize model config with default model ID if not provided
     this._config = {
@@ -736,26 +788,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       warnOnce(logger, defaultMaxTokensWarningMessage(maxTokens))
     }
 
-    // Build user agent string (extend if provided, otherwise use SDK identifier)
-    const customUserAgent = clientConfig?.customUserAgent
-      ? `${clientConfig.customUserAgent} strands-agents-ts-sdk`
-      : 'strands-agents-ts-sdk'
-
-    const requestHandler = withDefaultRequestTimeout(clientConfig?.requestHandler, requestTimeout)
-    this._client = new BedrockRuntimeClient({
-      ...(clientConfig ?? {}),
-      requestHandler,
-      // region takes precedence over clientConfig
-      ...(region ? { region: region } : {}),
-      customUserAgent,
-    })
-    applyAbortAwareBrowserRequestHandler(this._client.config, requestHandler)
-
-    if (apiKey) {
-      applyApiKey(this._client, apiKey)
-    }
-
-    applyDefaultRegion(this._client.config)
+    this._client = client ?? createBedrockRuntimeClient({ region, clientConfig, apiKey, requestTimeout })
   }
 
   /**
@@ -1047,13 +1080,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           input: { converse: converseInput },
         })
       )
+      const inputTokens = 'inputTokens' in response ? response.inputTokens : undefined
 
-      if (response.inputTokens == null) {
+      if (inputTokens == null) {
         throw new ProviderTokenCountError('Bedrock CountTokens returned undefined for inputTokens')
       }
 
-      logger.debug(`total_tokens=<${response.inputTokens}> | native token count`)
-      return response.inputTokens
+      logger.debug(`total_tokens=<${inputTokens}> | native token count`)
+      return inputTokens
     } catch (error) {
       if (error instanceof Error && error.name === 'AccessDeniedException') {
         warnOnce(
@@ -1118,14 +1152,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             : this._client.send(command)
         })
         // Stream the response
-        if (response.stream) {
+        const responseStream = 'stream' in response ? response.stream : undefined
+        if (responseStream) {
           let lastStopReason: string | undefined
           let redactionEmitted = false
           let sawGuardrailTrace = false
           const toolUseState: StreamedToolUseState = { open: false, completed: false }
           let textBlockOpen = false
           try {
-            for await (const chunk of response.stream) {
+            for await (const chunk of responseStream) {
               const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
               lastStopReason = result.stopReason
               // The guardrail trace arrives with the metadata event and is authoritative for
@@ -1181,7 +1216,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             ? this._client.send(command, { abortSignal: options.cancelSignal })
             : this._client.send(command)
         })
-        for (const event of this._mapBedrockEventToSDKEvent(response)) {
+        for (const event of this._mapBedrockEventToSDKEvent('output' in response ? response : {})) {
           yield event
         }
       }
@@ -1206,7 +1241,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   ): Promise<T> {
     // Resolved before formatting so placement sees a refusal in this region; other model IDs format without waiting.
     if (CACHE_POINTS_REFUSED.has(this.modelId ?? '')) {
-      this._region = await this._client.config.region()
+      this._region = await this._resolveClientRegion()
     }
     const schema = options?.structuredOutputSchema
     const modelId = this._config.modelId
@@ -1366,13 +1401,20 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    */
   private async _recordCachePointsRefusal(): Promise<void> {
     const modelId = this.modelId ?? ''
-    const region = await this._client.config.region()
+    const region = await this._resolveClientRegion()
     this._region = region
     CACHE_POINTS_REFUSED.set(modelId, (CACHE_POINTS_REFUSED.get(modelId) ?? new Set()).add(region))
     warnOnce(
       logger,
       `model_id=<${modelId}>, region=<${region}> | converse rejected cache points for this model, sending none`
     )
+  }
+
+  /**
+   * Resolves the client's region when available, falling back to `'unknown'` for custom clients without one.
+   */
+  private async _resolveClientRegion(): Promise<string> {
+    return hasRegionProvider(this._client) ? await this._client.config.region() : 'unknown'
   }
 
   /**
@@ -2313,7 +2355,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     return mapped
   }
 
-  private _mapBedrockEventToSDKEvent(event: ConverseCommandOutput): ModelStreamEvent[] {
+  private _mapBedrockEventToSDKEvent(event: Partial<ConverseResponse>): ModelStreamEvent[] {
     const events: ModelStreamEvent[] = []
 
     // Message start
@@ -2940,6 +2982,88 @@ function toStrictInputSchema(toolName: string, inputSchema: JSONSchema): JSONSch
   return strictSchema
 }
 
+interface BedrockClientBuildOptions {
+  region?: string | undefined
+  client?: BedrockClient | undefined
+  clientConfig?: BedrockRuntimeClientConfig | undefined
+  apiKey?: string | undefined
+  requestTimeout?: number | undefined
+}
+
+/**
+ * Ensures client-construction options are not combined with a pre-built `client`.
+ */
+function validateBedrockClientOptions({
+  region,
+  client,
+  clientConfig,
+  apiKey,
+  requestTimeout,
+}: BedrockClientBuildOptions): void {
+  if (!client) return
+  const hasClientOptions =
+    region !== undefined ||
+    apiKey !== undefined ||
+    requestTimeout !== undefined ||
+    Object.keys(clientConfig ?? {}).length > 0
+  if (hasClientOptions) {
+    throw new Error(
+      "'region', 'clientConfig', 'requestTimeout', and 'apiKey' cannot be combined with a pre-built 'client'."
+    )
+  }
+}
+
+/**
+ * Constructs and configures the default `BedrockRuntimeClient`.
+ */
+function createBedrockRuntimeClient({
+  region,
+  clientConfig,
+  apiKey,
+  requestTimeout,
+}: Omit<BedrockClientBuildOptions, 'client'>): BedrockRuntimeClient {
+  const customUserAgent = clientConfig?.customUserAgent
+    ? `${clientConfig.customUserAgent} strands-agents-ts-sdk`
+    : 'strands-agents-ts-sdk'
+
+  const requestHandler = withDefaultRequestTimeout(clientConfig?.requestHandler, requestTimeout)
+  const client = new BedrockRuntimeClient({
+    ...(clientConfig ?? {}),
+    requestHandler,
+    // region takes precedence over clientConfig
+    ...(region ? { region } : {}),
+    customUserAgent,
+  })
+  applyAbortAwareBrowserRequestHandler(client.config, requestHandler)
+
+  if (apiKey) {
+    applyApiKey(client, apiKey)
+  }
+
+  applyDefaultRegion(client.config)
+  return client
+}
+
+/**
+ * Checks whether a client exposes an AWS SDK async `config.region` provider.
+ */
+function hasRegionProvider(client: unknown): client is { config: { region: () => Promise<string> } } {
+  if (typeof client !== 'object' || client === null || !('config' in client)) return false
+  const config = client.config
+  return typeof config === 'object' && config !== null && 'region' in config && typeof config.region === 'function'
+}
+
+/**
+ * Extracts a string message from a raw string, `Error`, or message-bearing error object.
+ */
+function extractErrorMessage(error: unknown): string | undefined {
+  if (typeof error === 'string') return error
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message
+  }
+  return undefined
+}
+
 /**
  * Merges a default request timeout into the caller's requestHandler options.
  *
@@ -3086,8 +3210,8 @@ function translateBedrockError(unknownError: unknown): Error {
 
   const error = normalizeError(unknownError)
 
-  if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-    return new ContextWindowOverflowError(error.message, { cause: unknownError })
+  if (isBedrockContextWindowOverflow(unknownError)) {
+    return new ContextWindowOverflowError(extractErrorMessage(unknownError) ?? error.message, { cause: unknownError })
   }
 
   if (isBedrockThrottlingError(unknownError)) {

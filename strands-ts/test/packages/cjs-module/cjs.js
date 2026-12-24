@@ -5,7 +5,15 @@
  */
 
 async function main() {
-  const { Agent, BedrockModel, ModelRouter, tool, Tool } = await import('@strands-agents/sdk')
+  const {
+    Agent,
+    BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES,
+    BedrockModel,
+    isBedrockContextWindowOverflow,
+    ModelRouter,
+    tool,
+    Tool,
+  } = await import('@strands-agents/sdk')
   const { ModelRouter: ModelRouterFromSubpath } = await import('@strands-agents/sdk/models/routing')
 
   const { notebook } = await import('@strands-agents/sdk/vended-tools/notebook')
@@ -25,7 +33,11 @@ async function main() {
 
   const { GoalLoop: GoalLoopFromSubpath } = await import('@strands-agents/sdk/vended-plugins/goal')
 
-  const { BedrockModel: BedrockFromSubpath } = await import('@strands-agents/sdk/models/bedrock')
+  const {
+    BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: BedrockOverflowMessagesFromSubpath,
+    BedrockModel: BedrockFromSubpath,
+    isBedrockContextWindowOverflow: isBedrockOverflowFromSubpath,
+  } = await import('@strands-agents/sdk/models/bedrock')
   const { OpenAIModel } = await import('@strands-agents/sdk/models/openai')
   const { AnthropicModel } = await import('@strands-agents/sdk/models/anthropic')
   const { GoogleModel } = await import('@strands-agents/sdk/models/google')
@@ -85,6 +97,12 @@ async function main() {
 
   if (BedrockFromSubpath !== BedrockModel) {
     throw new Error('BedrockModel from subpath should match main export')
+  }
+  if (
+    BedrockOverflowMessagesFromSubpath !== BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES ||
+    isBedrockOverflowFromSubpath !== isBedrockContextWindowOverflow
+  ) {
+    throw new Error('Bedrock overflow exports from subpath should match main export')
   }
   if (ModelRouterFromSubpath !== ModelRouter) {
     throw new Error('ModelRouter from subpath should match main export')
