@@ -1,0 +1,32 @@
+name: Auto Triage
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue to triage
+        required: true
+        type: number
+
+permissions:
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number || inputs.issue_number }}
+
+jobs:
+  triage:
+    runs-on: strands-agents_ubuntu-latest_4-core
+    timeout-minutes: 5
+    # Repository-affiliated authors only, so a stranger's issue can't start an agent run.
+    if: github.event_name == 'workflow_dispatch' || contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association)
+    steps:
+      - uses: strands-agents/devtools/strands-factory/action@63c2b190b69486996832f463f8c03f95ff4777a8
+        with:
+          url: ${{ vars.STRANDLY_ACTIONS_URL }}
+          session: issue:${{ github.event.issue.number || inputs.issue_number }}
+          prompt: |
+            Use the first-response skill on issue #${{ github.event.issue.number || inputs.issue_number }} in this repository.
+            Draft only: do not post comments, apply labels or close the issue.
