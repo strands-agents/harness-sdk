@@ -29,7 +29,7 @@ harness-rs/
 │   │   ├── sandbox.rs          # shell dialect probe shared by tools and plugins
 │   │   ├── telemetry.rs        # OTEL_TRACES_EXPORTER -> strands::telemetry::setup_tracer
 │   │   ├── factory.rs          # constructor table for the built-in tools and plugins
-│   │   ├── tools/              # file_tools, web_fetch, web_search, programmatic_tool_caller
+│   │   ├── tools/              # shell, web_fetch, web_search, programmatic_tool_caller
 │   │   └── plugins/            # environment
 │   └── tests/
 └── docs/DIVERGENCES.md
@@ -63,3 +63,11 @@ harness-rs/
 `strands-harness` releases on its own tag (`harness-rust/v<version>`) through
 `.github/workflows/release-harness-rs.yml`, separately from the SDK crates. The process, the placeholder `0.0.0` version
 and the `strands_version` input are in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md#releasing).
+
+PR CI tests every harness change against the newest published `strands` from crates.io, as a user's build resolves it
+(Linux only; Windows runs after merge). This check is required. A change that also touches `strands-rs/` or the root
+`Cargo.toml`/`Cargo.lock` is tested against the repo's `strands` too, and must pass both. The release tests against
+exactly the `strands` version the published harness will require. A harness change that needs unreleased SDK code
+therefore lands in two PRs: the SDK part, then an SDK release, then the harness part.
+A breaking change to a `strands` API the harness uses takes one more step: add the new API next to the old one, release
+the SDK, move the harness to it, then remove the old API.

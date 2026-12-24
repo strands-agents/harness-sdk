@@ -11,7 +11,8 @@ with ``providerData`` reaches a model whose ``model_info.capabilities.reasoning_
 stored; every other model gets only its text. An offload placeholder's ``offloaded`` bookkeeping reaches no model. An
 image, document, video, or audio block whose MIME type the model's ``model_info.capabilities.accepted_mime_types``
 leaves out is sent as a text saying it was omitted, in a message or a tool result; a model without the list gets every
-block.
+block. A block of a type this version does not recognize, which a newer version saved, reaches no model, and a tool
+result left with only such content is sent as a text saying so, since some providers reject an empty one.
 
 A proxy for an agent's own model calls records the tools each call sends, which a summary replays to share the call's
 prompt cache.
@@ -30,9 +31,9 @@ from pydantic import BaseModel
 from ..event_loop.streaming import _normalize_messages, process_stream
 from ..types._events import ModelStopReason
 from ..types._mime import _MEDIA_MIME_TYPES
-from ..types.content import ContentBlock, Message, Messages, SystemContentBlock
+from ..types.content import ContentBlock, Message, Messages, SystemContentBlock, _is_unknown_block
 from ..types.event_loop import Metrics, Usage
-from ..types.tools import ToolSpec
+from ..types.tools import ToolResultContent, ToolSpec
 from ._model_info import ModelInfo, _accepts_mime_type
 from ._provider_name import _model_key
 
@@ -174,7 +175,7 @@ class ModelProxy:
     def _prepare(self, messages: Messages) -> tuple[Messages, int]:
         """Return the messages the model accepts, and the trailing blocks the cache point must stay ahead of."""
         messages = self._without_unaccepted_media(
-            _without_foreign_reasoning(_without_offload_marks(messages), self._model)
+            _without_foreign_reasoning(_without_offload_marks(_without_unknown_blocks(messages)), self._model)
         )
         has_summary = any(_has_block(message, "summary") for message in messages)
         has_injected = any(_has_block(message, "injected") for message in messages)
@@ -242,6 +243,54 @@ def _without_offload_marks(messages: Messages) -> Messages:
     return [
         {**message, "content": [_without_offload_mark(block) for block in message["content"]]} for message in messages
     ]
+
+
+_UNSUPPORTED_CONTENT_TEXT = "[unsupported content omitted]"
+"""Stands in for a tool result whose content this version does not recognize, which some providers reject empty."""
+
+
+def _without_unknown_blocks(messages: Messages) -> Messages:
+    """The messages with every block of a type this version does not recognize, which a newer version saved, left out.
+
+    The block itself stays in history, so it is saved back unchanged. A tool result left with no content is sent as a
+    text saying so, and a message left with none gets the placeholder an empty turn gets, because providers reject
+    both empty.
+    """
+    if not any(_has_unknown(block) for message in messages for block in message["content"]):
+        return messages
+    return [
+        _without_message_unknown_blocks(message)
+        if any(_has_unknown(block) for block in message["content"])
+        else message
+        for message in messages
+    ]
+
+
+def _has_unknown(block: ContentBlock) -> bool:
+    """Whether a block, or an item of its tool result, is of a type this version does not recognize."""
+    if _is_unknown_block(block):
+        return True
+    # A tool result's content is optional on the wire, so None stands in for no items.
+    items = block.get("toolResult", {}).get("content") or []
+    return any(_is_unknown_block(item, in_tool_result=True) for item in items)
+
+
+def _without_message_unknown_blocks(message: Message) -> Message:
+    content = [_with_known_tool_result_content(block) for block in message["content"] if not _is_unknown_block(block)]
+    return {**message, "content": content or [ContentBlock(text="[blank text]")]}
+
+
+def _with_known_tool_result_content(block: ContentBlock) -> ContentBlock:
+    """``block`` with every item of its tool result that this version does not recognize left out."""
+    tool_result = block.get("toolResult")
+    if tool_result is None:
+        return block
+    items = tool_result.get("content") or []
+    kept = [item for item in items if not _is_unknown_block(item, in_tool_result=True)]
+    if len(kept) == len(items):
+        return block
+    content = kept or [ToolResultContent(text=_UNSUPPORTED_CONTENT_TEXT)]
+    return cast("ContentBlock", {**block, "toolResult": {**tool_result, "content": content}})
 
 
 def _without_foreign_reasoning(messages: Messages, model: "Model") -> Messages:

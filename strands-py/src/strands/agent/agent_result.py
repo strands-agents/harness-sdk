@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from ..experimental.checkpoint import Checkpoint
 from ..interrupt import Interrupt
 from ..telemetry.metrics import EventLoopMetrics
-from ..types.content import Message
+from ..types.content import Message, _warn_unknown_blocks
 from ..types.session import decode_bytes_values, encode_bytes_values
 from ..types.streaming import StopReason
 
@@ -116,6 +116,8 @@ class AgentResult:
             raise TypeError(f"AgentResult.from_dict: unexpected type {data.get('type')!r}")
 
         message = cast(Message, decode_bytes_values(data.get("message")))
+        if message:
+            _warn_unknown_blocks([message])
         stop_reason = cast(StopReason, data.get("stop_reason"))
         checkpoint_data = data.get("checkpoint")
         checkpoint = Checkpoint.from_dict(checkpoint_data) if checkpoint_data else None

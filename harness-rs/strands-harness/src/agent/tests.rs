@@ -341,6 +341,54 @@ async fn edits_the_defaults_with_a_builtin_tools_mapping() {
     }
 }
 
+/// The spec of the built-in tool `name` the agent config registers.
+async fn builtin_spec(options: HarnessAgentOptions, name: &str) -> strands::types::ToolSpec {
+    let config = assembled(options).await.config;
+    config
+        .tools
+        .iter()
+        .find_map(|source| match source {
+            ToolSource::Tool(tool) if tool.name() == name => Some(tool.tool_spec()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn registers_the_sdk_write_and_edit_tools() {
+    use strands::vended_tools::{edit, write};
+    assert_eq!(
+        builtin_spec(quiet_with_mock(), "write").await,
+        write::write().tool_spec()
+    );
+    assert_eq!(builtin_spec(quiet_with_mock(), "edit").await, edit::edit().tool_spec());
+}
+
+#[tokio::test]
+async fn picks_read_media_from_the_model_unless_builtin_tools_sets_it() {
+    use strands::vended_tools::read::{MakeReadOptions, make_read};
+    let read = |media| make_read(MakeReadOptions::builder().media(media).build()).tool_spec();
+    assert_eq!(builtin_spec(quiet_with_mock(), "read").await, read(true));
+    #[cfg(feature = "bedrock")]
+    {
+        let text_only = HarnessAgentOptions {
+            model: Some("bedrock/us.openai.gpt-6-astra".into()),
+            ..quiet()
+        };
+        assert_eq!(builtin_spec(text_only, "read").await, read(false));
+    }
+    let media_off = HarnessAgentOptions {
+        builtin_tools: Some(
+            BuiltinToolsConfig::builder()
+                .read(crate::types::ReadConfig { media: Some(false) })
+                .build()
+                .into(),
+        ),
+        ..quiet_with_mock()
+    };
+    assert_eq!(builtin_spec(media_off, "read").await, read(false));
+}
+
 #[tokio::test]
 async fn starts_from_nothing_when_the_builtin_tools_mapping_sets_star_to_false() {
     let mapping = BuiltinToolsConfig::builder()

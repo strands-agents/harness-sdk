@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --harness --write`):
 | TS spec files | 24 (21 unit, 3 integ) |
 | In-scope spec files | 24 |
 | Out-of-scope spec files | 0 |
-| TS cases in in-scope rows | 551 (537 unit, 14 integ) |
-| Ported cases | 492 (488 unit, 4 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 511 |
+| TS cases in in-scope rows | 506 (492 unit, 14 integ) |
+| Ported cases | 448 (444 unit, 4 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 482 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -31,13 +31,12 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 ### `tools/file-tools.test.ts`
 
-- Rust tests: `tools/file_tools/tests.rs`
-- Ported / total: 48 / 49 (hand count, 31 call sites)
-- Not ported yet: "defaults to a text placeholder for Bedrock Grok"
+- Rust tests: `agent/tests.rs`
+- Ported / total: 4 / 4 (hand count, 2 call sites)
 
 ### `tools/shell.test.ts`
 
-- Rust tests: `tools/file_tools/tests.rs`
+- Rust tests: `tools/shell/tests.rs`
 - Ported / total: 3 / 3
 
 ### `tools/web-fetch.test.ts`

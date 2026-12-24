@@ -193,8 +193,8 @@ compile-time rejection of concurrent invocation) are not listed.
 Renamed, Rust-only and unported public names. Renamed: `ToolConfig<C>` is `Setting<C>`; `Option` (subagent) is
 `ChoiceOption` ([RFC: prelude clash renames](../../team/designs/0022-rust-sdk.md#decision-prelude-clash-renames));
 `PresetOptions` is the `Preset` builder; `MakeWebFetchOptions` is the arguments of `web_fetch_tool(config, summarizer)`;
-`read`, `write`, `edit` are `read_tool(media)`, `write_tool()`, `edit_tool()`; `exaWebSearch` is `web_search_tool()`
-(`mcp`), `makeExaWebSearch` is `search_tool(Arc::new(ExaBackend::new(key).with_url(..)))`; `makeAgentCoreWebSearch` is
+`read`, `write`, `edit` are the SDK's `strands::vended_tools::{read, write, edit}` and are not re-exported;
+`exaWebSearch` is `web_search_tool()` (`mcp`), `makeExaWebSearch` is `search_tool(Arc::new(ExaBackend::new(key).with_url(..)))`; `makeAgentCoreWebSearch` is
 `make_agent_core_web_search` (`bedrock` or `mantle`), and its backend is `AgentCoreBackend`;
 `mcpServers: string | McpServersConfig` is `McpServersOption`. The subagent types (`AgentSpec`, `Choice`,
 `ChoiceOption`, `Fixed`, `Inherit`, `Open`, `Preset`, `MakeSubagentOptions`, `SubagentTool`, `make_subagent`) are
