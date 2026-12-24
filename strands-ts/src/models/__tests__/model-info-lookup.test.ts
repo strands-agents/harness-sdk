@@ -239,7 +239,7 @@ describe('model info families', () => {
     expect(lookupChatCompletionsTools('gpt-6-luna')).toBe('reasoningOff')
   })
 
-  it.each(['gpt-5.9', 'my-gpt-6.4', 'unknown-model', 'gpt-60', 'gpt-6o-mini'])(
+  it.each(['gpt-5.9', 'my-gpt-6.4', 'unknown-model'])(
     'leaves %s, which no family fully matches, unknown',
     (modelId) => {
       expect(lookupModel(modelId)).toBeUndefined()

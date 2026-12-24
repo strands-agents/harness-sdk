@@ -52,7 +52,7 @@ A model that can't be run is marked with its family when other models in the fam
 it accepts them only with `reasoning_effort: "none"`, `unsupported` when it accepts none. It is not part of `ModelInfo`;
 the SDKs' OpenAI Chat Completions provider reads it, and acts on it only for `api.openai.com` and Bedrock Mantle, where
 it was measured. `capabilities.systemPromptPlacement` is `message` for a model whose system prompt goes at the start of
-the messages rather than in the provider's system prompt field, and is left out otherwise. The GPT-6 families have it:
+the messages rather than in the provider's system prompt field, and is left out otherwise. The `gpt-6*` family has it:
 GPT-6.2 and later append the `instructions` field of OpenAI's Responses API after `input`, past every cache breakpoint,
 so it is billed uncached on every request (per OpenAI's prompt caching guide), and the earlier GPT-6 models cache a
 developer message too. It is not part of `ModelInfo`; only the SDKs' OpenAI Responses provider reads it, and sends the
@@ -81,13 +81,12 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
 - `defaults`: what the SDK assumes when a model's entry does not say, today `limits.contextWindow`. Defaults are the
   SDK's policy, not a fact about any model, so they live apart from `models`.
 - `families`: entries keyed by a glob pattern, where `*` matches any run of characters (no other wildcard; not a
-  regex), such as `gpt-6.*`. A pattern applies when it matches the whole of any id the lookup below tries. A broad
+  regex), such as `gpt-6*`. A pattern applies when it matches the whole of any id the lookup below tries. A broad
   pattern holds only values that are safe if wrong and were verified across the family; narrower patterns and
   `models` entries refine them. To block an inherited value an entry states its own, such as
-  `"defaultEffort": "medium"` on `gpt-6-sol`. The GPT-6 series is two families with the same values, `gpt-6-*` and
-  `gpt-6.*`, so ids such as `gpt-60` or a `gpt-6o-*` stay unknown. They were measured on api.openai.com in 2026-12 on
-  every GPT-6 id except the gated `gpt-6-cyber`, which uses the same API shape and takes the family's values: a
-  1,050,000-token window, cache hits with the system prompt as a developer message, and `low` effort accepted.
+  `"defaultEffort": "medium"` on `gpt-6-sol`. `gpt-6*` was measured on api.openai.com in 2026-12 on every GPT-6 id
+  except the gated `gpt-6-cyber`, which uses the same API shape and takes the family's values: a 1,050,000-token
+  window, cache hits with the system prompt as a developer message, and `low` effort accepted.
 - `models`: one entry per model, keyed by the shortest id that names it (`claude-opus-5-5`, `gpt-5.4`,
   `amazon.nova-pro-v1:0`). A lookup tries the id as given, then without a trailing Bedrock version suffix (`-v1:0`),
   then without a trailing date (`-20260401`, `@20251001`, `-2026-03-05`), then with leading `provider/` segments removed
@@ -98,7 +97,7 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
   `capabilities` as in `ModelInfo`. Every family and entry that matches is merged field by field, the more specific
   winning; a list such as `acceptedMimeTypes` is replaced, not joined. The order, broadest first: families by their
   number of literal (non-`*`) characters, then entries from the last id tried to the first, so `openai.gpt-6.1-sol`
-  wins over `gpt-6.1-sol`, which wins over `gpt-6.*`. Families with as many literal characters keep their order in the
+  wins over `gpt-6.1-sol`, which wins over `gpt-6*`. Families with as many literal characters keep their order in the
   file. A model nothing matches is unknown: the SDK uses its defaults for
   it, so a new id needs an entry or a family.
 - `capabilities.defaultEffort`: the effort the vendor's own agent harness runs the model at by default (Claude Code,
@@ -110,5 +109,5 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
   Gemini CLI's `packages/core/src/config/defaultModelConfigs.ts` (`thinkingLevel: HIGH` for the Gemini 3.x models it
   lists). It is for the harness, which reads its own copy of this file to resolve `effort="auto"` (#4683); the SDKs skip
   it. Values are the harness effort levels: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. A family may instead set
-  a conservative level every member is known to accept: the GPT-6 families set `low`, which every measured GPT-6 model accepts,
+  a conservative level every member is known to accept: `gpt-6*` sets `low`, which every measured GPT-6 model accepts,
   and the entries for the models Codex runs at `medium` (`gpt-6-sol`, `gpt-6-luna`) override it.

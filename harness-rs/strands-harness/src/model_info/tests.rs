@@ -114,7 +114,7 @@ fn lets_entries_override_the_family() {
 
 #[test]
 fn leaves_ids_no_family_fully_matches_unknown() {
-    for model_id in ["gpt-5.9", "my-gpt-6.4", "gpt-60", "gpt-6o-mini"] {
+    for model_id in ["gpt-5.9", "my-gpt-6.4"] {
         assert_eq!(lookup_model(model_id), ModelEntry::default(), "{model_id}");
     }
 }
