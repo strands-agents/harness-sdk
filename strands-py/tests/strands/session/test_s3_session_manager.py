@@ -173,6 +173,21 @@ def test_delete_session(s3_manager, sample_session):
     assert excinfo.value.response["Error"]["Code"] == "404"
 
 
+def test_delete_session_reports_partial_failure_across_batches(s3_manager, monkeypatch):
+    keys = [{"Key": f"session/messages/{i}"} for i in range(1001)]
+    paginator = Mock()
+    paginator.paginate.return_value = [{"Contents": keys[:1000]}, {"Contents": keys[1000:]}]
+    monkeypatch.setattr(s3_manager.client, "get_paginator", Mock(return_value=paginator))
+    delete = Mock(side_effect=[{"Errors": [{"Key": keys[0]["Key"], "Code": "AccessDenied"}]}, {}])
+    monkeypatch.setattr(s3_manager.client, "delete_objects", delete)
+
+    with pytest.raises(SessionException, match="Failed to delete 1 object"):
+        s3_manager.delete_session("session")
+
+    assert delete.call_count == 2
+    assert delete.call_args.kwargs["Delete"]["Objects"] == keys[1000:]
+
+
 def test_create_agent(s3_manager, sample_session, sample_agent):
     """Test creating an agent in S3."""
     # Create session first
