@@ -9,6 +9,7 @@
  */
 
 import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
+import type { StorageSearchResult } from '../storage/storage.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
@@ -59,6 +60,11 @@ export function parseArchiveKey(key: string): ArchiveKey | null {
   return { id: key.slice(0, separator), index: Number(index) }
 }
 
+/** The archive root for one agent's slice of one session. */
+function archivePrefix(sessionId: string, agentId: string): string {
+  return `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
+}
+
 /**
  * Use a caller-scoped view as the exact archive root when allowed; otherwise namespace per session and agent.
  *
@@ -72,7 +78,27 @@ function resolveArchiveNamespace(
   customArchiveNamespace: boolean
 ): Storage {
   if (customArchiveNamespace && NAMESPACED in storage) return storage
-  return namespaceStorage(storage, `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`)
+  return namespaceStorage(storage, archivePrefix(sessionId, agentId))
+}
+
+/**
+ * The archive root as the backend's own namespaced instance, or null when the backend cannot make one.
+ *
+ * Only {@link Archive.search} uses this. A search strategy is written against a concrete backend and
+ * scopes itself to the instance it is handed — `S3Storage.prefix`, `LocalFileStorage.baseDir` — which the
+ * built-in view, a plain object carrying neither, cannot express; its `search` asks the whole backend and
+ * filters after, so the archive's hits have to be found in a result set already capped at the backend's
+ * top-K. Reads and writes gain nothing from the concrete type and keep the built-in view, whose
+ * delegation stays live against the storage the caller passed.
+ */
+function resolveSearchNamespace(
+  storage: Storage,
+  sessionId: string,
+  agentId: string,
+  customArchiveNamespace: boolean
+): Storage | null {
+  if (customArchiveNamespace && NAMESPACED in storage) return storage
+  return storage.namespace?.(archivePrefix(sessionId, agentId)) ?? null
 }
 
 /**
@@ -83,6 +109,7 @@ function resolveArchiveNamespace(
  */
 export class Archive {
   private readonly _storage: Storage
+  private readonly _searchStorage: Storage | null
   private readonly _baseStorage: Storage
   private readonly _sessionId: string
 
@@ -92,7 +119,9 @@ export class Archive {
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
     this._baseStorage = storage
     this._sessionId = sessionId
-    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, options?.customArchiveNamespace ?? false)
+    const custom = options?.customArchiveNamespace ?? false
+    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, custom)
+    this._searchStorage = resolveSearchNamespace(storage, sessionId, agentId, custom)
     this.storageTypeName = storage.constructor.name || 'unknown'
   }
 
@@ -270,6 +299,27 @@ export class Archive {
    */
   async list(prefix = ''): Promise<string[]> {
     return this._storage.list(prefix)
+  }
+
+  /**
+   * The archive keys the backing storage's search strategy ranks for `query`, best-first, or null when
+   * it has none or could not answer.
+   *
+   * Scored by whichever strategy the storage is configured with — BM25, vector similarity — over the
+   * archive alone, because the archive root is the backend's own namespaced view and a strategy scopes
+   * itself to the instance it is given. Returns null rather than throwing so a strategy that cannot
+   * index this view leaves the caller a complete, if lexically scored, scan to fall back to; an empty
+   * array means the strategy answered and nothing matched.
+   */
+  async search(query: string): Promise<StorageSearchResult[] | null> {
+    const storage = this._searchStorage
+    if (!storage?.search) return null
+    try {
+      return await storage.search(query)
+    } catch (error) {
+      logger.warn(`storage=<${this.storageTypeName}>, error=<${error}> | archive search strategy failed`)
+      return null
+    }
   }
 
   /**
