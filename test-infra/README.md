@@ -69,6 +69,28 @@ export STRANDS_TEST_INFRA_DEPLOYMENT_REGION=us-east-1
 npx cdk deploy
 ```
 
+### Deploy the CodeBuild GitHub Actions runner
+
+The runner stacks reference a CodeConnections connection that an org owner created outside CDK; they never
+create one. When the connection ARN is set, they deploy a Linux/Windows runner project to us-east-1 and a macOS
+runner project to ap-southeast-2, each on an organization webhook limited to the listed repositories; both can use a
+connection from another region:
+
+```sh
+export STRANDS_TEST_INFRA_CODEBUILD_CONNECTION_ARN=arn:aws:codeconnections:<region>:<account>:connection/<id>
+export STRANDS_TEST_INFRA_CODEBUILD_REPOSITORIES=harness-sdk,evals
+npx cdk deploy StrandsCodeBuildStack StrandsCodeBuildMacosStack
+```
+
+`StrandsCodeBuildMacosStack` is a `strands-agents-macos` project on a five-instance reserved macOS fleet, which
+bills while it exists. macOS jobs use that project's label.
+
+`StrandsCodeBuildStack` holds two projects: `strands-agents-linux` (Linux) and `strands-agents-windows` (Windows EC2,
+whose buildspec turns on long paths). Windows jobs use the latter's label.
+
+Jobs opt in with `runs-on: codebuild-strands-agents-<os>-${{ github.run_id }}-${{ github.run_attempt }}`; Linux jobs that
+also list `buildspec-override:true` run the runner as the non-root `runner` user the project's buildspec creates.
+
 ### Run tests against the deployed stack
 
 Integration tests import `ssmParameterPath` from `lib/constants.ts` and resolve resource IDs at runtime:
@@ -104,6 +126,8 @@ All resources use `DESTROY` removal policies — `cdk destroy` cleans up everyth
 | `STRANDS_TEST_INFRA_INTERNAL`           | Env var (`=true`)                   | Attach internal legacy policy + GitHub OIDC trust | `false`                   |
 | `STRANDS_TEST_INFRA_DEPLOYMENT_ACCOUNT` | Env var                             | Target AWS account                                | Inferred from CLI profile |
 | `STRANDS_TEST_INFRA_DEPLOYMENT_REGION`  | Env var                             | Target AWS region                                 | Inferred from CLI profile |
+| `STRANDS_TEST_INFRA_CODEBUILD_CONNECTION_ARN` | Env var                       | Existing CodeConnections connection; adds both runner stacks | Unset (no runner stack) |
+| `STRANDS_TEST_INFRA_CODEBUILD_REPOSITORIES`  | Env var (`=repo1,repo2`)      | Repositories the runners serve (required with the ARN) | —                    |
 
 ## Internal mode
 
