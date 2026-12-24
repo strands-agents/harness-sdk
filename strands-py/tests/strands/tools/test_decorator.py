@@ -3,6 +3,7 @@ Tests for the function-based tool decorator pattern.
 """
 
 import dataclasses
+import json
 import warnings
 from asyncio import Queue
 from collections.abc import AsyncGenerator
@@ -635,6 +636,96 @@ async def test_tool_decorator_with_different_return_values(alist):
     result = (await alist(stream))[-1]
     assert result["tool_result"]["status"] == "success"
     assert result["tool_result"]["content"][0]["text"] == "null"
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        {"status": 200, "content": "<h1>Hello</h1>"},
+        {"status": "open", "content": ["first note", "second note"]},
+        {"status": "open", "content": [{"text": "first note"}, "second note"]},
+        {"status": "open", "content": {"title": "Ticket"}},
+        {"status": 204, "content": None},
+        {"status": "error", "content": "boom"},
+        {"content": [{"text": "a"}]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_serializes_dict_without_content_blocks(returned, alist):
+    """A returned dict is plain data unless it has a status and its content is a list of dicts."""
+
+    @strands.tool
+    def fetch() -> dict:
+        """Fetch a record."""
+        return returned
+
+    exp_result = ToolResultEvent(
+        {"toolUseId": "test-id", "status": "success", "content": [{"text": json.dumps(returned)}]}
+    )
+
+    tru_result = (await alist(fetch.stream({"toolUseId": "test-id", "name": "fetch", "input": {}}, {})))[-1]
+
+    assert tru_result == exp_result
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        {"status": "success", "content": []},
+        {"status": "success", "content": ({"text": "a"},)},
+        {"status": "error", "content": [{"text": "a"}, {"json": {"b": 1}}]},
+        {"status": "success", "content": [{"text": "a"}, {"futureBlock": {}}]},
+        {"status": "completed", "content": [{"text": "a"}]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_passes_through_dict_with_content_blocks(returned, alist):
+    """A returned dict whose content is a list of dicts is used as the tool result."""
+
+    @strands.tool
+    def fetch() -> dict:
+        """Fetch a record."""
+        return dict(returned)
+
+    exp_result = ToolResultEvent({"toolUseId": "test-id", **returned})
+
+    tru_result = (await alist(fetch.stream({"toolUseId": "test-id", "name": "fetch", "input": {}}, {})))[-1]
+
+    assert tru_result == exp_result
+
+
+def test_agent_finishes_turn_after_tool_returns_http_response_dict():
+    """The model receives an HTTP-style dict as JSON text and the agent finishes its turn (#7514)."""
+
+    @strands.tool
+    def fetch() -> dict:
+        """Fetch a page."""
+        return {"status": 200, "content": "<h1>Hello</h1>"}
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"name": "fetch", "toolUseId": "test-id", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[fetch], callback_handler=None)
+
+    agent("fetch the page")
+
+    tru_content = [message["content"] for message in agent.messages[2:]]
+    exp_content = [
+        [
+            {
+                "toolResult": {
+                    "toolUseId": "test-id",
+                    "status": "success",
+                    "content": [{"text": '{"status": 200, "content": "<h1>Hello</h1>"}'}],
+                }
+            }
+        ],
+        [{"text": "done"}],
+    ]
+    assert tru_content == exp_content
 
 
 @pytest.mark.asyncio
