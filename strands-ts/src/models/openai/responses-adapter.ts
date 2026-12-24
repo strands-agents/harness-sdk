@@ -43,6 +43,7 @@ import type { StateStore } from '../../state-store.js'
 import type { ModelStreamEvent } from '../streaming.js'
 import type { CountTokensOptions, StreamOptions } from '../model.js'
 import { logger } from '../../logging/logger.js'
+import { countSkipped, logSkippedBlocks, type SkippedBlocks } from '../skipped-blocks.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT, MODEL_DEFAULTS } from '../defaults.js'
 import {
@@ -121,6 +122,7 @@ export function formatResponsesRequest(
   modelInfo: ModelInfo,
   replayReasoning = true
 ): ResponseCreateParamsStreaming {
+  const skipped: SkippedBlocks = new Map()
   const { cacheConfig } = config
   const modelId = config.modelId ?? DEFAULT_RESPONSES_MODEL_ID
   // A stored conversation already has its reasoning, so only a stateless request replays it.
@@ -135,12 +137,13 @@ export function formatResponsesRequest(
   const { input, explicitCache } = cacheMessages
     ? formatCacheableResponsesMessages(
         messages,
+        skipped,
         options?.dynamicTrailingBlocks,
         cacheConfig.messagesTTL,
         reasoningModelId,
         deferral
       )
-    : { input: formatResponsesMessages(messages, reasoningModelId, deferral), explicitCache: false }
+    : { input: formatResponsesMessages(messages, skipped, reasoningModelId, deferral), explicitCache: false }
 
   // User `params` are spread first so provider-managed fields (asserted
   // required by `ResponseCreateParamsStreaming` below) always win. The
@@ -199,6 +202,7 @@ export function formatResponsesRequest(
 
   applyCacheConfig(request, cacheConfig, options?.agentMetadata, cachePoints)
 
+  logSkippedBlocks(logger, skipped)
   return request
 }
 
@@ -327,6 +331,7 @@ function systemPromptText(systemPrompt: StreamOptions['systemPrompt']): string |
  */
 function formatCacheableResponsesMessages(
   messages: Message[],
+  skipped: SkippedBlocks,
   dynamicTrailingBlocks = 0,
   messagesTTL?: boolean | string,
   reasoningModelId?: string,
@@ -340,6 +345,7 @@ function formatCacheableResponsesMessages(
     const boundary = Math.max(0, content.length - dynamicCount)
     const items = formatResponsesMessages(
       [new Message({ role, content: content.slice(0, boundary) })],
+      skipped,
       reasoningModelId,
       deferral
     )
@@ -354,6 +360,7 @@ function formatCacheableResponsesMessages(
     if (dynamicCount > 0) {
       const tail = formatResponsesMessages(
         [new Message({ role: 'user', content: content.slice(boundary) })],
+        skipped,
         reasoningModelId,
         deferral
       )
@@ -410,6 +417,7 @@ function appendDynamicContent(items: ResponseInputItem[], tail: ResponseInputIte
  */
 function formatResponsesMessages(
   messages: Message[],
+  skipped: SkippedBlocks,
   reasoningModelId?: string,
   deferral?: DeferredToolsRequest
 ): ResponseInputItem[] {
@@ -441,7 +449,7 @@ function formatResponsesMessages(
         }
 
         case 'documentBlock': {
-          const formatted = formatDocumentInput(block as DocumentBlock)
+          const formatted = formatDocumentInput(block as DocumentBlock, skipped)
           if (formatted) contentItems.push(formatted)
           break
         }
@@ -459,7 +467,7 @@ function formatResponsesMessages(
           break
 
         case 'toolResultBlock':
-          toolResultItems.push(formatToolCallOutput(block, deferral))
+          toolResultItems.push(formatToolCallOutput(block, deferral, skipped))
           break
 
         case 'serverToolBlock':
@@ -471,7 +479,8 @@ function formatResponsesMessages(
           if (item) {
             reasoningItems.push(item)
           } else {
-            logger.warn(
+            countSkipped(
+              skipped,
               'block_type=<reasoningBlock> | reasoning from another provider or model cannot be replayed to the responses api | skipping'
             )
           }
@@ -481,7 +490,8 @@ function formatResponsesMessages(
         case 'unknownBlock':
           break
         default: {
-          logger.warn(
+          countSkipped(
+            skipped,
             `block_type=<${block.type}> | unsupported content type in responses api message formatting | skipping`
           )
         }
@@ -559,12 +569,16 @@ function formatToolCall(block: ToolUseBlock, deferral: DeferredToolsRequest | un
 }
 
 /** A tool result as a function call output, or as the client tool search output of a loader call that loaded tools. */
-function formatToolCallOutput(block: ToolResultBlock, deferral: DeferredToolsRequest | undefined): ResponseInputItem {
+function formatToolCallOutput(
+  block: ToolResultBlock,
+  deferral: DeferredToolsRequest | undefined,
+  skipped: SkippedBlocks
+): ResponseInputItem {
   if (deferral?.searchCalls.has(block.toolUseId)) return toolSearchOutput(block, deferral)
   return {
     type: 'function_call_output',
     call_id: block.toolUseId,
-    output: formatToolResultOutput(block, deferral?.toolSpecs),
+    output: formatToolResultOutput(block, skipped, deferral?.toolSpecs),
   }
 }
 
@@ -647,6 +661,7 @@ function formatReasoningItem(block: ReasoningBlock, modelId: string | undefined)
  */
 function formatToolResultOutput(
   resultBlock: ToolResultBlock,
+  skipped: SkippedBlocks,
   toolSpecs?: ReadonlyMap<string, ToolSpec>
 ): string | ResponseFunctionCallOutputItem[] {
   const parts: ResponseFunctionCallOutputItem[] = []
@@ -692,7 +707,8 @@ function formatToolResultOutput(
             filename: formatDocumentFilename(docBlock),
           })
         } else {
-          logger.warn(
+          countSkipped(
+            skipped,
             `source_type=<${docBlock.source.type}> | only byte source documents supported in responses api tool results`
           )
         }
@@ -708,7 +724,7 @@ function formatToolResultOutput(
       case 'unknownBlock':
         break
       default:
-        logger.warn(`block_type=<${c.type}> | unsupported tool result content type for responses api`)
+        countSkipped(skipped, `block_type=<${c.type}> | unsupported tool result content type for responses api`)
     }
   }
 
@@ -728,7 +744,7 @@ function formatImageInput(imageBlock: ImageBlock): Record<string, unknown> | und
   return { type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) }
 }
 
-function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> | undefined {
+function formatDocumentInput(docBlock: DocumentBlock, skipped: SkippedBlocks): Record<string, unknown> | undefined {
   if (docBlock.source.type === 'documentSourceBytes') {
     const base64 = encodeBase64(docBlock.source.bytes)
     const mimeType = toMimeType(docBlock.format) || `application/${docBlock.format}`
@@ -738,7 +754,7 @@ function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> |
       filename: formatDocumentFilename(docBlock),
     }
   }
-  logger.warn(`source_type=<${docBlock.source.type}> | only byte source documents supported in responses api`)
+  countSkipped(skipped, `source_type=<${docBlock.source.type}> | only byte source documents supported in responses api`)
   return undefined
 }
 

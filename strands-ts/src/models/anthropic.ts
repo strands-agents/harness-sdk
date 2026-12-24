@@ -43,6 +43,7 @@ import type { Citation } from '../types/citations.js'
 import type { ImageBlock, DocumentBlock } from '../types/media.js'
 import { encodeBase64, decodeBase64 } from '../types/media.js'
 import { logger } from '../logging/logger.js'
+import { countSkipped, logSkippedBlocks, type SkippedBlocks } from './skipped-blocks.js'
 import { warnOnce } from '../logging/warn-once.js'
 import {
   DEFAULT_CONTEXT_WINDOW_LIMIT,
@@ -1356,6 +1357,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     messages = withToolReferenceText(messages, toolSpecs, deferredTools)
     messages = withListedToolSearchResults(messages, new Set(toolSpecs.map((spec) => spec.name)))
 
+    const skipped: SkippedBlocks = new Map()
     const messagesCache = this._cacheSection('messagesTTL')
     // The cache point goes on the last user message with content, not counting cache point blocks.
     let cacheTargetMessage = -1
@@ -1371,7 +1373,13 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     const request: Anthropic.MessageStreamParams = {
       model: this._config.modelId,
       max_tokens: this._resolvedMaxTokens(),
-      messages: this._formatMessages(messages, messagesCache, cacheTargetMessage, options?.dynamicTrailingBlocks ?? 0),
+      messages: this._formatMessages(
+        messages,
+        messagesCache,
+        cacheTargetMessage,
+        options?.dynamicTrailingBlocks ?? 0,
+        skipped
+      ),
       stream: true,
     }
 
@@ -1442,6 +1450,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     else delete request.tools
     limitAnthropicCachePoints(request, defaultToolsPoint)
 
+    logSkippedBlocks(logger, skipped)
     return request
   }
 
@@ -1449,7 +1458,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     messages: Message[],
     messagesCache: ResolvedCacheSection = { enabled: false },
     cacheTargetMessage = -1,
-    dynamicTrailingBlocks = 0
+    dynamicTrailingBlocks = 0,
+    skipped: SkippedBlocks = new Map()
   ): Anthropic.MessageParam[] {
     let strippedCachePoints = 0
     const cacheManaged = messagesCache.enabled
@@ -1486,7 +1496,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
           continue
         }
 
-        const formattedBlock = this._formatContentBlock(block)
+        const formattedBlock = this._formatContentBlock(block, skipped)
         if (!formattedBlock) continue
         if (formattedBlock.type === 'document' && role === 'assistant' && this._usesCurrentApiVersion()) {
           logger.warn(
@@ -1538,7 +1548,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   }
 
   private _formatContentBlock(
-    block: ContentBlock
+    block: ContentBlock,
+    skipped: SkippedBlocks
   ): Anthropic.ContentBlockParam | Anthropic.ToolResultBlockParam | undefined {
     switch (block.type) {
       case 'textBlock':
@@ -1591,7 +1602,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
               },
             }
           case 'imageSourceS3Location':
-            logger.warn(
+            countSkipped(
+              skipped,
               'source_type=<imageSourceS3Location> | s3 location sources are not supported by anthropic | skipping'
             )
             return undefined
@@ -1650,12 +1662,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         }
 
       case 'videoBlock':
-        logger.warn('block_type=<videoBlock> | video blocks not supported by anthropic, skipping')
+        countSkipped(skipped, 'block_type=<videoBlock> | video blocks not supported by anthropic, skipping')
         return undefined
 
       case 'toolResultBlock': {
         const innerContent = block.content
-          .map((content) => this._formatToolResultContent(content))
+          .map((content) => this._formatToolResultContent(content, skipped))
           .filter((c): c is NonNullable<typeof c> => !!c)
 
         let contentVal: string | (Anthropic.ContentBlockParam | Anthropic.ToolReferenceBlockParam)[]
@@ -1705,13 +1717,14 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   /** Formats one item of a tool result's content. */
   private _formatToolResultContent(
-    content: ToolResultContent
+    content: ToolResultContent,
+    skipped: SkippedBlocks
   ): Anthropic.ContentBlockParam | Anthropic.ToolReferenceBlockParam | undefined {
     if (content.type === 'textBlock') return { type: 'text', text: content.text }
     if (content.type === 'jsonBlock') return { type: 'text', text: JSON.stringify(content.json) }
     if (content.type === 'toolReferenceBlock') return { type: 'tool_reference', tool_name: content.name }
     // Recursively format any other content block (image, document, video, etc.)
-    return this._formatContentBlock(content as unknown as ContentBlock)
+    return this._formatContentBlock(content as unknown as ContentBlock, skipped)
   }
 
   /**
