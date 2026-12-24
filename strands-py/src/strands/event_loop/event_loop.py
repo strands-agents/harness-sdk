@@ -1043,6 +1043,8 @@ def _make_invoke_model_terminal(
                 tracer.end_span_with_cancellation(model_invoke_span, cancellation)
                 raise
             finally:
+                if model_invoke_span and model_invoke_span.is_recording():
+                    tracer._end_span(model_invoke_span)
                 # Set only for a call that reported usage and did not finish: the provider already spent it.
                 if streamed_metadata is not None:
                     usage, metrics = extract_usage_metrics(streamed_metadata)

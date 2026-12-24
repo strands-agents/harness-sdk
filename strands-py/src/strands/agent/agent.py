@@ -16,7 +16,7 @@ import logging
 import threading
 import uuid
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -1204,8 +1204,9 @@ class Agent(AgentBase, LocalAgent):
             invocation_context=invocation_context,
             **kwargs,
         )
-        async for event in events:
-            _ = event
+        async with contextlib.aclosing(events):
+            async for event in events:
+                _ = event
 
         return cast(AgentResult, event["result"])
 
@@ -1307,11 +1308,12 @@ class Agent(AgentBase, LocalAgent):
                 events = ModelProxy(self.model).structured_output(
                     output_model, temp_messages, system_prompt=self.system_prompt
                 )
-                async for event in events:
-                    if isinstance(event, TypedEvent):
-                        event.prepare(invocation_state={})
-                        if event.is_callback_event:
-                            self.callback_handler(**event.as_dict())
+                async with contextlib.aclosing(events):
+                    async for event in events:
+                        if isinstance(event, TypedEvent):
+                            event.prepare(invocation_state={})
+                            if event.is_callback_event:
+                                self.callback_handler(**event.as_dict())
 
                 structured_output_span.add_event(
                     "gen_ai.choice", attributes={"message": serialize(event["output"].model_dump())}
@@ -1558,7 +1560,7 @@ class Agent(AgentBase, LocalAgent):
         cancel_signal: threading.Event | None = None,
         invocation_context: InvocationContext | None = None,
         **kwargs: Any,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         """Process a natural language prompt and yield events as an async iterator.
 
         This method provides an asynchronous interface for streaming agent events with multiple input patterns:
