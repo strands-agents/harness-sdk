@@ -68,6 +68,17 @@ const title = `${page.name} | Strands Agents`
             Read the docs
             <span class="product-arrow" aria-hidden="true" set:html={arrow} />
           </a>
+          {
+            page.packages?.length ? (
+              <ul class="product-packages" aria-label={`${page.name} packages`}>
+                {page.packages.map(({ label, href }) => (
+                  <li>
+                    <a class="product-link" href={href}>{label}</a>
+                  </li>
+                ))}
+              </ul>
+            ) : null
+          }
         </div>
         <slot name="example" />
       </div>
@@ -205,6 +216,15 @@ const title = `${page.name} | Strands Agents`
 
   .product-hero__links a:hover {
     border-color: var(--landing-accent);
+  }
+
+  .product-packages {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
   }
 
   .product-hero__github,

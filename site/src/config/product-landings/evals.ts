@@ -7,12 +7,12 @@ export default {
   slug: 'evals',
   name: 'Strands Evals',
   headline: 'Know how well your agent works',
-  description: 'Score agent behavior, simulate users and tools, and trace failures to the steps that caused them.',
+  description: 'Validate and red team agents before deployment. Monitor production traces for failures.',
   quickstart: `${docs}quickstart/`,
   install: 'pip install strands-agents-evals',
   exampleTitle: 'Check an agent response',
   exampleDescription:
-    'Run a deterministic evaluator on a recorded answer. The check passes when the answer contains Paris.',
+    'Strands Evals supports Python 3.10 and later. This deterministic check passes when the recorded answer contains Paris.',
   example: { language: 'python', source: pythonExample.trim() },
   features: [
     {

@@ -170,6 +170,25 @@ describe('llms.txt output', () => {
     }
   })
 
+  it.each([
+    ['harness', 'strands-harness', 'harness', 'strands-harness'],
+    ['harness-sdk', 'strands-agents', 'sdk', 'strands'],
+  ])('keeps %s package links intact in HTML and Markdown', (slug, python, npm, rust) => {
+    const html = readFileSync(new URL(`../dist/${slug}/index.html`, import.meta.url), 'utf8')
+    const document = new JSDOM(html).window.document
+    const markdown = readFileSync(new URL(`../dist/${slug}/index.md`, import.meta.url), 'utf8')
+    const links = Array.from(document.querySelectorAll('ul[aria-label$=" packages"] a'), (link) =>
+      link.getAttribute('href')
+    )
+
+    expect(links).toEqual([
+      `https://pypi.org/project/${python}/`,
+      `https://www.npmjs.com/package/@strands-agents/${npm}`,
+      `https://crates.io/crates/${rust}`,
+    ])
+    for (const link of links) expect(markdown).toContain(`](${link})`)
+  })
+
   it('keeps external FAQ sources valid in llms-full.txt', () => {
     const llmsFull = readFileSync(new URL('../dist/llms-full.txt', import.meta.url), 'utf8')
 
