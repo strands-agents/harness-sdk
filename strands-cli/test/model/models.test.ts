@@ -18,6 +18,7 @@ import {
 describe('model display names', () => {
   it('presents Bedrock model IDs as official model names', () => {
     expect(modelDisplayName('global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8')
+    expect(modelDisplayName('in.anthropic.claude-sonnet-5-6')).toBe('Claude Sonnet 5.6')
     expect(modelDisplayName('global.anthropic.claude-mythos-5-2')).toBe('Claude Mythos 5.2')
     expect(modelDisplayName('claude-mythos-5-2')).toBe('Claude Mythos 5.2')
     expect(modelDisplayName('bedrock/openai.gpt-5.6-sol')).toBe('GPT-5.6 Sol')
@@ -272,10 +273,21 @@ describe('AgentModelRuntime thinking controls', () => {
 
   it.each([
     ['global.anthropic.claude-opus-4-8', 'us.anthropic.claude-opus-4-8'],
+    ['global.anthropic.claude-opus-4-8', 'in.anthropic.claude-opus-4-8'],
     ['us.anthropic.claude-opus-4-8', 'anthropic.claude-opus-4-8'],
     ['global.anthropic.claude-opus-4-8', 'global.anthropic.claude-opus-4-8-20260101-v1:0'],
   ])('still switches live between config-identical ids of one model: %s -> %s', (from, to) => {
     expect(runtimeFor(from, 'high').changeMode(`bedrock/${to}`)).toBe('live')
+  })
+
+  it('preserves reasoning when switching from a global profile to an India profile of the same provider', async () => {
+    const runtime = runtimeFor('global.anthropic.claude-opus-4-8', 'high')
+
+    await expect(runtime.prepareRestart('bedrock/in.anthropic.claude-sonnet-5-6')).resolves.toMatchObject({
+      model: 'bedrock/in.anthropic.claude-sonnet-5-6',
+      preserveConversation: true,
+      preserveReasoning: true,
+    })
   })
 
   it.each([

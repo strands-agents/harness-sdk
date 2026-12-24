@@ -158,7 +158,7 @@ function effortLevels(modelId: string): readonly string[] {
   if (target.provider === 'google') {
     return GOOGLE_EFFORTS
   }
-  const family = target.modelId.replace(/^(?:global|apac|us-gov|us|eu|au|jp)\./, '')
+  const family = target.modelId.replace(/^(?:global|apac|us-gov|us|eu|au|jp|in)\./, '')
   if (family.startsWith('anthropic.')) {
     return CLAUDE_EFFORTS
   }
