@@ -6,17 +6,7 @@
     }
   },
   "families": {
-    "gpt-6-*": {
-      "limits": {
-        "contextWindow": 1050000
-      },
-      "capabilities": {
-        "promptCaching": "cachePoints",
-        "systemPromptPlacement": "message",
-        "defaultEffort": "low"
-      }
-    },
-    "gpt-6.*": {
+    "gpt-6*": {
       "limits": {
         "contextWindow": 1050000
       },
