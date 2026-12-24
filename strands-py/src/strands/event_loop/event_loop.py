@@ -82,12 +82,22 @@ INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 
 # Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
-_REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
-
 _REFUSED_OUTPUT_PLACEHOLDER = (
     "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
     "Its partial output was removed from the conversation.]"
 )
+
+_SCHEMA_ENFORCEMENT_PLACEHOLDER = (
+    "[This response failed schema enforcement (stop reason: {stop_reason}). "
+    "Its partial output was removed from the conversation.]"
+)
+
+# Partial output the provider discarded must not be replayed on later turns.
+_DISCARDED_OUTPUT_PLACEHOLDERS: dict[StopReason, str] = {
+    "content_filtered": _REFUSED_OUTPUT_PLACEHOLDER,
+    "refusal": _REFUSED_OUTPUT_PLACEHOLDER,
+    "schema_enforcement_failed": _SCHEMA_ENFORCEMENT_PLACEHOLDER,
+}
 
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
@@ -372,10 +382,11 @@ async def event_loop_cycle(
             # End the cycle and return results
             agent.event_loop_metrics.end_cycle(cycle_start_time, cycle_trace, attributes)
 
-            if structured_output_context.is_enabled and stop_reason == "end_turn":
+            if structured_output_context.is_enabled and stop_reason in ("end_turn", "schema_enforcement_failed"):
                 structured_output_events = _end_structured_output_turn(
                     agent,
                     message,
+                    stop_reason,
                     cycle_span,
                     tracer,
                     invocation_state,
@@ -416,6 +427,7 @@ async def event_loop_cycle(
 async def _end_structured_output_turn(
     agent: "Agent",
     message: Message,
+    stop_reason: StopReason,
     cycle_span: Any,
     tracer: Tracer,
     invocation_state: dict[str, Any],
@@ -427,9 +439,18 @@ async def _end_structured_output_turn(
     Returns the forced retry's text as the structured output when it validates. Otherwise forces the
     structured output tool and runs another cycle, unless a limit is reached: the call then stops
     with the model's reply before the structured output prompt is added.
+
+    Raises:
+        StructuredOutputException: If the forced retry stops with ``schema_enforcement_failed`` and no
+            ``structured_output_attempts`` limit applies.
     """
-    # The forced retry may end in JSON text when the provider could not force the tool
-    structured_output = _structured_output_from_forced_text(structured_output_context, message, invocation_context)
+    if stop_reason == "schema_enforcement_failed":
+        # The provider discarded this response, so its text is never validated as structured output.
+        _record_schema_enforcement_failure(structured_output_context, invocation_context)
+        structured_output = None
+    else:
+        # The forced retry may end in JSON text when the provider could not force the tool
+        structured_output = _structured_output_from_forced_text(structured_output_context, message, invocation_context)
     if structured_output is not None:
         yield StructuredOutputEvent(structured_output=structured_output)
         tracer.end_event_loop_cycle_span(cycle_span, message)
@@ -492,6 +513,30 @@ def _structured_output_from_forced_text(
         invocation_context._record_structured_output_failure()
         logger.debug("structured output retry failed | counted toward the structured output attempt limit")
         return None
+
+
+def _record_schema_enforcement_failure(
+    structured_output_context: StructuredOutputContext,
+    invocation_context: InvocationContext,
+) -> None:
+    """Count a ``schema_enforcement_failed`` stop as a failed structured output attempt.
+
+    Under a ``structured_output_attempts`` limit the failure is counted and the caller retries or stops
+    at the limit. Without a limit the forced retry is the one bounded retry: a schema enforcement
+    failure on that retry raises instead of looping.
+
+    Raises:
+        StructuredOutputException: If the forced retry already ran and no attempt limit applies.
+    """
+    if invocation_context._has_limit("structured_output_attempts"):
+        invocation_context._record_structured_output_failure()
+        logger.debug("schema enforcement failed | counted toward the structured output attempt limit")
+        return
+    if structured_output_context.force_attempted:
+        raise StructuredOutputException(
+            'The model stopped with stop_reason "schema_enforcement_failed": the provider could not produce '
+            "output matching the structured output schema, and the retry failed the same way."
+        )
 
 
 def _record_forced_tool_use_failure(
@@ -920,7 +965,7 @@ async def _handle_model_execution(
 
         # Add the response message to the conversation
         await agent._append_messages(
-            _without_refused_output(message, stop_reason), invocation_context=invocation_context
+            _without_discarded_output(message, stop_reason), invocation_context=invocation_context
         )
 
         # Update metrics
@@ -934,14 +979,16 @@ async def _handle_model_execution(
         raise EventLoopException(e, invocation_state["request_state"]) from e
 
 
-def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
-    # A refused response must not be replayed: the partial output re-triggers the classifier on
-    # every later turn. Keep a placeholder so the history still alternates user and assistant.
-    if stop_reason not in _REFUSAL_STOP_REASONS:
+def _without_discarded_output(message: Message, stop_reason: StopReason) -> Message:
+    # Discarded partial output must not be replayed: refused output re-triggers the classifier on
+    # every later turn, and schema-failed output is truncated or invalid. Keep a placeholder so the
+    # history still alternates user and assistant.
+    placeholder = _DISCARDED_OUTPUT_PLACEHOLDERS.get(stop_reason)
+    if placeholder is None:
         return message
     return {
         "role": "assistant",
-        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
+        "content": [{"text": placeholder.format(stop_reason=stop_reason)}],
         "tracking_id": _ensure_tracking_id(message),
     }
 
