@@ -716,3 +716,64 @@ async function expectClearedInterrupt(fixture: InterruptFixture, response: Inter
     modelCalls: priorCalls,
   })
 }
+
+describe('Multi-agent interrupts: usage', () => {
+  const usage = (totalTokens: number) => ({ inputTokens: totalTokens, outputTokens: 0, totalTokens })
+
+  it.each([
+    {
+      name: 'Graph',
+      lastTurn: { type: 'textBlock' as const, text: 'done' },
+      build: (agent: Agent) => new Graph({ nodes: [agent], edges: [] }),
+    },
+    {
+      name: 'Swarm',
+      lastTurn: {
+        type: 'toolUseBlock' as const,
+        name: 'strands_structured_output',
+        toolUseId: 'structured-output-a',
+        input: { message: 'done' },
+      },
+      build: (agent: Agent) => new Swarm({ nodes: [agent], start: 'a' }),
+    },
+  ])('$name: keeps the usage spent before an interrupt after resume', async ({ lastTurn, build }) => {
+    const model = new MockMessageModel()
+      .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} }, { usage: usage(1000) })
+      .addTurn(lastTurn, { usage: usage(7) })
+    const agent = new Agent({ model, tools: [interruptingTool('confirmTool', 'confirm')], printer: false, id: 'a' })
+    const orchestrator = build(agent)
+
+    const interrupted = await orchestrator.invoke('go')
+    const response = new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'yes' })
+    const result = await orchestrator.invoke([response])
+
+    expect(result.status).toBe(Status.COMPLETED)
+    expect(result.usage).toEqual(usage(1007))
+    expect(result.results.map((r) => r.usage?.totalTokens)).toStrictEqual([1007])
+  })
+
+  it('Graph: keeps the usage spent before an interrupt after resuming from a session', async () => {
+    const storage = new MockSnapshotStorage()
+    const tool = interruptingTool('confirmTool', 'confirm')
+    const build = (model: MockMessageModel) =>
+      new Graph({
+        nodes: [new Agent({ model, tools: [tool], printer: false, id: 'a' })],
+        edges: [],
+        sessionManager: makeSessionManager(storage),
+      })
+    const first = build(
+      new MockMessageModel().addTurn(
+        { type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} },
+        { usage: usage(1000) }
+      )
+    )
+    const interrupted = await first.invoke('go')
+
+    const second = build(new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' }, { usage: usage(7) }))
+    const response = new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'yes' })
+    const result = await second.invoke([response])
+
+    expect(result.status).toBe(Status.COMPLETED)
+    expect(result.usage).toEqual(usage(1007))
+  })
+})

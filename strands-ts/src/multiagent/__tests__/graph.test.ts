@@ -13,7 +13,13 @@ import { createMockTool } from '../../__fixtures__/tool-helpers.js'
 import { Status, MultiAgentState } from '../state.js'
 import { AgentNode, MultiAgentNode } from '../nodes.js'
 import { Graph } from '../graph.js'
+import { Swarm } from '../swarm.js'
 import { SessionManager } from '../../session/session-manager.js'
+import type { Usage } from '../../models/streaming.js'
+
+function tokenUsage(totalTokens: number): Usage {
+  return { inputTokens: totalTokens, outputTokens: 0, totalTokens }
+}
 
 function makeAgent(id: string, text = 'reply'): Agent {
   const model = new MockMessageModel().addTurn(new TextBlock(text))
@@ -1212,6 +1218,45 @@ describe('Graph', () => {
       // C should not appear — condition still blocks it
       const completedIds = result2.results.filter((r) => r.status === Status.COMPLETED).map((r) => r.nodeId)
       expect(completedIds).not.toContain('c')
+    })
+  })
+  describe('node usage', () => {
+    it('reports only the usage of its own run when invoked again', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'first' }, { usage: tokenUsage(5) })
+        .addTurn({ type: 'textBlock', text: 'second' }, { usage: tokenUsage(7) })
+      const graph = new Graph({ nodes: [new Agent({ model, printer: false, id: 'solo' })], edges: [] })
+
+      const first = await graph.invoke('first task')
+      const second = await graph.invoke('second task')
+
+      expect(first.usage).toEqual(tokenUsage(5))
+      expect(first.results[0]!.usage).toEqual(tokenUsage(5))
+      expect(second.usage).toEqual(tokenUsage(7))
+    })
+
+    it('reports only the usage of its own run for a nested swarm', async () => {
+      const reply = (toolUseId: string, message: string) => ({
+        type: 'toolUseBlock' as const,
+        name: STRUCTURED_OUTPUT_TOOL_NAME,
+        toolUseId,
+        input: { message },
+      })
+      const model = new MockMessageModel()
+        .addTurn(reply('s1', 'first'), { usage: tokenUsage(5) })
+        .addTurn(reply('s2', 'second'), { usage: tokenUsage(7) })
+      const swarm = new Swarm({
+        id: 'inner',
+        nodes: [new Agent({ model, printer: false, id: 'solo', description: 'answers' })],
+      })
+      const graph = new Graph({ nodes: [swarm], edges: [] })
+
+      const first = await graph.invoke('first task')
+      const second = await graph.invoke('second task')
+
+      expect(first.usage).toEqual(tokenUsage(5))
+      expect(first.results[0]!.usage).toEqual(tokenUsage(5))
+      expect(second.usage).toEqual(tokenUsage(7))
     })
   })
 })

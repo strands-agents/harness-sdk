@@ -1,6 +1,8 @@
 import { Agent } from '../agent/agent.js'
 import { AgentPrinter, type Printer } from '../agent/printer.js'
-import type { InvocationState, InvokableAgent, InvokeOptions, AgentStreamEvent } from '../types/agent.js'
+import type { AgentResult, InvocationState, InvokableAgent, InvokeOptions, AgentStreamEvent } from '../types/agent.js'
+import type { Usage } from '../models/streaming.js'
+import { sumUsage } from '../models/summarize.js'
 import type { InvocationContext } from '../agent/invocation-context.js'
 import type { MultiAgentInput, MultiAgentInvokeOptions } from './multiagent.js'
 import { dropStaleInterruptedResult } from './multiagent.js'
@@ -102,7 +104,7 @@ export abstract class Node {
     const nodeState = state.node(this.id)!
 
     // Resuming from INTERRUPTED: drop the stale result so the fresh one replaces it.
-    dropStaleInterruptedResult(this.id, nodeState, state)
+    const interrupted = dropStaleInterruptedResult(this.id, nodeState, state)
 
     nodeState.status = Status.EXECUTING
     nodeState.startTime = Date.now()
@@ -114,7 +116,8 @@ export abstract class Node {
 
     let result: NodeResult
     try {
-      const update = yield* this.handle(input, state, resolvedOptions)
+      const handled = yield* this.handle(input, state, resolvedOptions)
+      const update = { ...handled, ...omitUndefined({ usage: usageAfterResume(this, handled.usage, interrupted) }) }
       const defaultStatus = update.interrupts && update.interrupts.length > 0 ? Status.INTERRUPTED : Status.COMPLETED
       result = new NodeResult({
         nodeId: this.id,
@@ -324,7 +327,7 @@ export class AgentNode extends Node {
         return omitUndefined({
           status: Status.FAILED,
           error: new Error(limitStopMessage(this.id, agentResult.stopReason)),
-          usage: agentResult.metrics?.accumulatedUsage,
+          usage: callUsage(agentResult),
         })
       }
       const interrupted =
@@ -339,7 +342,7 @@ export class AgentNode extends Node {
       return omitUndefined({
         content: agentResult.lastMessage.content,
         structuredOutput: 'structuredOutput' in agentResult ? agentResult.structuredOutput : undefined,
-        usage: agentResult.metrics?.accumulatedUsage,
+        usage: callUsage(agentResult),
         interrupts: interrupted ? agentResult.interrupts : undefined,
       })
     } finally {
@@ -448,3 +451,24 @@ export class MultiAgentNode extends Node {
  * {@link Node} instances for full control.
  */
 export type NodeDefinition = InvokableAgent | MultiAgent | Node | AgentNodeOptions | MultiAgentNodeOptions
+
+/**
+ * A resumed agent call is a new invocation that reports only its own usage, so the interrupted call's
+ * usage is added to it. A nested orchestrator's result already includes what it spent before the interrupt.
+ */
+function usageAfterResume(
+  node: Node,
+  usage: Usage | undefined,
+  interrupted: NodeResult | undefined
+): Usage | undefined {
+  return node instanceof AgentNode ? sumUsage(interrupted?.usage, usage) : usage
+}
+
+/**
+ * Usage of the single agent call that produced `result`. An agent's `accumulatedUsage` spans every
+ * call it has made, so a node that runs again would recount its earlier calls.
+ */
+function callUsage(result: AgentResult): Usage | undefined {
+  const usage = result.metrics?.latestAgentInvocation?.usage ?? result.metrics?.accumulatedUsage
+  return usage && { ...usage }
+}
