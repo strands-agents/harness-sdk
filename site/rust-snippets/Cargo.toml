@@ -31,6 +31,7 @@ strands = { path = "../../strands-rs/strands", default-features = false, feature
   "openai",
   "otel",
 ] }
+strands-shell = "0.8.0"
 strands-harness = { path = "../../harness-rs/strands-harness", default-features = false, features = [
   "anthropic",
   "bedrock",

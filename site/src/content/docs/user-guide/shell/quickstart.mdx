@@ -1,7 +1,6 @@
 ---
-unsupportedLanguages: Rust
 title: Strands Shell quickstart
-description: Install Strands Shell and run your first sandboxed command through the MCP server, the Python API, or the Node.js API in just a few minutes.
+description: Install Strands Shell and run your first sandboxed command through the MCP server, or the Python, Node.js, or Rust API, in just a few minutes.
 sidebar:
   label: "Quickstart"
 tags: [quickstart]
@@ -172,6 +171,40 @@ The [MCP Server](mcp-server.md) page documents the four tools, their parameters,
 
     `removeFile` deletes a file from the sandbox and rejects with `NotFoundError` when
     the path is missing, the same as `readFile`.
+  </Tab>
+  <Tab label="Rust">
+    Add the crate, and Tokio with its `macros` and `rt` features:
+
+    ```bash
+    cargo add strands-shell
+    cargo add tokio --features macros,rt
+    ```
+
+    The shell runs pipeline stages as local tasks, so it needs a `LocalSet` on a
+    current-thread runtime. Build a shell that binds a directory, then run a command
+    inside `run_until`.
+
+    ```rust
+    --8<-- "user-guide/shell/quickstart.rs:run_command"
+    ```
+
+    `run` returns an `Output` with `stdout`, `stderr`, and `status`, and it returns one
+    even when the command exits non-zero. Check `status` to branch on success. This
+    example and the next one run inside the same `run_until` block.
+
+    ```rust
+    --8<-- "user-guide/shell/quickstart.rs:check_status"
+    ```
+
+    To seed an input file or collect a result, use the file methods directly. They take
+    and return bytes. A missing path returns an `io::Error` whose kind is `NotFound`.
+
+    ```rust
+    --8<-- "user-guide/shell/quickstart.rs:file_operations"
+    ```
+
+    `remove_file` deletes a file from the sandbox and returns the same `NotFound` error
+    when the path is missing.
   </Tab>
 </Tabs>
 
