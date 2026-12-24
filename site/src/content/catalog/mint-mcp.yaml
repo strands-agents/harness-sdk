@@ -1,0 +1,10 @@
+name: Mint MCP
+description: Generate, revise, and export textured 3D models (GLB), playable 3D worlds, PBR materials, animations, and audio via Mint's remote OAuth 2.1 MCP server.
+integrationType: tool
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/mintdotgg/mint-agent-skills
+docsUrl: https://docs.mint.gg/integrations/mcp
+maintainedBy: partner
+addedDate: 2026-12-17
