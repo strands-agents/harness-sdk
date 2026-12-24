@@ -325,6 +325,55 @@ def test_start_model_invoke_span(mock_tracer):
         assert span is not None
 
 
+def test_start_model_invoke_span_client_kind_opt_in(mock_tracer, monkeypatch):
+    """Test that gen_ai_chat_span_kind=client makes the chat span CLIENT."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_chat_span_kind=client")
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        tracer = Tracer()
+        tracer.tracer = mock_tracer
+
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+
+        tracer.start_model_invoke_span(messages=[{"role": "user", "content": [{"text": "Hello"}]}])
+
+        assert mock_tracer.start_span.call_args[1]["kind"] == SpanKind.CLIENT
+
+
+def test_start_model_invoke_span_internal_kind_opt_in_is_silent(mock_tracer, monkeypatch, caplog):
+    """Test that gen_ai_chat_span_kind=internal keeps INTERNAL without a warning."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_chat_span_kind=internal")
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        with caplog.at_level(logging.WARNING):
+            tracer = Tracer()
+        tracer.tracer = mock_tracer
+
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+
+        tracer.start_model_invoke_span(messages=[{"role": "user", "content": [{"text": "Hello"}]}])
+
+        assert mock_tracer.start_span.call_args[1]["kind"] == SpanKind.INTERNAL
+        assert "gen_ai_chat_span_kind" not in caplog.text
+
+
+def test_start_model_invoke_span_invalid_chat_span_kind_warns_and_falls_back(mock_tracer, monkeypatch, caplog):
+    """Test that an invalid gen_ai_chat_span_kind value logs a warning and falls back to INTERNAL."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_chat_span_kind=bogus")
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        with caplog.at_level(logging.WARNING):
+            tracer = Tracer()
+        tracer.tracer = mock_tracer
+
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+
+        tracer.start_model_invoke_span(messages=[{"role": "user", "content": [{"text": "Hello"}]}])
+
+        assert mock_tracer.start_span.call_args[1]["kind"] == SpanKind.INTERNAL
+        assert "invalid gen_ai_chat_span_kind value" in caplog.text
+
+
 def test_start_model_invoke_span_maps_injected_blocks_to_text_parts_in_latest_conventions(mock_tracer, monkeypatch):
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
         monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")

@@ -130,6 +130,12 @@ class Tracer:
     and tool call responses), `gen_ai.system_instructions` (system prompts), and, on execute_tool
     spans under the latest conventions, `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`
     (tool inputs/outputs).
+
+    The `chat` span kind is INTERNAL by default. Including `gen_ai_chat_span_kind=client` in the
+    same environment variable makes model invocation (`chat`) spans SpanKind.CLIENT, so GenAI
+    tooling that selects model calls by span kind picks Strands model invocations up.
+    `gen_ai_chat_span_kind=internal` keeps INTERNAL explicitly. An invalid value logs a warning
+    and falls back to INTERNAL.
     """
 
     def __init__(self) -> None:
@@ -170,6 +176,31 @@ class Tracer:
         self._unredacted_exact, self._unredacted_globs = self._compile_unredacted_patterns(
             unredacted_token.partition("=")[2] if unredacted_token else ""
         )
+        self._chat_span_kind = self._parse_chat_span_kind(opt_in_values)
+
+    @staticmethod
+    def _parse_chat_span_kind(opt_in_values: set[str]) -> trace_api.SpanKind:
+        """Resolve the span kind for model invocation (`chat`) spans.
+
+        Returns:
+            SpanKind.CLIENT when the `gen_ai_chat_span_kind=client` token is present,
+            SpanKind.INTERNAL when the token is absent or set to `internal`. An invalid
+            value logs a warning and falls back to INTERNAL.
+        """
+        token = next((t for t in opt_in_values if t.startswith("gen_ai_chat_span_kind=")), None)
+        if token is None:
+            return trace_api.SpanKind.INTERNAL
+        value = token.partition("=")[2].strip().lower()
+        if value == "client":
+            return trace_api.SpanKind.CLIENT
+        if value == "internal":
+            return trace_api.SpanKind.INTERNAL
+        logger.warning(
+            "value=<%s> | invalid gen_ai_chat_span_kind value, expected 'client' or 'internal', "
+            "falling back to INTERNAL span kind for chat spans",
+            value,
+        )
+        return trace_api.SpanKind.INTERNAL
 
     def _parse_semconv_opt_in(self) -> set[str]:
         """Parse the OTEL_SEMCONV_STABILITY_OPT_IN environment variable.
@@ -474,7 +505,7 @@ class Tracer:
         # Add additional kwargs as attributes
         attributes.update({k: v for k, v in kwargs.items() if isinstance(v, (str, int, float, bool))})
 
-        span = self._start_span("chat", parent_span, attributes=attributes, span_kind=trace_api.SpanKind.INTERNAL)
+        span = self._start_span("chat", parent_span, attributes=attributes, span_kind=self._chat_span_kind)
         self._add_system_prompt_event(span, system_prompt, system_prompt_content)
         self._add_event_messages(span, messages)
 
