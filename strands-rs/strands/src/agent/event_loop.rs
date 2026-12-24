@@ -986,7 +986,8 @@ impl Agent {
                     );
             }
             match outcome.and_then(reject_empty_tool_use) {
-                Ok(result) => {
+                Ok(mut result) => {
+                    make_tool_use_ids_unique(&mut result.message, model.model_id().as_deref());
                     let hooks = self.local.hooks().clone();
                     let mut event = ModelMessageEvent::new(
                         &mut self.local,
@@ -1545,6 +1546,39 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
             }
         })
     })
+}
+
+/// Gives every repeat of a tool use id in `message` a fresh `tooluse_<uuid>` id; the first keeps it.
+fn make_tool_use_ids_unique(message: &mut Message, model_id: Option<&str>) {
+    let mut taken: HashSet<String> = message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(tool_use) => Some(tool_use.tool_use_id.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    for block in &mut message.content {
+        let ContentBlock::ToolUse(tool_use) = block else {
+            continue;
+        };
+        if seen.insert(tool_use.tool_use_id.clone()) {
+            continue;
+        }
+        let fresh = loop {
+            let id = format!("tooluse_{}", uuid::Uuid::new_v4());
+            if taken.insert(id.clone()) {
+                break id;
+            }
+        };
+        tracing::warn!(
+            "model_id=<{}>, tool_use_id=<{}>, new_tool_use_id=<{fresh}> | model response repeated a tool use id | assigned a fresh id",
+            model_id.unwrap_or_default(),
+            tool_use.tool_use_id
+        );
+        tool_use.tool_use_id = fresh;
+    }
 }
 
 fn end_model_span_with_error(span: Option<ModelSpan>, error: SpanError) {

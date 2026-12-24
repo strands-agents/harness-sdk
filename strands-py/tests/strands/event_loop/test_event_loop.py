@@ -1,6 +1,8 @@
 import asyncio
 import concurrent
 import copy
+import logging
+import re
 import threading
 import unittest.mock
 from dataclasses import replace
@@ -35,7 +37,7 @@ from strands.telemetry.metrics import EventLoopMetrics, Trace
 from strands.telemetry.tracer import Tracer
 from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.tools.registry import ToolRegistry
-from strands.types._events import EventLoopStopEvent
+from strands.types._events import EventLoopStopEvent, ModelStopReason
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     EmptyToolUseException,
@@ -3085,3 +3087,86 @@ async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_fini
     tru_completed = agent._interrupt_state.pending_tool_execution.completed_tool_results
     exp_completed = [CANCEL_BATCH_RESULT_MESSAGE["content"][0]["toolResult"]]
     assert tru_completed == exp_completed
+
+
+def test_make_tool_use_ids_unique_gives_repeated_ids_fresh_ids(caplog):
+    message = {
+        "role": "assistant",
+        "content": [
+            {"toolUse": {"toolUseId": "t1", "name": "first", "input": {"n": 0}}},
+            {"text": "and"},
+            {"toolUse": {"toolUseId": "t1", "name": "second", "input": {"n": 1}}},
+            {"toolUse": {"toolUseId": "t2", "name": "third", "input": {"n": 2}}},
+            {"toolUse": {"toolUseId": "t1", "name": "fourth", "input": {"n": 3}}},
+        ],
+    }
+
+    with caplog.at_level(logging.WARNING, logger="strands.event_loop.event_loop"):
+        strands.event_loop.event_loop._make_tool_use_ids_unique(message, MockedModelProvider([]))
+
+    fresh_id = message["content"][2]["toolUse"]["toolUseId"]
+    other_fresh_id = message["content"][4]["toolUse"]["toolUseId"]
+    assert re.fullmatch(r"tooluse_[0-9a-f]{24}", fresh_id)
+    assert re.fullmatch(r"tooluse_[0-9a-f]{24}", other_fresh_id) and other_fresh_id != fresh_id
+    assert message["content"] == [
+        {"toolUse": {"toolUseId": "t1", "name": "first", "input": {"n": 0}}},
+        {"text": "and"},
+        {"toolUse": {"toolUseId": fresh_id, "name": "second", "input": {"n": 1}}},
+        {"toolUse": {"toolUseId": "t2", "name": "third", "input": {"n": 2}}},
+        {"toolUse": {"toolUseId": other_fresh_id, "name": "fourth", "input": {"n": 3}}},
+    ]
+    assert f"tool_use_id=<t1>, new_tool_use_id=<{fresh_id}>" in caplog.text
+
+
+def test_make_tool_use_ids_unique_leaves_unique_ids_unchanged(caplog):
+    message = {
+        "role": "assistant",
+        "content": [
+            {"text": "calling"},
+            {"toolUse": {"toolUseId": "t1", "name": "first", "input": {}}},
+            {"toolUse": {"toolUseId": "t2", "name": "first", "input": {}}},
+        ],
+    }
+    exp_message = copy.deepcopy(message)
+
+    with caplog.at_level(logging.WARNING, logger="strands.event_loop.event_loop"):
+        strands.event_loop.event_loop._make_tool_use_ids_unique(message, MockedModelProvider([]))
+
+    assert message == exp_message
+    assert caplog.text == ""
+
+
+def test_model_call_short_circuit_middleware_repeated_tool_use_ids_get_fresh_ids(tool):
+    # Ids are made unique after the middleware chain, so a short-circuited response is covered too.
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}])
+    agent = Agent(model=model, tools=[tool], callback_handler=None)
+    replayed = {
+        "role": "assistant",
+        "content": [
+            {"toolUse": {"toolUseId": "dup", "name": tool.tool_name, "input": {"random_string": "a"}}},
+            {"toolUse": {"toolUseId": "dup", "name": tool.tool_name, "input": {"random_string": "b"}}},
+        ],
+    }
+    calls = 0
+
+    async def replay(context, next_fn):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            yield ModelStopReason(
+                stop_reason="tool_use",
+                message=replayed,
+                usage={"inputTokens": 0, "outputTokens": 0, "totalTokens": 0},
+                metrics={"latencyMs": 0},
+            )
+            return
+        async for event in next_fn(context):
+            yield event
+
+    agent.add_middleware(InvokeModelStage, replay)
+    agent("hello")
+
+    tool_use_ids = [block["toolUse"]["toolUseId"] for block in agent.messages[1]["content"]]
+    tool_result_ids = [block["toolResult"]["toolUseId"] for block in agent.messages[2]["content"]]
+    assert tool_use_ids[0] == "dup" and tool_use_ids[1] != "dup"
+    assert tool_result_ids == tool_use_ids

@@ -29,7 +29,7 @@ use strands::testing::{MockModel, MockTurn, test_agent};
 use strands::types::{InterruptResponse, ToolResultContent, ToolSpec};
 use strands::{
     Agent, AgentStreamEvent, ContentBlock, LocalAgent, Message, Metrics, Model, ModelMetadataEvent, ModelStreamEvent,
-    ModelThrottledError, Role, StopReason, StreamAggregatedResult, SystemPrompt, ToolResultBlock, Usage,
+    ModelThrottledError, Role, StopReason, StreamAggregatedResult, SystemPrompt, ToolResultBlock, ToolUseBlock, Usage,
 };
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -1265,4 +1265,47 @@ async fn after_invocation_event_hook_can_resume_a_tool_level_interrupt_in_middle
     let result = agent.invoke("Do it").await.unwrap();
     assert_eq!(result.stop_reason(), StopReason::EndTurn);
     assert_eq!(ran.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_short_circuited_response_that_repeats_a_tool_use_id_gets_fresh_ids() {
+    let mut agent = agent_with(
+        MockModel::new().with_turn("done"),
+        vec![MockTool::text("testTool", "ok")],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    agent.add_middleware(InvokeModelStage::wrap(move |context, next| {
+        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            return next.call(context);
+        }
+        let tool_use = |id: &str| ContentBlock::from(ToolUseBlock::new("testTool", id, json!({})));
+        let message = Message::new(Role::Assistant, vec![tool_use("dup"), tool_use("dup")]);
+        StageStream::from_result(Ok(InvokeModelResult::new(StreamAggregatedResult::new(
+            message,
+            StopReason::ToolUse,
+        ))))
+    }));
+
+    agent.invoke("Test prompt").await.unwrap();
+
+    let messages = agent.messages();
+    let tool_use_ids: Vec<_> = messages[1]
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(tool_use) => Some(tool_use.tool_use_id.clone()),
+            _ => None,
+        })
+        .collect();
+    let tool_result_ids: Vec<_> = messages[2]
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.tool_use_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_use_ids[0], "dup");
+    assert!(tool_use_ids[1].starts_with("tooluse_"), "{tool_use_ids:?}");
+    assert_eq!(tool_result_ids, tool_use_ids);
 }
