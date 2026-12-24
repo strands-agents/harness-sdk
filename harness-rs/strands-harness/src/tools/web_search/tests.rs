@@ -205,6 +205,7 @@ mod exa_backend {
 
     use super::super::*;
     use super::{EXA_TEXT, invoke};
+    use crate::test_support::refusing_address;
 
     #[derive(Clone)]
     enum Reply {
@@ -441,9 +442,7 @@ mod exa_backend {
 
     #[tokio::test]
     async fn names_the_endpoint_when_the_server_cannot_be_reached() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        drop(listener);
+        let url = format!("http://{}/mcp", refusing_address());
         let backend = ExaBackend::new(Some("k".to_owned())).with_url(url.clone());
         let error = backend.search("q", 1).await.unwrap_err();
         assert!(
@@ -457,9 +456,7 @@ mod exa_backend {
 
     #[tokio::test]
     async fn reports_an_unreachable_server_through_the_tool() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        drop(listener);
+        let url = format!("http://{}/mcp", refusing_address());
         let tool = search_tool(Arc::new(ExaBackend::new(Some("k".to_owned())).with_url(url)));
         let text = invoke(&tool, json!({"query": "q"})).await;
         assert!(

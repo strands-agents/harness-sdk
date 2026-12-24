@@ -8,6 +8,7 @@ use super::*;
 use crate::agent::{InvocationState, ToolAgent};
 use crate::cancel::{CancelHandle, CancelOptions};
 use crate::mcp::{McpServerConfig, SerializableMcpToolFilters};
+use crate::test_support::refusing_address;
 use crate::testing::MockModel;
 use crate::tools::{ToolContext, ToolOutcome};
 use crate::types::{ToolResultBlock, ToolUse};
@@ -96,11 +97,8 @@ async fn served() -> (HttpServer, TestServer) {
     (serve_http(server.clone(), None).await, server)
 }
 
-async fn closed_url() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    drop(listener);
-    url
+fn closed_url() -> String {
+    format!("http://{}/mcp", refusing_address())
 }
 
 // describe('server validation')
@@ -242,7 +240,7 @@ async fn isolates_connections_between_agents() {
 
 #[tokio::test]
 async fn cleans_up_on_start_failure() {
-    let tool = router(vec![("mcp", http_config(closed_url().await))]);
+    let tool = router(vec![("mcp", http_config(closed_url()))]);
     let agent = agent();
     let message = error(
         &tool,
@@ -258,7 +256,7 @@ async fn cleans_up_on_start_failure() {
 #[tokio::test]
 async fn rejects_when_client_silently_enters_failed_state_continue_on_error() {
     let config = McpServerConfig::builder()
-        .url(closed_url().await)
+        .url(closed_url())
         .continue_on_error(true)
         .build();
     let tool = router(vec![("mcp", config)]);
