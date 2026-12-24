@@ -501,6 +501,50 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 
 ## Context
 
+### No conversation managers
+
+- Difference:
+  - There is no `conversation_manager` parameter and no `ConversationManager` trait or manager types;
+    `context_manager` is the whole context-management API.
+  - With `context_manager` unset the agent reduces only when the model reports a context overflow — truncating tool
+    results, then removing messages — so it sends a history the estimate alone puts over the limit, where TS runs a
+    40-message sliding window on every turn.
+  - A stateful model and `ContextManagerStrategy::Disabled` leave history alone.
+  - TS still takes a `conversationManager` and ships `SlidingWindowConversationManager`,
+    `SummarizingConversationManager` and `NullConversationManager`, deprecated
+- Reason: The crate is a developer preview, so a removal lands in a `0.MINOR.0` release instead of a deprecation cycle.
+  Summarization is the `ContextManager`'s `Offload::summarize` strategy, and a null manager is
+  `ContextManagerStrategy::Disabled`
+- Wire impact: Breaking: an agent that configures no manager keeps its full history until the model rejects it, so it
+  sends more messages per turn and stores more in a session than TS. Messages are otherwise untouched: the fallback
+  marks no turn opener, so none carries `metadata.custom.turn_opener` as it would under a manager either SDK is given.
+  Two overflows it does not recover, where the sliding window did: a text message over the window on its own (never
+  removed as message 0, and nothing is removed from a history of three or fewer) and a history far enough over that
+  three passes of 20% cannot get it under. Configure an `Offload` strategy for a history bounded before the limit
+
+### Token count failure during reduction
+
+- Difference:
+  - A token count the provider cannot give is logged and reduction continues: the pass runs on a zero count, and an
+    offload placeholder's `removedTokens` falls back to the character estimate that providers without a counting API
+    already use.
+  - Ahead of the limit that means no reduction at all, warned once per process; on an overflow the pass needs no count,
+    so it is a debug line.
+  - TS throws out of the `BeforeModelCall` hook and fails the turn
+- Reason: Every agent now recovers overflows through the manager, and that pass counts tokens it does not need, so a
+  counting API being down would otherwise turn a recoverable overflow into a failed turn; reducing ahead of the limit is
+  an optimization too
+- Wire impact: None: a turn TS fails proceeds instead, and an overflow is still recovered, with an approximate marker
+  count
+
+### Stateful model rejection text
+
+- Difference: `context_manager` with a stateful model fails with
+  `contextManager cannot be used with a stateful model. The model manages conversation state server-side.`; TS names
+  both settings (`contextManager and conversationManager cannot be used ..`)
+- Reason: There is no `conversation_manager` to name
+- Wire impact: None: error text only
+
 ### Context retrieval patterns
 
 - Difference: `retrieve_context` compiles `pattern` with the Rust `regex` crate; a JS-only construct (look-around,

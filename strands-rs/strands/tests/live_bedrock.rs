@@ -21,9 +21,7 @@ use aws_config::BehaviorVersion;
 use aws_credential_types::provider::ProvideCredentials;
 use futures::StreamExt;
 use serde_json::json;
-use std::sync::Arc;
 
-use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
 use strands::models::bedrock::{BedrockModel, BedrockModelConfig, BedrockModelOptions};
 use strands::models::{CacheConfig, CacheStrategy, CountTokensOptions, Model, ModelRequest, StreamAggregatedResult};
 use strands::tools::FunctionTool;
@@ -516,29 +514,6 @@ async fn live_agent_with_a_string_model_id() {
     assert_eq!(result.stop_reason(), StopReason::EndTurn);
     assert_eq!(result.last_message().role, Role::Assistant);
     assert!(!result.last_message().text().is_empty());
-}
-
-#[tokio::test]
-#[ignore = "calls Amazon Bedrock"]
-async fn live_agent_sliding_window_conversation_manager() {
-    require_credentials!();
-    let manager = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
-        window_size: Some(4),
-        ..SlidingWindowConversationManagerConfig::default()
-    })
-    .unwrap();
-    let mut agent = Agent::builder()
-        .model(model(NOVA_LITE, 100))
-        .conversation_manager(Arc::new(manager))
-        .printer(false)
-        .build()
-        .unwrap();
-    agent.invoke("Count from 1 to 1.").await.unwrap();
-    assert_eq!(agent.messages().len(), 2);
-    agent.invoke("Count from 2 to 2.").await.unwrap();
-    assert_eq!(agent.messages().len(), 4);
-    agent.invoke("Count from 3 to 3.").await.unwrap();
-    assert_eq!(agent.messages().len(), 4);
 }
 
 #[tokio::test]

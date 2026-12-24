@@ -1,6 +1,7 @@
 ---
 title: Conversation Management
 description: 'Keep long agent conversations within token limits using sliding window and summarizing conversation managers in the Strands Agents SDK.'
+unsupportedLanguages: Rust
 tags: [conversation-management, session-management, token-management]
 sourceLinks:
   - path: strands-py/src/strands/agent/conversation_manager/conversation_manager.py
@@ -9,8 +10,6 @@ sourceLinks:
   - path: strands-ts/src/conversation-manager/conversation-manager.ts
   - path: strands-ts/src/conversation-manager/sliding-window-conversation-manager.ts
   - path: strands-ts/src/conversation-manager/summarizing-conversation-manager.ts
-  - path: strands-rs/strands/src/conversation_manager/mod.rs
-  - path: strands-rs/strands/src/conversation_manager/summarizing_conversation_manager.rs
 ---
 
 A conversation manager keeps your agent's context window within the model's token
@@ -42,11 +41,6 @@ are removed in v2.0.0. Use the `contextManager` parameter instead. See
 :::
 
 </Tab>
-<Tab label="Rust">
-
-Conversation managers remain supported. Migrating to `context_manager` is optional.
-
-</Tab>
 </Tabs>
 
 ## Built-in Conversation Managers
@@ -72,7 +66,6 @@ The [`NullConversationManager`](@api/python/strands.agent.conversation_manager.n
 Using <Syntax
   py="conversation_manager=None"
   ts="conversationManager: undefined"
-  rs="conversation_manager left unset"
 /> selects the default sliding window. It does **not** disable trimming. To keep the full history,
 pass a `NullConversationManager` instance explicitly.
 :::
@@ -97,26 +90,13 @@ agent = Agent(
 --8<-- "user-guide/sdk/agents/conversation-management.ts:null_conversation_manager"
 ```
 </Tab>
-<Tab label="Rust">
-
-`NullConversationManager` implements the
-[`ConversationManager`](
-  @api/rust/strands/conversation_manager/trait.ConversationManager.html
-)
-trait without changing history.
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:null_manager"
-```
-
-</Tab>
 </Tabs>
 
 ### SlidingWindowConversationManager
 
 The
 [`SlidingWindowConversationManager`](@api/python/strands.agent.conversation_manager.sliding_window_conversation_manager#SlidingWindowConversationManager)
-maintains a fixed number of recent messages. It is the default when no <Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
+maintains a fixed number of recent messages. It is the default when no <Syntax py="conversation_manager" ts="conversationManager" />
 is specified. To keep the full history, pass `NullConversationManager`.
 
 <Tabs>
@@ -145,19 +125,6 @@ agent = Agent(
 --8<-- "user-guide/sdk/agents/conversation-management.ts:sliding_window_conversation_manager"
 ```
 </Tab>
-<Tab label="Rust">
-
-Configure
-[`SlidingWindowConversationManager`](
-  @api/rust/strands/conversation_manager/struct.SlidingWindowConversationManager.html
-)
-to set the retained window and tool-result truncation behavior.
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:sliding_window"
-```
-
-</Tab>
 </Tabs>
 
 Key features of the `SlidingWindowConversationManager`:
@@ -170,7 +137,6 @@ Key features of the `SlidingWindowConversationManager`:
   default; <Syntax
     py="should_truncate_results=True"
     ts="shouldTruncateResults: true"
-    rs="should_truncate_results: Some(true)"
   />), the oldest message with tool results is truncated first. Truncation
   depends on content type:
 
@@ -193,15 +159,6 @@ Key features of the `SlidingWindowConversationManager`:
   - The tool result's original `status` and `error` fields are preserved.
 
   </Tab>
-  <Tab label="Rust">
-
-  - Text payloads keep their head and tail, separated by a `<truncated chars="N"/>`
-    marker.
-  - Images, videos, binary documents, and oversized JSON are replaced by a typed
-    placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
-  - The tool result's original `status` and `error` fields are preserved.
-
-  </Tab>
   </Tabs>
 
   When disabled, full results are preserved but more historical messages may
@@ -211,7 +168,6 @@ Key features of the `SlidingWindowConversationManager`:
 - **Proactive Compression**: Pass <Syntax
     py='proactive_compression={"compression_threshold": 0.7}'
     ts="proactiveCompression: { compressionThreshold: 0.7 }"
-    rs="ProactiveCompression::Threshold(0.7)"
   /> to reduce context before projected input exceeds a threshold. See
   [Proactive Context Compression](#proactive-context-compression).
 
@@ -257,14 +213,6 @@ overflow and optional proactive compression. To manage context during long tool
 loops, use the [context manager](../context-management), which checks its
 strategies before every model call.
 </Tab>
-<Tab label="Rust">
-
-Per-turn intervals are not configurable. The sliding-window manager trims after
-every invocation and handles context-window overflow automatically. To manage
-context during long tool loops, use the [context manager](../context-management),
-which checks its strategies before every model call.
-
-</Tab>
 </Tabs>
 
 ### SummarizingConversationManager
@@ -301,24 +249,6 @@ Configuration parameters:
 - **`proactiveCompression`** (`boolean | { compressionThreshold: number }`, optional): Enable proactive context compression before the model call. Pass `true` for the default 0.7 threshold, or an object with a custom threshold. See [Proactive Context Compression](#proactive-context-compression).
 
 </Tab>
-<Tab label="Rust">
-
-API:
-[`SummarizingConversationManager`](
-  @api/rust/strands/conversation_manager/struct.SummarizingConversationManager.html
-)
-
-Configuration fields:
-
-- `model`: optional model override. Resolution order is this model, the agent's
-  auxiliary model, then the agent's model.
-- `summary_ratio`: share of the oldest messages to summarize, default `0.3`.
-- `preserve_recent_messages`: recent messages to retain, default `10`.
-- `summarization_system_prompt`: optional replacement summarization prompt.
-- `proactive_compression`: optional compression threshold.
-- `pin_first`: number of initial messages to protect.
-
-</Tab>
 </Tabs>
 
 **Basic Usage:**
@@ -346,16 +276,6 @@ By default, the `SummarizingConversationManager` uses `agent.auxModel` for summa
 
 --8<-- "user-guide/sdk/agents/conversation-management.ts:summarizing_conversation_manager_basic"
 ```
-</Tab>
-<Tab label="Rust">
-
-The manager uses the agent's auxiliary model unless its configuration supplies
-a model:
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:summarizing_basic"
-```
-
 </Tab>
 </Tabs>
 
@@ -386,13 +306,6 @@ agent = Agent(
 
 --8<-- "user-guide/sdk/agents/conversation-management.ts:summarizing_conversation_manager_custom"
 ```
-</Tab>
-<Tab label="Rust">
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:summarizing_custom"
-```
-
 </Tab>
 </Tabs>
 
@@ -434,13 +347,6 @@ agent = Agent(
 
 --8<-- "user-guide/sdk/agents/conversation-management.ts:summarizing_conversation_manager_system_prompt"
 ```
-</Tab>
-<Tab label="Rust">
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:custom_prompt"
-```
-
 </Tab>
 </Tabs>
 
@@ -488,13 +394,6 @@ or more cost-effective one, without affecting the agent's primary model. A full
 ```
 
 </Tab>
-<Tab label="Rust">
-
-Pass an `Arc<dyn Model>` through the `model` field of
-`SummarizingConversationManagerConfig`. It accepts a model override, not a
-second agent.
-
-</Tab>
 </Tabs>
 
 #### Key Features
@@ -514,7 +413,7 @@ Messages are pinned by setting `metadata.custom.pinned = true` on the message ob
 
 ### Protecting Initial Messages with `pin_first`
 
-Both managers accept <Syntax py="pin_first" ts="pinFirst" rs="pin_first" /> to permanently protect
+Both managers accept <Syntax py="pin_first" ts="pinFirst" /> to permanently protect
 the first N messages from eviction. This is the simplest way to preserve system
 prompts or initial instructions across all context reductions.
 
@@ -555,15 +454,6 @@ agent = Agent(
 ```
 
 The same parameter works with `SummarizingConversationManager`.
-
-</Tab>
-<Tab label="Rust">
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:pin_messages"
-```
-
-The same `pin_first` field works with `SummarizingConversationManagerConfig`.
 
 </Tab>
 </Tabs>
@@ -634,15 +524,6 @@ Pass `proactiveCompression` to any built-in conversation manager. Use `true` for
 Without `proactiveCompression`, only reactive overflow recovery is used.
 
 </Tab>
-<Tab label="Rust">
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:proactive_compression"
-```
-
-Use `ProactiveCompression::Enabled` for the default threshold.
-
-</Tab>
 </Tabs>
 
 ### How It Works
@@ -707,15 +588,5 @@ For proactive management alongside overflow recovery, override `initAgent`:
 ```
 
 See the [SlidingWindowConversationManager](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/conversation-manager/sliding-window-conversation-manager.ts) implementation as a reference example.
-</Tab>
-<Tab label="Rust">
-
-Implement `ConversationManager::reduce` to mutate the agent's message history
-and report whether the manager made progress:
-
-```rust
---8<-- "user-guide/sdk/agents/conversation-management.rs:custom_manager"
-```
-
 </Tab>
 </Tabs>

@@ -759,6 +759,18 @@ The decisions that shape the public API, each with its reason and the main alter
 
 **Alternative considered.** Turning the printer off by default for Rust, which would give Rust a different first-run experience from Python and TS.
 
+**Superseded** for conversation management by [Decision: the context manager replaces conversation managers](#decision-the-context-manager-replaces-conversation-managers).
+
+#### Decision: the context manager replaces conversation managers
+
+**Decision.** Rust ships no conversation managers. `ConversationManager` and the null, sliding-window and summarizing managers are removed rather than deprecated, and an unset `context_manager` resolves a fallback manager: tool-result truncation then emergency truncation, both reached only on an overflow the model reports, with no archive, no retrieval tool and no model calls of its own.
+
+**Reason.** The strategy API supersedes conversation managers in every SDK; Python and TypeScript keep theirs only for a deprecation period they already owe their users, and Rust is pre-1.0 with one release out, so it can skip that period instead of shipping a surface it intends to delete. Deleting them leaves one way to manage context.
+
+**Consequence — a weaker default than the sliding window.** Rust's default no longer trims proactively: it reduces only when the model refuses a request, where the sliding window also trimmed above 40 messages after each invocation. The fallback keeps the sliding window's one irreplaceable behavior, shrinking an oversized tool result, which removing whole messages cannot do. A history far enough over the window still fails, because overflow recovery retries three times (the cap TS and Python share) at 20% of removable messages each, so a text-only history more than about twice its window stops being reduced while still over; the sliding window had no retry cap. Raising or removing that cap is a cross-SDK change, not a Rust one.
+
+**Alternative considered.** `ContextManagerStrategy::Auto` as the default, which recovers that case by reducing more per pass. Rejected: it does not fix the retry cap, and it would give every Rust agent a `retrieve_context` tool, an archive and auxiliary model calls for summarization at 85% utilization — a default no other SDK has, and one that needs the benchmark evidence [team/DEFAULTS.md](../DEFAULTS.md) asks for. Also considered: porting the sliding window and deprecating it, which spends a deprecation period Rust's single release does not owe.
+
 ### Wire data and telemetry
 
 #### Decision: wire compatibility

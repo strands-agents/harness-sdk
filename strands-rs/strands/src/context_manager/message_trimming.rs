@@ -13,18 +13,26 @@ use super::archive::Archive;
 use super::placeholder::{SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, carried_tokens, offload_placeholder};
 use crate::agent::LocalAgent;
 use crate::error::Result;
-use crate::models::{CountTokensOptions, Model};
+use crate::models::{CountTokensOptions, Model, estimate_tokens};
 use crate::types::{ContentBlock, Message, MessageMetadata, OffloadMethod, Role, TextBlock};
 
 /// The tokens a run stands for once it is removed: its current content plus what any marker it
 /// carries already stood for (`removedTokens`).
 ///
-/// # Errors
-///
-/// The model's token count error.
-pub(crate) async fn removed_tokens(run: &[Message], model: &dyn Model) -> Result<u64> {
+/// A failing count falls back to the character heuristic, as the providers with a native counting
+/// API already do, so a counting outage leaves the marker approximate instead of failing the
+/// reduction that an overflow depends on.
+pub(crate) async fn removed_tokens(run: &[Message], model: &dyn Model) -> u64 {
     let carried = carried_tokens(run.iter().flat_map(|message| &message.content));
-    Ok(model.count_tokens(run, CountTokensOptions::default()).await? + carried)
+    let options = CountTokensOptions::default();
+    let counted = match model.count_tokens(run, options.clone()).await {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            tracing::warn!("error=<{error}> | token count failed, estimating the marker from characters");
+            estimate_tokens(run, &options)
+        }
+    };
+    counted + carried
 }
 
 /// The text a removed run leaves behind and the tokens it stands for.
@@ -67,7 +75,7 @@ impl FormattedPlaceholder {
 impl PlaceholderText for FormattedPlaceholder {
     async fn text_for(&self, agent: &LocalAgent, removed: &[Message]) -> Result<Option<Placeholder>> {
         let model = self.model.as_ref().unwrap_or_else(|| agent.model());
-        let tokens = removed_tokens(removed, model.as_ref()).await?;
+        let tokens = removed_tokens(removed, model.as_ref()).await;
         Ok(Some(Placeholder {
             text: (self.format)(tokens),
             tokens,
@@ -200,7 +208,7 @@ fn merge_metadata(earlier: Option<MessageMetadata>, later: Option<MessageMetadat
 ///
 /// # Errors
 ///
-/// The placeholder's error, such as a failed token count.
+/// The placeholder's error.
 pub(crate) async fn remove_messages(
     agent: &mut LocalAgent,
     to_remove: &[usize],
@@ -217,7 +225,7 @@ pub(crate) async fn remove_messages(
 ///
 /// # Errors
 ///
-/// The placeholder's error, such as a failed token count.
+/// The placeholder's error.
 pub(crate) async fn remove_messages_keeping(
     agent: &mut LocalAgent,
     to_remove: &[usize],

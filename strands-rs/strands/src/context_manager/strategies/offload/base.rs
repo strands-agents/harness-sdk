@@ -20,6 +20,7 @@ use super::target::{
 };
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::context_manager::archive::Archive;
+use crate::context_manager::compression::pin_message::is_pinned;
 use crate::context_manager::message_trimming::{
     FormattedPlaceholder, collect_removable_with_pair, remove_messages, repair_alternation,
 };
@@ -28,7 +29,6 @@ use crate::context_manager::placeholder::{
 };
 use crate::context_manager::retrieval_tool::RETRIEVAL_TOOL_NAME;
 use crate::context_manager::types::{ContextState, ContextStrategy};
-use crate::conversation_manager::compression::pin_message::is_pinned;
 use crate::error::{Error, Result};
 use crate::hooks::MessageAddedEvent;
 use crate::logging::warn_once;
@@ -460,10 +460,11 @@ pub(crate) async fn count_block_tokens(agent: &LocalAgent, role: Role, block: &C
 
 const EMERGENCY_REMOVAL_RATIO: f64 = 0.2;
 
-/// The last-resort strategy the context manager appends: when the window still overflows after
-/// every configured strategy, it drops the oldest 20% of the messages after message 0, ignoring
-/// pins so an all-pinned overflow is still recoverable, but keeping the user message that opened
-/// the current turn (`EmergencyTruncateStrategy`).
+/// The last-resort strategy the context manager appends: it drops the oldest 20% of the messages
+/// after message 0 on an overflow the model reported, and in the pre-model pass on a count of its
+/// own that puts the estimate at the limit. Pins are ignored so an all-pinned overflow is still
+/// recoverable, but the user message that opened the current turn is kept
+/// (`EmergencyTruncateStrategy`).
 #[derive(Debug, Default)]
 pub struct EmergencyTruncateStrategy;
 

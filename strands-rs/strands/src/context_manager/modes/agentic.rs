@@ -15,11 +15,11 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::agent::{InvocationContext, LocalAgent};
-use crate::conversation_manager::compression::context_compression::{
+use crate::context_manager::compression::context_compression::{
     MessageTypeFilter, adjust_split_point_for_tool_pairs, find_valid_trim_point, generate_summary, matches_message_type,
 };
-use crate::conversation_manager::compression::pin_message::{is_pinned, pin_message, unpin_message};
-use crate::conversation_manager::compression::token_usage::token_usage_middleware;
+use crate::context_manager::compression::pin_message::{is_pinned, pin_message, unpin_message};
+use crate::context_manager::compression::token_usage::token_usage_middleware;
 use crate::error::Error;
 use crate::hooks::{AfterToolsEvent, BeforeToolsEvent, HookCallbackOptions, HookOrder, MessageAddedEvent};
 use crate::models::Model;

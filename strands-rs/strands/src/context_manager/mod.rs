@@ -13,6 +13,7 @@
 //!   [`StrategyPresetName`] presets.
 
 mod archive;
+pub(crate) mod compression;
 mod content_rendering;
 #[allow(clippy::module_inception, reason = "mirrors context-manager/context-manager.ts")]
 mod context_manager;
@@ -28,6 +29,7 @@ mod strategies;
 mod types;
 
 pub use archive::Archive;
+pub(crate) use context_manager::CONTEXT_MANAGER_NAME;
 pub use context_manager::{ContextManager, ContextManagerStrategy};
 pub use methods::truncate::{PreviewMode, TruncateConfig, TruncateConfigBuilder};
 pub use presets::{StrategyEntry, StrategyPresetName};
