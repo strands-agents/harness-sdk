@@ -909,16 +909,57 @@ describe('retrieval tool', () => {
           expect(keys.filter((key) => key.includes('other-'))).toStrictEqual([])
         })
 
-        it('reads only the references the strategy ranked', async () => {
-          const storage = new InMemoryStorage(rankingStrategy(['tool-a']))
-          const archive = await archiveWith(storage)
+        it('reads only the references the strategy ranked, when it names enough to fill the list', async () => {
+          const named = ['tool-0', 'tool-1', 'tool-2', 'tool-3', 'tool-4']
+          const storage = new InMemoryStorage(rankingStrategy(named))
+          const archive = new Archive(storage, 'test-session', 'test-agent')
+          for (let index = 0; index < 8; index++) {
+            await archive.storeMessage(toolResult(`tool-${index}`, 'db-replica-04 connection pool exhausted'))
+          }
           using readSpy = vi.spyOn(storage, 'read')
 
           await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })
 
-          // Asking an index is only worth it if the answer bounds the reads; a scan would read all three.
+          // Asking an index is only worth it if its answer bounds the reads; a scan would read all eight.
           const ids = readSpy.mock.calls.map(([key]) => parseArchiveKey(key.split('/').at(-1)!)?.id)
-          expect([...new Set(ids)]).toStrictEqual(['tool-a'])
+          expect([...new Set(ids)].sort()).toStrictEqual(named)
+        })
+
+        it('tops up a strategy answer too short to fill the list, keeping its ranking first', async () => {
+          const archive = await archiveWith(new InMemoryStorage(rankingStrategy(['tool-b'])))
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          // tool-b holds none of the query's words, so the strategy alone named it and the scan found
+          // the other two. A strategy orders what it names; the scan fills the rest of the list.
+          expect(result.indexOf('[ref: tool-b]')).toBeLessThan(result.indexOf('[ref: tool-a]'))
+          expect(result).toContain('[ref: tool-c]')
+        })
+
+        it('scans the archive when the strategy ranks nothing', async () => {
+          // An index need not hold every entry, so an empty answer is a gap in it rather than an empty
+          // archive. Reporting that nothing matches is the scan's to do.
+          const archive = await archiveWith(
+            new InMemoryStorage({ searchStrategy: { search: () => Promise.resolve([]) } })
+          )
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
+        })
+
+        it('finds a word opening a line that the default keyword index does not', async () => {
+          // KeywordSearchStrategy scores the stored JSON, where a word opening a line reaches it glued
+          // to the escape before it. Without the scan behind it, a query for that word answers that the
+          // archive holds nothing on it.
+          const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+          const log = ['deploy step 4 of 9 starting', 'TypeError: handler is not a function'].join('\n')
+          await archive.storeMessage(toolResult('tool-log', log))
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'TypeError' })) as string
+
+          expect(result).toContain('[ref: tool-log]')
+          expect(result).toContain('TypeError: handler is not a function')
         })
 
         it('shows a reference the strategy ranked whose text lacks the query words', async () => {

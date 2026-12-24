@@ -406,6 +406,14 @@ interface ReferenceMatch {
   score?: number | undefined
 }
 
+/** What one pass over the archive found: the references worth showing, and how many matched in all. */
+interface MatchCollection {
+  matches: ReferenceMatch[]
+  found: number
+  /** Whether anything scored before the pattern filter ran, which tells an empty result apart from a filtered one. */
+  scored: boolean
+}
+
 /** The references an archive-wide search matched, capped at {@link MAX_SEARCH_REFERENCES}. */
 interface ArchiveMatches {
   matches: ReferenceMatch[]
@@ -498,9 +506,7 @@ function moreNote(total: number, shown: number): string {
  * The references whose content best answers `query`, with the best sections of each.
  *
  * Ranked by the storage's own search strategy when it has one, which is what lets a BM25 or vector index
- * answer this instead of a lexical scan, and which also means only the references it ranks are read.
- * A storage with no strategy, or one that could not index the archive, leaves every reference to be read
- * and scored locally.
+ * answer this instead of a lexical scan; see {@link queryReferences} for how far that ranking is trusted.
  */
 async function queryMatches(
   archive: Archive,
@@ -510,11 +516,7 @@ async function queryMatches(
   inContext: ReadonlySet<string>
 ): Promise<ArchiveMatches> {
   const filter = pattern ? patternRegex(pattern) : undefined
-  const ranked = await strategyReferences(archive, query, inContext)
-  const references = ranked ?? (await archiveReferences(archive, inContext))
-  const sectionsOf = (lines: string[]): MatchingSection[] =>
-    ranked ? rankedSections(lines, query, contextLines) : matchingSections(lines, queryScorer(query), contextLines)
-  const found = await collectMatches(archive, references, sectionsOf, filter, ranked ? byStrategyScore : byBestSection)
+  const found = await queryReferences(archive, query, contextLines, inContext, filter)
 
   return {
     matches: found.matches,
@@ -523,6 +525,49 @@ async function queryMatches(
     order: 'best first',
     // A section that scored before the filter ran means the filter, not the query, is what emptied the result.
     ...(found.matches.length === 0 && found.scored && pattern ? { noMatch: emptyIntersection(query, pattern) } : {}),
+  }
+}
+
+/**
+ * The references `query` matches: the ones the storage's strategy ranks, topped up by a local scan.
+ *
+ * A strategy orders references; it does not get to say that none match. It scores keys on its own terms
+ * and need not hold every entry — `KeywordSearchStrategy` scores the stored JSON, where a word opening a
+ * line reaches it glued to the escape before it — so an answer too short to fill the list is a gap in the
+ * index rather than an empty archive, and the scan behind it is what can conclude nothing matches. A full
+ * answer is the common case, and then only the references it named are read, which is the point of asking
+ * an index at all.
+ */
+async function queryReferences(
+  archive: Archive,
+  query: string,
+  contextLines: number,
+  inContext: ReadonlySet<string>,
+  filter: RegExp | undefined
+): Promise<MatchCollection> {
+  const references = await archiveReferences(archive, inContext)
+  const scan = (read: ReadonlySet<string> = new Set()): Promise<MatchCollection> =>
+    collectMatches(
+      archive,
+      references.filter((reference) => !read.has(reference.id)),
+      (lines) => matchingSections(lines, queryScorer(query), contextLines),
+      filter,
+      byBestSection
+    )
+
+  const ranked = await strategyReferences(archive, query, references)
+  if (!ranked) return scan()
+
+  const sectionsOf = (lines: string[]): MatchingSection[] => rankedSections(lines, query, contextLines)
+  const indexed = await collectMatches(archive, ranked, sectionsOf, filter, byStrategyScore)
+  if (indexed.matches.length >= MAX_SEARCH_REFERENCES) return indexed
+
+  const scanned = await scan(new Set(ranked.map((reference) => reference.id)))
+  return {
+    // What the strategy named, it ranked on evidence the scan has not got, so the scan only fills the rest.
+    matches: [...indexed.matches, ...scanned.matches].slice(0, MAX_SEARCH_REFERENCES),
+    found: indexed.found + scanned.found,
+    scored: indexed.scored || scanned.scored,
   }
 }
 
@@ -578,18 +623,18 @@ function patternSections(lines: string[], regex: RegExp, contextLines: number): 
 }
 
 /**
- * The references the storage's search strategy ranks for `query`, best-first, or null when it has no
+ * The `references` the storage's search strategy ranks for `query`, best-first, or null when it has no
  * strategy to ask or the strategy could not answer.
  *
  * A strategy scores keys, while a reference is a group of them, so a reference takes its best key's score
  * and is then read whole: a section needs the lines either side of a hit, and those can sit in a sibling
- * key. The listing that groups them is one call, and only these references are read — which is the point
- * of asking an index rather than scanning.
+ * key. `references` comes with the in-context ids already left out, so a hit on one is dropped by the
+ * join below.
  */
 async function strategyReferences(
   archive: Archive,
   query: string,
-  inContext: ReadonlySet<string>
+  references: readonly ArchiveReference[]
 ): Promise<ArchiveReference[] | null> {
   const hits = await archive.search(query)
   if (!hits) return null
@@ -600,10 +645,6 @@ async function strategyReferences(
     if (!parsed) continue
     best.set(parsed.id, Math.max(best.get(parsed.id) ?? 0, hit.score))
   }
-  if (best.size === 0) return []
-
-  // Listed with the in-context ids already left out, so a hit on one is dropped by the join below.
-  const references = await archiveReferences(archive, inContext)
   return references
     .filter((reference) => best.has(reference.id))
     .map((reference) => ({ ...reference, score: best.get(reference.id)! }))
@@ -653,7 +694,7 @@ async function collectMatches(
   sectionsOf: (lines: string[]) => MatchingSection[],
   filter: RegExp | undefined,
   rank: (left: ReferenceMatch, right: ReferenceMatch) => number
-): Promise<{ matches: ReferenceMatch[]; found: number; scored: boolean }> {
+): Promise<MatchCollection> {
   const matches: ReferenceMatch[] = []
   let found = 0
   let scored = false
