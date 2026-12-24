@@ -970,6 +970,16 @@
         "deferredToolLoading": "native"
       }
     },
+    "gpt-6.2-cyber": {
+      "limits": {
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["application/*", "text/*"]
+      }
+    },
     "gpt-6-cyber": {
       "limits": {
         "contextWindow": 1050000
