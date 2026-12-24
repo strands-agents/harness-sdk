@@ -440,6 +440,51 @@ class TestRequestError:
         with pytest.raises(HttpRequestError, match="Request failed"):
             await tool(method="GET", url="https://example.com/")
 
+    @pytest.mark.asyncio
+    async def test_mid_stream_timeout_is_wrapped(self):
+        async def failing_body():
+            yield b"partial"
+            raise httpx.ReadTimeout("stream timed out")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=failing_body())
+
+        client = httpx.AsyncClient(transport=_make_transport(handler))
+        tool = make_http_request(client=client)
+        with pytest.raises(HttpRequestError, match="Request timed out"):
+            await tool(method="GET", url="https://example.com/")
+
+    @pytest.mark.asyncio
+    async def test_mid_stream_request_error_is_wrapped(self):
+        async def failing_body():
+            yield b"partial"
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=failing_body())
+
+        client = httpx.AsyncClient(transport=_make_transport(handler))
+        tool = make_http_request(client=client)
+        with pytest.raises(HttpRequestError, match="Request failed"):
+            await tool(method="GET", url="https://example.com/")
+
+    @pytest.mark.asyncio
+    async def test_mid_stream_decoding_error_is_wrapped(self):
+        async def bad_gzip():
+            yield b"not-valid-gzip"
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-encoding": "gzip"},
+                content=bad_gzip(),
+            )
+
+        client = httpx.AsyncClient(transport=_make_transport(handler))
+        tool = make_http_request(client=client)
+        with pytest.raises(HttpRequestError, match="Request failed"):
+            await tool(method="GET", url="https://example.com/")
+
 
 class TestEncodingFallback:
     """Response body decoding falls back to UTF-8 on unknown encodings."""
