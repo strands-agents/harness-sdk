@@ -1,0 +1,8 @@
+name: Claude-Mem
+description: Persistent cross-session memory for Strands agents over MCP; save project decisions and recall observations via search, timeline, and get_observations.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/thedotmack/claude-mem
+docsUrl: https://docs.claude-mem.ai/strands-agents-integration
+addedDate: "2026-12-22"
