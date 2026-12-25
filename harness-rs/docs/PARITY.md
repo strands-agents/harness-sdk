@@ -16,16 +16,13 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 ### `tools/file-tools.test.ts`
 
-- Rust tests: `tools/file_tools/tests.rs`
-- Ported / total: 48 / 49
-- Gaps:
-  - The `it.each` tables are one test each.
-  - Rust adds the past-the-end text and the spec check.
-  - Not ported yet: "defaults to a text placeholder for Bedrock Grok"
+- Rust tests: `agent/tests.rs`
+- Ported / total: 4 / 4
+- Gaps: The `it.each` table is one test. The SDK's `read`, `write` and `edit` tests cover the tool behavior
 
 ### `tools/shell.test.ts`
 
-- Rust tests: `tools/file_tools/tests.rs`
+- Rust tests: `tools/shell/tests.rs`
 - Ported / total: 3 / 3
 - Gaps: Rust adds the configured description
 
