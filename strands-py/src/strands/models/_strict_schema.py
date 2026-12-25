@@ -56,8 +56,10 @@ def ensure_strict_json_schema(
     3. Handles ``$defs``, ``definitions``, ``anyOf``, ``allOf``, ``oneOf``, ``prefixItems``, ``items``,
        schema-valued ``additionalProperties``, and ``$ref``
     4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
-       ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
-       into each field's ``description``, and drops a ``minimum`` of -(2**53 - 1) and a ``maximum`` of 2**53 - 1.
+       ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, ``minItems`` above 1,
+       and ``uniqueItems`` when ``true``)
+       into each field's ``description``, and drops ``uniqueItems: false``, a ``minimum`` of -(2**53 - 1), and a
+       ``maximum`` of 2**53 - 1.
        See ``BedrockModel``'s ``strict_tools`` for which tools still enforce the moved bounds.
 
     Args:
@@ -121,11 +123,15 @@ def _move_bounds_to_description(schema: dict[str, Any]) -> None:
     bounds = {
         key: value
         for key, value in schema.items()
-        if key in _BOUND_KEYWORDS or (key == "minItems" and value not in (0, 1))
+        if key in _BOUND_KEYWORDS or (key == "minItems" and value not in (0, 1)) or key == "uniqueItems"
     }
     for key in bounds:
         del schema[key]
-    meaningful = [(key, value) for key, value in bounds.items() if not _is_safe_integer_default(key, value)]
+    meaningful = [
+        (key, value)
+        for key, value in bounds.items()
+        if not _is_safe_integer_default(key, value) and not (key == "uniqueItems" and value is not True)
+    ]
     if meaningful:
         _append_to_description(schema, meaningful)
 

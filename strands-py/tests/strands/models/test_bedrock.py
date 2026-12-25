@@ -1051,6 +1051,24 @@ def test_format_request_strict_tools_applies_to_all_tools(bedrock_client, model_
             assert tool["toolSpec"]["inputSchema"]["json"]["additionalProperties"] is False
 
 
+def test_format_request_strict_tools_moves_unique_items_from_set_tool(bedrock_client, model_id, messages):
+    @strands.tool
+    def tag_items(tags: set[str]) -> str:
+        """Tag items.
+
+        Args:
+            tags: unique tags
+        """
+        return "ok"
+
+    model = BedrockModel(model_id=model_id, strict_tools=True)
+    request = model.format_request(messages, tool_specs=[tag_items.tool_spec])
+    tags_schema = request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]["properties"]["tags"]
+
+    assert "uniqueItems" not in tags_schema
+    assert tags_schema["description"] == "unique tags\n\n{uniqueItems: true}"
+
+
 def test_format_request_tool_choice_auto(model, messages, model_id, tool_spec):
     tool_choice = {"auto": {}}
     tru_request = model.format_request(messages, [tool_spec], tool_choice=tool_choice)
