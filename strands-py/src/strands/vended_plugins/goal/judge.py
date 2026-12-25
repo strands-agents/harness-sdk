@@ -98,7 +98,7 @@ def _render_block(block: ContentBlock) -> str | None:
 
     if "toolUse" in block:
         name = block["toolUse"]["name"]
-        input_summary = _truncate(json.dumps(block["toolUse"]["input"]))
+        input_summary = _truncate(json.dumps(block["toolUse"]["input"], ensure_ascii=False))
         return f"[tool-call: {name}] input={input_summary}"
 
     if "toolResult" in block:
@@ -117,7 +117,7 @@ def _extract_result_text(content: list[ToolResultContent]) -> list[str]:
         if "text" in inner:
             out.append(inner["text"])
         elif "json" in inner:
-            out.append(json.dumps(inner["json"]))
+            out.append(json.dumps(inner["json"], ensure_ascii=False))
     return out
 
 
