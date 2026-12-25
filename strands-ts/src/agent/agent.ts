@@ -78,6 +78,7 @@ import {
   InitializedEvent,
   AfterInvocationEvent,
   AfterModelCallEvent,
+  AfterToolCallEvent,
   AfterToolsEvent,
   BeforeInvocationEvent,
   BeforeModelCallEvent,
@@ -460,7 +461,13 @@ const refusedOutputPlaceholder = (stopReason: StopReason): string =>
 const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
 
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
-type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
+interface ToolsExecutionResult {
+  message: Message
+  afterToolsEvent: AfterToolsEvent
+  toolsSkipped: boolean
+  /** Deferred error thrown by an AfterToolsEvent hook after a completed tool batch. */
+  afterToolsError?: { error: unknown }
+}
 
 /** Model reached by the middleware terminal; empty when the chain short-circuits or fails before reaching it. */
 type InvokedModelRef = { model?: Model; finished?: ModelMetadataEvent | undefined }
@@ -1794,19 +1801,18 @@ export class Agent implements LocalAgent, InvokableAgent {
       iterationResult = await streamGenerator.next()
 
       while (!iterationResult.done) {
+        let processed: AgentStreamEvent
         try {
-          const processed = await this._invokeCallbacks(iterationResult.value)
-          yield processed
-          iterationResult = await streamGenerator.next()
+          processed = await this._invokeCallbacks(iterationResult.value)
         } catch (error) {
-          // Throw interrupt errors back into _stream so executeTools can store the
-          // assistant message as pending execution state for resume.
-          if (error instanceof InterruptError) {
+          if (shouldThrowIntoStream(iterationResult.value, error)) {
             iterationResult = await streamGenerator.throw(error)
-          } else {
-            throw error
+            continue
           }
+          throw error
         }
+        yield processed
+        iterationResult = await streamGenerator.next()
       }
     } catch (error) {
       caughtError = error as Error
@@ -2318,6 +2324,9 @@ export class Agent implements LocalAgent, InvokableAgent {
           // Tools were skipped (not executed) — preserve pending state so the next resume
           // can run them.
           if (this.isAborted && toolsResult.toolsSkipped && this._interruptState.pendingToolExecution) {
+            if (toolsResult.afterToolsError) {
+              throw toolsResult.afterToolsError.error
+            }
             continue
           }
 
@@ -2325,6 +2334,22 @@ export class Agent implements LocalAgent, InvokableAgent {
           const structuredOutput = structuredOutputTool
             ? this._extractStructuredOutput(assistantMessage, toolResultMessage)
             : undefined
+
+          if (toolsResult.afterToolsError) {
+            yield* this._persistCompletedToolTurnOnHookError(
+              assistantMessage,
+              toolResultMessage,
+              invocationState,
+              invocationContext
+            )
+            this._recordStructuredOutputToolFailure(
+              assistantMessage,
+              structuredOutput,
+              structuredOutputTool,
+              invocationContext
+            )
+            throw toolsResult.afterToolsError.error
+          }
 
           /**
            * Deferred append: both messages are added AFTER tool execution completes.
@@ -3203,6 +3228,9 @@ export class Agent implements LocalAgent, InvokableAgent {
     let toolResultMessage: Message
     let afterToolsEvent: AfterToolsEvent
     let toolsSkipped = false
+    let toolBatchCompleted = false
+    let caughtInterruptError: InterruptError | undefined
+    let afterToolsError: { error: unknown } | undefined
 
     try {
       if (toolUseBlocks.length === 0) {
@@ -3247,6 +3275,12 @@ export class Agent implements LocalAgent, InvokableAgent {
           }
         )
       }
+      toolBatchCompleted = true
+    } catch (error) {
+      if (error instanceof InterruptError) {
+        caughtInterruptError = error
+      }
+      throw error
     } finally {
       toolResultMessage = new Message({ role: 'user', content: toolResultBlocks })
       afterToolsEvent = new AfterToolsEvent({
@@ -3255,10 +3289,40 @@ export class Agent implements LocalAgent, InvokableAgent {
         message: toolResultMessage,
         invocationState,
       })
-      yield afterToolsEvent
+      try {
+        yield afterToolsEvent
+      } catch (hookError) {
+        afterToolsError = this._handleAfterToolsHookError(hookError, caughtInterruptError, toolBatchCompleted)
+      }
     }
 
-    return { message: toolResultMessage, afterToolsEvent, toolsSkipped }
+    return {
+      message: toolResultMessage,
+      afterToolsEvent,
+      toolsSkipped,
+      ...(afterToolsError && { afterToolsError }),
+    }
+  }
+
+  /**
+   * Preserves pending interrupts on an AfterToolsEvent hook failure and defers the error when the
+   * tool batch completed so _stream persists both messages before unwinding.
+   */
+  private _handleAfterToolsHookError(
+    hookError: unknown,
+    caughtInterruptError: InterruptError | undefined,
+    toolBatchCompleted: boolean
+  ): { error: unknown } {
+    if (caughtInterruptError) {
+      for (const interrupt of caughtInterruptError.interrupts) {
+        this._interruptState.registerInterrupt(interrupt)
+      }
+      this._interruptState.activate()
+    }
+    if (caughtInterruptError || !toolBatchCompleted) {
+      throw hookError
+    }
+    return { error: hookError }
   }
 
   /**
@@ -3416,6 +3480,33 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
+   * Appends completed tool-turn messages while propagating a deferred AfterToolsEvent hook error.
+   * Both messages enter history together before hooks fire so a failing MessageAddedEvent hook
+   * cannot leave an unmatched toolUse; hook failures are logged so the AfterToolsEvent error stays primary.
+   */
+  private *_persistCompletedToolTurnOnHookError(
+    assistantMessage: Message,
+    toolResultMessage: Message,
+    invocationState: InvocationState,
+    invocationContext: InvocationContextImpl
+  ): Generator<MessageAddedEvent> {
+    this.messages.push(assistantMessage, toolResultMessage)
+    try {
+      for (const message of [assistantMessage, toolResultMessage]) {
+        try {
+          yield new MessageAddedEvent({ agent: this, invocationContext, message, invocationState })
+        } catch (appendError) {
+          logger.warn(
+            `error=<${appendError}> | error invoking MessageAddedEvent hooks while persisting completed tool results`
+          )
+        }
+      }
+    } finally {
+      this._interruptState.deactivate()
+    }
+  }
+
+  /**
    * Appends a message to the conversation history and returns the event for yielding.
    *
    * @param message - The message to append
@@ -3557,6 +3648,26 @@ function fillEmptyAssistantMessages(messages: Message[]): Message[] {
 
 function isEmptyAssistantMessage(message: Message | undefined): boolean {
   return message?.role === 'assistant' && message.content.length === 0
+}
+
+/**
+ * Whether a hook error thrown while processing `event` should be thrown back into `_stream()`
+ * rather than unwinding via `.return()`.
+ *
+ * Interrupts always travel back into `_stream()`. Tool-lifecycle and message-append events do too
+ * so `executeTools` knows whether the batch completed before `AfterToolsEvent` fires, and `_stream`
+ * can persist completed tool turns when `AfterToolsEvent` fails. Model events and tool-stream
+ * updates stay outside so `_invokeModel` and `_executeToolCore` cannot catch a hook error.
+ */
+function shouldThrowIntoStream(event: AgentStreamEvent, error: unknown): boolean {
+  return (
+    error instanceof InterruptError ||
+    event instanceof BeforeToolCallEvent ||
+    event instanceof AfterToolCallEvent ||
+    event instanceof ToolResultEvent ||
+    event instanceof AfterToolsEvent ||
+    event instanceof MessageAddedEvent
+  )
 }
 
 /**

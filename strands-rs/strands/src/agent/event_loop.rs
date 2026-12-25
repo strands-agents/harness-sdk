@@ -129,6 +129,8 @@ struct ToolsResult {
     message: Message,
     end_turn: EndTurn,
     skipped: bool,
+    /// Deferred error from an `AfterToolsEvent` hook after the batch completed.
+    after_tools_error: Option<Error>,
 }
 
 /// Repairs history when an invocation's stream is dropped mid-run.
@@ -735,17 +737,28 @@ impl Agent {
 
         let tools = self.execute_tools(run, &assistant_message, completed).await?;
         if self.is_aborted() && tools.skipped && self.local.interrupt_state().has_pending_tool_execution() {
+            if let Some(error) = tools.after_tools_error {
+                return Err(error.into());
+            }
             return Ok(Step::Continue);
         }
         let structured_output =
             structured_output_tool.and_then(|_| extract_structured_output(&assistant_message, &tools.message));
+        if let Some(after_tools_error) = tools.after_tools_error {
+            self.append_messages_best_effort(run, vec![assistant_message.clone(), tools.message])
+                .await;
+            self.clear_tool_cycle_interrupt_state();
+            if structured_output_tool.is_some()
+                && structured_output.is_none()
+                && !structured_output_tool_use_ids(&assistant_message).is_empty()
+            {
+                run.invocation_context.record_structured_output_failure();
+            }
+            return Err(after_tools_error.into());
+        }
         self.append_messages(run, vec![assistant_message.clone(), tools.message])
             .await?;
-        let interrupt_state = self.local.interrupt_state();
-        interrupt_state.clear_pending_tool_execution();
-        if interrupt_state.activated() {
-            interrupt_state.deactivate();
-        }
+        self.clear_tool_cycle_interrupt_state();
         self.close_cycle(cycle);
         if structured_output_tool.is_some()
             && structured_output.is_none()
@@ -843,25 +856,55 @@ impl Agent {
         self.fire_message_added(run, messages).await
     }
 
+    /// Clears pending tool execution and deactivates interrupt state after a tool cycle commits.
+    fn clear_tool_cycle_interrupt_state(&self) {
+        let interrupt_state = self.local.interrupt_state();
+        interrupt_state.clear_pending_tool_execution();
+        if interrupt_state.activated() {
+            interrupt_state.deactivate();
+        }
+    }
+
+    /// Appends completed tool-turn messages after an `AfterToolsEvent` hook failure.
+    /// Both messages enter history before any hook runs; secondary `MessageAddedEvent` failures are
+    /// logged so the `AfterToolsEvent` error stays primary.
+    async fn append_messages_best_effort(&mut self, run: &Run<'_>, messages: Vec<Message>) {
+        self.local.messages_mut().extend(messages.iter().cloned());
+        self.hook_progress.unfired.extend(messages);
+        while let Some(message) = self.hook_progress.unfired.front().cloned() {
+            if let Err(error) = self.fire_next_message_added(run, message).await {
+                tracing::warn!(
+                    "error=<{error}> | error invoking MessageAddedEvent hooks while persisting completed tool results"
+                );
+            }
+        }
+    }
+
     /// Fires `MessageAddedEvent` for messages already in history, one after another.
     async fn fire_message_added(&mut self, run: &Run<'_>, messages: Vec<Message>) -> Result<()> {
         self.hook_progress.unfired.extend(messages);
         while let Some(message) = self.hook_progress.unfired.front().cloned() {
-            let hooks = self.local.hooks().clone();
-            let progress = self.hook_progress.message.clone();
-            let mut event = MessageAddedEvent::new(&mut self.local, run.invocation_state.clone(), message)
-                .with_invocation_context(Some(run.invocation_context.clone()));
-            let invoked = hooks.invoke_tracked(&mut event, &progress).await;
-            let record = AgentStreamEvent::from(&event);
-            drop(event);
-            self.hook_progress.unfired.pop_front();
-            progress.store(0, Ordering::SeqCst);
-            if let Err(error) = invoked {
+            if let Err(error) = self.fire_next_message_added(run, message).await {
                 self.hook_progress.unfired.clear();
                 return Err(error);
             }
-            self.emit(run, record, false).await;
         }
+        Ok(())
+    }
+
+    /// Fires `MessageAddedEvent` for the front unfired message and emits its stream record.
+    async fn fire_next_message_added(&mut self, run: &Run<'_>, message: Message) -> Result<()> {
+        let hooks = self.local.hooks().clone();
+        let progress = self.hook_progress.message.clone();
+        let mut event = MessageAddedEvent::new(&mut self.local, run.invocation_state.clone(), message)
+            .with_invocation_context(Some(run.invocation_context.clone()));
+        let invoked = hooks.invoke_tracked(&mut event, &progress).await;
+        let record = AgentStreamEvent::from(&event);
+        drop(event);
+        self.hook_progress.unfired.pop_front();
+        progress.store(0, Ordering::SeqCst);
+        invoked?;
+        self.emit(run, record, false).await;
         Ok(())
     }
 
@@ -1325,11 +1368,31 @@ impl Agent {
         let hooks = self.local.hooks().clone();
         let mut after = AfterToolsEvent::new(&mut self.local, run.invocation_state.clone(), message.clone())
             .with_invocation_context(Some(run.invocation_context.clone()));
-        hooks.invoke(&mut after).await?;
+        let after_result = hooks.invoke(&mut after).await;
         let end_turn = after.end_turn().clone();
         let record = AgentStreamEvent::from(&after);
         drop(after);
-        self.emit(run, record, false).await;
+        let after_tools_error = match after_result {
+            Ok(()) => {
+                self.emit(run, record, false).await;
+                None
+            }
+            Err(error) => {
+                if failure.is_none() && !interrupts.is_empty() {
+                    let interrupt_state = self.local.interrupt_state();
+                    for interrupt in &interrupts {
+                        interrupt_state.register_interrupt(interrupt);
+                    }
+                    interrupt_state.activate();
+                }
+                if failure.is_some() || !interrupts.is_empty() {
+                    return Err(error.into());
+                }
+                // Completed batch: defer the hook error until run_cycle persists both messages so a
+                // retry does not re-run tools with side effects.
+                Some(error)
+            }
+        };
         if let Some(error) = failure {
             return Err(Halt::Error(error));
         }
@@ -1340,6 +1403,7 @@ impl Agent {
             message,
             end_turn,
             skipped,
+            after_tools_error,
         })
     }
 
