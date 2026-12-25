@@ -95,6 +95,14 @@ export type InvocationState = Record<string, unknown>
  */
 export interface InvokeOptions {
   /**
+   * Identifies a request to deduplicate in the default concurrency mode. Omit or pass `null` to disable deduplication.
+   * Numbers and structured data such as arrays and plain objects compare by value. Custom class instances compare by identity.
+   * A matching retry shares the original result or error and ignores its own cancelSignal.
+   * Each successful caller receives the final result event.
+   */
+  idempotencyToken?: unknown
+
+  /**
    * Zod schema for structured output validation, overriding the constructor-provided schema for this invocation only.
    */
   structuredOutputSchema?: z.ZodSchema
