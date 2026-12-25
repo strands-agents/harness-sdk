@@ -15,7 +15,7 @@ import {
   UnknownBlock,
   type ContentBlock,
 } from '../../types/messages.js'
-import { CitationsBlock } from '../../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../../types/citations.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../../types/media.js'
 import { buildPreview } from '../../context-manager/methods/truncate.js'
 import { warnOnce } from '../../logging/warn-once.js'
@@ -77,6 +77,8 @@ const BLOCK_SAMPLES: { [K in ContentBlock['type']]: (char: string) => Extract<Co
         data: { type: 'server_tool_use', input: `s${char}` },
       },
     }),
+  searchResultBlock: (char) =>
+    new SearchResultBlock({ source: `s${char}`, title: `t${char}`, content: [{ text: `x${char}` }] }),
   unknownBlock: (char) => new UnknownBlock({ futureBlock: { text: `u${char}` } }),
 }
 

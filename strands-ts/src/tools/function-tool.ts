@@ -14,6 +14,7 @@ import {
   type ToolResultContentData,
 } from '../types/messages.js'
 import { DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
+import { SearchResultBlock } from '../types/citations.js'
 import { InterruptError } from '../interrupt.js'
 
 /**
@@ -357,7 +358,8 @@ export class FunctionTool extends Tool implements InvokableTool<unknown, JSONVal
       value instanceof ImageBlock ||
       value instanceof VideoBlock ||
       value instanceof DocumentBlock ||
-      value instanceof ToolReferenceBlock
+      value instanceof ToolReferenceBlock ||
+      value instanceof SearchResultBlock
     ) {
       return value
     }

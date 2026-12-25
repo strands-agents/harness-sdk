@@ -6,6 +6,7 @@ import { createMockContext } from '../../__fixtures__/tool-helpers.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import type { JSONValue } from '../../types/json.js'
 import { ToolReferenceBlock } from '../../types/messages.js'
+import { SearchResultBlock } from '../../types/citations.js'
 import type { ToolContext } from '../tool.js'
 
 /**
@@ -181,6 +182,20 @@ describe('tool', () => {
         const { result } = await collectGenerator(myTool.stream(createContext({})))
 
         expect(result.content).toEqual([new ToolReferenceBlock({ name: 'shell' })])
+      })
+
+      it('keeps a returned search result as search result content', async () => {
+        const searchResult = new SearchResultBlock({ source: 'kb', title: 'Returns', content: [{ text: '14 days' }] })
+        const myTool = tool({
+          name: 'search',
+          description: 'Returns a search result',
+          inputSchema: z.object({}),
+          callback: () => searchResult,
+        })
+
+        const { result } = await collectGenerator(myTool.stream(createContext({})))
+
+        expect(result.content).toEqual([searchResult])
       })
 
       it('streams promise callback result', async () => {

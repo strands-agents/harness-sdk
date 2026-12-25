@@ -21,10 +21,10 @@ import {
   ToolReferenceBlock,
   UnknownBlock,
 } from '../../types/messages.js'
-import type { SystemContentBlock } from '../../types/messages.js'
+import type { MessageData, SystemContentBlock } from '../../types/messages.js'
 import { TextBlock, GuardContentBlock, CachePointBlock, InjectedBlock } from '../../types/messages.js'
 import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/media.js'
-import { CitationsBlock } from '../../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../../types/citations.js'
 import type { StreamOptions } from '../model.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
 import { anyTrackingId, thinkingHistory } from '../../__fixtures__/message-helpers.js'
@@ -6590,6 +6590,57 @@ describe('BedrockModel', () => {
         location: { documentPage: { documentIndex: 0, start: 1, end: 2 } },
         sourceContent: [{ text: 'page source' }],
         title: 'letter',
+      })
+    })
+  })
+
+  describe('search result blocks', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+    const searchResultData = {
+      source: 'https://example.com/returns',
+      title: 'Returns',
+      content: [{ text: 'Opened items: 14 days.' }],
+    }
+
+    describe.each([
+      ['a user message', (block: object) => [block]],
+      ['a tool result', (block: object) => [{ toolResult: { toolUseId: 't1', status: 'success', content: [block] } }]],
+    ])('in %s', (_position, userContent) => {
+      describe.each([
+        ['with citations', { citations: { enabled: true } }],
+        ['without citations', {}],
+      ])('%s', (_label, citations) => {
+        const expected = userContent({ searchResult: { ...searchResultData, ...citations } })
+
+        it('sends a block passed in as data', () => {
+          const message = Message.fromMessageData({
+            role: 'user',
+            content: userContent({ searchResult: { ...searchResultData, ...citations } }),
+          } as MessageData)
+
+          collectIterator(new BedrockModel({ includeToolResultStatus: true }).stream([message]))
+
+          expect(mockConverseStreamCommand.mock.lastCall![0].messages![0]!.content).toStrictEqual(expected)
+        })
+
+        it('sends only the fields Bedrock accepts when restored from saved data', () => {
+          const saved = {
+            ...searchResultData,
+            content: [{ text: 'Opened items: 14 days.', extraField: 'should be removed' }],
+            metadata: { score: 0.9 },
+            ...('citations' in citations && { citations: { ...citations.citations, extraField: 'should be removed' } }),
+          }
+          const message = Message.fromJSON({
+            role: 'user',
+            content: userContent({ searchResult: saved }),
+          } as MessageData)
+
+          collectIterator(new BedrockModel({ includeToolResultStatus: true }).stream([message]))
+
+          const block = message.content[0]!
+          expect(block.type === 'toolResultBlock' ? block.content[0] : block).toBeInstanceOf(SearchResultBlock)
+          expect(mockConverseStreamCommand.mock.lastCall![0].messages![0]!.content).toStrictEqual(expected)
+        })
       })
     })
   })

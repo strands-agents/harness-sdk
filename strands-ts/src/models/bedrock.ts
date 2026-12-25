@@ -39,6 +39,7 @@ import {
   type VideoSource as BedrockVideoSource,
   type DocumentBlock as BedrockDocumentBlock,
   type DocumentSource as BedrockDocumentSource,
+  type SearchResultBlock as BedrockSearchResultBlock,
   type SystemContentBlock,
   AudioFormat,
   ImageFormat,
@@ -78,7 +79,7 @@ import {
 import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
 import type { AudioSource, ImageSource, VideoSource, DocumentBlock, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
-import type { Citation, CitationLocation, CitationsBlockData } from '../types/citations.js'
+import type { Citation, CitationLocation, CitationsBlockData, SearchResultBlock } from '../types/citations.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
 import {
   ContextWindowOverflowError,
@@ -2077,6 +2078,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
               ]
             case 'documentBlock':
               return [{ document: this._formatDocument(content) }]
+            case 'searchResultBlock':
+              return [{ searchResult: this._formatSearchResult(content) }]
           }
         })
 
@@ -2145,6 +2148,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       case 'documentBlock':
         return { document: this._formatDocument(block) }
+
+      case 'searchResultBlock':
+        return { searchResult: this._formatSearchResult(block) }
 
       case 'citationsBlock':
         return {
@@ -2238,6 +2244,16 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       default:
         throw new Error('Invalid media source')
+    }
+  }
+
+  // https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_SearchResultBlock.html
+  private _formatSearchResult(block: SearchResultBlock): BedrockSearchResultBlock {
+    return {
+      source: block.source,
+      title: block.title,
+      content: block.content.map((item) => ({ text: item.text })),
+      ...(block.citations !== undefined && { citations: { enabled: block.citations.enabled } }),
     }
   }
 
