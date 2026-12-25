@@ -30,6 +30,7 @@ import {
   removeMessages,
   repairAlternation,
   archiveRemoved,
+  withPairs,
 } from '../../message-trimming.js'
 import { BaseOffloadStrategy, currentTurnOpener, openerMessagesBefore } from './base.js'
 import type { OffloadConditions } from './conditions.js'
@@ -94,8 +95,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const removable = await this._removableMessages(context)
     if (removable.length === 0) return false
 
-    const end = this._serverSideEnd(context, model, removable)
-    if (end !== undefined) return this._summarizeServerSide(context, model, removable, end)
+    const serverSide = this._serverSideSelection(context, model, removable)
+    if (serverSide) return this._summarizeServerSide(context, model, serverSide.removable, serverSide.end)
 
     const opener = currentTurnOpener(context.messages)
     const keep = opener === undefined ? undefined : context.messages[opener]
@@ -133,20 +134,27 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
   }
 
   /**
-   * The end of the opening messages a server-side summary replaces, or undefined when this pass summarizes
-   * client-side instead.
+   * The removable messages and end of the opening run a server-side summary replaces.
+   * Returns undefined when this pass summarizes client-side.
    *
    * A `blockThreshold` selects messages by size, which a block covering the conversation's start can't honour. The
    * mismatch is in the configuration rather than the history, so it reads the same on every pass and is warned
    * about once.
    */
-  private _serverSideEnd(context: ContextState, model: Model, removable: Message[]): number | undefined {
+  private _serverSideSelection(
+    context: ContextState,
+    model: Model,
+    removable: Message[]
+  ): { removable: Message[]; end: number } | undefined {
     if (!this._canReplayServerSide(model, context.agent.model)) return undefined
     if (this._conditions.blockThreshold !== undefined) {
       this._warnServerSideSkip(context, model)
       return undefined
     }
-    return serverSideEnd(context.messages, model, removable)
+    const eligible = withPairs(context.messages, removable)
+    const end = serverSideEnd(context.messages, model, eligible)
+    if (end !== undefined) return { removable: eligible, end }
+    return undefined
   }
 
   private _warnServerSideSkip(context: ContextState, model: Model): void {
