@@ -219,6 +219,12 @@ interface AgentTraceState {
 }
 
 /**
+ * What a sensitive attribute is exported as when the redaction policy does not allow it.
+ * @internal
+ */
+export const REDACTED_VALUE = '[REDACTED]'
+
+/**
  * Manages both OpenTelemetry spans and local execution traces for agent operations.
  *
  * OTel spans are exported to external observability backends (Jaeger, X-Ray, etc.)
@@ -312,6 +318,22 @@ export class Tracer {
    */
   private readonly _useLatestInvocationTokens: boolean
 
+  /**
+   * Whether message content is redacted from exported spans.
+   *
+   * Enabled by a `gen_ai_unredacted_attributes=<allowlist>` token in
+   * `OTEL_SEMCONV_STABILITY_OPT_IN`. The allowlist is `;`-separated and holds exact canonical
+   * attribute names or prefixes with a trailing `*`; every sensitive attribute not on it is
+   * exported as `[REDACTED]`. The policy covers `gen_ai.input.messages`,
+   * `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments` and
+   * `gen_ai.tool.call.result`, and applies under both conventions and in both the span-event
+   * and span-attribute paths, keyed by the canonical name even where the emitted field key
+   * differs (legacy `content`/`message`). An empty allowlist redacts everything sensitive.
+   */
+  private readonly _redactionEnabled: boolean
+  private readonly _unredactedExact: Set<string>
+  private readonly _unredactedGlobs: string[]
+
   /** In-memory execution trace state, collected independently of OTEL. */
   private readonly _traceState: AgentTraceState = { traces: [] }
 
@@ -340,6 +362,12 @@ export class Tracer {
     if (this._usageOnModelSpansOnly && this._useLatestInvocationTokens) {
       logger.warn('gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set')
     }
+
+    const unredactedToken = [...optInValues].find((value) => value.startsWith('gen_ai_unredacted_attributes='))
+    this._redactionEnabled = unredactedToken !== undefined
+    ;[this._unredactedExact, this._unredactedGlobs] = Tracer._compileUnredactedPatterns(
+      unredactedToken?.slice('gen_ai_unredacted_attributes='.length) ?? ''
+    )
 
     this._tracer = getOtelTracer()
   }
@@ -391,7 +419,10 @@ export class Tracer {
       }
 
       if (systemPrompt !== undefined) {
-        attributes['system_prompt'] = JSON.stringify(systemPrompt, jsonReplacer)
+        attributes['system_prompt'] = this._redact(
+          'gen_ai.system_instructions',
+          JSON.stringify(systemPrompt, jsonReplacer)
+        )
       }
 
       const mergedAttributes = { ...attributes, ...this._traceAttributes, ...traceAttributes }
@@ -563,19 +594,25 @@ export class Tracer {
         // The execute_tool span convention records tool inputs in the dedicated
         // gen_ai.tool.call.arguments span attribute (Opt-In), which spec-compliant
         // consumers read on tool spans.
-        span.setAttribute('gen_ai.tool.call.arguments', JSON.stringify(tool.input, jsonReplacer))
+        span.setAttribute(
+          'gen_ai.tool.call.arguments',
+          this._redact('gen_ai.tool.call.arguments', JSON.stringify(tool.input, jsonReplacer))
+        )
         this._addEvent(
           span,
           'gen_ai.client.inference.operation.details',
           {
-            'gen_ai.input.messages': JSON.stringify(
-              [
-                {
-                  role: 'tool',
-                  parts: [{ type: 'tool_call', name: tool.name, id: tool.toolUseId, arguments: tool.input }],
-                },
-              ],
-              jsonReplacer
+            'gen_ai.input.messages': this._redact(
+              'gen_ai.input.messages',
+              JSON.stringify(
+                [
+                  {
+                    role: 'tool',
+                    parts: [{ type: 'tool_call', name: tool.name, id: tool.toolUseId, arguments: tool.input }],
+                  },
+                ],
+                jsonReplacer
+              )
             ),
           },
           this._spanAttributesOnly
@@ -583,7 +620,7 @@ export class Tracer {
       } else {
         this._addEvent(span, 'gen_ai.tool.message', {
           role: 'tool',
-          content: JSON.stringify(tool.input, jsonReplacer),
+          content: this._redact('gen_ai.input.messages', JSON.stringify(tool.input, jsonReplacer)),
           id: tool.toolUseId,
         })
       }
@@ -625,27 +662,33 @@ export class Tracer {
           // consumers read on tool spans. The spec scopes the attribute to successful
           // executions; failures are captured in the span status instead.
           if (statusStr !== 'error') {
-            attributes['gen_ai.tool.call.result'] = JSON.stringify(toolResult.content, jsonReplacer)
+            attributes['gen_ai.tool.call.result'] = this._redact(
+              'gen_ai.tool.call.result',
+              JSON.stringify(toolResult.content, jsonReplacer)
+            )
           }
           this._addEvent(
             span,
             'gen_ai.client.inference.operation.details',
             {
-              'gen_ai.output.messages': JSON.stringify(
-                [
-                  {
-                    role: 'tool',
-                    parts: [{ type: 'tool_call_response', id: toolResult.toolUseId, response: toolResult.content }],
-                  },
-                ],
-                jsonReplacer
+              'gen_ai.output.messages': this._redact(
+                'gen_ai.output.messages',
+                JSON.stringify(
+                  [
+                    {
+                      role: 'tool',
+                      parts: [{ type: 'tool_call_response', id: toolResult.toolUseId, response: toolResult.content }],
+                    },
+                  ],
+                  jsonReplacer
+                )
               ),
             },
             this._spanAttributesOnly
           )
         } else {
           this._addEvent(span, 'gen_ai.choice', {
-            message: JSON.stringify(toolResult.content, jsonReplacer),
+            message: this._redact('gen_ai.output.messages', JSON.stringify(toolResult.content, jsonReplacer)),
             id: toolResult.toolUseId,
           })
         }
@@ -674,7 +717,10 @@ export class Tracer {
         'gen_ai.agent.id': orchestratorId,
         name: spanName,
       }
-      if (input) attributes['gen_ai.agent.input'] = JSON.stringify(input, jsonReplacer)
+      if (input) {
+        // The orchestrator input carries user task content, so it is policied as input messages.
+        attributes['gen_ai.agent.input'] = this._redact('gen_ai.input.messages', JSON.stringify(input, jsonReplacer))
+      }
 
       const mergedAttributes = { ...attributes, ...this._traceAttributes, ...traceAttributes }
       const span = this._startSpan({ name: spanName, attributes: mergedAttributes, spanKind: SpanKind.INTERNAL })
@@ -1206,14 +1252,15 @@ export class Tracer {
           span,
           'gen_ai.client.inference.operation.details',
           {
-            'gen_ai.input.messages': JSON.stringify(inputMessages, jsonReplacer),
+            'gen_ai.input.messages': this._redact('gen_ai.input.messages', JSON.stringify(inputMessages, jsonReplacer)),
           },
           this._spanAttributesOnly
         )
       } else {
         for (const message of messages) {
+          const redactKey = message.role === 'assistant' ? 'gen_ai.output.messages' : 'gen_ai.input.messages'
           this._addEvent(span, this._getEventNameForMessage(message), {
-            content: JSON.stringify(message.content, jsonReplacer),
+            content: this._redact(redactKey, JSON.stringify(message.content, jsonReplacer)),
           })
         }
       }
@@ -1296,15 +1343,21 @@ export class Tracer {
           span,
           'gen_ai.client.inference.operation.details',
           {
-            'gen_ai.output.messages': JSON.stringify(
-              [{ role: 'assistant', parts: [{ type: 'text', content: messageText }], finish_reason: finishReason }],
-              jsonReplacer
+            'gen_ai.output.messages': this._redact(
+              'gen_ai.output.messages',
+              JSON.stringify(
+                [{ role: 'assistant', parts: [{ type: 'text', content: messageText }], finish_reason: finishReason }],
+                jsonReplacer
+              )
             ),
           },
           this._spanAttributesOnly
         )
       } else {
-        this._addEvent(span, 'gen_ai.choice', { message: messageText, finish_reason: finishReason })
+        this._addEvent(span, 'gen_ai.choice', {
+          message: this._redact('gen_ai.output.messages', messageText),
+          finish_reason: finishReason,
+        })
       }
     } catch (err) {
       logger.warn(`error=<${err}> | failed to add response event`)
@@ -1323,15 +1376,18 @@ export class Tracer {
           span,
           'gen_ai.client.inference.operation.details',
           {
-            'gen_ai.output.messages': JSON.stringify(
-              [
-                {
-                  role: message.role,
-                  parts: Tracer._mapContentBlocksToOtelParts(message.content),
-                  finish_reason: finishReason,
-                },
-              ],
-              jsonReplacer
+            'gen_ai.output.messages': this._redact(
+              'gen_ai.output.messages',
+              JSON.stringify(
+                [
+                  {
+                    role: message.role,
+                    parts: Tracer._mapContentBlocksToOtelParts(message.content),
+                    finish_reason: finishReason,
+                  },
+                ],
+                jsonReplacer
+              )
             ),
           },
           this._spanAttributesOnly
@@ -1339,7 +1395,10 @@ export class Tracer {
       } else {
         this._addEvent(span, 'gen_ai.choice', {
           finish_reason: finishReason,
-          message: JSON.stringify(Tracer._mapContentBlocksToStableFormat(message.content), jsonReplacer),
+          message: this._redact(
+            'gen_ai.output.messages',
+            JSON.stringify(Tracer._mapContentBlocksToStableFormat(message.content), jsonReplacer)
+          ),
         })
       }
     } catch (err) {
@@ -1358,6 +1417,44 @@ export class Tracer {
         .map((value) => value.trim())
         .filter((value) => value.length > 0)
     )
+  }
+
+  /**
+   * Split an unredacted-attributes allowlist into exact names and glob prefixes.
+   *
+   * Globs are limited to a single trailing `*` (e.g. `gen_ai.output.*`). Empty entries are
+   * ignored, which is how a bare `gen_ai_unredacted_attributes=` resolves to "redact everything
+   * sensitive".
+   */
+  private static _compileUnredactedPatterns(value: string): [Set<string>, string[]] {
+    const exact = new Set<string>()
+    const globs: string[] = []
+    for (const raw of value.split(';')) {
+      const entry = raw.trim()
+      if (!entry) continue
+      if (entry.endsWith('*')) {
+        globs.push(entry.slice(0, -1))
+      } else {
+        exact.add(entry)
+      }
+    }
+    return [exact, globs]
+  }
+
+  /** Whether the policy allows this canonical attribute to be exported as-is. */
+  private _isAttributeUnredacted(attributeName: string): boolean {
+    if (!this._redactionEnabled) return true
+    if (this._unredactedExact.has(attributeName)) return true
+    return this._unredactedGlobs.some((prefix) => attributeName.startsWith(prefix))
+  }
+
+  /**
+   * Apply the redaction policy to one sensitive value. `attributeName` is the canonical
+   * semantic name used for the policy lookup, which can differ from the emitted field key
+   * under legacy conventions, so allowlist entries are independent of the convention in use.
+   */
+  private _redact(attributeName: string, value: string): string {
+    return this._isAttributeUnredacted(attributeName) ? value : REDACTED_VALUE
   }
 
   /**
@@ -1394,7 +1491,7 @@ export class Tracer {
         span,
         'gen_ai.client.inference.operation.details',
         {
-          'gen_ai.system_instructions': JSON.stringify(parts, jsonReplacer),
+          'gen_ai.system_instructions': this._redact('gen_ai.system_instructions', JSON.stringify(parts, jsonReplacer)),
         },
         this._spanAttributesOnly
       )
@@ -1402,7 +1499,7 @@ export class Tracer {
       // Normalize string prompts to an array of text blocks for consistent format
       const blocks = typeof systemPrompt === 'string' ? [{ text: systemPrompt }] : systemPrompt
       this._addEvent(span, 'gen_ai.system.message', {
-        content: JSON.stringify(blocks, jsonReplacer),
+        content: this._redact('gen_ai.system_instructions', JSON.stringify(blocks, jsonReplacer)),
       })
     }
   }
