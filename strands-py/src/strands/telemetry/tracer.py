@@ -502,13 +502,15 @@ class Tracer:
 
         prompt_tokens = _total_prompt_tokens(usage)
         attributes: dict[str, AttributeValue] = {
-            "gen_ai.usage.prompt_tokens": prompt_tokens,
             "gen_ai.usage.input_tokens": prompt_tokens,
-            "gen_ai.usage.completion_tokens": usage["outputTokens"],
             "gen_ai.usage.output_tokens": usage["outputTokens"],
             "gen_ai.usage.total_tokens": usage["totalTokens"],
             "gen_ai.response.finish_reasons": [str(stop_reason)],
         }
+        # Deprecated names, dual-emitted unless opted into the latest conventions
+        if not self.use_latest_genai_conventions:
+            attributes["gen_ai.usage.prompt_tokens"] = prompt_tokens
+            attributes["gen_ai.usage.completion_tokens"] = usage["outputTokens"]
 
         # Add optional attributes if they have values
         self._add_optional_usage_and_metrics_attributes(attributes, usage, metrics)
@@ -907,8 +909,6 @@ class Tracer:
                 prompt_tokens = _total_prompt_tokens(usage)
                 attributes.update(
                     {
-                        "gen_ai.usage.prompt_tokens": prompt_tokens,
-                        "gen_ai.usage.completion_tokens": usage["outputTokens"],
                         "gen_ai.usage.input_tokens": prompt_tokens,
                         "gen_ai.usage.output_tokens": usage["outputTokens"],
                         "gen_ai.usage.total_tokens": usage["totalTokens"],
@@ -916,10 +916,12 @@ class Tracer:
                         "gen_ai.usage.cache_creation.input_tokens": usage.get("cacheWriteInputTokens", 0),
                     }
                 )
-                # Deprecated pre-semconv name, dual-emitted unless opted into the latest conventions
+                # Deprecated names, dual-emitted unless opted into the latest conventions
                 if not self.use_latest_genai_conventions:
                     attributes.update(
                         {
+                            "gen_ai.usage.prompt_tokens": prompt_tokens,
+                            "gen_ai.usage.completion_tokens": usage["outputTokens"],
                             "gen_ai.usage.cache_read_input_tokens": usage.get("cacheReadInputTokens", 0),
                             "gen_ai.usage.cache_write_input_tokens": usage.get("cacheWriteInputTokens", 0),
                         }

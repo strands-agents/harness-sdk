@@ -486,7 +486,7 @@ describe('Tracer', () => {
       expect(mockSpan.getAttributeValue('gen_ai.usage.cache_read_input_tokens')).toBe(5848)
     })
 
-    it('suppresses the deprecated cache aliases when opted into the latest conventions', () => {
+    it('suppresses the deprecated token aliases when opted into the latest conventions', () => {
       vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
       const tracer = new Tracer()
       const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
@@ -501,8 +501,12 @@ describe('Tracer', () => {
         },
       })
 
+      expect(mockSpan.getAttributeValue('gen_ai.usage.input_tokens')).toBe(10)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.output_tokens')).toBe(4)
       expect(mockSpan.getAttributeValue('gen_ai.usage.cache_read.input_tokens')).toBe(5848)
       expect(mockSpan.getAttributeValue('gen_ai.usage.cache_creation.input_tokens')).toBe(3)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.prompt_tokens')).toBeUndefined()
+      expect(mockSpan.getAttributeValue('gen_ai.usage.completion_tokens')).toBeUndefined()
       expect(mockSpan.getAttributeValue('gen_ai.usage.cache_read_input_tokens')).toBeUndefined()
       expect(mockSpan.getAttributeValue('gen_ai.usage.cache_write_input_tokens')).toBeUndefined()
     })
