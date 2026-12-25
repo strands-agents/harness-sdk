@@ -86,7 +86,20 @@ async def test_extracts_a_json_array_even_when_wrapped_in_prose_or_a_code_fence(
 
 
 @pytest.mark.asyncio
-async def test_preserves_entry_metadata():
+async def test_extracts_the_array_when_prose_contains_other_brackets():
+    model = MockedModelProvider([_assistant_text('From the [user] messages:\n[{"content": "fact"}]')])
+    extractor = ModelExtractor(model=model)
+
+    entries = await extractor.extract([_user_turn("something")])
+
+    assert entries == [ExtractionResult(content="fact")]
+
+    model = MockedModelProvider([_assistant_text('[{"content": "fact"}]\nI skipped small talk [greetings].')])
+    extractor = ModelExtractor(model=model)
+
+    entries = await extractor.extract([_user_turn("something")])
+
+    assert entries == [ExtractionResult(content="fact")]
     model = MockedModelProvider([_assistant_text('[{"content": "fact", "metadata": {"topic": "pref"}}]')])
     extractor = ModelExtractor(model=model)
 

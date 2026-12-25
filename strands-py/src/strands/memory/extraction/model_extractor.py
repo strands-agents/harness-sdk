@@ -128,12 +128,27 @@ def _render_message(message: Message) -> str:
 
 
 def _extract_json_array(text: str) -> str | None:
-    """Extract the substring from the first ``[`` to the last ``]``, or None if absent."""
-    start = text.find("[")
-    end = text.rfind("]")
-    if start == -1 or end == -1 or end < start:
-        return None
-    return text[start : end + 1]
+    """Extract a JSON array substring from a ``[`` to a matching ``]``, or None if absent.
+
+    The model can wrap the array in prose that itself contains brackets, so every
+    bracket-delimited window is tried (earliest start, widest span first) and the
+    first window that parses wins.
+    """
+    starts = [index for index, char in enumerate(text) if char == "["]
+    ends = [index for index, char in enumerate(text) if char == "]"]
+    for start in starts:
+        for end in reversed(ends):
+            if end < start:
+                continue
+            candidate = text[start : end + 1]
+            if candidate.count("[") != candidate.count("]"):
+                continue
+            try:
+                json.loads(candidate)
+            except ValueError:
+                continue
+            return candidate
+    return None
 
 
 def _parse_entries(text: str, model_name: str) -> list[ExtractionResult]:
