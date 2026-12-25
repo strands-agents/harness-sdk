@@ -102,7 +102,7 @@ pub fn build_shell_env_prefix(env: Option<&[(String, String)]>) -> Result<String
 ///         let name = self.name.clone();
 ///         let command = command.to_owned();
 ///         Box::pin(futures::stream::once(async move {
-///             let script = format!("cd {} && {}{command}", shell_quote(&cwd), prefix?);
+///             let script = format!("cd {} && {{ {}{command}\n}}", shell_quote(&cwd), prefix?);
 ///             let output = tokio::process::Command::new("docker")
 ///                 .args(["exec", &name, "sh", "-c", &script])
 ///                 .stdin(Stdio::null())
