@@ -335,6 +335,43 @@ class TestRemovedMessages:
         assert result["content"] == [{"text": "\n---\n[user]"}, {"text": "watch"}, {"text": "[video omitted]"}]
 
 
+class TestFieldRefRetrieval:
+    """Split-out fields retrieve as raw text, so pattern/line_range index real lines (#4741)."""
+
+    OUTPUT = "\n".join(f"line {i}" for i in range(1, 2001))
+
+    @staticmethod
+    async def _archive_tool_result(archive, payload):
+        message = Message(
+            role="user",
+            content=[
+                ContentBlock(
+                    toolResult={"toolUseId": "tu", "status": "success", "content": [{"text": json.dumps(payload)}]}
+                )
+            ],
+        )
+        await archive.store_message(message)
+
+    @pytest.mark.asyncio
+    async def test_full_read_and_search_of_a_field(self, archive):
+        await self._archive_tool_result(archive, {"output": self.OUTPUT, "error": "", "exit_code": 0})
+
+        full = await _invoke(archive, {"reference": "fields/tu_0/output"})
+        assert _text(full) == self.OUTPUT
+        found = await _invoke(archive, {"reference": "fields/tu_0/output", "pattern": "^line 861$"})
+        assert "> 861| line 861" in _text(found)
+        span = await _invoke(archive, {"reference": "fields/tu_0/output", "line_range": {"start": 861, "end": 862}})
+        assert _text(span) == "[Lines 861-862 of 2000]\n\n  861| line 861\n  862| line 862"
+
+    @pytest.mark.asyncio
+    async def test_a_field_ref_is_not_resolved_as_an_id(self, archive):
+        await self._archive_tool_result(archive, {"output": self.OUTPUT, "output_1": "other " * 1000})
+
+        result = await _invoke(archive, {"reference": "fields/tu_0/output"})
+
+        assert _text(result) == self.OUTPUT
+
+
 class TestInvalidLineRange:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("line_range", [{"end": 2}, {"start": "abc", "end": 2}])

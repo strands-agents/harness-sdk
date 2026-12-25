@@ -87,7 +87,8 @@ export class TruncateStrategy extends BaseOffloadStrategy {
     archiveRef: string | undefined
   ): Promise<ContentBlock | null> {
     if (block instanceof ToolResultBlock) {
-      const truncated = truncateToolResultBlock(block, this._truncateConfig)
+      // Large strings are previewed under their field refs only when the archive holds them there.
+      const truncated = truncateToolResultBlock(block, this._truncateConfig, archiveRef !== undefined)
       if (!truncated) return null
       logger.debug(`toolUseId=<${block.toolUseId}>, tokens=<${tokens}> | truncated tool result`)
       return block.with({ content: [this._placeholder(truncated.preview, archiveRef, tokens), ...truncated.kept] })

@@ -7,9 +7,18 @@
 import { JsonBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import type { ToolResultContent } from '../../types/messages.js'
 import { formatTruncated, isOffloaded } from '../placeholder.js'
+import { splitLargeStrings } from '../split.js'
 
 const DEFAULT_PREVIEW_TOKENS = 1000
 const CHARS_PER_TOKEN = 4
+
+/**
+ * Strings at least this long are archived as their own raw-text entry; shorter ones fit in a default preview anyway.
+ * The preview splits at the same constant so every field ref it shows exists in the archive.
+ *
+ * @internal
+ */
+export const SPLIT_THRESHOLD_CHARS = DEFAULT_PREVIEW_TOKENS * CHARS_PER_TOKEN
 
 /**
  * Configuration for the truncate method.
@@ -94,14 +103,31 @@ export interface TruncatedToolResult {
 
 /**
  * Splits a tool result into a preview of its text and JSON items and the items kept as they are.
+ * With `split`, large strings are previewed after the items, under the field refs the archive stores them at, and
+ * those refs are listed at the end so they survive head/tail elision.
  *
  * @returns The split result, or `null` when nothing would be truncated.
  */
-export function truncateToolResultBlock(block: ToolResultBlock, config?: TruncateConfig): TruncatedToolResult | null {
+export function truncateToolResultBlock(
+  block: ToolResultBlock,
+  config?: TruncateConfig,
+  split = false
+): TruncatedToolResult | null {
   const textual: string[] = []
+  const bodies: string[] = []
+  const fieldRefs: string[] = []
   const kept: ToolResultContent[] = []
 
-  for (const content of block.content) {
+  for (const [index, item] of block.content.entries()) {
+    let content = item
+    if (split && !isOffloaded(content)) {
+      const { parent, fields } = splitLargeStrings(content, `${block.toolUseId}_${index}`, SPLIT_THRESHOLD_CHARS)
+      content = parent
+      for (const [ref, text] of Object.entries(fields)) {
+        fieldRefs.push(ref)
+        bodies.push(`[${ref}]\n${text}`)
+      }
+    }
     if (content instanceof TextBlock && !isOffloaded(content)) {
       textual.push(content.text)
     } else if (content instanceof JsonBlock) {
@@ -115,10 +141,11 @@ export function truncateToolResultBlock(block: ToolResultBlock, config?: Truncat
     return null
   }
 
-  const fullText = textual.join('\n')
+  const fullText = [...textual, ...bodies].join('\n')
   const preview = buildPreview(fullText, textual.length, config)
+  if (preview === fullText) return null
 
-  return preview === fullText ? null : { preview, kept }
+  return { preview: fieldRefs.length > 0 ? `${preview}\n\n[refs: ${fieldRefs.join(', ')}]` : preview, kept }
 }
 
 /**
