@@ -13,8 +13,8 @@ use crate::types::StopReason;
 use crate::types::{
     AgentMetadata, CachePointBlock, ContentBlock, DocumentBlock, DocumentFormat, DocumentSource, GuardContentBlock,
     GuardContentImage, GuardContentText, GuardImageFormat, GuardQualifier, ImageBlock, ImageDetail, ImageFormat,
-    ImageSource, Role, SystemContentBlock, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
-    VideoBlock, VideoFormat, VideoSource,
+    ImageSource, Role, S3Location, SystemContentBlock, ToolChoice, ToolResultBlock, ToolResultContent, ToolSpec,
+    ToolUseBlock, UnknownBlock, VideoBlock, VideoFormat, VideoSource,
 };
 use crate::{ContextWindowOverflowError, ModelThrottledError};
 
@@ -1269,6 +1269,16 @@ mod media_blocks {
     }
 
     #[tokio::test]
+    async fn appends_the_format_extension_to_a_bare_document_name() {
+        let document = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1, 2, 3]));
+        let messages = vec![user(vec![document.into()])];
+        assert_eq!(
+            sent_messages(request(messages)).await[0]["content"][0],
+            json!({"type": "file", "file": {"file_data": "data:application/pdf;base64,AQID", "filename": "report.pdf"}})
+        );
+    }
+
+    #[tokio::test]
     async fn converts_text_and_content_document_sources_to_text_parts() {
         let (logs, _guard) = record_logs();
         let text_document = DocumentBlock::new("a.txt", DocumentFormat::Txt, DocumentSource::Text("plain".to_owned()));
@@ -1325,18 +1335,123 @@ mod media_blocks {
         );
     }
 
+    // Guards against a PDF returned by a tool being dropped from the request (#5961).
     #[tokio::test]
-    async fn skips_document_block_in_tool_result_with_warning() {
+    async fn moves_pdf_document_from_tool_result_into_separate_user_message() {
         let (logs, _guard) = record_logs();
-        let document = DocumentBlock::new("doc.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
-        let result = ToolResultBlock::success("tool-1", vec!["result".into(), document.into()]);
+        let document = DocumentBlock::new(
+            "report",
+            DocumentFormat::Pdf,
+            DocumentSource::Bytes(b"%PDF-1.4".to_vec()),
+        );
+        let result = ToolResultBlock::success("tool-1", vec!["Summary".into(), document.into()]);
         let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
-        assert_eq!(messages[0]["content"], "result");
+        assert_eq!(
+            messages,
+            json!([
+                {"role": "tool", "tool_call_id": "tool-1", "content": "Summary"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0xLjQ=", "filename": "report.pdf"}}
+                    ]
+                }
+            ])
+        );
         assert!(
-            logs.text().contains("documents not supported in openai tool results"),
+            logs.text()
+                .contains("tool_call_id=<tool-1> | moving documents from tool result to separate user message for openai compatibility"),
             "{}",
             logs.text()
         );
+    }
+
+    #[tokio::test]
+    async fn injects_placeholder_text_when_tool_result_contains_pdf_or_image_and_pdf() {
+        struct Case {
+            name: &'static str,
+            content: Vec<ToolResultContent>,
+            placeholder: &'static str,
+            part_types: &'static [&'static str],
+            expected_log: &'static str,
+        }
+        let cases = [
+            Case {
+                name: "only a pdf",
+                content: vec![DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1])).into()],
+                placeholder: "Tool successfully returned a document. The document is being provided in the following user message.",
+                part_types: &["file"],
+                expected_log: "moving documents from tool result",
+            },
+            Case {
+                name: "an image and a pdf",
+                content: vec![
+                    png(&[1]).into(),
+                    DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1])).into(),
+                ],
+                placeholder: "Tool successfully returned an image. The image is being provided in the following user message.\n\
+                 Tool successfully returned a document. The document is being provided in the following user message.",
+                part_types: &["image_url", "file"],
+                expected_log: "moving documents and images from tool result",
+            },
+        ];
+        for case in cases {
+            let (logs, _guard) = record_logs();
+            let result = ToolResultBlock::success("tool-1", case.content);
+            let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
+            assert_eq!(messages[0]["content"], case.placeholder, "{}", case.name);
+            let actual_types: Vec<&str> = messages[1]["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(actual_types, case.part_types, "{}", case.name);
+            assert!(
+                logs.text().contains(case.expected_log),
+                "{}: {}",
+                case.name,
+                logs.text()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn skips_non_pdf_or_non_byte_document_in_tool_result_with_warning() {
+        let cases = [
+            (
+                "a non-pdf document",
+                DocumentBlock::new("notes", DocumentFormat::Txt, DocumentSource::Bytes(b"hi".to_vec())),
+                "format=<txt>, source_type=<documentSourceBytes>",
+            ),
+            (
+                "a pdf without bytes",
+                DocumentBlock::new(
+                    "report",
+                    DocumentFormat::Pdf,
+                    DocumentSource::Location(S3Location::new("s3://bucket/report.pdf")),
+                ),
+                "format=<pdf>, source_type=<documentSourceS3Location>",
+            ),
+        ];
+        for (name, document, expected_fields) in cases {
+            let (logs, _guard) = record_logs();
+            let result = ToolResultBlock::success("tool-1", vec!["result".into(), document.into()]);
+            let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
+            assert_eq!(
+                messages,
+                json!([{"role": "tool", "tool_call_id": "tool-1", "content": "result"}]),
+                "{name}"
+            );
+            assert!(
+                logs.text().contains(expected_fields)
+                    && logs
+                        .text()
+                        .contains("only pdf byte documents are supported in openai tool results, skipping"),
+                "{name}: {}",
+                logs.text()
+            );
+        }
     }
 
     #[tokio::test]
@@ -1546,6 +1661,17 @@ mod error_handling {
         assert_eq!(throttled.message, "429 Request too large for gpt-5.4 on tokens per min");
         let source = throttled.source.as_ref().unwrap().downcast_ref::<HttpError>().unwrap();
         assert_eq!(source.status_code(), Some(429));
+    }
+
+    #[tokio::test]
+    async fn preserves_original_error_as_cause_in_context_window_overflow_error() {
+        let error = error_for(|| status_error(400, "Context length exceeded", Some("context_length_exceeded"))).await;
+        let Error::ContextWindowOverflow(overflow) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(overflow.message, "400 Context length exceeded");
+        let source = overflow.source.as_ref().unwrap().downcast_ref::<HttpError>().unwrap();
+        assert_eq!(source.status_code(), Some(400));
     }
 
     #[tokio::test]

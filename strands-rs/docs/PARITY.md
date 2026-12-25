@@ -9,8 +9,8 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4635 (4587 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5659 |
+| Ported cases | 4651 (4603 unit, 48 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -126,7 +126,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/models/__tests__/model.test.ts`
 
 - Rust tests: `strands/src/models/model/tests.rs`
-- Ported / total: 83 / 94
+- Ported / total: 87 / 94
 - Gaps:
   - `it.each` tables are one Rust test each, looping over the rows.
   - Object-identity and `Object.isFrozen` assertions are dropped (Rust values).
@@ -140,14 +140,11 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `latest_user_index`.
   - Not ported yet: "resets tool-use state after malformed tool input and still surfaces parse error on endTurn" and
     "resets tool-use state after malformed tool input before a subsequent valid tool-use block"
-    ([#6436](https://github.com/strands-agents/harness-sdk/pull/6436)), the four "when signed reasoning blocks share a
-    content block index" cases of [#6081](https://github.com/strands-agents/harness-sdk/pull/6081) ("keeps each block
-    and its signature distinct $name", "starts a new block on $name and passes every delta through", "yields the
-    finished block before the delta that starts the next one", "leaves a pending tool use intact"), "aggregates a
-    server tool delta into a ServerToolBlock, and keeps the provider data of a tool use" (Rust has no
-    `ServerToolBlock`), and the four summary cases of [#7084](https://github.com/strands-agents/harness-sdk/pull/7084)
-    ("asks again without the tool specs and never runs the tool", "drops the deferred tools from the retry", "keeps the
-    first reply when the retry fails", "returns an empty summary when the retry calls a tool too")
+    ([#6436](https://github.com/strands-agents/harness-sdk/pull/6436)), "aggregates a server tool delta into a
+    ServerToolBlock, and keeps the provider data of a tool use" (Rust has no `ServerToolBlock`), and the four summary
+    cases of [#7084](https://github.com/strands-agents/harness-sdk/pull/7084) ("asks again without the tool specs and
+    never runs the tool", "drops the deferred tools from the retry", "keeps the first reply when the retry fails",
+    "returns an empty summary when the retry calls a tool too")
 
 ### `src/models/__tests__/model-info.test.ts`
 
@@ -224,7 +221,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/bedrock/tests/` (`config`, `format`, `stream`, `cache`, `guardrail`, `count_tokens`,
   `transport`), `strands/src/models/thinking_binding.rs`
-- Ported / total: 327 / 357
+- Ported / total: 328 / 357
 - Gaps:
   - The TS suite mocks `client.send`; Rust swaps in a crate-internal `BedrockTransport` that records the Converse JSON
     and replays Converse JSON chunks (bytes as base64), and checks the real AWS SDK path against a local HTTP responder
@@ -264,10 +261,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     kept on a content filter error, the content filter exception frame through the real SDK transport
     (`bedrock/tests/transport.rs`), non-object json sent as text for Nova instead of wrapped, and `additional_args`
     overriding `request_metadata` and the option set through the model builder (`bedrock/tests/config.rs`).
-  - Not ported yet: "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with
-    their own signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
-    ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
-    ModelThrottledError or ModelNetworkError".
+  - Not ported yet: "sends both blocks with their own signatures on the next request", "maps request-level
+    ThrottlingException in non-streaming mode to ModelThrottledError", "maps mid-stream connection failure to
+    ModelNetworkError", "does not misclassify $label as ModelThrottledError or ModelNetworkError".
   - Not ported yet, the GPT-5.6+ cache point cases of [#6548](https://github.com/strands-agents/harness-sdk/pull/6548):
     "caches the system prompt and the prompt that started a tool loop but not the tool definitions: %s", "keeps per-call
     text after a tool result out of the cached prefix", "drops every configured TTL and warns", "warns that an explicit
@@ -1235,7 +1231,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/anthropic/tests.rs`, `anthropic/tests/{formatting,caching,server_tools,summary}.rs`,
   `anthropic/bedrock.rs`, `anthropic/tests/deferred_tools.rs`
-- Ported / total: 212 / 247
+- Ported / total: 216 / 247
 - Gaps:
   - Not ported: "uses provided client instance", "throws when a provided client is combined with $name" and "accepts a
     provided client with an empty clientConfig" (no public client injection), "disables caching for an unknown
@@ -1255,22 +1251,21 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `maps_a_mid_stream_overloaded_error_to_model_throttled_error` in `anthropic/tests/http.rs`).
   - Rust adds JPEG/GIF/WebP media types, text documents from bytes, S3 image skipping, `ModelNetworkError` for transport
     failures, unsupported citation locations the serialized top-level key order (`sends_top_level_keys_in_ts_order`),
-    `params`/`anthropic_tools` validation, and end-to-end tests on the real HTTP client against a local server
-    (`anthropic/tests/http.rs`: paths, headers, `ANTHROPIC_BASE_URL`/`ANTHROPIC_CUSTOM_HEADERS`, trimmed environment
-    values, invalid header values and base URLs, redacted `Debug`, SSE, a dropped stream closing its connection, a
-    truncated message, retries, error mapping, count tokens, compaction).
+    `params`/`anthropic_tools` validation, `ContextWindowOverflowError` provider-error source preservation
+    ([#6152](https://github.com/strands-agents/harness-sdk/pull/6152)), and end-to-end tests on the real HTTP client
+    against a local server (`anthropic/tests/http.rs`: paths, headers, `ANTHROPIC_BASE_URL`/`ANTHROPIC_CUSTOM_HEADERS`,
+    trimmed environment values, invalid header values and base URLs, redacted `Debug`, SSE, a dropped stream closing its
+    connection, a truncated message, retries, error mapping, count tokens, compaction).
   - Not ported yet: "defers credential resolution to the SDK when none is set" (Rust still fails construction without a
     credential, `throws_error_when_no_api_key_is_available`), the User-Agent cases of
     [#1751](https://github.com/strands-agents/harness-sdk/pull/1751) ("adds Strands to the SDK User-Agent and keeps the
     other default headers", "keeps a User-Agent set in clientConfig.defaultHeaders", "keeps a User-Agent set in
-    ANTHROPIC_CUSTOM_HEADERS"), the `params.max_tokens` cases ("treats a null params.max_tokens as unset", "reports
-    params.max_tokens added through updateConfig", "uses params.max_tokens when the model info has no output limit",
-    "getConfig reports params.max_tokens, the value sent (%o)"), "keeps drop_block on when the retry fails after
-    streaming", the cancellation cases of [#3993](https://github.com/strands-agents/harness-sdk/pull/3993) ("passes the
-    cancellation signal to the stream request", "omits request options entirely without betas or a cancellation
-    signal", "merges betas and the cancellation signal into one request options object", "passes the cancellation
-    signal to the compaction request (#3992)", "stops on a cancel during compaction instead of reporting a failure
-    (#3992)") and "drops stale thinking in the compaction request after a binding error".
+    ANTHROPIC_CUSTOM_HEADERS"), "keeps drop_block on when the retry fails after streaming", the cancellation cases of
+    [#3993](https://github.com/strands-agents/harness-sdk/pull/3993) ("passes the cancellation signal to the stream
+    request", "omits request options entirely without betas or a cancellation signal", "merges betas and the cancellation
+    signal into one request options object", "passes the cancellation signal to the compaction request (#3992)", "stops
+    on a cancel during compaction instead of reporting a failure (#3992)") and "drops stale thinking in the compaction
+    request after a binding error".
   - Not ported yet, the tool search cases of [#6404](https://github.com/strands-agents/harness-sdk/pull/6404): "counts
     the tools and system prompt a request with tool search sends", "sends the provider's tool search in place of
     search_tools, and lists the deferred tools after the system prompt cache point", "sends the listing as the system
@@ -1314,7 +1309,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/models/openai/__tests__/chat.test.ts`
 
 - Rust tests: `strands/src/models/openai/tests.rs`, `openai/tests/{chat,http}.rs`
-- Ported / total: 96 / 112
+- Ported / total: 100 / 112
 - Gaps:
   - Not ported: "keeps the class of a rejection that comes from another copy of the openai package" (one error type, no
     package copies), "keeps the stream_options default when params sets it to undefined" (a JSON object has no
@@ -1328,22 +1323,19 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `joins_json_tool_results_and_converts_reasoning_to_text`, and "keeps text streamed before tool_calls" is
     `keeps_text_and_every_complete_parallel_tool_call`.
   - Rust adds a tool call that repeats its id and name, calls that reuse an index with a new id, penalties and forced
-    tool choices, text and content document sources, reasoning-to-text, usage without a stop event, and timeouts as
-    `ModelNetworkError`.
+    tool choices, text and content document sources, reasoning-to-text, usage without a stop event, timeouts as
+    `ModelNetworkError`, and `ContextWindowOverflowError` provider-error source preservation
+    ([#6152](https://github.com/strands-agents/harness-sdk/pull/6152)).
   - Not ported yet: the inline tool streaming cases of [#6979](https://github.com/strands-agents/harness-sdk/pull/6979)
     ("yields tool input deltas while the turn is in flight", "buffers tool fragments when the opening fragment has no
     identity", "closes the tool block when the stream ends without finish_reason", "replays buffered parallel tool calls
     when the stream ends without finish_reason", "holds text that arrives while a tool block is open until the block
-    closes"; Rust buffers tool calls until the finish chunk), "appends the format extension to a bare document name"
-    ([#6193](https://github.com/strands-agents/harness-sdk/pull/6193)), and the tool-result document cases of
-    [#6977](https://github.com/strands-agents/harness-sdk/pull/6977) ("moves pdf document from tool result into separate
-    user message", "injects placeholder text when tool result contains $name", "skips $name in tool result with
-    warning"; Rust still skips every document in a tool result, `skips_document_block_in_tool_result_with_warning`)
+    closes"; Rust buffers tool calls until the finish chunk)
 
 ### `src/models/openai/__tests__/responses.test.ts`
 
-- Rust tests: `strands/src/models/openai/tests.rs`, `openai/tests/responses.rs`
-- Ported / total: 91 / 116
+- Rust tests: `strands/src/models/openai/tests.rs`, `openai/tests/responses.rs`, `openai/formatting.rs`
+- Ported / total: 94 / 116
 - Gaps:
   - Not ported: the three injected-client constructor cases (one is "throws when a provided client is combined with
     $name"; no client option) and "resolves stateful once per stream" (the stream reads one config snapshot by
@@ -1351,12 +1343,12 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The stateless reasoning replay `it.each` tables loop in one test each.
   - The image detail cases are `formats_image_block_with_detail_in_user_message` and
     `sends_image_detail_in_tool_result_output_only_when_set`.
+  - The non-document-format filename table runs in `openai/formatting.rs`
+    (`sends_filename_for_a_document_with_non_document_format`), since `DocumentFormat` is a closed enum.
   - Rust adds system prompt blocks to `instructions`, missing function call item ids, unsupported annotations and
-    sources, and the reasoning-history warning.
-  - Not ported yet: "serializes JSON tool result content into the output string", and the document filename cases of
-    [#6193](https://github.com/strands-agents/harness-sdk/pull/6193) ("appends the format extension to a bare document
-    name in a tool result", "sends filename $expected for a user document named $name", "sends filename $expected for a
-    document named $name with non-document format $format").
+    sources, the reasoning-history warning, and `ContextWindowOverflowError` provider-error source preservation
+    ([#6152](https://github.com/strands-agents/harness-sdk/pull/6152)).
+  - Not ported yet: "serializes JSON tool result content into the output string".
   - Not ported yet, the tool search cases of [#6404](https://github.com/strands-agents/harness-sdk/pull/6404): "defers
     tools natively only through %s", "sends the provider's tool search in place of search_tools, each deferred function
     with defer_loading", "keeps a tool search the caller put in params, and adds no other, %s", "sends search_tools as

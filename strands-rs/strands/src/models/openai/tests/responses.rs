@@ -526,6 +526,46 @@ mod request_formatting {
     }
 
     #[tokio::test]
+    async fn appends_the_format_extension_to_a_bare_document_name_in_a_tool_result() {
+        let document = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let result = ToolResultBlock::success("doc_tool", vec![document.into()]);
+        let body = run_messages(vec![Message::user("read"), user(vec![result.into()])]).await;
+        assert_eq!(
+            find(&body, "function_call_output")["output"],
+            json!([{"type": "input_file", "file_data": "data:application/pdf;base64,AQ==", "filename": "report.pdf"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_filename_for_a_user_document_named() {
+        let cases = [
+            ("report", DocumentFormat::Pdf, "application/pdf", "report.pdf"),
+            ("report.pdf", DocumentFormat::Pdf, "application/pdf", "report.pdf"),
+            ("REPORT.PDF", DocumentFormat::Pdf, "application/pdf", "REPORT.PDF"),
+            ("notes.v2", DocumentFormat::Txt, "text/plain", "notes.v2.txt"),
+            ("report.pdf", DocumentFormat::Txt, "text/plain", "report.pdf"),
+            ("chart.png", DocumentFormat::Pdf, "application/pdf", "chart.png.pdf"),
+            ("deck.pptx", DocumentFormat::Txt, "text/plain", "deck.pptx"),
+        ];
+        for (name, format, mime, expected) in cases {
+            let document = DocumentBlock::new(name, format, DocumentSource::Bytes(vec![1, 2, 3]));
+            let body = run_messages(vec![user(vec![document.into()])]).await;
+            assert_eq!(
+                body["input"][0],
+                json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "input_file",
+                        "file_data": format!("data:{mime};base64,AQID"),
+                        "filename": expected,
+                    }]
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn keeps_tool_result_output_as_a_plain_string_when_only_text_is_present() {
         let result = ToolResultBlock::success("text_tool", vec!["pong".into()]);
         let body = run_messages(vec![Message::user("ping"), user(vec![result.into()])]).await;
@@ -1161,6 +1201,11 @@ mod error_mapping {
         }}})]);
         let error = collect_error(&responses_model(&client), x()).await;
         assert!(matches!(error, Error::ContextWindowOverflow(_)), "{error:?}");
+        let source = std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<super::super::super::responses::ResponsesStreamError>()
+            .unwrap();
+        assert_eq!(source.code.as_deref(), Some("invalid_prompt"));
     }
 
     #[tokio::test]
@@ -1197,6 +1242,11 @@ mod error_mapping {
         });
         let error = collect_error(&responses_model(&client), x()).await;
         assert!(matches!(error, Error::ContextWindowOverflow(_)), "{error:?}");
+        let source = std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<HttpError>()
+            .unwrap();
+        assert_eq!(source.status_code(), Some(400));
     }
 
     #[tokio::test]
