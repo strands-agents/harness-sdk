@@ -971,19 +971,25 @@ impl Aggregator {
         } else {
             serde_json::from_str(&self.tool_input)
         };
-        let input = match input {
-            Ok(input) => input,
+        let (input, parsed) = match input {
+            Ok(input) => (input, true),
             Err(error) => {
                 tracing::error!("error=<{error}> | unable to parse tool input JSON");
                 self.parse_error = Some(error);
-                return None;
+                (JsonValue::Object(serde_json::Map::new()), false)
             }
         };
         let mut block = ToolUseBlock::new(name, tool_use_id, input);
         if !signature.is_empty() {
             block = block.with_reasoning_signature(signature);
         }
-        Some(ContentBlock::ToolUse(block))
+        let block = ContentBlock::ToolUse(block);
+        if !parsed {
+            // Kept only for the maxTokens partial message; any other stop reason fails on `parse_error`.
+            self.blocks.push(block);
+            return None;
+        }
+        Some(block)
     }
 
     fn finish_citations(&mut self) -> ContentBlock {
@@ -1023,11 +1029,7 @@ impl Aggregator {
             });
         }
         if stop_reason == StopReason::MaxTokens {
-            return Err(MaxTokensError::new(
-                "Model reached maximum token limit. This is an unrecoverable state that requires intervention.",
-                message,
-            )
-            .into());
+            return Err(MaxTokensError::new("Model reached maximum token limit.", message).into());
         }
         if let Some(parse_error) = self.parse_error {
             return Err(ModelError::new("unable to parse tool input JSON")

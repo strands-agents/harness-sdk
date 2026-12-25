@@ -1026,10 +1026,28 @@ impl Agent {
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
-                    return Err(Halt::from(error.unwrap_or_else(|| Error::other("model call failed"))));
+                    let error = error.unwrap_or_else(|| Error::other("model call failed"));
+                    self.recover_max_tokens_message(run, &error).await?;
+                    return Err(Halt::from(error));
                 }
             }
         }
+    }
+
+    /// Keeps a truncated response in history so the agent can be invoked again to continue.
+    /// Its tool uses cannot be trusted, so each is replaced with explanatory text rather than
+    /// leaving an unmatched tool use in history. An empty partial message is not appended.
+    async fn recover_max_tokens_message(&mut self, run: &Run<'_>, error: &Error) -> Result<()> {
+        let Error::MaxTokens(error) = error else {
+            return Ok(());
+        };
+        if error.partial_message.content.is_empty() {
+            return Ok(());
+        }
+        tracing::info!("handling maxTokens stop reason - replacing all tool uses with error messages");
+        let mut recovered = (*error.partial_message).clone();
+        recovered.content = recovered.content.into_iter().map(replace_truncated_tool_use).collect();
+        self.append_message(run, recovered).await
     }
 
     /// The model the router chose for this invocation, once its opening selection ran.
@@ -1674,6 +1692,22 @@ fn end_turn_content(end_turn: EndTurn) -> Option<Vec<ContentBlock>> {
         EndTurn::Content(content) if !content.is_empty() => Some(content),
         _ => None,
     }
+}
+
+/// Replaces a tool use from a maxTokens-truncated response with text explaining it was cut off.
+fn replace_truncated_tool_use(block: ContentBlock) -> ContentBlock {
+    let ContentBlock::ToolUse(tool_use) = block else {
+        return block;
+    };
+    let name = if tool_use.name.is_empty() {
+        "<unknown>"
+    } else {
+        tool_use.name.as_str()
+    };
+    tracing::warn!("tool_name=<{name}> | replacing with error message due to maxTokens truncation");
+    ContentBlock::text(format!(
+        "The selected tool {name}'s tool use was incomplete due to maximum token limits being reached."
+    ))
 }
 
 /// Turns a reply that stops for tool use but has no tool use block into an [`EmptyToolUseError`].
