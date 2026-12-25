@@ -514,6 +514,7 @@ class MCPClient(ToolProvider):
         self._background_thread_session: ClientSession | None = None
         self._background_thread_event_loop: AbstractEventLoop | None = None
         self._loaded_tools: list[MCPAgentTool] | None = None
+        self._tools_listed = False
         self._tool_provider_started = False
         self.server_instructions: str | None = None
         self._consumers: set[Any] = set()
@@ -847,6 +848,7 @@ class MCPClient(ToolProvider):
         self._session_lost = False
         if not self._rebuilding:
             self._loaded_tools = None
+            self._tools_listed = False
             self._tool_provider_started = False
             self._connection_failed = False
             self._consumers = set()
@@ -898,14 +900,12 @@ class MCPClient(ToolProvider):
             )
 
         list_tools_response: ListToolsResult = self._invoke_on_background_thread(_list_tools_async()).result()
+        self._tools_listed = True
         self._log_debug_with_thread("received %d tools from MCP server", len(list_tools_response.tools))
+        self._cache_tool_task_support(list_tools_response.tools)
 
         mcp_tools = []
         for tool in list_tools_response.tools:
-            if self._is_tasks_enabled():
-                # Cache taskSupport for task-augmented execution decisions
-                self._tool_task_support_cache[tool.name] = task_support(tool) or "forbidden"
-
             # Apply prefix if specified
             if effective_prefix:
                 prefixed_name = f"{effective_prefix}_{tool.name}"
@@ -1815,14 +1815,17 @@ class MCPClient(ToolProvider):
                     self._log_debug_with_thread("session initialized successfully")
                     # Store server instructions from the handshake for Host applications
                     self.server_instructions = instructions
-                    # Store the session for use while we await the close event
-                    self._background_thread_session = session
 
                     # Capabilities are exchanged during the handshake, so this is available now
                     self._server_task_capable = server_task_capable(caps)
                     self._log_debug_with_thread(
                         "server_task_capable=<%s> | cached server task capability", self._server_task_capable
                     )
+
+                    await self._repopulate_session_tools_on_reconnect(session)
+                    # Publish the session after its tool cache is warm so concurrent callers
+                    # wait for repopulation before dispatching tool calls.
+                    self._background_thread_session = session
 
                     async with AsyncExitStack() as session_scope:
                         if self._refresh_enabled():
@@ -1909,6 +1912,32 @@ class MCPClient(ToolProvider):
                     return
         finally:
             self._tools_refresh_in_progress = False
+
+    def _cache_tool_task_support(self, tools: Sequence[Any]) -> None:
+        """Cache per-tool taskSupport metadata when MCP tasks are enabled."""
+        if not self._is_tasks_enabled():
+            return
+        for tool in tools:
+            self._tool_task_support_cache[tool.name] = task_support(tool) or "forbidden"
+
+    async def _list_all_tool_pages(self, session: ClientSession) -> None:
+        """Paginate session.list_tools to warm ClientSession's tool cache across every page."""
+        pagination_token: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            list_tools_response = await session.list_tools(params=_pagination_params(pagination_token))
+            self._cache_tool_task_support(list_tools_response.tools)
+            pagination_token = next_cursor(list_tools_response)
+            if not pagination_token or pagination_token in seen_cursors:
+                return
+            seen_cursors.add(pagination_token)
+
+    async def _repopulate_session_tools_on_reconnect(self, session: ClientSession) -> None:
+        """Re-list all tool pages on a rebuilt session within the remaining startup timeout."""
+        if not self._rebuilding or not self._tools_listed:
+            return
+        remaining = max(self._startup_deadline - time.monotonic(), 0.0)
+        await asyncio.wait_for(self._list_all_tool_pages(session), timeout=remaining)
 
     def _refresh_loaded_tools(self) -> None:
         """Re-list every tool and invoke the change callback.
