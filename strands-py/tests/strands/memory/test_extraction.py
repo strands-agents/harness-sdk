@@ -654,6 +654,74 @@ def test_background_save_finishes_before_a_sync_entry_point_returns():
 # --------------------------------------------------------------------------- #
 
 
+class _StoreAbort(BaseException):
+    """An error outside the ``Exception`` hierarchy."""
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), _StoreAbort("boom")])
+@pytest.mark.asyncio
+async def test_interrupted_save_is_retried_with_the_next_one(error):
+    store = _make_store("a", ExtractionConfig(trigger=_trigger()), sink="add_messages")
+    store.add_messages.side_effect = [error, None]
+    coordinator = _coordinator(store)
+
+    coordinator.record(_user_msg("one"))
+    coordinator.schedule(store)
+    await asyncio.sleep(0)  # let the save start and get interrupted
+    coordinator.record(_user_msg("two"))
+    await coordinator.flush()
+
+    # The save queued behind the interrupted one still runs, and picks its message up again.
+    assert _saved_texts(store.add_messages) == ["one", "one", "two"]
+
+
+@pytest.mark.asyncio
+async def test_failed_save_is_retried_when_another_store_finished_first():
+    slow = _make_store("slow", ExtractionConfig(trigger=_trigger()), sink="add_messages")
+    fast = _make_store("fast", ExtractionConfig(trigger=_trigger()), sink="add_messages")
+    fast_saved = asyncio.Event()
+    fast.add_messages.side_effect = lambda *_: fast_saved.set()
+
+    async def fail_after_fast_store(*_):
+        await fast_saved.wait()
+        await asyncio.sleep(0)
+        raise RuntimeError("boom")
+
+    slow.add_messages.side_effect = fail_after_fast_store
+    coordinator = _coordinator(slow, fast)
+    coordinator.record(_user_msg("one"))
+    await coordinator.flush()
+
+    slow.add_messages.side_effect = None
+    slow.add_messages.reset_mock()
+    await coordinator.flush()
+
+    assert _saved_texts(slow.add_messages) == ["one"]
+
+
+def test_save_cut_off_by_a_closing_event_loop_is_retried_on_the_next_loop():
+    store = _make_store("a", ExtractionConfig(trigger=_trigger()), sink="add_messages")
+    saved: list[str] = []
+
+    async def add_messages(messages, context):
+        await asyncio.sleep(0.01)
+        saved.extend(message["content"][0]["text"] for message in messages)
+
+    store.add_messages.side_effect = add_messages
+    coordinator = _coordinator(store)
+
+    async def turn(text):
+        coordinator.record(_user_msg(text))
+        coordinator.schedule(store)
+        await asyncio.sleep(0)  # let the save start; asyncio.run() then cancels it
+
+    asyncio.run(turn("one"))
+    asyncio.run(turn("two"))
+    asyncio.run(coordinator.flush())
+
+    assert saved == ["one", "two"]
+
+
 @pytest.mark.asyncio
 async def test_add_messages_passes_sequence_numbers_aligned_with_the_filtered_batch():
     store = _make_store("s", ExtractionConfig(trigger=_trigger()), sink="add_messages")
