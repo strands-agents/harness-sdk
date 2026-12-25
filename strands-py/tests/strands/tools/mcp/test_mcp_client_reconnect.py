@@ -2,10 +2,13 @@
 
 import asyncio
 import gc
+import json
 import logging
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -16,7 +19,7 @@ from mcp.types import CallToolResult as MCPCallToolResult
 from mcp.types import TextContent as MCPTextContent
 from mcp.types import Tool as MCPTool
 
-from strands.tools.mcp import MCPClient, mcp_client
+from strands.tools.mcp import MCPClient, _compat, mcp_client
 from strands.types.exceptions import MCPClientInitializationError
 
 from .conftest import make_mcp_error
@@ -825,3 +828,222 @@ def test_stop_from_the_background_thread_fails_instead_of_deadlocking(mock_trans
         with pytest.raises(RuntimeError, match="its own background thread"):
             future.result(timeout=5)
     client.stop(None, None, None)
+
+
+@pytest.mark.parametrize("call_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("initial_listing", ["list_tools_sync", "load_tools"])
+def test_reconnect_relists_all_tool_pages_before_retrying_call(
+    mock_transport, mock_session, call_async, initial_listing
+):
+    """Reconnect repopulates the rebuilt session across every tool page before retrying a call (#7528)."""
+    events: list[tuple[str, str | None]] = []
+    pages = {
+        None: ListToolsResult(
+            tools=[MCPTool(name="tool_on_page_1", description="p1", inputSchema={"type": "object"})],
+            nextCursor="page-2",
+        ),
+        "page-2": ListToolsResult(
+            tools=[MCPTool(name="tool_on_page_2", description="p2", inputSchema={"type": "object"})],
+        ),
+    }
+
+    async def list_tools(*, params=None):
+        cursor = params.cursor if params is not None else None
+        events.append(("list_tools", cursor))
+        return pages[cursor]
+
+    async def call_tool(name, arguments=None, *args, **kwargs):
+        events.append(("call_tool", name))
+        return _ok_result()
+
+    mock_session.list_tools.side_effect = list_tools
+    mock_session.call_tool.side_effect = call_tool
+
+    client = MCPClient(mock_transport["transport_callable"], auto_reconnect=True)
+    if initial_listing == "load_tools":
+        client.add_consumer("agent-1")
+        tools = asyncio.run(client.load_tools())
+        assert [tool.tool_name for tool in tools] == ["tool_on_page_1", "tool_on_page_2"]
+    else:
+        client.start()
+        first_page = client.list_tools_sync()
+        second_page = client.list_tools_sync(first_page.pagination_token)
+        assert [tool.tool_name for tool in first_page] == ["tool_on_page_1"]
+        assert [tool.tool_name for tool in second_page] == ["tool_on_page_2"]
+
+    events.clear()
+    _drop_session(client, RuntimeError("connection dropped"))
+
+    if call_async:
+        tru_result = asyncio.run(client.call_tool_async(tool_use_id="tu-1", name="tool_on_page_2", arguments={}))
+    else:
+        tru_result = client.call_tool_sync(tool_use_id="tu-1", name="tool_on_page_2", arguments={})
+
+    exp_result = _success("tu-1")
+    assert tru_result == exp_result
+    assert events == [
+        ("list_tools", None),
+        ("list_tools", "page-2"),
+        ("call_tool", "tool_on_page_2"),
+    ]
+
+    # A second reconnect still repopulates every page without losing the listing state.
+    events.clear()
+    _drop_session(client, RuntimeError("connection dropped again"))
+    tru_second = client.call_tool_sync(tool_use_id="tu-2", name="tool_on_page_2", arguments={})
+    assert tru_second == _success("tu-2")
+    assert events == [
+        ("list_tools", None),
+        ("list_tools", "page-2"),
+        ("call_tool", "tool_on_page_2"),
+    ]
+
+    if initial_listing == "load_tools":
+        assert asyncio.run(client.load_tools()) is tools
+        client.remove_consumer("agent-1")
+    else:
+        client.stop(None, None, None)
+
+
+def test_reconnect_stops_relisting_on_repeated_cursor(mock_transport, mock_session):
+    """Reconnect exits tool repopulation when a server repeats a pagination cursor (#7528)."""
+    cursors_seen: list[str | None] = []
+
+    async def list_tools(*, params=None):
+        cursor = params.cursor if params is not None else None
+        cursors_seen.append(cursor)
+        return ListToolsResult(
+            tools=[MCPTool(name="echo", description="echo", inputSchema={"type": "object"})],
+            nextCursor="stuck-cursor",
+        )
+
+    mock_session.list_tools.side_effect = list_tools
+    mock_session.call_tool.return_value = _ok_result()
+
+    with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+        client.list_tools_sync()
+        cursors_seen.clear()
+        _drop_session(client, RuntimeError("connection dropped"))
+        tru_result = _call(client)
+
+    assert tru_result == _success()
+    assert cursors_seen == [None, "stuck-cursor"]
+
+
+def test_reconnect_respects_startup_timeout_when_relisting_tools_hangs(mock_transport, mock_session, backoff_sleeps):
+    """Tool repopulation during reconnect shares startup_timeout and cannot hang stop() (#7528)."""
+    mock_session.list_tools.return_value = ListToolsResult(
+        tools=[MCPTool(name="echo", description="echo", inputSchema={"type": "object"})]
+    )
+    mock_session.call_tool.return_value = _ok_result()
+
+    client = MCPClient(mock_transport["transport_callable"], auto_reconnect=True, startup_timeout=0.1)
+    client.start()
+    client.list_tools_sync()
+    _drop_session(client)
+
+    async def hang_list_tools(*, params=None):
+        await asyncio.sleep(5)
+        return ListToolsResult(tools=[])
+
+    mock_session.list_tools.side_effect = hang_list_tools
+
+    tru_result = _call(client)
+
+    assert tru_result["status"] == "error"
+    assert backoff_sleeps == []
+    assert not client._is_session_active()
+    mock_session.call_tool.assert_not_called()
+
+
+@pytest.mark.skipif(not _compat.MCP_V2, reason="exercises mcp 2.x streamable_http_client with httpx2.MockTransport")
+def test_reconnect_populates_real_session_cache_across_paginated_tools():
+    """Paginated tool calls after auto_reconnect send no trailing tools/list and never re-run finished calls (#7528)."""
+    import httpx2
+    from mcp.client.streamable_http import streamable_http_client
+
+    pages = [["tool_on_page_1"], ["tool_on_page_2"]]
+    sessions: set[str] = set()
+    recorded_methods: list[str] = []
+    flags: set[str] = set()
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
+        message = json.loads(request.content)
+        method = message["method"]
+        params = message.get("params") or {}
+
+        def reply(status: int = 200, headers: dict[str, str] | None = None, **body: object) -> httpx2.Response:
+            return httpx2.Response(
+                status,
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": message.get("id"), **body},
+            )
+
+        if method == "server/discover":
+            return reply(400, error={"code": -32600, "message": "Unsupported protocol version"})
+        if method == "initialize":
+            session_id = uuid.uuid4().hex
+            sessions.add(session_id)
+            return reply(
+                headers={"mcp-session-id": session_id},
+                result={
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "fake", "version": "1"},
+                },
+            )
+        if request.headers.get("mcp-session-id") not in sessions:
+            return reply(404, error={"code": -32600, "message": "Session not found"})
+        if "id" not in message:
+            return httpx2.Response(202)
+        recorded_methods.append(method)
+        if method == "tools/list":
+            if "list_fails" in flags:
+                return httpx2.Response(500)
+            page = int(params.get("cursor", 0))
+            result: dict[str, object] = {
+                "tools": [{"name": name, "inputSchema": {"type": "object"}} for name in pages[page]]
+            }
+            if page + 1 < len(pages):
+                result["nextCursor"] = str(page + 1)
+            return reply(result=result)
+        if "session_ends_during_call" in flags:
+            flags.clear()
+            sessions.clear()
+        return reply(result={"content": [{"type": "text", "text": "ok"}]})
+
+    @asynccontextmanager
+    async def transport():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as http_client:
+            async with streamable_http_client("http://test/mcp", http_client=http_client) as streams:
+                yield streams
+
+    with MCPClient(transport, auto_reconnect=True) as client:
+        first_page = client.list_tools_sync()
+        client.list_tools_sync(first_page.pagination_token)
+
+        def call_and_record(name: str = "tool_on_page_2", flag: str | None = None) -> tuple[str, list[str]]:
+            recorded_methods.clear()
+            flags.clear()
+            if flag is not None:
+                flags.add(flag)
+            result = client.call_tool_sync("tu-1", name, {})
+            flags.clear()
+            return result["status"], list(recorded_methods)
+
+        assert call_and_record() == ("success", ["tools/call"])
+
+        # Drop the server session; the first call reconnects and repopulates both pages before calling the tool.
+        sessions.clear()
+        assert call_and_record() == ("success", ["tools/list", "tools/list", "tools/call"])
+
+        # Subsequent calls to page-2 and page-1 tools issue no tools/list at all.
+        assert call_and_record() == ("success", ["tools/call"])
+        assert call_and_record() == ("success", ["tools/call"])
+        assert call_and_record(name="tool_on_page_1") == ("success", ["tools/call"])
+
+        # A broken tools/list endpoint or a session ending mid-call cannot fail or duplicate the finished tool call.
+        assert call_and_record(flag="list_fails") == ("success", ["tools/call"])
+        assert call_and_record(flag="session_ends_during_call") == ("success", ["tools/call"])
