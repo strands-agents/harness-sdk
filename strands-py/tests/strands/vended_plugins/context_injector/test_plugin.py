@@ -252,6 +252,37 @@ def test_writes_into_a_message_once_so_a_retry_resends_the_same_request_even_whe
     assert renders == 1
 
 
+def test_renders_on_every_call_without_persisting_when_persist_in_history_is_false():
+    renders = 0
+
+    def render(context):
+        nonlocal renders
+        renders += 1
+        return f"<now>{renders}</now>"
+
+    model = MockedModelProvider([text_turn("ok")])
+    agent = Agent(
+        model=model,
+        callback_handler=None,
+        plugins=[ContextInjector(render, name="test", persist_in_history=False)],
+    )
+    requests = capture_requests(model, fail_first=True)
+
+    def retry(event: AfterModelCallEvent) -> None:
+        if event.exception:
+            event.retry = True
+
+    agent.hooks.add_callback(AfterModelCallEvent, retry)
+
+    agent("ask")
+
+    # The blocked call never reached the stored history, and the retry renders again for its own call.
+    assert agent.messages[0]["content"] == [{"text": "ask"}]
+    assert contents(requests[0])[-1] == [{"text": "ask"}, {"text": "\n\n<now>1</now>"}]
+    assert contents(requests[1])[-1] == [{"text": "ask"}, {"text": "\n\n<now>2</now>"}]
+    assert renders == 2
+
+
 def test_writes_nothing_when_another_hook_cancels_the_model_call():
     render = MagicMock(return_value="reminder")
     agent, _ = setup(MockedModelProvider([]), render)

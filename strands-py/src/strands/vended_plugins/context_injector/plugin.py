@@ -2,6 +2,8 @@
 
 This module provides the ContextInjector plugin, which writes just-in-time text into the latest
 user message before each model call, as an ``injected`` block that stays in the conversation.
+Pass ``persist_in_history=False`` to add the block to the model call only, leaving the
+conversation unchanged.
 
 Example:
     ```python
@@ -62,8 +64,10 @@ class ContextInjector(Plugin):
             surface: escape any attacker-influenced fields yourself. On a model that takes temporary
             messages it arrives as a system message, which the model ranks above the user, so never
             put content from outside the conversation (tool output, retrieved documents) in it.
-            Called at most once per user message: a retry or a resume sends the text it returned
-            the first time. A forced structured output call appends its own user message (unlike TS,
+            With ``persist_in_history=True`` (the default) it is called at most once per user
+            message: a retry or a resume sends the text it returned the first time. With
+            ``persist_in_history=False`` it is called again for every eligible model call,
+            including retries. A forced structured output call appends its own user message (unlike TS,
             which retries the same message), so the trigger fires again for it and a second block is
             written. A callback that raises fails open
             (injection is skipped, the model call proceeds).
@@ -75,6 +79,12 @@ class ContextInjector(Plugin):
             (``"userTurn"`` — default — or ``"everyTurn"``); a predicate over the
             ``InjectionContext`` is the escape hatch. A predicate that raises fails open
             (injection is skipped). Defaults to ``"userTurn"``.
+        persist_in_history: Whether the written blocks stay in the conversation. Defaults to
+            ``True``. When ``False``, each block is added only to the model call that rendered
+            it: the stored history (and session snapshots) are unchanged, and the render
+            callback runs again on a retry or resume of the same user message. Use this when
+            rendering must happen on every model call, for example a callback that schedules
+            work a durable runtime replays.
 
     Example:
         ```python
@@ -97,6 +107,7 @@ class ContextInjector(Plugin):
         *,
         name: str | None = None,
         trigger: InjectionTriggerPredicate | None = None,
+        persist_in_history: bool = True,
     ) -> None:
         """Initialize the ContextInjector plugin.
 
@@ -104,10 +115,13 @@ class ContextInjector(Plugin):
             render_content: Renders the text to write into the latest user message. Sync or async.
             name: Plugin name. Defaults to ``"strands:context-injector"``.
             trigger: When to inject. Defaults to ``"userTurn"``.
+            persist_in_history: Whether written blocks stay in the conversation. Defaults to ``True``;
+                when ``False``, blocks are added to the model call only and rendering repeats on retries.
         """
         self.name = name or _DEFAULT_NAME
         self._render_content = render_content
         self._trigger = _resolve_trigger(trigger)
+        self._persist_in_history = persist_in_history
         super().__init__()
 
     def init_agent(self, agent: Agent) -> None:
@@ -115,16 +129,19 @@ class ContextInjector(Plugin):
         agent.add_middleware(InvokeModelStage.Input, self._inject)
 
     async def _inject(self, context: InvokeModelContext) -> InvokeModelContext:
-        """Write the rendered text into the latest user message of the conversation and of this call.
+        """Write the rendered text into the latest user message of this call, and of the conversation too.
 
         It runs as model input, after hooks and background task results have added their messages, and the model has
-        not answered that message yet, so the stored history before it never changes. A message gets at most one block
-        from this injector, so a retry, a forced structured output call or a resume sends the same request again, also
-        after a session restore. Anything that skips leaves the conversation unchanged (fail open).
+        not answered that message yet, so the stored history before it never changes. With persistence, a message
+        gets at most one block from this injector, so a retry, a forced structured output call or a resume sends
+        the same request again, also after a session restore; without it, a retry renders again for its own call.
+        Anything that skips leaves the conversation unchanged (fail open).
         """
         history = context.agent.messages
         latest = history[-1] if history else None
-        if latest is None or latest["role"] != "user" or any(self._wrote(block) for block in latest["content"]):
+        if latest is None or latest["role"] != "user":
+            return context
+        if self._persist_in_history and any(self._wrote(block) for block in latest["content"]):
             return context
         index = _call_message_index(context.messages, latest.get("tracking_id"))
         if index < 0:
@@ -140,7 +157,8 @@ class ContextInjector(Plugin):
         block = ContentBlock(injected={"text": text, "source": self.name})
         # After the stored content, so text other middleware adds for this call only stays last.
         position = len(latest["content"])
-        history[-1] = _with_block(latest, block, position)
+        if self._persist_in_history:
+            history[-1] = _with_block(latest, block, position)
         messages = list(context.messages)
         messages[index] = _with_block(messages[index], copy.deepcopy(block), position)
         return replace(context, messages=messages)
