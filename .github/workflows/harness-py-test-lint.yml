@@ -14,18 +14,21 @@ on:
 
 jobs:
   unit-test:
-    name: Unit Tests - Python ${{ matrix.python-version }}${{ matrix.os == 'strands-agents_windows-latest_4-core' && ' (Windows)' || '' }}
+    name: Unit Tests - Python ${{ matrix.python-version }}${{ matrix.os == 'windows' && ' (Windows)' || '' }}
     permissions:
       contents: read
     strategy:
       matrix:
         # harness-py requires-python is >=3.10; cover each supported minor on Linux, plus the newest on Windows.
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-        os: [strands-agents_ubuntu-latest_4-core]
+        os: [ubuntu]
         include:
-          - { python-version: "3.13", os: strands-agents_windows-latest_4-core }
+          - { python-version: "3.13", os: windows }
       fail-fast: false
-    runs-on: ${{ matrix.os }}
+    runs-on:
+      - ${{ format(matrix.os == 'ubuntu' && 'codebuild-strands-agents-linux-{0}-{1}' || 'codebuild-strands-agents-{2}-{0}-{1}', github.run_id, github.run_attempt, matrix.os) }}
+      - ${{ github.job }}-${{ strategy.job-index }}-${{ matrix.os }}
+      - buildspec-override:true
     # Suite runs in ~3 min; 25 min caps a hung step instead of the 6-hour default.
     timeout-minutes: 25
     env:
@@ -64,7 +67,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 20
     permissions:
       contents: read

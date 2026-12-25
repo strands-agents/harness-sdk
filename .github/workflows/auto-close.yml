@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   auto-close:
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     strategy:
       matrix:
         include:
