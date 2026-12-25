@@ -76,7 +76,7 @@ impl Sandbox for NotASandboxLocalEnvironment {
             Ok(prefix) => prefix,
             Err(error) => return error_stream(error),
         };
-        let script = format!("cd {} && {prefix}{command}", shell_quote(&cwd));
+        let script = format!("cd {} && {{ {prefix}{command}\n}}", shell_quote(&cwd));
         let process_options = StreamProcessOptions {
             timeout: options.timeout,
             signal: options.signal,

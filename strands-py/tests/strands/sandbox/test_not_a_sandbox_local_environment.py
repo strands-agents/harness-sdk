@@ -61,6 +61,23 @@ async def test_execute_applies_env_option(sandbox):
     assert result.stdout == f"hi{EOL}"
 
 
+@pytest.mark.skipif(WINDOWS, reason="POSIX shell grouping applies to sh -c")
+@pytest.mark.asyncio
+async def test_execute_does_not_run_compound_command_when_cwd_is_missing(sandbox, tmp_path):
+    missing = str(tmp_path / "missing")
+    result = await sandbox.execute("echo ran; echo A=$A; pwd", cwd=missing, env={"A": "1"})
+    assert result.exit_code != 0
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(WINDOWS, reason="POSIX shell grouping applies to sh -c")
+@pytest.mark.asyncio
+async def test_execute_handles_trailing_shell_comment(sandbox, tmp_path):
+    result = await sandbox.execute("echo $GREETING # trailing comment", cwd=str(tmp_path), env={"GREETING": "hi"})
+    assert result.exit_code == 0
+    assert result.stdout == "hi\n"
+
+
 # ---- execute_code ----
 
 
