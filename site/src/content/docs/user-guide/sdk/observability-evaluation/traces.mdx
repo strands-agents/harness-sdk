@@ -186,7 +186,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT="http://collector.example.com:4318"
 export OTEL_EXPORTER_OTLP_HEADERS="key1=value1,key2=value2"
 
 # Opt into the latest OTEL semantic conventions, and send tool definitions as spans.
-# Setting gen_ai_latest_experimental also drops the deprecated token usage aliases
+# Setting gen_ai_latest_experimental also drops deprecated token usage aliases
 # (see Captured Attributes below).
 export OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental,gen_ai_tool_definitions"
 
@@ -328,7 +328,8 @@ For backward compatibility it also emits the older aliases
 `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`,
 `gen_ai.usage.cache_read_input_tokens` and `gen_ai.usage.cache_write_input_tokens`.
 Opting into the latest conventions with
-`OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental"` drops the aliases.
+`OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental"` drops the aliases. The Rust SDK
+still emits `gen_ai.usage.prompt_tokens` and `gen_ai.usage.completion_tokens` with that setting.
 :::
 
 :::note[Token usage across spans]
@@ -358,9 +359,9 @@ exception's class name.
 | `gen_ai.request.model`                     | Model ID used by the agent                                                                                                                                               |
 | `gen_ai.event.start_time`                  | When agent processing began                                                                                                                                              |
 | `gen_ai.event.end_time`                    | When agent processing completed                                                                                                                                          |
-| `gen_ai.usage.prompt_tokens`               | Deprecated alias for `gen_ai.usage.input_tokens`, omitted when `gen_ai_latest_experimental` is set                                                                       |
+| `gen_ai.usage.prompt_tokens`               | Deprecated alias for `gen_ai.usage.input_tokens`, omitted in Python and TypeScript when `gen_ai_latest_experimental` is set                                              |
 | `gen_ai.usage.input_tokens`                | Total prompt tokens the model processed. For providers that report cache tokens separately (such as Amazon Bedrock and Anthropic), this count includes the cached tokens |
-| `gen_ai.usage.completion_tokens`           | Deprecated alias for `gen_ai.usage.output_tokens`, omitted when `gen_ai_latest_experimental` is set                                                                      |
+| `gen_ai.usage.completion_tokens`           | Deprecated alias for `gen_ai.usage.output_tokens`, omitted in Python and TypeScript when `gen_ai_latest_experimental` is set                                             |
 | `gen_ai.usage.output_tokens`               | Total tokens used for completions                                                                                                                                        |
 | `gen_ai.usage.total_tokens`                | Total token usage                                                                                                                                                        |
 | `gen_ai.usage.cache_read.input_tokens`     | Number of input tokens read from cache (Note: Not all model providers support cache tokens. This defaults to 0 in that case)                                             |
@@ -393,9 +394,9 @@ exception's class name.
 | `gen_ai.event.end_time`                    | When model invocation completed                                                                                                                                          |
 | `gen_ai.choice`                            | Response from the model (may include tool calls)                                                                                                                         |
 | `gen_ai.response.finish_reasons`           | Why the model stopped generating, as a one-item array (e.g. `["end_turn"]`)                                                                                              |
-| `gen_ai.usage.prompt_tokens`               | Deprecated alias for `gen_ai.usage.input_tokens`, omitted when `gen_ai_latest_experimental` is set                                                                       |
+| `gen_ai.usage.prompt_tokens`               | Deprecated alias for `gen_ai.usage.input_tokens`, omitted in Python and TypeScript when `gen_ai_latest_experimental` is set                                              |
 | `gen_ai.usage.input_tokens`                | Total prompt tokens the model processed. For providers that report cache tokens separately (such as Amazon Bedrock and Anthropic), this count includes the cached tokens |
-| `gen_ai.usage.completion_tokens`           | Deprecated alias for `gen_ai.usage.output_tokens`, omitted when `gen_ai_latest_experimental` is set                                                                      |
+| `gen_ai.usage.completion_tokens`           | Deprecated alias for `gen_ai.usage.output_tokens`, omitted in Python and TypeScript when `gen_ai_latest_experimental` is set                                             |
 | `gen_ai.usage.output_tokens`               | Total tokens used for completions                                                                                                                                        |
 | `gen_ai.usage.total_tokens`                | Total token usage                                                                                                                                                        |
 | `gen_ai.usage.cache_read.input_tokens`     | Number of input tokens read from cache (Note: Not all model providers support cache tokens. This defaults to 0 in that case)                                             |
