@@ -2032,6 +2032,61 @@ async def test_graph_timeout_cleanup_on_exception():
 
 
 @pytest.mark.asyncio
+async def test_graph_node_timeout_preserves_timeout_error_raised_by_node():
+    """A TimeoutError raised inside a node is not reported as the node deadline (#7521).
+
+    On Python 3.11+ asyncio.TimeoutError is the builtin TimeoutError, so the deadline handler
+    used to catch it, replace it with a "timed out after <node_timeout>s" error and emit a
+    second node-stop event.
+    """
+    agent = create_mock_agent("timeout_error_agent", "unused")
+
+    async def timeout_error_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        raise TimeoutError("socket read failed")
+
+    agent.stream_async = Mock(side_effect=timeout_error_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(agent, "timeout_error_node")
+    builder.set_node_timeout(60.0)
+    graph = builder.build()
+
+    events = []
+    with pytest.raises(TimeoutError, match="socket read failed"):
+        async for event in graph.stream_async("Test node raising TimeoutError"):
+            events.append(event)
+
+    node_stop_events = [event for event in events if event.get("type") == "multiagent_node_stop"]
+    assert len(node_stop_events) == 1
+    node_result = node_stop_events[0]["node_result"]
+    assert isinstance(node_result.result, TimeoutError)
+    assert str(node_result.result) == "socket read failed"
+    assert node_result.execution_time < 60_000
+
+
+@pytest.mark.asyncio
+async def test_graph_node_timeout_still_reports_deadline():
+    """A node that exceeds node_timeout is still reported as timed out."""
+    agent = create_mock_agent("slow_agent", "unused")
+
+    async def slow_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        await asyncio.sleep(5.0)
+        yield {"result": agent.return_value}
+
+    agent.stream_async = Mock(side_effect=slow_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(agent, "slow_node")
+    builder.set_node_timeout(0.1)
+    graph = builder.build()
+
+    with pytest.raises(Exception, match="Node 'slow_node' execution timed out after 0.1s"):
+        await graph.invoke_async("Test node deadline")
+
+
+@pytest.mark.asyncio
 async def test_graph_agent_no_result_event(mock_strands_tracer, mock_use_span):
     """Test that graph raises error when agent stream doesn't produce result event."""
     # Create an agent that streams events but never yields a result
