@@ -142,7 +142,7 @@ describe('TUI workflow integration', () => {
   it('hands the terminal to a configured editor and resumes the CLI afterward', async () => {
     const result = await runTuiScenario('editor')
     expect(result.returnCode).toBe(0)
-    expect(result.output).toContain('EDITOR_INPUT_OK')
+    expect(result.editorInput).toBe('editor input')
     expectRestoredTerminal(result)
   })
 
