@@ -309,6 +309,7 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
         Raises:
             RuntimeError: If the model is already started.
             ValueError: If no AWS credentials are found.
+            Exception: If Bedrock does not accept the stream, for example on a connection or throttling error.
         """
         if self._connection_id is not None:
             raise RuntimeError("model already started | call stop before starting again")
@@ -342,6 +343,9 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
         logger.debug("connection_id=<%s> | nova sonic connection opened", self._connection_id)
 
         await self._send_nova_events(*self._to_nova_session_events(system_prompt, tools, messages))
+        # The stream is returned before Bedrock accepts it, so a connection or throttling error would otherwise surface
+        # only in receive(), after the caller has started sending input.
+        await self._stream.await_output()
 
     @override
     async def restart(
