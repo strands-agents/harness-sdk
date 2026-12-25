@@ -1253,3 +1253,24 @@ async def test_stream_non_streaming_model_length_is_max_tokens(mistral_client, m
     tru_chunks = await alist(model.stream([{"role": "user", "content": [{"text": "q"}]}]))
 
     assert tru_chunks[-1] == {"messageStop": {"stopReason": "max_tokens"}}
+
+
+def test_format_request_messages_sends_search_results_as_text(model):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            "citations": {"enabled": True},
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    messages = [{"role": "user", "content": [tool_result, search_result]}]
+
+    tru_messages = model._format_request_messages(messages)
+    text = "Source: https://example.com/returns\nTitle: Returns\nOpened items: 14 days."
+    exp_messages = [
+        {"role": "tool", "content": text, "tool_call_id": "t1"},
+        {"role": "user", "content": text},
+    ]
+    assert tru_messages == exp_messages
