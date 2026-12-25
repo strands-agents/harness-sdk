@@ -2032,3 +2032,18 @@ def test_format_request_anthropic_strategy_on_gateways_follows_the_named_model(
 
     assert ("cache_control" in json.dumps(request)) is exp_points
     assert ("prompt_cache_key" in request) is exp_key
+
+
+def test_format_request_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    request = model.format_request(messages)
+    assert request["messages"][1] == {
+        "role": "assistant",
+        "content": [{"text": "Cited reply.", "type": "text"}],
+    }

@@ -624,3 +624,18 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<3> | Location sources are not supported by LlamaAPI" in messages_logged[0]
+
+
+def test_format_request_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    formatted = model.format_request(messages)["messages"]
+    assert formatted[1] == {
+        "role": "assistant",
+        "content": {"text": "Cited reply.", "type": "text"},
+    }

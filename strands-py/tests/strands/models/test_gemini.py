@@ -2610,3 +2610,15 @@ async def test_stream_cancel_between_chunks_closes_the_response(gemini_client, m
         {"contentBlockDelta": {"delta": {"text": "hi"}}},
     ]
     assert closed.is_set()
+
+
+def test_format_request_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    request = model._format_request(messages, None, None, None)
+    assert request["contents"][1] == {"role": "model", "parts": [{"text": "Cited reply."}]}
