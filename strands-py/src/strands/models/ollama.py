@@ -388,6 +388,7 @@ class OllamaModel(Model):
             yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
 
             is_thinking = False
+            has_text = False
             async for event in response:
                 if event.message.thinking:
                     if not is_thinking:
@@ -404,13 +405,23 @@ class OllamaModel(Model):
                     is_thinking = False
                     yield self.format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
 
+                # Close the open text block before a tool call, so the text is not reordered after it
+                reopen_text = has_text and bool(event.message.tool_calls)
+                if reopen_text:
+                    has_text = False
+                    yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
+
                 for tool_call in event.message.tool_calls or []:
                     yield self.format_chunk({"chunk_type": "content_start", "data_type": "tool", "data": tool_call})
                     yield self.format_chunk({"chunk_type": "content_delta", "data_type": "tool", "data": tool_call})
                     yield self.format_chunk({"chunk_type": "content_stop", "data_type": "tool", "data": tool_call})
                     tool_requested = True
 
+                if reopen_text:
+                    yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
+
                 if event.message.content:
+                    has_text = True
                     yield self.format_chunk(
                         {"chunk_type": "content_delta", "data_type": "text", "data": event.message.content}
                     )
