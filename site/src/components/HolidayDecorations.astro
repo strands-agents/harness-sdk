@@ -2,8 +2,8 @@
 /**
  * Holiday decorations, shown from December 1 to January 6 in the visitor's local
  * time: falling snow in three depths, string lights under the site header, and
- * a snow cap on its top edge. The snowflake button at the end of the lights
- * stops and restarts the motion, and the choice is remembered. Reduced motion
+ * a snow cap on its top edge. A snowflake button in the header stops and
+ * restarts the motion, and the choice is remembered. Reduced motion
  * keeps the still lights and snow cap only. Docs pages get lighter snow.
  * Nothing is added inside `?embed` iframes or when printing.
  * Set DECORATIONS_ENABLED to false to turn it all off; delete this file and its
@@ -41,7 +41,7 @@ const DECORATIONS_ENABLED = true
 
           const svgNs = 'http://www.w3.org/2000/svg'
           const flakeIcon =
-            '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17l17.4-10M9 4l3 2 3-2M9 20l3-2 3 2M4 10.5l3.4-.6L6.2 6.6M20 13.5l-3.4.6 1.2 3.3M4 13.5l3.4.6-1.2 3.3M20 10.5l-3.4-.6 1.2-3.3"/></svg>'
+            '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17l17.4-10M9 4l3 2 3-2M9 20l3-2 3 2M4 10.5l3.4-.6L6.2 6.6M20 13.5l-3.4.6 1.2 3.3M4 13.5l3.4.6-1.2 3.3M20 10.5l-3.4-.6 1.2-3.3"/></svg>'
 
           // Snow cap: a lumpy white edge along the top of the header.
           const capPath = (width) => {
@@ -72,7 +72,7 @@ const DECORATIONS_ENABLED = true
             return `<svg xmlns="${svgNs}" width="${width}" height="28" viewBox="0 0 ${width} 28" aria-hidden="true"><path class="strands-festive-wire" d="${wire}"/>${bulbs}</svg>`
           }
 
-          function decorateHeader(nav, toggle) {
+          function decorateHeader(nav) {
             const cap = document.createElement('div')
             cap.className = 'strands-festive-cap'
             cap.setAttribute('aria-hidden', 'true')
@@ -83,33 +83,41 @@ const DECORATIONS_ENABLED = true
             const draw = () => {
               const width = nav.clientWidth
               cap.innerHTML = `<svg xmlns="${svgNs}" width="${width}" height="12" viewBox="0 0 ${width} 12" aria-hidden="true"><path fill="currentColor" d="${capPath(width)}"/></svg>`
-              strand.innerHTML = lightsSvg(Math.max(0, width - 44))
+              strand.innerHTML = lightsSvg(width)
             }
             draw()
-            lights.append(strand, toggle)
+            lights.append(strand)
             nav.append(cap, lights)
             return draw
           }
 
-          function createToggle() {
-            const button = document.createElement('button')
-            button.type = 'button'
-            button.className = 'strands-festive-toggle'
-            button.setAttribute('aria-label', 'Falling snow')
-            button.innerHTML = flakeIcon
+          // One button per header layout: next to the theme toggle on wide screens,
+          // next to the menu button when the header collapses.
+          function addToggles(nav) {
+            const buttons = []
             const sync = () => {
               const on = root.dataset.festive === 'on'
-              button.setAttribute('aria-pressed', String(on))
-              button.title = on ? 'Stop the snow' : 'Let it snow'
+              for (const button of buttons) {
+                button.setAttribute('aria-pressed', String(on))
+                button.title = on ? 'Stop the snow' : 'Let it snow'
+              }
             }
-            button.addEventListener('click', () => {
-              const on = root.dataset.festive !== 'on'
-              root.dataset.festive = on ? 'on' : 'still'
-              store(on)
-              sync()
-            })
+            for (const anchor of nav.querySelectorAll('.strands-nav__theme-toggle, .strands-nav__hamburger')) {
+              const button = document.createElement('button')
+              button.type = 'button'
+              button.className = 'strands-festive-toggle'
+              button.setAttribute('aria-label', 'Falling snow')
+              button.innerHTML = flakeIcon
+              button.addEventListener('click', () => {
+                const on = root.dataset.festive !== 'on'
+                root.dataset.festive = on ? 'on' : 'still'
+                store(on)
+                sync()
+              })
+              anchor.before(button)
+              buttons.push(button)
+            }
             sync()
-            return button
           }
 
           // Snow runs on CSS animations so the compositor can move it. Keep var() out of
@@ -145,16 +153,24 @@ const DECORATIONS_ENABLED = true
           function setup() {
             const nav = document.querySelector('.strands-nav')
             if (nav) {
-              const redraw = decorateHeader(nav, createToggle())
+              const redraw = decorateHeader(nav)
+              addToggles(nav)
+              // Phones fire resize when the address bar shows or hides; only a new width redraws.
+              let lastWidth = nav.clientWidth
               let redrawTimer = 0
               addEventListener('resize', () => {
                 clearTimeout(redrawTimer)
-                redrawTimer = setTimeout(redraw, 150)
+                redrawTimer = setTimeout(() => {
+                  if (nav.clientWidth === lastWidth) return
+                  lastWidth = nav.clientWidth
+                  redraw()
+                }, 150)
               })
             }
             if (reducedMotion.matches) return
             // The flakes wait until the page has loaded and the browser is idle.
-            const whenIdle = () => (window.requestIdleCallback || setTimeout)(createSnow, { timeout: 2000 })
+            const whenIdle = () =>
+              window.requestIdleCallback ? requestIdleCallback(createSnow, { timeout: 2000 }) : setTimeout(createSnow, 200)
             document.readyState === 'complete' ? whenIdle() : addEventListener('load', whenIdle, { once: true })
           }
 
@@ -294,7 +310,6 @@ const DECORATIONS_ENABLED = true
         .strands-festive-strand {
           overflow: hidden;
           height: 30px;
-          margin-right: 44px;
         }
         .strands-festive-wire {
           fill: none;
@@ -335,24 +350,21 @@ const DECORATIONS_ENABLED = true
           animation: none;
         }
         .strands-festive-toggle {
-          position: absolute;
-          top: -10px;
-          right: 12px;
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          width: 28px;
-          height: 28px;
           padding: 0;
-          border: 1px solid var(--border, #555);
-          border-radius: 50%;
-          background: var(--nav-bg, #000);
-          color: var(--nav-fg, #fff);
+          border: none;
+          background: none;
+          color: var(--nav-fg);
           cursor: pointer;
-          pointer-events: auto;
+        }
+        .strands-nav__collapsed .strands-festive-toggle {
+          width: 32px;
+          height: 32px;
         }
         .strands-festive-toggle:hover {
-          border-color: var(--accent-green, #3ddc84);
+          opacity: 0.7;
         }
         .strands-festive-toggle:focus-visible {
           outline: 2px solid var(--accent-green, #3ddc84);
