@@ -517,8 +517,29 @@ class SageMakerAIModel(OpenAIModel):
                     choice = choices[0]
                     logger.debug("choice=<%s>", json.dumps(choice, indent=2))
 
+                    # Handle reasoning content
+                    # vLLM v0.16.0+ uses "reasoning" instead of "reasoning_content"
+                    reasoning_text = choice["delta"].get("reasoning_content") or choice["delta"].get("reasoning")
+                    if reasoning_text:
+                        if text_content_started:
+                            yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
+                            text_content_started = False
+                        if not reasoning_content_started:
+                            yield self.format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
+                            reasoning_content_started = True
+                        yield self.format_chunk(
+                            {
+                                "chunk_type": "content_delta",
+                                "data_type": "reasoning_content",
+                                "data": reasoning_text,
+                            }
+                        )
+
                     # Handle text content
                     if choice["delta"].get("content"):
+                        if reasoning_content_started:
+                            yield self.format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+                            reasoning_content_started = False
                         if not text_content_started:
                             yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
                             text_content_started = True
@@ -528,21 +549,6 @@ class SageMakerAIModel(OpenAIModel):
                                 "chunk_type": "content_delta",
                                 "data_type": "text",
                                 "data": choice["delta"]["content"],
-                            }
-                        )
-
-                    # Handle reasoning content
-                    # vLLM v0.16.0+ uses "reasoning" instead of "reasoning_content"
-                    reasoning_text = choice["delta"].get("reasoning_content") or choice["delta"].get("reasoning")
-                    if reasoning_text:
-                        if not reasoning_content_started:
-                            yield self.format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
-                            reasoning_content_started = True
-                        yield self.format_chunk(
-                            {
-                                "chunk_type": "content_delta",
-                                "data_type": "reasoning_content",
-                                "data": reasoning_text,
                             }
                         )
 
@@ -606,14 +612,6 @@ class SageMakerAIModel(OpenAIModel):
                 # Message start
                 yield self.format_chunk({"chunk_type": "message_start"})
 
-                # Handle text
-                if message.get("content", ""):
-                    yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
-                    yield self.format_chunk(
-                        {"chunk_type": "content_delta", "data_type": "text", "data": message["content"]}
-                    )
-                    yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
-
                 # Handle reasoning content
                 # vLLM v0.16.0+ uses "reasoning" instead of "reasoning_content"
                 reasoning_text = message.get("reasoning_content") or message.get("reasoning")
@@ -627,6 +625,14 @@ class SageMakerAIModel(OpenAIModel):
                         }
                     )
                     yield self.format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+
+                # Handle text
+                if message.get("content", ""):
+                    yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
+                    yield self.format_chunk(
+                        {"chunk_type": "content_delta", "data_type": "text", "data": message["content"]}
+                    )
+                    yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
 
                 # Handle the tool calling, if any
                 if message.get("tool_calls") or message_stop_reason == "tool_calls":
