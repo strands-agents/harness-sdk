@@ -1,5 +1,5 @@
 name: SupaBird
-description: Draft, schedule and review posts on X, LinkedIn and more through SupaBird's hosted MCP server. Needs a SupaBird Pro or trial account.
+description: Draft, schedule and review posts on X, LinkedIn and more through SupaBird's hosted MCP server. Needs a paid SupaBird account (free trial).
 integrationType: tool
 languages:
   python: {}
