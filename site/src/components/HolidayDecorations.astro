@@ -1,0 +1,399 @@
+---
+/**
+ * Holiday decorations, shown from December 1 to January 6 in the visitor's local
+ * time: falling snow in three depths, string lights under the site header, and
+ * a snow cap on its top edge. A snowflake button in the header stops and
+ * restarts the motion, and the choice is remembered. Reduced motion
+ * keeps the still lights and snow cap only. Docs pages get lighter snow.
+ * Nothing is added inside `?embed` iframes or when printing.
+ * Set DECORATIONS_ENABLED to false to turn it all off; delete this file and its
+ * include in SiteScripts.astro to remove it.
+ */
+const DECORATIONS_ENABLED = true
+---
+
+{
+  DECORATIONS_ENABLED && (
+    <>
+      <script is:inline>
+        ;(() => {
+          const now = new Date()
+          const month = now.getMonth()
+          if (!(month === 11 || (month === 0 && now.getDate() <= 6))) return
+          if (new URLSearchParams(location.search).has('embed')) return
+
+          const root = document.documentElement
+          const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+          const STORAGE_KEY = 'strands-snow'
+          const storedOff = () => {
+            try {
+              return localStorage.getItem(STORAGE_KEY) === 'off'
+            } catch (_) {
+              return false
+            }
+          }
+          const store = (on) => {
+            try {
+              on ? localStorage.removeItem(STORAGE_KEY) : localStorage.setItem(STORAGE_KEY, 'off')
+            } catch (_) {}
+          }
+          root.dataset.festive = storedOff() ? 'still' : 'on'
+
+          const svgNs = 'http://www.w3.org/2000/svg'
+          const flakeIcon =
+            '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17l17.4-10M9 4l3 2 3-2M9 20l3-2 3 2M4 10.5l3.4-.6L6.2 6.6M20 13.5l-3.4.6 1.2 3.3M4 13.5l3.4.6-1.2 3.3M20 10.5l-3.4-.6 1.2-3.3"/></svg>'
+
+          // Snow cap: a lumpy white edge along the top of the header.
+          const capPath = (width) => {
+            let d = 'M0 0V5'
+            for (let x = 0; x < width; x += 22) {
+              const dip = 4 + Math.random() * 5
+              d += ` Q${x + 11} ${dip + 4} ${x + 22} ${3 + Math.random() * 3}`
+            }
+            return d + `V0Z`
+          }
+
+          // String lights: a sagging wire with a bulb at the low point of each span.
+          const lightsSvg = (width) => {
+            const span = 52
+            let wire = 'M0 3'
+            let bulbs = ''
+            for (let i = 0; i * span < width + span; i++) {
+              const x = i * span
+              wire += ` Q${x + span / 2} 15 ${x + span} 3`
+              const bx = x + span / 2
+              const twinkle = (2.6 + Math.random() * 2.2).toFixed(1)
+              const delay = (-Math.random() * 4).toFixed(1)
+              bulbs +=
+                `<g class="strands-festive-bulb strands-festive-bulb--${i % 5}" style="--twinkle:${twinkle}s;--delay:${delay}s">` +
+                `<rect x="${bx - 2}" y="7" width="4" height="3.5" rx="0.8" class="strands-festive-socket"/>` +
+                `<ellipse cx="${bx}" cy="15" rx="3.6" ry="5.2" fill="currentColor"/></g>`
+            }
+            return `<svg xmlns="${svgNs}" width="${width}" height="28" viewBox="0 0 ${width} 28" aria-hidden="true"><path class="strands-festive-wire" d="${wire}"/>${bulbs}</svg>`
+          }
+
+          function decorateHeader(nav) {
+            const cap = document.createElement('div')
+            cap.className = 'strands-festive-cap'
+            cap.setAttribute('aria-hidden', 'true')
+            const lights = document.createElement('div')
+            lights.className = 'strands-festive-lights'
+            const strand = document.createElement('div')
+            strand.className = 'strands-festive-strand'
+            const draw = () => {
+              const width = nav.clientWidth
+              cap.innerHTML = `<svg xmlns="${svgNs}" width="${width}" height="12" viewBox="0 0 ${width} 12" aria-hidden="true"><path fill="currentColor" d="${capPath(width)}"/></svg>`
+              strand.innerHTML = lightsSvg(width)
+            }
+            draw()
+            lights.append(strand)
+            nav.append(cap, lights)
+            return draw
+          }
+
+          // One button per header layout: next to the theme toggle on wide screens,
+          // next to the menu button when the header collapses.
+          function addToggles(nav) {
+            const buttons = []
+            const sync = () => {
+              const on = root.dataset.festive === 'on'
+              for (const button of buttons) {
+                button.setAttribute('aria-pressed', String(on))
+                button.title = on ? 'Stop the snow' : 'Let it snow'
+              }
+            }
+            for (const anchor of nav.querySelectorAll('.strands-nav__theme-toggle, .strands-nav__hamburger')) {
+              const button = document.createElement('button')
+              button.type = 'button'
+              button.className = 'strands-festive-toggle'
+              button.setAttribute('aria-label', 'Falling snow')
+              button.innerHTML = flakeIcon
+              button.addEventListener('click', () => {
+                const on = root.dataset.festive !== 'on'
+                root.dataset.festive = on ? 'on' : 'still'
+                store(on)
+                sync()
+              })
+              anchor.before(button)
+              buttons.push(button)
+            }
+            sync()
+          }
+
+          // Snow runs on CSS animations so the compositor can move it. Keep var() out of
+          // the keyframes: it makes the browser compute every frame on the main thread.
+          function createSnow() {
+            const layer = document.createElement('div')
+            layer.className = 'strands-snow'
+            layer.setAttribute('aria-hidden', 'true')
+            const density = document.querySelector('.sl-markdown-content') ? 0.35 : 1
+            const count = Math.min(120, Math.round(((innerWidth * innerHeight) / 11000) * density))
+            const random = (min, max) => (min + Math.random() * (max - min)).toFixed(2)
+            for (let i = 0; i < count; i++) {
+              const roll = Math.random()
+              const depth = roll < 0.45 ? 'far' : roll < 0.8 ? 'mid' : 'near'
+              const crystal = depth === 'near' && Math.random() < 0.35
+              const fall = depth === 'far' ? random(22, 34) : depth === 'mid' ? random(14, 22) : random(9, 14)
+              const size = crystal ? random(9, 15) : depth === 'far' ? random(2, 3.5) : depth === 'mid' ? random(3, 5) : random(5, 7.5)
+              const flake = document.createElement('span')
+              flake.className = `strands-snow__flake strands-snow__flake--${depth}`
+              flake.style.cssText = `left:${random(0, 100)}%;--fall:${fall}s;--fall-delay:-${random(0, fall)}s;--sway-time:${random(2.5, 5)}s;--sway-delay:-${random(0, 5)}s;--size:${size}px`
+              const body = document.createElement('i')
+              body.className = `strands-snow__sway--${i % 3}`
+              if (crystal) {
+                body.classList.add('strands-snow__crystal')
+                body.style.cssText = `--spin:${random(6, 14)}s;--spin-dir:${Math.random() < 0.5 ? 'normal' : 'reverse'}`
+              }
+              flake.appendChild(body)
+              layer.appendChild(flake)
+            }
+            document.body.appendChild(layer)
+          }
+
+          function setup() {
+            const nav = document.querySelector('.strands-nav')
+            if (nav) {
+              const redraw = decorateHeader(nav)
+              addToggles(nav)
+              // Phones fire resize when the address bar shows or hides; only a new width redraws.
+              let lastWidth = nav.clientWidth
+              let redrawTimer = 0
+              addEventListener('resize', () => {
+                clearTimeout(redrawTimer)
+                redrawTimer = setTimeout(() => {
+                  if (nav.clientWidth === lastWidth) return
+                  lastWidth = nav.clientWidth
+                  redraw()
+                }, 150)
+              })
+            }
+            if (reducedMotion.matches) return
+            // The flakes wait until the page has loaded and the browser is idle.
+            const whenIdle = () =>
+              window.requestIdleCallback ? requestIdleCallback(createSnow, { timeout: 2000 }) : setTimeout(createSnow, 200)
+            document.readyState === 'complete' ? whenIdle() : addEventListener('load', whenIdle, { once: true })
+          }
+
+          if (document.readyState === 'loading') addEventListener('DOMContentLoaded', setup)
+          else setup()
+        })()
+      </script>
+      <style is:global>
+        .strands-snow {
+          position: fixed;
+          inset: 0;
+          z-index: 9000;
+          overflow: hidden;
+          pointer-events: none;
+          --flake: rgb(255, 255, 255);
+        }
+        :root[data-theme='light'] .strands-snow {
+          --flake: rgb(110, 140, 172);
+        }
+        :root[data-festive='still'] .strands-snow {
+          display: none;
+        }
+        .strands-snow__flake {
+          position: absolute;
+          top: -20px;
+          animation: strands-snow-fall var(--fall) linear var(--fall-delay) infinite;
+        }
+        .strands-snow__flake > i {
+          display: block;
+          width: var(--size);
+          height: var(--size);
+          border-radius: 50%;
+          background: var(--flake);
+          animation: var(--sway-name) var(--sway-time) ease-in-out var(--sway-delay) infinite alternate;
+        }
+        .strands-snow__sway--0 {
+          --sway-name: strands-snow-sway-0;
+        }
+        .strands-snow__sway--1 {
+          --sway-name: strands-snow-sway-1;
+        }
+        .strands-snow__sway--2 {
+          --sway-name: strands-snow-sway-2;
+        }
+        .strands-snow__flake--far > i {
+          opacity: 0.45;
+          filter: blur(0.6px);
+        }
+        .strands-snow__flake--mid > i {
+          opacity: 0.7;
+        }
+        .strands-snow__flake--near > i {
+          opacity: 0.9;
+        }
+        .strands-snow__flake > .strands-snow__crystal {
+          border-radius: 0;
+          -webkit-mask: var(--crystal) center / contain no-repeat;
+          mask: var(--crystal) center / contain no-repeat;
+          animation:
+            var(--sway-name) var(--sway-time) ease-in-out var(--sway-delay) infinite alternate,
+            strands-snow-spin var(--spin) linear infinite var(--spin-dir);
+          --crystal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17l17.4-10M9 4l3 2 3-2M9 20l3-2 3 2M4 10.5l3.4-.6L6.2 6.6M20 13.5l-3.4.6 1.2 3.3M4 13.5l3.4.6-1.2 3.3M20 10.5l-3.4-.6 1.2-3.3'/%3E%3C/svg%3E");
+        }
+        @keyframes strands-snow-fall {
+          to {
+            transform: translate3d(0, calc(100vh + 40px), 0);
+          }
+        }
+        @keyframes strands-snow-sway-0 {
+          from {
+            translate: -8px 0;
+          }
+          to {
+            translate: 8px 0;
+          }
+        }
+        @keyframes strands-snow-sway-1 {
+          from {
+            translate: -14px 0;
+          }
+          to {
+            translate: 14px 0;
+          }
+        }
+        @keyframes strands-snow-sway-2 {
+          from {
+            translate: -22px 0;
+          }
+          to {
+            translate: 22px 0;
+          }
+        }
+        @keyframes strands-snow-spin {
+          to {
+            rotate: 360deg;
+          }
+        }
+        .strands-festive-cap {
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 12px;
+          overflow: hidden;
+          pointer-events: none;
+          color: rgba(255, 255, 255, 0.94);
+        }
+        .strands-festive-cap svg,
+        .strands-festive-strand svg {
+          display: block;
+        }
+        :root[data-theme='light'] .strands-festive-cap {
+          color: #e6eef6;
+          filter: drop-shadow(0 1px 1px rgba(60, 90, 120, 0.45));
+        }
+        .strands-festive-lights {
+          position: absolute;
+          top: 100%;
+          left: 0;
+          right: 0;
+          height: 30px;
+          pointer-events: none;
+          transition: opacity 0.15s ease;
+          --bulb-0: #3ddc84;
+          --bulb-1: #ffe3a1;
+          --bulb-2: #ff5c5c;
+          --bulb-3: #ffc83d;
+          --bulb-4: #6cc4ff;
+        }
+        :root[data-theme='light'] .strands-festive-lights {
+          --bulb-0: #0f9d48;
+          --bulb-1: #e8930c;
+          --bulb-2: #e5484d;
+          --bulb-3: #cf9c00;
+          --bulb-4: #2b8ae0;
+        }
+        .strands-festive-strand {
+          overflow: hidden;
+          height: 30px;
+        }
+        .strands-festive-wire {
+          fill: none;
+          stroke: #4a4d50;
+          stroke-width: 1.4;
+        }
+        .strands-festive-socket {
+          fill: #4a4d50;
+        }
+        .strands-festive-bulb {
+          filter: drop-shadow(0 0 2px currentColor) drop-shadow(0 0 5px currentColor);
+          animation: strands-festive-twinkle var(--twinkle) ease-in-out var(--delay) infinite;
+        }
+        :root[data-theme='light'] .strands-festive-bulb {
+          filter: drop-shadow(0 0 2px currentColor);
+        }
+        .strands-festive-bulb--0 {
+          color: var(--bulb-0);
+        }
+        .strands-festive-bulb--1 {
+          color: var(--bulb-1);
+        }
+        .strands-festive-bulb--2 {
+          color: var(--bulb-2);
+        }
+        .strands-festive-bulb--3 {
+          color: var(--bulb-3);
+        }
+        .strands-festive-bulb--4 {
+          color: var(--bulb-4);
+        }
+        @keyframes strands-festive-twinkle {
+          50% {
+            opacity: 0.45;
+          }
+        }
+        :root[data-festive='still'] .strands-festive-bulb {
+          animation: none;
+        }
+        .strands-festive-toggle {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          padding: 0;
+          border: none;
+          background: none;
+          color: var(--nav-fg);
+          cursor: pointer;
+        }
+        .strands-nav__collapsed .strands-festive-toggle {
+          width: 32px;
+          height: 32px;
+        }
+        .strands-festive-toggle:hover {
+          opacity: 0.7;
+        }
+        .strands-festive-toggle:focus-visible {
+          outline: 2px solid var(--accent-green, #3ddc84);
+          outline-offset: 2px;
+        }
+        .strands-festive-toggle[aria-pressed='false'] svg {
+          opacity: 0.45;
+        }
+        .strands-nav:has(.nav-menu.is-open, .strands-nav__mobile.is-open) .strands-festive-lights {
+          opacity: 0;
+          visibility: hidden;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .strands-festive-bulb {
+            animation: none;
+          }
+          .strands-festive-toggle,
+          .strands-snow {
+            display: none;
+          }
+        }
+        @media print {
+          .strands-snow,
+          .strands-festive-cap,
+          .strands-festive-lights {
+            display: none;
+          }
+        }
+      </style>
+    </>
+  )
+}

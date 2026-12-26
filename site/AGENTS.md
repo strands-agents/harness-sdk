@@ -83,6 +83,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── ProductContent.astro  # Project-filtered video and blog cards for product pages
 │   │   ├── ProductContentPlaceholder.astro # Accent-aware fallback artwork for product article cards
 │   │   ├── ProductLanding.astro  # Shared hero, example layout, and capability cards
+│   │   ├── HolidayDecorations.astro # Snow, header lights and snow cap from Dec 1 to Jan 6; DECORATIONS_ENABLED switches them off
 │   │   ├── SearchFacets.astro    # Tags a page with its product and languages for the search filters
 │   │   ├── SiteSearch.astro      # Site-wide search dialog with product and language filters
 │   │   ├── SingleExampleLanding.astro # Product landing page with one highlighted example
