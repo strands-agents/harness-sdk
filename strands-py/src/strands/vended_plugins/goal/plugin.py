@@ -344,6 +344,12 @@ class GoalLoop(Plugin):
             if not run:
                 return
 
+            # Paused for a human, not answered: there is nothing to grade yet, and the agent accepts
+            # only interrupt responses next. The invocation that brings them continues this run.
+            if event.result is not None and event.result.stop_reason == "interrupt":
+                run.resumed = True
+                return
+
             elapsed = time.monotonic() - run.start_time
             if elapsed >= self._timeout:
                 _finish_run(run, "timeout")
