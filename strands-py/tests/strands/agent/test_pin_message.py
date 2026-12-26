@@ -46,6 +46,19 @@ class TestPinMessage:
         assert messages[0]["metadata"]["custom"]["myField"] == "value"
         assert is_pinned(messages, 0) is True
 
+    def test_metadata_explicitly_none(self):
+        messages = [make_message("important", metadata=None)]
+        messages[0]["metadata"] = None
+        pin_message(messages, 0)
+        assert messages[0]["metadata"]["custom"]["pinned"] is True
+        assert is_pinned(messages, 0) is True
+
+    def test_custom_explicitly_none(self):
+        messages = [make_message("important", metadata={"custom": None})]
+        pin_message(messages, 0)
+        assert messages[0]["metadata"]["custom"]["pinned"] is True
+        assert is_pinned(messages, 0) is True
+
 
 class TestUnpinMessage:
     def test_removes_pinned_flag(self):
