@@ -191,7 +191,9 @@ class FileMemoryStore(MemoryStore):
 
         The filename is derived from the first line of content (slugified, truncated to
         50 chars). If a file with the same slug already exists, new facts (lines after
-        the heading) are appended rather than overwriting.
+        the heading) are appended rather than overwriting. A one-line entry has no
+        heading of its own to drop: it is appended whole unless it is an exact repeat
+        of the existing file's first line.
 
         Args:
             content: The knowledge content to store.
@@ -209,7 +211,16 @@ class FileMemoryStore(MemoryStore):
             existing = await self._storage.read(key)
             if existing:
                 existing_content = existing.decode("utf-8", errors="replace")
-                new_facts = "\n".join(lines[1:]).strip()
+                new_lines = lines[1:]
+                # Two distinct entries can land on the same slug: truncated at 50 chars,
+                # or stripped to the same text once punctuation is removed. A multi-line
+                # entry still treats lines[0] as a heading to drop, but a one-line entry
+                # has no heading - lines[0] *is* the fact - so dropping it here would
+                # silently discard it instead of merging it in, unless it is just a
+                # repeat of the heading already on file (#7531).
+                if not new_lines and lines[0] != existing_content.split("\n", maxsplit=1)[0]:
+                    new_lines = [lines[0]]
+                new_facts = "\n".join(new_lines).strip()
                 merged = f"{existing_content.rstrip()}\n{new_facts}" if new_facts else existing_content
             else:
                 merged = content
