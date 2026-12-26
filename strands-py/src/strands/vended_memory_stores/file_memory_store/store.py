@@ -210,7 +210,20 @@ class FileMemoryStore(MemoryStore):
             if existing:
                 existing_content = existing.decode("utf-8", errors="replace")
                 new_facts = "\n".join(lines[1:]).strip()
-                merged = f"{existing_content.rstrip()}\n{new_facts}" if new_facts else existing_content
+                if new_facts:
+                    merged = f"{existing_content.rstrip()}\n{new_facts}"
+                else:
+                    existing_lines = existing_content.splitlines()
+                    existing_heading = re.sub(r"^#+\s*", "", existing_lines[0]).strip() if existing_lines else ""
+                    new_line = lines[0].strip()
+                    if (
+                        new_line
+                        and first_line.strip() != existing_heading
+                        and new_line not in {line.strip() for line in existing_lines}
+                    ):
+                        merged = f"{existing_content.rstrip()}\n{new_line}"
+                    else:
+                        merged = existing_content
             else:
                 merged = content
 
