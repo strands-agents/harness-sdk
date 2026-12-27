@@ -1,5 +1,7 @@
 """Tests for the search module."""
 
+import re
+
 import pytest
 
 from strands.vended_plugins.context_offloader.search import _is_searchable_content, _search_content
@@ -168,6 +170,21 @@ class TestSearchContentTruncation:
         assert '> 1| {"key":"xxxx' in result
         assert "output truncated, narrow your search" in result
 
+    def test_long_matched_line_after_context_is_kept(self):
+        """A matched line longer than the remaining budget is hard-cut, not dropped (#5597)."""
+        text = "\n".join(["ctx 1", "ctx 2", "needle " + "x" * 5_000, "ctx 3"])
+        result = _search_content(text, pattern="needle", context_lines=2, max_chars=500)
+        assert "[1 match for /needle/]" in result
+        assert "> 3| needle xxxx" in result
+        assert "output truncated, narrow your search" in result
+
+    def test_match_beyond_budget_still_cuts_at_line_boundary(self):
+        # Context lines alone exhaust the budget: no partial line is kept and the match is simply not shown.
+        text = "\n".join(["c" * 300, "c" * 300, "needle", "c" * 300])
+        result = _search_content(text, pattern="needle", context_lines=2, max_chars=500)
+        assert "needle" not in result.split("\n\n", 1)[1]
+        assert result.split("\n\n[output truncated")[0].endswith("c" * 300)
+
     def test_single_long_line_range_result_keeps_body(self):
         # Same guarantee on the line-range path: a single long line survives truncation.
         long_json = '{"key":"' + "x" * 5_000 + '"}'
@@ -208,3 +225,71 @@ class TestSearchContentEdgeCases:
         from strands.vended_plugins.context_offloader.search import _format_lines
 
         assert _format_lines(["a", "b"], [], set()) == ""
+
+
+class TestSearchContentWindowNotice:
+    notice = "[Showing lines 1-20 of 4001. Use offset/limit to read more.]"
+    note = (
+        '[This reference holds only a window of the original output ("Showing lines 1-20 of 4001. Use offset/limit '
+        'to read more."). The rest is not stored here; call the original tool again with an offset to get it.]'
+    )
+    text = "\n".join(f"line {i + 1}" for i in range(20)) + "\n" + notice
+
+    def test_no_matches_adds_note(self):
+        result = _search_content(self.text, pattern="nonexistent", context_lines=5, max_chars=10_000)
+        assert result == f"No matches found for pattern 'nonexistent' (searched 21 lines).\n\n{self.note}"
+
+    def test_matches_add_note(self):
+        result = _search_content(self.text, pattern="line 10", context_lines=0, max_chars=10_000)
+        assert result.endswith(f"> 10| line 10\n\n{self.note}")
+
+    def test_line_range_adds_note(self):
+        result = _search_content(self.text, line_range=(5, 10), context_lines=5, max_chars=10_000)
+        assert result.endswith(f"line 10\n\n{self.note}")
+
+    def test_note_survives_truncation(self):
+        result = _search_content(self.text, pattern="line", context_lines=0, max_chars=50)
+        assert result.endswith(f"[output truncated, narrow your search]\n\n{self.note}")
+
+    def test_trailing_newline_after_notice(self):
+        result = _search_content(self.text + "\n", pattern="nonexistent", context_lines=5, max_chars=10_000)
+        assert result.endswith(f"\n\n{self.note}")
+
+    def test_character_window_notice(self):
+        text = (
+            "a\nb\n[content truncated: showing characters 0-50000 of 123456; pass offset=50000 to read the next window]"
+        )
+        result = _search_content(text, pattern="x", context_lines=5, max_chars=10_000)
+        assert (
+            'only a window of the original output ("content truncated: showing characters 0-50000 of 123456' in result
+        )
+
+    def test_out_of_range_line_range_adds_note(self):
+        with pytest.raises(ValueError, match=re.escape(f"beyond content length (21 lines).\n\n{self.note}")):
+            _search_content(self.text, line_range=(2001, 4001), context_lines=5, max_chars=10_000)
+
+    def test_plain_last_line_is_not_a_notice(self):
+        text = "\n".join(f"line {i + 1}" for i in range(20))
+        result = _search_content(text, pattern="nonexistent", context_lines=5, max_chars=10_000)
+        assert result == "No matches found for pattern 'nonexistent' (searched 20 lines)."
+
+    def test_bracketed_line_without_a_range_is_not_a_notice(self):
+        for last in ("[DONE]", "[1, 2, 3]", "[[1-2 of 3]]", "[output truncated, narrow your search]"):
+            result = _search_content(f"a\n{last}", pattern="x", context_lines=5, max_chars=10_000)
+            assert result == "No matches found for pattern 'x' (searched 2 lines).", last
+
+    def test_notices_are_capped_at_200_chars(self):
+        at_cap = "[Showing lines 1-20 of 4001. ".ljust(199, "x") + "]"
+        over_cap = at_cap[:-1] + "x]"
+        assert "only a window of the original output" in _search_content(f"a\n{at_cap}", pattern="nonexistent")
+        assert _search_content(f"a\n{over_cap}", pattern="nonexistent") == (
+            "No matches found for pattern 'nonexistent' (searched 2 lines)."
+        )
+
+    def test_detection_can_be_turned_off(self):
+        result = _search_content(self.text, pattern="nonexistent", detect_window_notice=False)
+        assert result == "No matches found for pattern 'nonexistent' (searched 21 lines)."
+
+    def test_single_notice_line_gets_no_note(self):
+        result = _search_content(self.notice, line_range=(1, 1), context_lines=5, max_chars=10_000)
+        assert "original output" not in result

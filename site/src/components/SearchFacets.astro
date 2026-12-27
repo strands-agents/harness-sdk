@@ -1,0 +1,24 @@
+---
+/**
+ * Tags the page for the search dialog's product and language filters (see util/search-facets.ts).
+ * Render it inside `data-pagefind-body`; the wrapper is hidden and holds no text, so it adds nothing
+ * to the page or its search excerpts.
+ */
+import { pageSearchLanguages, pageSearchProducts } from '../util/search-facets'
+import { LANGUAGE_FILTER, PRODUCT_FILTER } from '../util/site-search'
+import type { SdkLanguage } from '../config/languages'
+
+interface Props {
+  /** SDK languages the page documents; defaults to every language. */
+  languages?: readonly SdkLanguage[] | undefined
+}
+
+const { pathname } = Astro.url
+const products = pageSearchProducts(pathname, Astro.locals.blogPostProducts)
+const languages = pageSearchLanguages(pathname, Astro.props.languages)
+---
+
+<div hidden>
+  {products.map((product) => <span data-pagefind-filter={`${PRODUCT_FILTER}:${product}`} />)}
+  {languages.map((language) => <span data-pagefind-filter={`${LANGUAGE_FILTER}:${language}`} />)}
+</div>

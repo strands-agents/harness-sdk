@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 import strands.event_loop.streaming
-from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types._events import TypedEvent
 
 

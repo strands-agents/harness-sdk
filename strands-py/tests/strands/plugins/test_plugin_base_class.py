@@ -284,6 +284,55 @@ class TestPluginRegistryAutoRegistration:
         # Verify tool was added to agent
         mock_agent.tool_registry.process_tools.assert_called_once()
 
+    def test_registry_registers_an_overridden_tools_property(self):
+        """Test that a plugin building its tools, rather than declaring them with @tool, has them registered."""
+
+        @tool
+        def built_tool(param: str) -> str:
+            """A test tool."""
+            return param
+
+        class MyPlugin(Plugin):
+            name = "my-plugin"
+
+            @property
+            def tools(self) -> list:
+                return [built_tool]
+
+        mock_agent = unittest.mock.MagicMock()
+        mock_agent.hooks = HookRegistry()
+        mock_agent.tool_registry = unittest.mock.MagicMock()
+        registry = _PluginRegistry(mock_agent)
+
+        registry.add_and_init(MyPlugin())
+
+        mock_agent.tool_registry.process_tools.assert_called_once_with([built_tool])
+
+    def test_registry_registers_tools_of_a_plugin_that_only_matches_structurally(self):
+        """Test that a plugin matching Plugin's attributes without subclassing it has its tools registered."""
+
+        @tool
+        def structural_tool(param: str) -> str:
+            """A test tool."""
+            return param
+
+        class MyPlugin:
+            name = "my-plugin"
+            hooks: list = []
+            tools = [structural_tool]
+
+            def init_agent(self, agent):
+                pass
+
+        mock_agent = unittest.mock.MagicMock()
+        mock_agent.hooks = HookRegistry()
+        mock_agent.tool_registry = unittest.mock.MagicMock()
+        registry = _PluginRegistry(mock_agent)
+
+        registry.add_and_init(MyPlugin())
+
+        mock_agent.tool_registry.process_tools.assert_called_once_with([structural_tool])
+
     def test_registry_registers_both_hooks_and_tools(self):
         """Test that _PluginRegistry registers both hooks and tools."""
 

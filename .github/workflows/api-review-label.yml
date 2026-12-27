@@ -3,7 +3,8 @@ name: API Review Label Check
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+    # `edited` re-runs the check when the title changes (e.g. a `!` is added).
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
 
 jobs:
   check-api-review-label:
@@ -11,13 +12,24 @@ jobs:
     permissions:
       pull-requests: read
     steps:
-      - name: Enforce api/review-complete when api/needs-review is present
+      - name: Enforce api/review-complete for api/needs-review or breaking-change titles
         uses: actions/github-script@v9
         with:
           script: |
-            const labels = context.payload.pull_request.labels.map(l => l.name);
+            const pr = context.payload.pull_request;
+            const labels = pr.labels.map(l => l.name);
             const needsReview = labels.includes('api/needs-review');
             const reviewComplete = labels.includes('api/review-complete');
+            // Conventional-commit breaking marker (`type!:` / `type(scope)!:`).
+            const breaking = pr.title.includes('!:');
+
+            if (breaking && !reviewComplete) {
+              const next = needsReview
+                ? 'An API reviewer must add "api/review-complete" once the review is done.'
+                : 'Add the "api/needs-review" label; an API reviewer adds "api/review-complete" when done.';
+              core.setFailed(`The PR title marks a breaking change ("!"), so it needs API review. ${next}`);
+              return;
+            }
 
             if (!needsReview && !reviewComplete) {
               core.info('No API review labels present — skipping check.');

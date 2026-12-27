@@ -303,6 +303,17 @@ describe('InterventionRegistry', () => {
   })
 
   describe('confirm', () => {
+    // guards against an inherited response being treated as a preemptive answer (#6903)
+    it('pauses when the response is only inherited from Object.prototype', async () => {
+      new InterventionRegistry([new ConfirmHandler()], hookRegistry)
+      ;(Object.prototype as { response?: unknown }).response = 'yes'
+      try {
+        await expect(hookRegistry.invokeCallbacks(makeBeforeToolCallEvent())).rejects.toThrow('Interrupt raised')
+      } finally {
+        delete (Object.prototype as { response?: unknown }).response
+      }
+    })
+
     it('pauses agent when no response is provided', async () => {
       new InterventionRegistry([new ConfirmHandler()], hookRegistry)
 

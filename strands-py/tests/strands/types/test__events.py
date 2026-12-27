@@ -15,7 +15,6 @@ from strands.types._events import (
     ForceStopEvent,
     InitEventLoopEvent,
     ModelMessageEvent,
-    ModelStopReason,
     ModelStreamChunkEvent,
     ModelStreamEvent,
     ReasoningRedactedContentStreamEvent,
@@ -25,7 +24,6 @@ from strands.types._events import (
     StartEventLoopEvent,
     StructuredOutputEvent,
     TextStreamEvent,
-    ToolResultEvent,
     ToolResultMessageEvent,
     ToolStreamEvent,
     ToolUseStreamEvent,
@@ -33,9 +31,9 @@ from strands.types._events import (
 )
 from strands.types.citations import Citation
 from strands.types.content import Message
-from strands.types.event_loop import Metrics, StopReason, Usage
+from strands.types.event_loop import StopReason
 from strands.types.streaming import ContentBlockDelta, StreamEvent
-from strands.types.tools import ToolResult, ToolUse
+from strands.types.tools import ToolUse
 
 
 class SampleModel(BaseModel):
@@ -43,43 +41,6 @@ class SampleModel(BaseModel):
 
     name: str
     value: int
-
-
-class TestTypedEvent:
-    """Tests for the base TypedEvent class."""
-
-    def test_initialization_with_data(self):
-        """Test TypedEvent initialization with data."""
-        data = {"key": "value", "number": 42}
-        event = TypedEvent(data)
-        assert event["key"] == "value"
-        assert event["number"] == 42
-
-    def test_initialization_without_data(self):
-        """Test TypedEvent initialization without data."""
-        event = TypedEvent()
-        assert len(event) == 0
-
-    def test_is_callback_event_default(self):
-        """Test that is_callback_event returns True by default."""
-        event = TypedEvent()
-        assert event.is_callback_event is True
-
-    def test_as_dict(self):
-        """Test as_dict method returns dictionary representation."""
-        data = {"test": "data", "nested": {"key": "value"}}
-        event = TypedEvent(data)
-        result = event.as_dict()
-        assert result == data
-        assert isinstance(result, dict)
-
-    def test_prepare_default_implementation(self):
-        """Test prepare method default implementation does nothing."""
-        event = TypedEvent({"initial": "data"})
-        invocation_state = {"state": "value"}
-        event.prepare(invocation_state)
-        # Default implementation does nothing
-        assert event == {"initial": "data"}
 
 
 class TestInitEventLoopEvent:
@@ -93,7 +54,7 @@ class TestInitEventLoopEvent:
     def test_prepare_updates_with_invocation_state(self):
         """Test prepare method updates event with invocation state."""
         event = InitEventLoopEvent()
-        invocation_state = {"request_id": "123", "session": "abc"}
+        invocation_state = {"request_id": "123", "session": "abc", "init_event_loop": False}
         event.prepare(invocation_state)
         assert event["request_id"] == "123"
         assert event["session"] == "abc"
@@ -163,6 +124,19 @@ class TestModelStreamEvent:
         invocation_state = {"request_id": "456"}
         event.prepare(invocation_state)
         assert "request_id" not in event
+
+    def test_prepare_keeps_event_fields_on_key_collision(self):
+        """Test prepare keeps the event's own fields when invocation state uses the same keys.
+
+        Guards against https://github.com/strands-agents/harness-sdk/issues/6951.
+        """
+        event = TextStreamEvent(delta={"text": "hello"}, text="hello")
+        invocation_state = {"data": "state data", "delta": "state delta", "request_id": "456"}
+        event.prepare(invocation_state)
+
+        tru_event = event.as_dict()
+        exp_event = {"data": "hello", "delta": {"text": "hello"}, "request_id": "456"}
+        assert tru_event == exp_event
 
 
 class TestToolUseStreamEvent:
@@ -254,21 +228,6 @@ class TestReasoningSignatureStreamEvent:
         assert event["reasoning"] is True
 
 
-class TestModelStopReason:
-    """Tests for ModelStopReason."""
-
-    def test_initialization(self):
-        """Test ModelStopReason initialization."""
-        stop_reason = Mock(spec=StopReason)
-        message = Mock(spec=Message)
-        usage = Mock(spec=Usage)
-        metrics = Mock(spec=Metrics)
-
-        event = ModelStopReason(stop_reason, message, usage, metrics)
-        assert event["stop"] == (stop_reason, message, usage, metrics)
-        assert event.is_callback_event is False
-
-
 class TestEventLoopStopEvent:
     """Tests for EventLoopStopEvent."""
 
@@ -319,36 +278,10 @@ class TestEventLoopThrottleEvent:
     def test_prepare_updates_with_invocation_state(self):
         """Test prepare method updates event with invocation state."""
         event = EventLoopThrottleEvent(10)
-        invocation_state = {"request_id": "throttle_123"}
+        invocation_state = {"request_id": "throttle_123", "event_loop_throttled_delay": 99}
         event.prepare(invocation_state)
         assert event["request_id"] == "throttle_123"
         assert event["event_loop_throttled_delay"] == 10
-
-
-class TestToolResultEvent:
-    """Tests for ToolResultEvent."""
-
-    def test_initialization(self):
-        """Test ToolResultEvent initialization."""
-        tool_result: ToolResult = {
-            "toolUseId": "tool_123",
-            "content": [{"text": "Result"}],
-            "isError": False,
-        }
-        event = ToolResultEvent(tool_result)
-        assert event["tool_result"] == tool_result
-        assert event.tool_use_id == "tool_123"
-        assert event.tool_result == tool_result
-        assert event.is_callback_event is False
-
-    def test_tool_use_id_property(self):
-        """Test tool_use_id property returns correct ID."""
-        tool_result: ToolResult = {
-            "toolUseId": "unique_id_456",
-            "content": [],
-        }
-        event = ToolResultEvent(tool_result)
-        assert event.tool_use_id == "unique_id_456"
 
 
 class TestToolStreamEvent:

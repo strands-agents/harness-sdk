@@ -14,38 +14,59 @@ The documentation site is built with [Astro](https://astro.build/) and the [Star
 
 - Python 3.10+
 - Node.js 22+, npm
+- Rust 1.96+ when validating Rust documentation snippets or generating the
+  embedded API reference
 
 ### Install and Run
 
+From the repository root:
+
 ```bash
-npm install
+cd site
+npm ci
 npm run dev        # starts dev server at http://localhost:4321/
 npm run build      # generates static site
 ```
 
 ### Writing Docs
 
-- Content lives in `docs/` as standard Markdown files
+- Content lives in `src/content/docs/` as Markdown and MDX files
 - Navigation structure is defined in `src/config/navigation.yml`
-- Use `<Tabs>` / `<Tab label="...">` for Python/TypeScript code tabs (auto-imported)
-- Use `<Syntax py="python_name" ts="tsName" />` for inline language-specific identifiers in prose (auto-imported). Renders as `<code>` by default; pass `plain` for plain text. Reacts live to the global language toggle.
-- Use `--8<-- "path/to/file.ts:snippet_name"` to pull in code snippets from external files
-- Relative file links (e.g. `../tools/index.md`) resolve automatically — no need to use slugs
+- Use `<Tabs>` / `<Tab label="...">` for Python, TypeScript, and Rust code tabs (auto-imported)
+- Use `<Syntax py="python_name" ts="tsName" rs="rust_name" />` for inline language-specific identifiers in prose (auto-imported). Include every documented language variant. The component renders as `<code>` by default; pass `plain` for plain text. It reacts live to the global language toggle.
+- Use `--8<-- "path/to/file.ts:snippet_name"` or a sibling `.rs` file to pull in code snippets from external files
+- In each Rust tab, list every direct crate and optional Cargo feature used by
+  its rendered snippets; the site-owned snippet crate intentionally has a
+  broader dependency set
+- Omit `languages` frontmatter when a page covers Python, TypeScript, and Rust. Use an explicit subset for a documentation gap and `unsupportedLanguages` when the feature is unavailable in an SDK.
+- Spot-check unavailable selections: the state message should replace the page
+  body and table of contents, never expose another SDK's examples.
+- Relative file links (e.g. `../tools/index.md`) resolve automatically: no need to use slugs
 - Link to API reference pages with the `@api` shorthand: `[@api/python/strands.agent.agent](#Class)`
 
 For full details on the Astro setup, custom components, frontmatter fields, and API doc generation, see [Site Architecture](SITE-ARCHITECTURE.md).
 
 ### Quality Checks
 
-Before committing, run:
+Before committing, run from `site/`:
 
 ```bash
-npm test              # run tests
-npm run typecheck     # TypeScript type checking
-npm run format:check  # formatting
+npm run format        # apply formatting fixes
+npm run check         # check formatting, build, check types, and run tests
+npm run typecheck:snippets # validate TypeScript and Rust documentation snippets
 ```
 
-Pre-commit hooks run these automatically.
+Run `npm test`, `npm run typecheck`, or `npm run format:check` individually as needed; CI also runs these checks.
+
+When a Rust workspace dependency or a dependency in `rust-snippets/Cargo.toml`
+changes, refresh and commit `rust-snippets/Cargo.lock`:
+
+```bash
+cargo update --manifest-path rust-snippets/Cargo.toml
+```
+
+`npm run build` can continue without the embedded Rust reference when `cargo`
+is unavailable. Use `npm run build:all` when you need all three SDK references.
 
 ### Sync Docs with Source Code Updates
 
@@ -73,9 +94,7 @@ reported the issue. Please try to include as much information as you can. Detail
 ## Finding contributions to work on
 Looking at the existing issues is a great way to find something to contribute to. We label issues that are well-defined and ready for community contributions with the "ready for contribution" label. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
 
-Check our "Ready for Contribution" issues for items you can work on:
-- [SDK Issues](https://github.com/strands-agents/harness-sdk/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22ready%20for%20contribution%22)
-- [Tools Issues](https://github.com/strands-agents/tools/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22ready%20for%20contribution%22)
+Check our ["Ready for Contribution" issues](https://github.com/strands-agents/harness-sdk/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22ready%20for%20contribution%22) for items you can work on.
 
 Before starting work on any issue:
 1. Check if someone is already assigned or working on it
