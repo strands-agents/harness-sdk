@@ -296,6 +296,21 @@ describe('fileEditor tool', () => {
       expect(result).not.toContain('Line 10')
     })
 
+    it('shows snippet with 4 lines before and after a shrinking change', async () => {
+      // guards against a shorter replacement cutting the edit out of the snippet (#4404)
+      const oldStr = 'OLD 1\nOLD 2\nOLD 3\nOLD 4\nOLD 5\nOLD 6'
+      const content = `Line 1\nLine 2\nLine 3\nLine 4\n${oldStr}\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9`
+      const filePath = await createTestFile('test.txt', content)
+      const result = await fileEditor.invoke(
+        { command: 'str_replace', path: filePath, old_str: oldStr, new_str: 'NEW' },
+        context
+      )
+      expect(result).toContain('Line 1')
+      expect(result).toContain('NEW')
+      expect(result).toContain('Line 8')
+      expect(result).not.toContain('Line 9')
+    })
+
     it('handles empty new_str (deletion)', async () => {
       const filePath = await createTestFile('test.txt', 'Line 1\nLine 2 DELETE_ME\nLine 3')
       const result = await fileEditor.invoke(

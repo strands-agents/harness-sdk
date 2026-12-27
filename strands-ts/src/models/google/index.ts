@@ -7,7 +7,7 @@
  *
  * const model = new GoogleModel({
  *   apiKey: 'your-api-key',
- *   modelId: 'gemini-2.5-flash',
+ *   modelId: 'gemini-3.8-flash',
  * })
  * ```
  */

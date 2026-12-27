@@ -35,6 +35,7 @@ distinguish that zero from an explicit report.
 
 Only completed streams with a message stop produce a record. Failed,
 cancelled, prematurely closed, and middleware-short-circuited calls do not.
+Usage reported by failed attempts still contributes to accumulated usage.
 A completed response subsequently retried by an after-model hook still counts:
 its tokens and elapsed time represent work actually performed. Multiple calls
 within a cycle remain separate records, including calls to different models.

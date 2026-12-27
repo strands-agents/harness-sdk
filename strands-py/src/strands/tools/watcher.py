@@ -5,6 +5,7 @@ modified.
 """
 
 import logging
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,8 @@ class ToolWatcher:
     _shared_observer = None
     _watched_dirs: set[str] = set()
     _observer_started = False
-    _registry_handlers: dict[str, dict[int, "ToolWatcher.ToolChangeHandler"]] = {}
+    # Handlers by directory and registry id, held weakly so a registration ends with the ToolWatcher that owns it.
+    _registry_handlers: dict[str, weakref.WeakValueDictionary[int, "ToolWatcher.ToolChangeHandler"]] = {}
 
     def __init__(self, tool_registry: ToolRegistry) -> None:
         """Initialize a tool watcher for the given tool registry.
@@ -113,7 +115,7 @@ class ToolWatcher:
 
             # Initialize the registry handlers dict for this directory if needed
             if dir_str not in ToolWatcher._registry_handlers:
-                ToolWatcher._registry_handlers[dir_str] = {}
+                ToolWatcher._registry_handlers[dir_str] = weakref.WeakValueDictionary()
 
             # Store this handler with its registry id
             ToolWatcher._registry_handlers[dir_str][registry_id] = self.tool_change_handler

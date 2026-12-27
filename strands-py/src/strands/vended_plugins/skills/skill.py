@@ -61,7 +61,8 @@ def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     Raises:
         ValueError: If the frontmatter is malformed or missing required delimiters.
     """
-    stripped = content.strip()
+    # str.strip() keeps a UTF-8 BOM (U+FEFF), which some editors write at the start of the file.
+    stripped = content.lstrip("\ufeff").strip()
     if not stripped.startswith("---"):
         raise ValueError("SKILL.md must start with --- frontmatter delimiter")
 
@@ -109,7 +110,10 @@ def _fix_yaml_colons(yaml_str: str) -> str:
             key, value = match.group(1), match.group(2)
             # If value contains a colon and isn't already quoted
             if ":" in value and not (value.startswith('"') or value.startswith("'")):
-                line = f'{key}: "{value}"'
+                # Escape backslashes and double quotes before wrapping so values like
+                # `Use when: user says "hello"` or Windows paths stay valid YAML.
+                escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+                line = f'{key}: "{escaped}"'
         lines.append(line)
     return "\n".join(lines)
 

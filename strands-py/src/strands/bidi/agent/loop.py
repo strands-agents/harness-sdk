@@ -14,7 +14,8 @@ from opentelemetry.trace import Span
 
 from ...telemetry.tracer import get_tracer
 from ...types._events import ToolInterruptEvent, ToolResultEvent, ToolResultMessageEvent
-from ...types.content import ContentBlock, Message
+from ...types.content import ContentBlock, Message, TextBlock
+from ...types.media import ImageBlock
 from ...types.tools import ToolResult, ToolResultBlock, ToolUse
 from .. import _telemetry
 from .._async import _TaskGroup, _TaskPool, stop_all
@@ -30,7 +31,7 @@ from ..hooks.events import (
     BidiResponseStopEvent as BidiResponseStopHookEvent,
 )
 from ..models import ConnectionTimeoutError, Restartable
-from ..types.content import BidiContentDelta, BidiMessage, BidiToolMetadata
+from ..types.content import BidiContentBlock, BidiContentDelta, BidiMessage, BidiToolMetadata
 from ..types.events import (
     BidiAudioDeltaEvent,
     BidiBargeInEvent,
@@ -246,8 +247,8 @@ class _AgentLoop:
     async def send(self, content: BidiMessage | BidiContentDelta) -> None:
         """Send a complete message or an individual delta to the model.
 
-        User messages are recorded in history. The tool runner records tool
-        results with their corresponding tool uses. Deltas are not recorded.
+        User messages are recorded in history and sent as the MessageAddedEvent hooks leave them. The tool
+        runner records tool results with their corresponding tool uses. Deltas are not recorded.
 
         Args:
             content: User input or tool result to send.
@@ -268,12 +269,35 @@ class _AgentLoop:
                 "content": [cast(ContentBlock, block.to_dict()) for block in content.content],
             }
             await self._agent._append_messages(message)
+            content = self._to_user_message(message)
 
             # Let scheduled restarts wait for the response.
             self._awaiting_response = True
             self._update_turn_state()
 
         await self._agent.model.send(content)
+
+    def _to_user_message(self, message: Message) -> BidiMessage:
+        """Build the model input for a user message from its history entry."""
+        blocks: list[BidiContentBlock] = []
+        for block in message["content"]:
+            if "text" in block:
+                blocks.append(TextBlock(block["text"]))
+            elif "image" in block:
+                blocks.append(ImageBlock(**block["image"]))
+            else:
+                raise ValueError(f"block_keys=<{list(block)}> | a user message holds only text and image blocks")
+        if not blocks:
+            raise ValueError("a user message needs at least one text or image block")
+        return BidiMessage(content=blocks)
+
+    def _to_tool_result_message(self, message: Message, tool_uses: list[ToolUse]) -> BidiMessage:
+        """Build the model input for a tool result message from its history entry."""
+        tool_use_ids = [block.get("toolResult", {}).get("toolUseId") for block in message["content"]]
+        if tool_use_ids != [tool_use["toolUseId"] for tool_use in tool_uses]:
+            raise ValueError(f"tool_use_ids=<{tool_use_ids}> | tool result ids must match the tool use ids")
+        results = [block["toolResult"] for block in message["content"]]
+        return BidiMessage(content=[ToolResultBlock(r["toolUseId"], r["status"], r["content"]) for r in results])
 
     async def receive(self) -> AsyncGenerator[BidiOutputEvent, None]:
         """Receive model and tool call events.
@@ -299,7 +323,7 @@ class _AgentLoop:
                 if isinstance(error, ConnectionTimeoutError):
                     logger.debug("model timeout error received")
                     if not self._auto_restart_enabled():
-                        logger.debug("auto_reconnect disabled | surfacing timeout to caller")
+                        logger.debug("auto_restart disabled | surfacing timeout to caller")
                         raise error
                     restart_event = BidiConnectionRestartEvent(
                         reason="timeout",
@@ -334,14 +358,14 @@ class _AgentLoop:
         """Whether the agent restarts the connection automatically.
 
         Automatic restart is the default: a provider is opted in unless it explicitly
-        declares ``auto_reconnect: False`` in its connection config.
+        declares ``auto_restart: False`` in its connection config.
         """
-        return self._agent.model.get_connection_config().get("auto_reconnect", True)
+        return self._agent.model.get_connection_config().get("auto_restart", True)
 
     def _arm_restart_timer(self) -> None:
         """Arm the proactive restart timer when the model opts in with a declared deadline.
 
-        Owns the arming policy (auto_reconnect + a declared ``restart_after_s``); the timer
+        Owns the arming policy (auto_restart + a declared ``restart_after_s``); the timer
         itself is a pure mechanism. A no-op when restart is disabled or none is declared.
         """
         if not self._auto_restart_enabled():
@@ -578,23 +602,11 @@ class _AgentLoop:
         self._current_cache_read_tokens = 0
 
     def _record_usage(self, event: BidiUsageEvent) -> None:
-        """Update the current connection's token counts from a usage event.
-
-        Cumulative providers report a running total (replace); delta providers report
-        per-response counts (add).
-        """
-        cache_read = event.cache_read_input_tokens or 0
-
-        if getattr(self._agent.model, "usage_is_cumulative", False):
-            self._current_input_tokens = event.input_tokens
-            self._current_output_tokens = event.output_tokens
-            self._current_total_tokens = event.total_tokens
-            self._current_cache_read_tokens = cache_read
-        else:
-            self._current_input_tokens += event.input_tokens
-            self._current_output_tokens += event.output_tokens
-            self._current_total_tokens += event.total_tokens
-            self._current_cache_read_tokens += cache_read
+        """Add newly reported usage to the current connection's token counts."""
+        self._current_input_tokens += event.input_tokens
+        self._current_output_tokens += event.output_tokens
+        self._current_total_tokens += event.total_tokens
+        self._current_cache_read_tokens += event.input_token_details.get("cache_read", 0)
 
     async def _run_model(self, generation: int) -> None:
         """Task for running the model.
@@ -770,18 +782,7 @@ class _AgentLoop:
                 await self._event_queue.put(BidiConnectionStopEvent(connection_id=connection_id, reason="user_request"))
                 return
 
-            await self.send(
-                BidiMessage(
-                    content=[
-                        ToolResultBlock(
-                            tool_use_id=result["toolUseId"],
-                            status=result["status"],
-                            content=result["content"],
-                        )
-                        for result in tool_results
-                    ]
-                )
-            )
+            await self.send(self._to_tool_result_message(tool_result_message, tool_uses))
         except Exception as error:
             await self._event_queue.put(error)
 

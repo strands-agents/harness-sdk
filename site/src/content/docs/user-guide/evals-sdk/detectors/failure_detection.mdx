@@ -1,12 +1,11 @@
 ---
+unsupportedLanguages: [TypeScript, Rust]
 title: Failure detection
 description: 'Detect semantic failures in agent traces with detect_failures: hallucinations, tool misuse, and policy violations across a 20+ category taxonomy.'
 tags: [failure-diagnosis, error-handling]
 sidebar:
   label: "Failure detection"
 ---
-
-## Overview
 
 `detect_failures` analyzes an agent execution `Session` and identifies semantic failures: hallucinations, tool errors, policy violations, repetitive behavior, and more. It uses an LLM to evaluate each span against a 20+ category failure taxonomy and returns structured results with span locations, failure categories, confidence levels, and evidence.
 

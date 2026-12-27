@@ -2,17 +2,45 @@
 
 When model providers require `strict: true` on tool definitions, they also require
 `"additionalProperties": false` on every `object` type in the input schema. This module
-provides a utility to recursively apply that constraint.
+applies that constraint recursively, and moves numeric, length and array size bounds, which
+strict mode rejects, into the field description.
 
 Modeled after OpenAI's `_ensure_strict_json_schema`:
 https://github.com/openai/openai-python/blob/main/src/openai/lib/_pydantic.py
 """
 
 import copy
+import json
 import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Keywords outside Bedrock's strict-mode subset that are moved into the description. `minItems` is moved too,
+# but only above 1: strict mode accepts 0 and 1.
+_BOUND_KEYWORDS = frozenset(
+    {
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "maxItems",
+    }
+)
+
+# The safe-integer range, ±(2**53 - 1), that some schema generators add to every integer by default; it tells the
+# model nothing, so it is dropped rather than moved.
+_SAFE_INTEGER_DEFAULTS = {"minimum": -(2**53 - 1), "maximum": 2**53 - 1}
+
+# Keywords whose value is a map of subschemas.
+_SCHEMA_MAP_KEYWORDS = ("$defs", "definitions", "properties")
+# Keywords whose value is a list of subschemas.
+_SCHEMA_LIST_KEYWORDS = ("anyOf", "allOf", "oneOf", "prefixItems")
+# Keywords whose value is a single subschema.
+_SCHEMA_VALUE_KEYWORDS = ("items", "additionalProperties")
 
 
 def ensure_strict_json_schema(
@@ -25,7 +53,12 @@ def ensure_strict_json_schema(
     Creates a deep copy of the schema and recursively:
     1. Adds ``"additionalProperties": false`` to all ``object`` types that do not already define it
     2. Optionally adds all properties to the ``required`` array (needed for OpenAI)
-    3. Handles ``$defs``, ``definitions``, ``anyOf``, ``allOf``, ``items``, and ``$ref``
+    3. Handles ``$defs``, ``definitions``, ``anyOf``, ``allOf``, ``oneOf``, ``prefixItems``, ``items``,
+       schema-valued ``additionalProperties``, and ``$ref``
+    4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
+       ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
+       into each field's ``description``, and drops a ``minimum`` of -(2**53 - 1) and a ``maximum`` of 2**53 - 1.
+       See ``BedrockModel``'s ``strict_tools`` for which tools still enforce the moved bounds.
 
     Args:
         schema: The JSON schema to process. A deep copy is made internally so the original is not mutated.
@@ -37,7 +70,88 @@ def ensure_strict_json_schema(
     """
     schema_copy = copy.deepcopy(schema)
     _apply_strict(schema_copy, root=schema_copy, require_all_properties=require_all_properties)
+    _move_bounds_to_description(schema_copy)
     return schema_copy
+
+
+def find_unsupported_strict_keywords(schema: dict[str, Any]) -> list[str]:
+    """Return the keywords in a strict schema that Bedrock's strict mode rejects and the transform leaves in place.
+
+    These are any ``additionalProperties`` other than ``false`` and a tuple's ``prefixItems``.
+
+    Args:
+        schema: A schema returned by ``ensure_strict_json_schema``.
+
+    Returns:
+        The sorted keywords found anywhere in the schema, each once.
+    """
+    found: set[str] = set()
+    _collect_unsupported_keywords(schema, found)
+    return sorted(found)
+
+
+def _collect_unsupported_keywords(schema: dict[str, Any], found: set[str]) -> None:
+    """Add the unsupported keywords in ``schema`` and its subschemas to ``found``."""
+    if "additionalProperties" in schema and schema["additionalProperties"] is not False:
+        found.add("additionalProperties")
+    if "prefixItems" in schema:
+        found.add("prefixItems")
+    for child in _child_schemas(schema):
+        _collect_unsupported_keywords(child, found)
+
+
+def _child_schemas(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the direct subschemas of a schema node, including ``$defs``/``definitions`` entries."""
+    children: list[Any] = []
+    for keyword in _SCHEMA_MAP_KEYWORDS:
+        mapping = schema.get(keyword)
+        if isinstance(mapping, dict):
+            children.extend(mapping.values())
+    for keyword in _SCHEMA_LIST_KEYWORDS:
+        entries = schema.get(keyword)
+        if isinstance(entries, list):
+            children.extend(entries)
+    for keyword in _SCHEMA_VALUE_KEYWORDS:
+        children.append(schema.get(keyword))
+    return [child for child in children if isinstance(child, dict)]
+
+
+def _move_bounds_to_description(schema: dict[str, Any]) -> None:
+    """Move the bounds strict mode rejects from ``schema`` and its subschemas into their descriptions, in place."""
+    bounds = {
+        key: value
+        for key, value in schema.items()
+        if key in _BOUND_KEYWORDS or (key == "minItems" and value not in (0, 1))
+    }
+    for key in bounds:
+        del schema[key]
+    meaningful = [(key, value) for key, value in bounds.items() if not _is_safe_integer_default(key, value)]
+    if meaningful:
+        _append_to_description(schema, meaningful)
+
+    for child in _child_schemas(schema):
+        _move_bounds_to_description(child)
+
+
+def _is_safe_integer_default(keyword: str, value: Any) -> bool:
+    """Return whether ``keyword`` and ``value`` are a ``minimum`` of -(2**53 - 1) or a ``maximum`` of 2**53 - 1."""
+    return keyword in _SAFE_INTEGER_DEFAULTS and value == _SAFE_INTEGER_DEFAULTS[keyword]
+
+
+def _append_to_description(schema: dict[str, Any], entries: list[tuple[str, Any]]) -> None:
+    """Append ``{key: value, ...}`` for each entry to the node's ``description``, after a blank line."""
+    moved = ", ".join(
+        f"{key}: {json.dumps(value, separators=(',', ':'), ensure_ascii=False)}" for key, value in entries
+    )
+    moved = "{" + moved + "}"
+    description = schema.get("description")
+    schema["description"] = moved if description is None else f"{description}\n\n{moved}"
+
+
+def _is_object_type(schema: dict[str, Any]) -> bool:
+    """Return whether a schema node is an object type, including union types that include ``"object"``."""
+    schema_type = schema.get("type")
+    return schema_type == "object" or (isinstance(schema_type, list) and "object" in schema_type)
 
 
 def _apply_strict(
@@ -45,6 +159,7 @@ def _apply_strict(
     *,
     root: dict[str, Any],
     require_all_properties: bool,
+    inlining: frozenset[str] = frozenset(),
 ) -> None:
     """Recursively apply strict-mode constraints to a JSON schema in place.
 
@@ -52,67 +167,42 @@ def _apply_strict(
         schema: The schema node to process (modified in place).
         root: The root schema, used for resolving ``$ref`` pointers.
         require_all_properties: If True, add all properties to ``required``.
+        inlining: The ``$ref`` values currently being inlined on this path, so a recursive
+            ``$ref`` terminates instead of inlining forever.
     """
-    # Process $defs / definitions blocks
-    for defs_key in ("$defs", "definitions"):
-        defs = schema.get(defs_key)
-        if isinstance(defs, dict):
-            for def_schema in defs.values():
-                if isinstance(def_schema, dict):
-                    _apply_strict(def_schema, root=root, require_all_properties=require_all_properties)
-
-    # Add additionalProperties: false to object types that lack it
-    if schema.get("type") == "object" and "additionalProperties" not in schema:
+    # A node still carrying a $ref is left for the inline below, so the target's own value wins.
+    if _is_object_type(schema) and "additionalProperties" not in schema and "$ref" not in schema:
         schema["additionalProperties"] = False
 
-    # Process properties and optionally enforce required
     properties = schema.get("properties")
-    if isinstance(properties, dict):
-        if require_all_properties:
-            schema["required"] = list(properties.keys())
+    if require_all_properties and isinstance(properties, dict):
+        schema["required"] = list(properties.keys())
 
-        for prop_schema in properties.values():
-            if isinstance(prop_schema, dict):
-                _apply_strict(prop_schema, root=root, require_all_properties=require_all_properties)
-
-    # Process array items
-    items = schema.get("items")
-    if isinstance(items, dict):
-        _apply_strict(items, root=root, require_all_properties=require_all_properties)
-
-    # Process anyOf variants
-    any_of = schema.get("anyOf")
-    if isinstance(any_of, list):
-        for variant in any_of:
-            if isinstance(variant, dict):
-                _apply_strict(variant, root=root, require_all_properties=require_all_properties)
-
-    # Process allOf variants
-    all_of = schema.get("allOf")
-    if isinstance(all_of, list):
-        for entry in all_of:
-            if isinstance(entry, dict):
-                _apply_strict(entry, root=root, require_all_properties=require_all_properties)
-
-    # Process oneOf variants
-    one_of = schema.get("oneOf")
-    if isinstance(one_of, list):
-        for variant in one_of:
-            if isinstance(variant, dict):
-                _apply_strict(variant, root=root, require_all_properties=require_all_properties)
+    for child in _child_schemas(schema):
+        _apply_strict(child, root=root, require_all_properties=require_all_properties, inlining=inlining)
 
     # Resolve $ref combined with other keys by inlining the referenced schema
     ref = schema.get("$ref")
-    if isinstance(ref, str) and len(schema) > 1:
-        resolved = _resolve_ref(root, ref)
-        if isinstance(resolved, dict):
-            # Inline the resolved schema, giving priority to existing keys
-            merged = {**copy.deepcopy(resolved), **schema}
-            merged.pop("$ref", None)
-            schema.clear()
-            schema.update(merged)
-            # Re-apply strict to the inlined schema
-            _apply_strict(schema, root=root, require_all_properties=require_all_properties)
+    if not isinstance(ref, str) or len(schema) <= 1:
+        return
+    if ref in inlining:
+        logger.warning("ref=<%s> | recursive $ref cannot be inlined, leaving it unresolved", ref)
+        return
+    resolved = _resolve_ref(root, ref)
+    if not isinstance(resolved, dict):
+        return
+    # Inline the resolved schema, giving priority to existing keys
+    merged = {**copy.deepcopy(resolved), **schema}
+    merged.pop("$ref", None)
+    schema.clear()
+    schema.update(merged)
+    # Re-apply strict to the inlined schema
+    _apply_strict(
+        schema,
+        root=root,
+        require_all_properties=require_all_properties,
+        inlining=inlining | {ref},
+    )
 
 
 def _resolve_ref(root: dict[str, Any], ref: str) -> dict[str, Any] | None:

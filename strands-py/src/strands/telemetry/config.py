@@ -6,6 +6,7 @@ for OpenTelemetry components and other telemetry infrastructure shared across St
 
 import logging
 import os
+from collections.abc import Callable, Sequence
 from importlib.metadata import version
 from typing import Any
 
@@ -20,6 +21,9 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+BaggageKeyPredicate = Callable[[str], bool]
+BaggageKeyPredicates = BaggageKeyPredicate | Sequence[BaggageKeyPredicate]
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,20 @@ def get_otel_resource() -> Resource:
     return resource
 
 
+# Environment variables that, when set to the (case-insensitive) string "true",
+# silence Strands' own telemetry. ``OTEL_SDK_DISABLED`` is the OpenTelemetry-standard
+# flag; ``STRANDS_OTEL_DISABLED`` is a Strands-specific escape hatch so a host that
+# owns its own OpenTelemetry setup can silence just Strands' spans/metrics without
+# touching the OTel-standard variable (#1059). Consumed at the instance level by
+# ``Tracer`` and ``MetricsClient`` (no-op providers when disabled).
+_DISABLE_ENV_VARS = ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED")
+
+
+def _telemetry_disabled() -> bool:
+    """Return True when any Strands telemetry disable env var is set to ``"true"``."""
+    return any(os.environ.get(name, "").strip().lower() == "true" for name in _DISABLE_ENV_VARS)
+
+
 class StrandsTelemetry:
     """OpenTelemetry configuration and setup for Strands applications.
 
@@ -60,6 +78,22 @@ class StrandsTelemetry:
         - OTEL_EXPORTER_OTLP_ENDPOINT: OTLP endpoint URL
         - OTEL_EXPORTER_OTLP_HEADERS: Headers for OTLP requests
         - OTEL_SERVICE_NAME: Overrides resource service name
+
+        Either of the following, set to "true", silences Strands' own spans and
+        metrics. They differ in blast radius:
+        - OTEL_SDK_DISABLED: the OpenTelemetry-standard flag. The OTel SDK
+          no-ops process-wide, so telemetry the host application emits through
+          its own instrumentation is suppressed alongside Strands'.
+        - STRANDS_OTEL_DISABLED: Strands-specific. Strands' tracer and metrics
+          client fall back to no-op providers, while the host application's own
+          OpenTelemetry pipeline keeps recording. Use this one to keep your own
+          instrumentation (e.g. a Bedrock instrumentor calling an agent as a
+          tool) while silencing Strands.
+
+        Both are read once, when the tracer and the metrics client are first
+        constructed. Those are process-lifetime singletons, so the variable has
+        to be set before the first agent / tracer / metrics call — changing it
+        afterwards has no effect for the remainder of the process.
 
     Examples:
         Quick setup with method chaining:
@@ -84,10 +118,7 @@ class StrandsTelemetry:
         - All setup methods return self to enable method chaining
     """
 
-    def __init__(
-        self,
-        tracer_provider: SDKTracerProvider | None = None,
-    ) -> None:
+    def __init__(self, tracer_provider: SDKTracerProvider | None = None) -> None:
         """Initialize the StrandsTelemetry instance.
 
         Args:
@@ -170,10 +201,52 @@ class StrandsTelemetry:
             logger.exception("error=<%s> | Failed to configure OTLP exporter", e)
         return self
 
+    def setup_baggage_processor(self, baggage_key_predicate: BaggageKeyPredicates | None = None) -> "StrandsTelemetry":
+        """Set up a baggage span processor for the tracer provider.
+
+        Args:
+            baggage_key_predicate: A predicate, or sequence of predicates, that receives a baggage key and
+                returns True if the entry should be stamped onto spans. If None, every baggage key is recorded.
+
+        Returns:
+            self: Enables method chaining.
+
+        This method registers a BaggageSpanProcessor that stamps OTel baggage
+        entries onto spans as attributes when they start.
+        """
+        from opentelemetry.processor.baggage import ALLOW_ALL_BAGGAGE_KEYS, BaggageSpanProcessor
+
+        try:
+            logger.info("Enabling baggage span processor")
+            predicate = ALLOW_ALL_BAGGAGE_KEYS if baggage_key_predicate is None else baggage_key_predicate
+            self.tracer_provider.add_span_processor(BaggageSpanProcessor(predicate))
+        except Exception as e:
+            logger.exception("error=<%s> | Failed to configure baggage span processor", e)
+        return self
+
     def setup_meter(
-        self, enable_console_exporter: bool = False, enable_otlp_exporter: bool = False
+        self,
+        enable_console_exporter: bool = False,
+        enable_otlp_exporter: bool = False,
+        *,
+        meter_provider_kwargs: dict[str, Any] | None = None,
     ) -> "StrandsTelemetry":
-        """Initialize the OpenTelemetry Meter."""
+        """Initialize the OpenTelemetry Meter.
+
+        Args:
+            enable_console_exporter: When True, attach a console metrics exporter.
+            enable_otlp_exporter: When True, attach an OTLP metrics exporter.
+            meter_provider_kwargs: Additional keyword arguments to pass to
+                OpenTelemetry's MeterProvider initializer (e.g., views,
+                shutdown_on_exit). Passing resource or metric_readers raises
+                TypeError because this method supplies them.
+
+        Returns:
+            self: Enables method chaining.
+
+        Raises:
+            TypeError: If resource or metric_readers is passed in meter_provider_kwargs.
+        """
         logger.info("Initializing meter")
         metrics_readers = []
         try:
@@ -190,7 +263,11 @@ class StrandsTelemetry:
         except Exception as e:
             logger.exception("error=<%s> | Failed to configure OTLP metrics exporter", e)
 
-        self.meter_provider = metrics_sdk.MeterProvider(resource=self.resource, metric_readers=metrics_readers)
+        self.meter_provider = metrics_sdk.MeterProvider(
+            resource=self.resource,
+            metric_readers=metrics_readers,
+            **meter_provider_kwargs or {},
+        )
 
         # Set as global tracer provider
         metrics_api.set_meter_provider(self.meter_provider)

@@ -22,7 +22,6 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from ... import _identifier
-from ..._middleware import MiddlewareRegistry
 from ...agent.state import AgentState
 from ...hooks import (
     AgentInitializedEvent,
@@ -35,6 +34,7 @@ from ...hooks import (
 )
 from ...hooks.registry import TEvent
 from ...interrupt import _InterruptState
+from ...middleware._registry import MiddlewareRegistry
 from ...sandbox import Sandbox
 from ...sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from ...storage import Storage
@@ -63,7 +63,7 @@ from ...types.content import (
 from ...types.exceptions import SnapshotException
 from ...types.media import AudioContent, ImageBlock, ImageContent
 from ...types.tools import AgentTool
-from .._async import _TaskGroup, stop_all
+from .._async import _Lock, _TaskGroup, stop_all
 from ..models.model import BidiModel
 from ..types.agent import BidiAgentInput
 from ..types.content import BidiMessage
@@ -102,7 +102,7 @@ class BidiAgent(LocalAgent):
         agent_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
-        hooks: list[HookProvider] | None = None,
+        hooks: list[HookProvider | HookCallback] | None = None,
         state: AgentState | dict | None = None,
         session_manager: "SessionManager[LocalAgent] | None" = None,
         storage: Storage | None = None,
@@ -110,7 +110,7 @@ class BidiAgent(LocalAgent):
         """Initialize bidirectional agent.
 
         Args:
-            model: BidiModel instance, Bedrock model ID string, or None to use Nova Sonic 2.
+            model: BidiModel instance, Bedrock model ID string, or None to use Nova Sonic 2.5.
             tools: Optional list of tools with flexible format support.
             system_prompt: System prompt for conversations as a string or structured content blocks.
                 Structured blocks are retained, while their text is passed to Bidi models as a string.
@@ -119,7 +119,8 @@ class BidiAgent(LocalAgent):
             agent_id: Optional ID for the agent, useful for connection management and multi-agent scenarios.
             name: Name of the Agent.
             description: Description of what the Agent does.
-            hooks: Optional list of hook providers to register for lifecycle events.
+            hooks: Hooks to be added to the agent hook registry. Accepts HookProvider instances
+                or plain callable hook callbacks (functions with typed event parameters).
             state: Stateful information for the agent. Can be either an AgentState object, or a json serializable dict.
             session_manager: Manager for handling agent sessions including conversation history and state.
                 If provided, enables session-based persistence and state management.
@@ -143,7 +144,7 @@ class BidiAgent(LocalAgent):
         elif model is None:
             from ..models.bedrock import BedrockNovaSonicModel
 
-            self.model = BedrockNovaSonicModel(model_id="amazon.nova-2-sonic-v1:0")
+            self.model = BedrockNovaSonicModel(model_id="amazon.nova-2-5-sonic")
         else:
             raise TypeError("model must be a BidiModel, string, or None")
 
@@ -152,6 +153,7 @@ class BidiAgent(LocalAgent):
         self._storage: Storage | None = storage
         self._sandbox: Sandbox = NotASandboxLocalEnvironment()
         self._cancel_signal = threading.Event()
+        self._cancel_message: str | None = None
 
         # Agent identification
         self.agent_id = _identifier.validate(agent_id or _DEFAULT_AGENT_ID, _identifier.Identifier.AGENT)
@@ -186,9 +188,6 @@ class BidiAgent(LocalAgent):
 
         # Initialize hooks registry
         self.hooks = HookRegistry()
-        if hooks:
-            for hook in hooks:
-                self.hooks.add_hook(hook)
 
         self._session_manager = session_manager
         if self._session_manager:
@@ -196,6 +195,17 @@ class BidiAgent(LocalAgent):
             self.hooks.add_hook(self._session_manager)
         else:
             self._session_id = uuid.uuid4().hex[:8]
+
+        if hooks:
+            for hook in hooks:
+                if isinstance(hook, HookProvider):
+                    self.hooks.add_hook(hook)
+                elif callable(hook):
+                    self.hooks.add_callback(None, hook)
+                else:
+                    raise ValueError(
+                        f"Invalid hook: {hook!r}. Must be a HookProvider instance or a callable hook callback."
+                    )
 
         self._loop = _AgentLoop(self)
 
@@ -208,7 +218,7 @@ class BidiAgent(LocalAgent):
         self._middleware_registry = MiddlewareRegistry()
 
         # Lock to ensure that paired messages are added to history in sequence without interference
-        self._message_lock = asyncio.Lock()
+        self._message_lock = _Lock()
 
         self._started = False
 
@@ -283,12 +293,29 @@ class BidiAgent(LocalAgent):
     def event_loop_metrics(self, value: "EventLoopMetrics") -> None:
         raise NotImplementedError("event_loop_metrics is not supported by bidirectional agents yet")
 
-    def cancel(self) -> None:
+    def cancel(
+        self, *, message: str | None = None, after_current_tools: bool = False, cancel_background_tasks: bool = False
+    ) -> None:
         """Request cancellation of the current conversation.
 
-        This method is thread-safe and idempotent. Cancellation takes effect
-        only after a tool group completes.
+        Thread-safe and idempotent. Cancellation takes effect only after a tool
+        group completes, so ``after_current_tools`` is accepted for API parity
+        with ``Agent.cancel()`` but has no additional effect here. The
+        ``message`` argument is stored for future use; BidiAgent does not yet
+        surface it in output history.
+
+        Args:
+            message: Optional terminal message describing why cancellation was
+                requested. When several callers set a message, the last write wins;
+                a no-arg call leaves any stored message intact.
+            after_current_tools: Accepted for signature parity with
+                ``Agent.cancel()``; BidiAgent cancellation is always deferred to
+                the end of the current tool group.
+            cancel_background_tasks: Accepted for signature parity with
+                ``Agent.cancel()``; BidiAgent has no background tasks.
         """
+        if message is not None:
+            self._cancel_message = message
         self._cancel_signal.set()
 
     @property
@@ -362,7 +389,13 @@ class BidiAgent(LocalAgent):
             raise RuntimeError("agent already started | call stop before starting again")
 
         logger.debug("agent starting")
-        await self._loop.start(invocation_state)
+        try:
+            # A live session keeps the tools it started with; refreshes apply once it stops.
+            self.tool_registry._hold_provider_refreshes()
+            await self._loop.start(invocation_state)
+        except BaseException:
+            self.tool_registry._release_provider_refreshes()
+            raise
         self._started = True
 
     async def send(self, input_data: BidiAgentInput) -> None:
@@ -383,6 +416,8 @@ class BidiAgent(LocalAgent):
                 - list: A non-empty list of strings, text or image blocks, or their dictionary forms
 
         Raises:
+            ConcurrencyException: If content blocks are sent from a MessageAddedEvent or MessageUpdatedEvent hook,
+                or from a task the hook starts, while the hook runs.
             RuntimeError: If start has not been called.
             TypeError: If the input has an unsupported type or invalid input arguments.
             ValueError: If the input list is empty or an input dictionary does not contain
@@ -451,16 +486,20 @@ class BidiAgent(LocalAgent):
             yield event
 
     async def stop(self) -> None:
-        """End the conversation connection and cleanup all resources.
+        """End the conversation connection and clean up background tasks.
 
         Terminates the streaming connection, cancels background tasks, and
-        closes the connection to the model provider.
+        closes the connection to the model provider. If cancelled, the remaining
+        cleanup still runs before the cancellation is raised.
         """
-        self._started = False
+        was_started, self._started = self._started, False
         try:
             await self._loop.stop()
         finally:
             self._cancel_signal.clear()
+            self._cancel_message = None
+            if was_started:
+                self.tool_registry._release_provider_refreshes()
 
     def take_snapshot(
         self,
@@ -546,6 +585,7 @@ class BidiAgent(LocalAgent):
         """Async context manager entry point.
 
         Automatically starts the bidirectional connection when entering the context.
+        Cleans up if startup fails.
 
         Args:
             invocation_state: Optional context to pass to tools during execution.
@@ -554,9 +594,19 @@ class BidiAgent(LocalAgent):
 
         Returns:
             Self for use in the context.
+
+        Raises:
+            RuntimeError: If the agent is already started.
         """
+        if self._started:
+            raise RuntimeError("agent already started | call stop before starting again")
+
         logger.debug("context_manager=<enter> | starting agent")
-        await self.start(invocation_state)
+        try:
+            await self.start(invocation_state)
+        except BaseException:
+            await self.stop()
+            raise
         return self
 
     async def __aexit__(self, *_: Any) -> None:
@@ -583,7 +633,7 @@ class BidiAgent(LocalAgent):
         Example:
             ```python
             # Using default audio settings:
-            model = BedrockNovaSonicModel(model_id="amazon.nova-2-sonic-v1:0")
+            model = BedrockNovaSonicModel(model_id="amazon.nova-2-5-sonic")
             audio_io = AudioIO()
             agent = BidiAgent(model=model, tools=[calculator])
             await agent.run(
@@ -594,7 +644,7 @@ class BidiAgent(LocalAgent):
 
             # Using custom audio config:
             model = BedrockNovaSonicModel(
-                model_id="amazon.nova-2-sonic-v1:0",
+                model_id="amazon.nova-2-5-sonic",
                 audio={
                     "input": {"sample_rate": 16000},
                     "output": {"sample_rate": 24000},
@@ -687,4 +737,4 @@ class BidiAgent(LocalAgent):
                     raise RuntimeError(f"tracking_id=<{tracking_id}> | message not found in history")
                 logger.warning("tracking_id=<%s> | message not found in history", tracking_id)
                 return
-        await self.hooks.invoke_callbacks_async(MessageUpdatedEvent[LocalAgent](self, tracking_id, message))
+            await self.hooks.invoke_callbacks_async(MessageUpdatedEvent[LocalAgent](self, tracking_id, message))

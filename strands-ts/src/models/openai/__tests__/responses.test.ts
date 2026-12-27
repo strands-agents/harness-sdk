@@ -1,14 +1,31 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import OpenAI, { APIUserAbortError } from 'openai'
+import { z } from 'zod'
+import { Agent } from '../../../agent/agent.js'
+import { tool } from '../../../tools/tool-factory.js'
 import { isNode } from '../../../__fixtures__/environment.js'
 import { OpenAIModel } from '../index.js'
-import { ContextWindowOverflowError, ModelThrottledError } from '../../../errors.js'
-import { collectIterator } from '../../../__fixtures__/model-test-helpers.js'
-import { Message, TextBlock, ToolUseBlock, ToolResultBlock } from '../../../types/messages.js'
+import { ContextWindowOverflowError, MaxTokensError, ModelThrottledError } from '../../../errors.js'
+import { collectGenerator, collectIterator } from '../../../__fixtures__/model-test-helpers.js'
+import {
+  Message,
+  TextBlock,
+  ToolUseBlock,
+  ToolResultBlock,
+  JsonBlock,
+  ToolReferenceBlock,
+  OffloadedBlock,
+  ReasoningBlock,
+  ServerToolBlock,
+  UnknownBlock,
+} from '../../../types/messages.js'
 import { ImageBlock, DocumentBlock } from '../../../types/media.js'
 import { CitationsBlock } from '../../../types/citations.js'
 import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
+import type { DocumentFormat } from '../../../mime.js'
+import type { JSONValue } from '../../../types/json.js'
+import type { ToolSpec } from '../../../tools/types.js'
 
 /**
  * Build a mock OpenAI client whose `responses.create` returns the given async generator.
@@ -83,6 +100,16 @@ describe("OpenAIModel (api: 'responses')", () => {
       const client = {} as OpenAI
       expect(() => new OpenAIModel({ api: 'responses', client })).not.toThrow()
     })
+
+    it.each([
+      { name: 'apiKey', options: { apiKey: 'sk-test' } },
+      { name: 'clientConfig', options: { clientConfig: { baseURL: 'https://example.com/v1' } } },
+    ])('throws when a provided client is combined with $name', ({ options }) => {
+      const client = {} as OpenAI
+      expect(() => new OpenAIModel({ api: 'responses', client, ...options })).toThrow(
+        "'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'."
+      )
+    })
   })
 
   describe('stateful', () => {
@@ -94,6 +121,14 @@ describe("OpenAIModel (api: 'responses')", () => {
     it('returns true when explicitly enabled', () => {
       const model = new OpenAIModel({ api: 'responses', client: {} as OpenAI, stateful: true })
       expect(model.stateful).toBe(true)
+    })
+
+    it('is declared on info', () => {
+      const stateful = new OpenAIModel({ api: 'responses', client: {} as OpenAI, stateful: true })
+      const stateless = new OpenAIModel({ api: 'responses', client: {} as OpenAI })
+
+      expect(stateful.modelInfo.capabilities?.stateful).toBe(true)
+      expect(stateless.modelInfo.capabilities?.stateful).toBe(false)
     })
 
     it('is construction-only and cannot be changed via updateConfig', () => {
@@ -246,6 +281,29 @@ describe("OpenAIModel (api: 'responses')", () => {
       const req = await runOnce({}, [mkUserMessage()], { systemPrompt: 'Be helpful.' })
       expect(req.instructions).toBe('Be helpful.')
     })
+
+    it.each([
+      ['gpt-6.2-sol', { cacheConfig: {} }, true],
+      ['openai.gpt-6.2-astra', {}, true],
+      ['gpt-6.1-sol', { cacheConfig: {} }, false],
+      ['gpt-6.2-sol', { stateful: true }, false],
+    ])(
+      // Guards against GPT-6.2 never caching instructions (#6367).
+      'sends the system prompt as a developer message only where instructions never cache: %s %o',
+      async (modelId, modelOptions, expectDeveloperMessage) => {
+        const systemPrompt = [new TextBlock('Be '), new TextBlock('helpful.')]
+        const req = await runOnce({ modelId, ...modelOptions }, [mkUserMessage()], { systemPrompt })
+        const withoutSystemPrompt = await runOnce({ modelId, ...modelOptions })
+
+        const developer = { role: 'developer', content: [{ type: 'input_text', text: 'Be helpful.' }] }
+        expect(req).toStrictEqual({
+          ...withoutSystemPrompt,
+          ...(expectDeveloperMessage
+            ? { input: [developer, ...withoutSystemPrompt.input] }
+            : { instructions: 'Be helpful.' }),
+        })
+      }
+    )
 
     it('merges toolSpecs with built-in tools from params', async () => {
       const req = await runOnce({ params: { tools: [{ type: 'web_search' }] } }, [mkUserMessage()], {
@@ -423,6 +481,25 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(out.output).toBe('[ERROR] boom')
     })
 
+    it('serializes JSON tool result content into the output string', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('x')] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't1',
+              status: 'success',
+              content: [new TextBlock('4'), new JsonBlock({ json: ['4'] })],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toEqual({ type: 'function_call_output', call_id: 't1', output: '4\n["4"]' })
+    })
+
     it('emits an array output with input_image when a tool result carries image bytes', async () => {
       const imageBytes = new Uint8Array([1, 2, 3, 4])
       const messages = [
@@ -447,6 +524,45 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(out.output).toEqual([
         { type: 'input_text', text: 'here is the image' },
         { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
+      ])
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'high' as const, expDetail: { detail: 'high' } },
+    ])('$name on tool result images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'png',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'c2', status: 'success', content: [image] })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toStrictEqual({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: [{ type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=', ...expDetail }],
+      })
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'low' as const, expDetail: { detail: 'low' } },
+    ])('$name on user message images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'jpeg',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const req = await runOnce({}, [new Message({ role: 'user', content: [image] })])
+      expect(req.input[0].content).toStrictEqual([
+        { type: 'input_image', image_url: 'data:image/jpeg;base64,aW1hZ2U=', ...expDetail },
       ])
     })
 
@@ -476,6 +592,79 @@ describe("OpenAIModel (api: 'responses')", () => {
         },
       ])
     })
+
+    it('appends the format extension to a bare document name in a tool result', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('read')] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'doc_tool',
+              status: 'success',
+              content: [new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } })],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out.output).toEqual([
+        { type: 'input_file', file_data: 'data:application/pdf;base64,AQ==', filename: 'report.pdf' },
+      ])
+    })
+
+    it.each([
+      { name: 'report', format: 'pdf', expected: 'report.pdf' },
+      { name: 'report.pdf', format: 'pdf', expected: 'report.pdf' },
+      { name: 'REPORT.PDF', format: 'pdf', expected: 'REPORT.PDF' },
+      { name: 'notes.v2', format: 'txt', expected: 'notes.v2.txt' },
+      { name: 'report.pdf', format: 'txt', expected: 'report.pdf' },
+      { name: 'chart.png', format: 'pdf', expected: 'chart.png.pdf' },
+      { name: 'deck.pptx', format: 'txt', expected: 'deck.pptx' },
+    ] as const)('sends filename $expected for a user document named $name', async ({ name, format, expected }) => {
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new DocumentBlock({ name, format, source: { bytes: new Uint8Array([1, 2, 3]) } })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      expect(req.input[0]).toEqual({
+        role: 'user',
+        content: [
+          {
+            type: 'input_file',
+            file_data: expect.stringMatching(/^data:[^;]+;base64,AQID$/),
+            filename: expected,
+          },
+        ],
+      })
+    })
+
+    it.each([
+      { name: 'script.py', format: 'x-python', expected: 'script.py' },
+      { name: 'notes.odt', format: 'vnd.oasis.opendocument.text', expected: 'notes.odt' },
+      { name: 'script', format: 'x-python', expected: 'script.x-python' },
+    ])(
+      'sends filename $expected for a document named $name with non-document format $format',
+      async ({ name, format, expected }) => {
+        const messages = [
+          new Message({
+            role: 'user',
+            content: [
+              new DocumentBlock({
+                name,
+                format: format as DocumentFormat,
+                source: { bytes: new Uint8Array([1, 2, 3]) },
+              }),
+            ],
+          }),
+        ]
+        const req = await runOnce({}, messages)
+        expect(req.input[0].content[0].filename).toBe(expected)
+      }
+    )
 
     it('keeps tool result output as a plain string when only text is present', async () => {
       const messages = [
@@ -510,6 +699,25 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(req.input[1]).toEqual({ role: 'assistant', content: '4' })
       expect(req.input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text: 'What is 2+2?' }] })
       expect(req.input[2]).toEqual({ role: 'user', content: [{ type: 'input_text', text: 'What about 3+3?' }] })
+    })
+
+    it('sends an offloaded block as the text the model receives, in user, assistant, and tool-result content', async () => {
+      const placeholder = new OffloadedBlock({ text: '[Dropped] [ref: tu-1]', method: 'drop', ref: 'tu-1' })
+      const messages = [
+        new Message({ role: 'user', content: [placeholder] }),
+        new Message({ role: 'assistant', content: [placeholder] }),
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'tu-1', status: 'success', content: [placeholder] })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      expect(req.input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text: '[Dropped] [ref: tu-1]' }] })
+      expect(req.input[1]).toEqual({ role: 'assistant', content: '[Dropped] [ref: tu-1]' })
+      expect(req.input.find((item: any) => item.type === 'function_call_output')).toMatchObject({
+        call_id: 'tu-1',
+        output: '[Dropped] [ref: tu-1]',
+      })
     })
 
     it('joins multiple assistant text blocks with newlines', async () => {
@@ -580,9 +788,73 @@ describe("OpenAIModel (api: 'responses')", () => {
       const req = await runOnce({}, messages)
       expect(req.input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text: 'quoted passage' }] })
     })
+
+    it('puts tool outputs before user text in the same message', async () => {
+      const messages = [
+        new Message({ role: 'assistant', content: [new ToolUseBlock({ name: 'lookup', toolUseId: 'c1', input: {} })] }),
+        new Message({
+          role: 'user',
+          content: [
+            new TextBlock('before'),
+            new ToolResultBlock({ toolUseId: 'c1', status: 'success', content: [new TextBlock('result')] }),
+            new TextBlock('after'),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      expect(req.input).toEqual([
+        { type: 'function_call', call_id: 'c1', name: 'lookup', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'result' },
+        {
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'before' },
+            { type: 'input_text', text: 'after' },
+          ],
+        },
+      ])
+    })
+
+    it('skips unknown blocks in messages and tool results, without a warning', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const unknownBlock = new UnknownBlock({ futureBlock: { value: 1 } })
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('hello'), unknownBlock] }),
+        new Message({ role: 'assistant', content: [new ToolUseBlock({ name: 'tool', toolUseId: 'tu1', input: {} })] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tu1',
+              status: 'success',
+              content: [new TextBlock('done'), unknownBlock],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      expect(req.input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text: 'hello' }] })
+      expect(req.input.at(-1)).toMatchObject({ type: 'function_call_output', call_id: 'tu1' })
+      expect(JSON.stringify(req.input)).not.toContain('futureBlock')
+      expect(warnSpy).not.toHaveBeenCalled()
+    })
   })
 
   describe('stream event mapping', () => {
+    it('resolves stateful once per stream, not once per event', async () => {
+      const client = createMockClient(async function* () {
+        yield { type: 'response.created', response: { id: 'resp_abc' } }
+        for (let i = 0; i < 50; i++) yield { type: 'response.output_text.delta', delta: 'x' }
+        yield { type: 'response.completed', response: {} }
+      })
+      const model = new OpenAIModel({ api: 'responses', client, stateful: true })
+      const getConfig = vi.spyOn(model, 'getConfig')
+
+      await collectIterator(model.stream([new Message({ role: 'user', content: [new TextBlock('hi')] })]))
+
+      expect(getConfig.mock.calls.length).toBeLessThan(10)
+    })
+
     it('captures responseId on response.created when stateful', async () => {
       const modelState = new StateStore()
       const client = createMockClient(async function* () {
@@ -716,6 +988,73 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(stop?.stopReason).toBe('maxTokens')
       const metadata = events.find((e: any) => e.type === 'modelMetadataEvent') as any
       expect(metadata?.usage).toEqual({ inputTokens: 10, outputTokens: 5, totalTokens: 15 })
+    })
+
+    it('maps response.incomplete with content_filter to stopReason=contentFiltered', async () => {
+      // #5740
+      const client = createMockClient(async function* () {
+        yield { type: 'response.created', response: { id: 'r' } }
+        yield { type: 'response.output_text.delta', delta: 'partial' }
+        yield { type: 'response.incomplete', response: { incomplete_details: { reason: 'content_filter' } } }
+      })
+      const model = new OpenAIModel({ api: 'responses', client })
+      const events = await collectIterator(model.stream([new Message({ role: 'user', content: [new TextBlock('x')] })]))
+      expect(events).toEqual([
+        { type: 'modelMessageStartEvent', role: 'assistant' },
+        { type: 'modelContentBlockStartEvent' },
+        { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
+        { type: 'modelContentBlockStopEvent' },
+        { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+      ])
+    })
+
+    describe('when a function call is in flight at response.incomplete', () => {
+      // #5740
+      const truncatedCall = (reason: string) =>
+        createMockClient(async function* () {
+          yield { type: 'response.created', response: { id: 'r' } }
+          yield {
+            type: 'response.output_item.added',
+            item: { type: 'function_call', id: 'item_1', call_id: 'call_1', name: 'write_file' },
+          }
+          yield {
+            type: 'response.function_call_arguments.delta',
+            item_id: 'item_1',
+            delta: '{"path": "notes.md", "content": "Lorem',
+          }
+          yield { type: 'response.incomplete', response: { incomplete_details: { reason } } }
+        })
+      const toolCallEvents = [
+        { type: 'modelMessageStartEvent', role: 'assistant' },
+        {
+          type: 'modelContentBlockStartEvent',
+          start: { type: 'toolUseStart', name: 'write_file', toolUseId: 'call_1' },
+        },
+        {
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'toolUseInputDelta', input: '{"path": "notes.md", "content": "Lorem' },
+        },
+        { type: 'modelContentBlockStopEvent' },
+      ]
+      const messages = [new Message({ role: 'user', content: [new TextBlock('x')] })]
+
+      it('reports maxTokens instead of toolUse for max_output_tokens', async () => {
+        const model = new OpenAIModel({ api: 'responses', client: truncatedCall('max_output_tokens') })
+        const events = await collectIterator(model.stream(messages))
+        expect(events).toEqual([...toolCallEvents, { type: 'modelMessageStopEvent', stopReason: 'maxTokens' }])
+      })
+
+      it('throws MaxTokensError from streamAggregated for max_output_tokens', async () => {
+        const model = new OpenAIModel({ api: 'responses', client: truncatedCall('max_output_tokens') })
+        await expect(collectGenerator(model.streamAggregated(messages))).rejects.toThrow(MaxTokensError)
+      })
+
+      it('keeps toolUse for content_filter', async () => {
+        // contentFiltered here would leave an orphaned toolUse in history; TS has no repair for that yet.
+        const model = new OpenAIModel({ api: 'responses', client: truncatedCall('content_filter') })
+        const events = await collectIterator(model.stream(messages))
+        expect(events).toEqual([...toolCallEvents, { type: 'modelMessageStopEvent', stopReason: 'toolUse' }])
+      })
     })
 
     it('plumbs prompt-cache reads (input_tokens_details.cached_tokens) into cacheReadInputTokens', async () => {
@@ -1095,5 +1434,864 @@ describe("OpenAIModel (api: 'responses')", () => {
         collectIterator(model.stream([new Message({ role: 'user', content: [new TextBlock('x')] })]))
       ).rejects.toThrow('some other failure')
     })
+  })
+})
+
+describe("OpenAIModel (api: 'responses') tool search", () => {
+  const OPENAI_API = 'https://api.openai.com/v1'
+  const params = { type: 'object' as const, properties: { city: { type: 'string' } } }
+  const searchTools = { name: 'search_tools', description: 'Load tools.', inputSchema: { type: 'object' as const } }
+  const weather = { name: 'get_weather', description: 'Get the weather.', inputSchema: params }
+  const forecast = { name: 'get_forecast', description: 'Get a forecast.', inputSchema: params }
+  const toolSpecs = [searchTools, weather, forecast]
+  const userMessage = (text: string): Message => new Message({ role: 'user', content: [new TextBlock(text)] })
+  const functionTool = (spec: typeof weather, deferred = false): { [key: string]: JSONValue } => ({
+    type: 'function',
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.inputSchema as JSONValue,
+    strict: null,
+    ...(deferred && { defer_loading: true }),
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    if (isNode) vi.stubEnv('OPENAI_API_KEY', 'sk-test-env')
+  })
+
+  afterEach(() => {
+    if (isNode) vi.unstubAllEnvs()
+  })
+
+  /** The request a call with these options sends, and the model's aggregated result for these stream events. */
+  async function run(
+    options: Parameters<OpenAIModel['stream']>[1],
+    { modelId = 'gpt-5.4', messages = [userMessage('Hi')], events = [] as unknown[], params: extra = {} } = {}
+  ): Promise<{ request: any; content: unknown[] }> {
+    const capture: { request?: any } = {}
+    const client = createMockClient(async function* () {
+      yield { type: 'response.created', response: { id: 'resp_1' } }
+      yield* events
+      yield { type: 'response.completed', response: {} }
+    }, capture)
+    Object.assign(client, { baseURL: OPENAI_API })
+    const model = new OpenAIModel({ api: 'responses', client, modelId, params: extra })
+    const { result } = await collectGenerator(model.streamAggregated(messages, options))
+    return { request: capture.request, content: result.message.content }
+  }
+
+  const deferring = (onServer?: boolean): Parameters<OpenAIModel['stream']>[1] => ({
+    toolSpecs,
+    deferredTools: new Set(['get_weather', 'get_forecast']),
+    toolSearch: onServer ? 'auto' : 'client',
+  })
+
+  it.each([
+    ['the Responses API on GPT-5.4', 'responses', 'gpt-5.4', OPENAI_API, 'native'],
+    ['the Responses API on GPT-5.4 nano, which rejects tool search', 'responses', 'gpt-5.4-nano', OPENAI_API, 'stubs'],
+    ['Chat Completions on GPT-5.4', 'chat', 'gpt-5.4', OPENAI_API, 'stubs'],
+    ['the Responses API on another host', 'responses', 'gpt-5.4', 'https://gateway.example.com/v1', 'stubs'],
+  ] as const)('defers tools natively only through %s', (_name, api, modelId, baseURL, expected) => {
+    const model = new OpenAIModel({ api, modelId, client: { baseURL } as OpenAI })
+
+    expect(model.modelInfo.capabilities?.deferredToolLoading).toBe(expected)
+  })
+
+  it("sends the provider's tool search in place of search_tools, each deferred function with defer_loading", async () => {
+    const { request } = await run(deferring(true))
+
+    expect(request.tools).toEqual([functionTool(weather, true), functionTool(forecast, true), { type: 'tool_search' }])
+  })
+
+  it.each([
+    ["with toolSearch 'auto'", true],
+    ['in place of the client loader, since a request takes one tool search', undefined],
+  ])('keeps a tool search the caller put in params, and adds no other, %s', async (_name, onServer) => {
+    const { request } = await run(deferring(onServer), { params: { tools: [{ type: 'tool_search' }] } })
+
+    expect(request.tools).toEqual([{ type: 'tool_search' }, functionTool(weather, true), functionTool(forecast, true)])
+  })
+
+  it('sends search_tools as a client tool search that lists the deferred tools, with toolSearch client', async () => {
+    const { request } = await run(deferring())
+
+    expect(request.tools).toEqual([
+      {
+        type: 'tool_search',
+        execution: 'client',
+        description:
+          'Load tools.\n\nTools you can load:\n- get_weather: Get the weather.\n- get_forecast: Get a forecast.',
+        parameters: { type: 'object' },
+      },
+      functionTool(weather, true),
+      functionTool(forecast, true),
+    ])
+  })
+
+  it('sends stubs and load_tools as a function when the model loads by name, and each reference as its parameters', async () => {
+    const loadTools = { name: 'load_tools', description: 'Load tools.', inputSchema: { type: 'object' as const } }
+    const loaded = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [new ToolUseBlock({ name: 'load_tools', toolUseId: 'call_9', input: { names: ['get_weather'] } })],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({
+            toolUseId: 'call_9',
+            status: 'success',
+            content: [new ToolReferenceBlock({ name: 'get_weather' })],
+          }),
+        ],
+      }),
+    ]
+    const { request } = await run(
+      {
+        toolSpecs: [loadTools, weather, forecast],
+        deferredTools: new Set(['get_weather', 'get_forecast']),
+      },
+      { messages: loaded }
+    )
+    const stub = (spec: typeof weather): ReturnType<typeof functionTool> => ({
+      ...functionTool(spec),
+      description: `${spec.description}\nCall load_tools with this name for its parameters first.`,
+      parameters: { type: 'object' },
+    })
+    expect(request.tools).toEqual([functionTool(loadTools as typeof weather), stub(weather), stub(forecast)])
+    expect(request.input.find((item: { type: string }) => item.type === 'function_call_output')).toEqual({
+      type: 'function_call_output',
+      call_id: 'call_9',
+      output: `get_weather parameters: ${JSON.stringify(params)}`,
+    })
+  })
+
+  it.each([
+    ['as the stub it sends when the model loads by name', undefined, 'load_tools'],
+    ['by its name and description with tool search', 'client' as const, 'search_tools'],
+  ])('counts each deferred function %s', async (_name, toolSearch, loader) => {
+    const model = new OpenAIModel({ api: 'responses', modelId: 'gpt-5.4', client: { baseURL: OPENAI_API } as OpenAI })
+    const loaderSpec = { name: loader, description: 'Load tools.', inputSchema: { type: 'object' as const } }
+    const messages = [userMessage('Hi')]
+
+    const counted = await model.countTokens(messages, {
+      toolSpecs: [loaderSpec, weather, forecast],
+      deferredTools: new Set(['get_weather', 'get_forecast']),
+      ...(toolSearch && { toolSearch }),
+    })
+
+    const unloaded = (spec: typeof weather): ToolSpec =>
+      toolSearch
+        ? { name: spec.name, description: spec.description }
+        : {
+            name: spec.name,
+            description: `${spec.description}\nCall load_tools with this name for its parameters first.`,
+            inputSchema: { type: 'object' },
+          }
+    expect(counted).toBe(
+      await model.countTokens(messages, { toolSpecs: [loaderSpec, unloaded(weather), unloaded(forecast)] })
+    )
+  })
+
+  it('sends every function as it is on a model that does not defer tools natively', async () => {
+    const { request } = await run(deferring(true), { modelId: 'gpt-5.4-nano' })
+
+    expect(request.tools).toEqual([
+      functionTool(searchTools as typeof weather),
+      functionTool(weather),
+      functionTool(forecast),
+    ])
+  })
+
+  it("keeps the provider's tool search items where they came and the namespace of a call to a tool it loaded", async () => {
+    const searchCall = {
+      type: 'tool_search_call',
+      id: 'tsc_1',
+      call_id: null,
+      execution: 'server',
+      arguments: { paths: ['get_weather'] },
+      status: 'completed',
+    }
+    const searchOutput = {
+      type: 'tool_search_output',
+      id: 'tso_1',
+      call_id: null,
+      execution: 'server',
+      status: 'completed',
+      tools: [
+        { ...functionTool(weather, true) },
+        { type: 'namespace', name: 'crm', description: 'CRM tools.', tools: [{ ...functionTool(forecast, true) }] },
+      ],
+    }
+    const call = {
+      type: 'function_call',
+      id: 'fc_1',
+      call_id: 'call_1',
+      name: 'get_weather',
+      namespace: 'get_weather',
+      arguments: '',
+    }
+    const { content } = await run(deferring(true), {
+      events: [
+        { type: 'response.output_text.delta', delta: 'Looking.' },
+        { type: 'response.output_item.done', item: searchCall },
+        { type: 'response.output_item.done', item: searchOutput },
+        { type: 'response.output_item.added', item: call },
+        { type: 'response.function_call_arguments.done', item_id: 'fc_1', arguments: '{"city":"Paris"}' },
+      ],
+    })
+
+    expect(content).toEqual([
+      new TextBlock('Looking.'),
+      new ServerToolBlock({
+        loadedTools: [],
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchCall },
+      }),
+      new ServerToolBlock({
+        loadedTools: ['get_weather', 'get_forecast'],
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchOutput },
+      }),
+      new ToolUseBlock({
+        name: 'get_weather',
+        toolUseId: 'call_1',
+        input: { city: 'Paris' },
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } },
+      }),
+    ])
+  })
+
+  it.each([
+    ['none for a search that loaded nothing', [], [], 0],
+    ['none, with a warning, for tools it can not read', [{ type: 'web_search' }], [], 1],
+  ])('names as loaded %s', async (_name, tools, loadedTools, warnings) => {
+    using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const searchOutput = { type: 'tool_search_output', call_id: null, execution: 'server', status: 'completed', tools }
+
+    const { content } = await run(deferring(true), {
+      events: [{ type: 'response.output_item.done', item: searchOutput }],
+    })
+
+    expect(content).toEqual([
+      new ServerToolBlock({
+        loadedTools,
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchOutput },
+      }),
+    ])
+    expect(warnSpy.mock.calls.filter(([message]) => String(message).includes('tool search output'))).toHaveLength(
+      warnings
+    )
+  })
+
+  it('turns a client tool search call into a search_tools call', async () => {
+    const searchCall = {
+      type: 'tool_search_call',
+      id: 'tsc_1',
+      call_id: 'call_9',
+      execution: 'client',
+      arguments: { query: 'weather' },
+      status: 'completed',
+    }
+    const { content } = await run(deferring(), { events: [{ type: 'response.output_item.done', item: searchCall }] })
+
+    expect(content).toEqual([
+      new ToolUseBlock({ name: 'search_tools', toolUseId: 'call_9', input: { query: 'weather' } }),
+    ])
+  })
+
+  it("sends its own server tool items back before the calls, leaves out another provider's, and keeps each call's namespace", async () => {
+    const searchCall = {
+      type: 'tool_search_call',
+      call_id: null,
+      execution: 'server',
+      arguments: { paths: ['get_weather'] },
+      status: 'completed',
+    }
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ServerToolBlock({
+            loadedTools: [],
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchCall },
+          }),
+          new ServerToolBlock({
+            loadedTools: [],
+            providerData: { provider: 'anthropic', modelId: 'gpt-5.4', data: { type: 'server_tool_use' } },
+          }),
+          new ToolUseBlock({
+            name: 'get_weather',
+            toolUseId: 'call_1',
+            input: { city: 'Paris' },
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } },
+          }),
+          new TextBlock('Checking.'),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] })],
+      }),
+    ]
+
+    const { request } = await run(deferring(true), { messages })
+
+    expect(request.input.slice(1)).toEqual([
+      { role: 'assistant', content: 'Checking.' },
+      searchCall,
+      {
+        type: 'function_call',
+        call_id: 'call_1',
+        name: 'get_weather',
+        arguments: '{"city":"Paris"}',
+        namespace: 'get_weather',
+      },
+      { type: 'function_call_output', call_id: 'call_1', output: 'Sunny.' },
+    ])
+  })
+
+  it("replays a turn's reasoning ahead of its own tool search and calls, which the API accepts", async () => {
+    const reasoning = (id: string): ReasoningBlock =>
+      new ReasoningBlock({
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { id, encrypted_content: 'enc' } },
+      })
+    const searchCall = {
+      type: 'tool_search_call',
+      call_id: null,
+      execution: 'server',
+      arguments: {},
+      status: 'completed',
+    }
+    const searchOutput = {
+      type: 'tool_search_output',
+      call_id: null,
+      execution: 'server',
+      tools: [],
+      status: 'completed',
+    }
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          reasoning('rs_1'),
+          new ServerToolBlock({
+            loadedTools: [],
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchCall },
+          }),
+          new ServerToolBlock({
+            loadedTools: ['get_weather'],
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchOutput },
+          }),
+          reasoning('rs_2'),
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Paris' } }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] })],
+      }),
+    ]
+
+    const { request } = await run(deferring(true), { messages })
+
+    expect(request.input.slice(1).map((item: { type: string }) => item.type)).toEqual([
+      'reasoning',
+      'reasoning',
+      'tool_search_call',
+      'tool_search_output',
+      'function_call',
+      'function_call_output',
+    ])
+  })
+
+  it('leaves its tool search items out for a model without tool search, and keeps the call', async () => {
+    const searchCall = {
+      type: 'tool_search_call',
+      call_id: null,
+      execution: 'server',
+      arguments: { paths: ['get_weather'] },
+      status: 'completed',
+    }
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ServerToolBlock({
+            loadedTools: [],
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: searchCall },
+          }),
+          new ToolUseBlock({
+            name: 'get_weather',
+            toolUseId: 'call_1',
+            input: { city: 'Paris' },
+            providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } },
+          }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] })],
+      }),
+    ]
+
+    const { request } = await run({ toolSpecs }, { modelId: 'gpt-4.1', messages })
+
+    expect(request.input.slice(1)).toEqual([
+      {
+        type: 'function_call',
+        call_id: 'call_1',
+        name: 'get_weather',
+        arguments: '{"city":"Paris"}',
+        namespace: 'get_weather',
+      },
+      { type: 'function_call_output', call_id: 'call_1', output: 'Sunny.' },
+    ])
+  })
+
+  it('sends a search_tools call that loaded tools as a client tool search, its output loading the tools the request still has', async () => {
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [new ToolUseBlock({ name: 'search_tools', toolUseId: 'call_9', input: { query: 'weather' } })],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({
+            toolUseId: 'call_9',
+            status: 'success',
+            content: [
+              new ToolReferenceBlock({ name: 'get_weather' }),
+              new ToolReferenceBlock({ name: 'removed_tool' }),
+            ],
+          }),
+        ],
+      }),
+    ]
+
+    const { request } = await run(deferring(), { messages })
+
+    expect(request.input.slice(1)).toEqual([
+      {
+        type: 'tool_search_call',
+        call_id: 'call_9',
+        execution: 'client',
+        status: 'completed',
+        arguments: { query: 'weather' },
+      },
+      {
+        type: 'tool_search_output',
+        call_id: 'call_9',
+        execution: 'client',
+        status: 'completed',
+        tools: [functionTool(weather, true)],
+      },
+    ])
+  })
+
+  it("sends no namespace from another provider's data on a call", async () => {
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({
+            name: 'get_weather',
+            toolUseId: 'call_1',
+            input: { city: 'Paris' },
+            providerData: { provider: 'anthropic', modelId: 'claude-sonnet-4-6', data: { namespace: 'get_weather' } },
+          }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] })],
+      }),
+    ]
+
+    const { request } = await run({ toolSpecs }, { messages })
+
+    expect(request.input.find((item: { type: string }) => item.type === 'function_call')).toEqual({
+      type: 'function_call',
+      call_id: 'call_1',
+      name: 'get_weather',
+      arguments: '{"city":"Paris"}',
+    })
+  })
+
+  it("puts a call another model made to a tool a client tool search loaded in that tool's namespace", async () => {
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'search_tools', toolUseId: 'call_9', input: { names: ['get_weather'] } }),
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Paris' } }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({
+            toolUseId: 'call_9',
+            status: 'success',
+            content: [new ToolReferenceBlock({ name: 'get_weather' })],
+          }),
+          new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] }),
+        ],
+      }),
+    ]
+
+    const { request } = await run(deferring(true), { messages })
+
+    expect(request.input.find((item: { type: string }) => item.type === 'function_call')).toEqual({
+      type: 'function_call',
+      call_id: 'call_1',
+      name: 'get_weather',
+      arguments: '{"city":"Paris"}',
+      namespace: 'get_weather',
+    })
+  })
+
+  it('sends a search_tools call that loaded nothing, and a reference beside text, as text a function call output holds', async () => {
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'search_tools', toolUseId: 'call_9', input: { query: 'pizza' } }),
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: {} }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'call_9', status: 'error', content: [new TextBlock('Nothing loaded.')] }),
+          new ToolResultBlock({
+            toolUseId: 'call_1',
+            status: 'error',
+            content: [new TextBlock('Not run.'), new ToolReferenceBlock({ name: 'get_weather' })],
+          }),
+        ],
+      }),
+    ]
+
+    const { request } = await run(deferring(true), { messages })
+
+    expect(request.input.slice(1)).toEqual([
+      { type: 'function_call', call_id: 'call_9', name: 'search_tools', arguments: '{"query":"pizza"}' },
+      { type: 'function_call', call_id: 'call_1', name: 'get_weather', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_9', output: '[ERROR] Nothing loaded.' },
+      {
+        type: 'function_call_output',
+        call_id: 'call_1',
+        output: `[ERROR] Not run.\nget_weather parameters: ${JSON.stringify(params)}`,
+      },
+    ])
+  })
+})
+
+describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
+  const user = (text: string): Message => new Message({ role: 'user', content: [new TextBlock(text)] })
+  const reasoningItem = (id: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    type: 'reasoning',
+    id,
+    summary: [],
+    content: [],
+    encrypted_content: 'enc',
+    ...extra,
+  })
+  const tagged = (id: string, modelId = 'gpt-4o', data: Record<string, unknown> = {}): ReasoningBlock =>
+    new ReasoningBlock({
+      providerData: { provider: 'openai_responses', modelId, data: { id, encrypted_content: 'enc', ...data } as any },
+    })
+
+  async function streamMessage(events: unknown[], config: Record<string, unknown> = {}): Promise<Message> {
+    const client = createMockClient(async function* () {
+      yield { type: 'response.created', response: { id: 'resp_1' } }
+      yield* events
+    })
+    const model = new OpenAIModel({ api: 'responses', client, modelId: 'gpt-4o', ...config })
+    const { result } = await collectGenerator(model.streamAggregated([user('go')]))
+    return result.message
+  }
+
+  async function request(messages: Message[], config: Record<string, unknown> = {}, options = {}): Promise<any> {
+    const capture: { request?: any } = {}
+    const client = createMockClient(async function* () {
+      yield { type: 'response.completed', response: { output: [] } }
+    }, capture)
+    const model = new OpenAIModel({ api: 'responses', client, modelId: 'gpt-4o', ...config })
+    await collectIterator(model.stream(messages, options))
+    return capture.request
+  }
+
+  it.each([
+    [undefined, ['reasoning.encrypted_content']],
+    [['web_search_call.results'], ['web_search_call.results', 'reasoning.encrypted_content']],
+    [['reasoning.encrypted_content'], ['reasoning.encrypted_content']],
+  ])('merges reasoning.encrypted_content into include %j', async (include, expected) => {
+    const params = include ? { include: [...include] } : {}
+    const req = await request([user('hi')], { params })
+    expect(req.include).toEqual(expected)
+    expect(params).toEqual(include ? { include } : {})
+  })
+
+  it('omits include when params set it to null', async () => {
+    const req = await request([user('hi')], { params: { include: null } })
+    expect('include' in req).toBe(false)
+  })
+
+  it('keeps the stateful path as is: no include and no replayed reasoning', async () => {
+    const modelState = new StateStore()
+    modelState.set('responseId', 'resp_0')
+    const messages = [user('hi'), new Message({ role: 'assistant', content: [tagged('rs_1')] }), user('next')]
+    const req = await request(messages, { stateful: true }, { modelState })
+    expect(req.previous_response_id).toBe('resp_0')
+    expect(req.include).toBeUndefined()
+    expect(req.input.some((item: any) => item.type === 'reasoning')).toBe(false)
+  })
+
+  it('captures each reasoning output item as its own block, keeping streamed text', async () => {
+    const message = await streamMessage([
+      { type: 'response.reasoning_summary_text.delta', delta: 'streamed' },
+      {
+        type: 'response.output_item.done',
+        item: reasoningItem('rs_1', { summary: [{ type: 'summary_text', text: 'streamed' }] }),
+      },
+      { type: 'response.output_item.done', item: reasoningItem('rs_2', { encrypted_content: 'enc2' }) },
+      { type: 'response.output_text.delta', delta: 'answer' },
+      { type: 'response.completed', response: { output: [reasoningItem('rs_1'), reasoningItem('rs_2')] } },
+    ])
+    expect(message.content).toEqual([
+      new ReasoningBlock({
+        text: 'streamed',
+        providerData: {
+          provider: 'openai_responses',
+          modelId: 'gpt-4o',
+          data: { id: 'rs_1', summary: [{ type: 'summary_text', text: 'streamed' }], encrypted_content: 'enc' },
+        },
+      }),
+      new ReasoningBlock({
+        providerData: {
+          provider: 'openai_responses',
+          modelId: 'gpt-4o',
+          data: { id: 'rs_2', encrypted_content: 'enc2' },
+        },
+      }),
+      new TextBlock('answer'),
+    ])
+  })
+
+  it('captures a reasoning item that has no summary', async () => {
+    const message = await streamMessage([
+      { type: 'response.output_item.done', item: { type: 'reasoning', id: 'rs_1', encrypted_content: 'enc' } },
+      { type: 'response.completed', response: {} },
+    ])
+    expect(message.content).toEqual([tagged('rs_1')])
+  })
+
+  it('replays captured reasoning on the next tool turn of an agent', async () => {
+    const requests: any[] = []
+    const turns = [
+      [
+        { type: 'response.output_item.done', item: reasoningItem('rs_1') },
+        { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_1', call_id: 'c1', name: 'add' } },
+        { type: 'response.function_call_arguments.done', item_id: 'fc_1', arguments: '{"a":1}' },
+        { type: 'response.completed', response: {} },
+      ],
+      [
+        { type: 'response.output_text.delta', delta: '2' },
+        { type: 'response.completed', response: {} },
+      ],
+    ]
+    const client = {
+      responses: {
+        create: vi.fn(async (req: any) => {
+          requests.push(req)
+          const events = turns[requests.length - 1]!
+          return (async function* () {
+            yield* events
+          })()
+        }),
+      },
+    } as any
+    const add = tool({
+      name: 'add',
+      description: 'Add one.',
+      inputSchema: z.object({ a: z.number() }),
+      callback: ({ a }) => a + 1,
+    })
+    const model = new OpenAIModel({ api: 'responses', client, modelId: 'gpt-4o' })
+    await new Agent({ model, tools: [add], printer: false }).invoke('add one to 1')
+    expect(requests[1].input.slice(1).map((item: any) => item.type)).toEqual([
+      'reasoning',
+      'function_call',
+      'function_call_output',
+    ])
+    expect(requests[1].input[1]).toEqual({ type: 'reasoning', summary: [], id: 'rs_1', encrypted_content: 'enc' })
+  })
+
+  it('captures reasoning found only in the terminal output', async () => {
+    const content = [{ type: 'reasoning_text', text: 'full reasoning' }]
+    const message = await streamMessage([
+      { type: 'response.output_text.delta', delta: 'answer' },
+      {
+        type: 'response.completed',
+        response: { output: [reasoningItem('rs_1', { content, encrypted_content: null })] },
+      },
+    ])
+    expect(message.content).toEqual([
+      new TextBlock('answer'),
+      new ReasoningBlock({
+        text: 'full reasoning',
+        providerData: { provider: 'openai_responses', modelId: 'gpt-4o', data: { id: 'rs_1', content } },
+      }),
+    ])
+  })
+
+  it('streams response.reasoning.delta as reasoning content', async () => {
+    const message = await streamMessage([
+      { type: 'response.reasoning.delta', delta: 'thinking' },
+      { type: 'response.completed', response: {} },
+    ])
+    expect(message.content).toEqual([new ReasoningBlock({ text: 'thinking' })])
+  })
+
+  it('does not capture reasoning items when stateful', async () => {
+    const message = await streamMessage(
+      [
+        { type: 'response.output_item.done', item: reasoningItem('rs_1') },
+        { type: 'response.output_text.delta', delta: 'answer' },
+        { type: 'response.completed', response: { output: [reasoningItem('rs_1')] } },
+      ],
+      { stateful: true }
+    )
+    expect(message.content).toEqual([new TextBlock('answer')])
+  })
+
+  it('replays captured reasoning ahead of the turn it belongs to, in a fixed key order', async () => {
+    const summary = [{ type: 'summary_text', text: 'plan' }]
+    const messages = [
+      user('add'),
+      new Message({
+        role: 'assistant',
+        content: [
+          new TextBlock('calling'),
+          new ReasoningBlock({ text: 'plan', ...tagged('rs_1', 'gpt-4o', { summary }) }),
+          new ToolUseBlock({ name: 'add', toolUseId: 'c1', input: { a: 1 } }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'c1', status: 'success', content: [new TextBlock('2')] })],
+      }),
+    ]
+    const req = await request(messages)
+    expect(req.input.slice(1)).toEqual([
+      { type: 'reasoning', summary, id: 'rs_1', encrypted_content: 'enc' },
+      { role: 'assistant', content: 'calling' },
+      { type: 'function_call', call_id: 'c1', name: 'add', arguments: '{"a":1}' },
+      { type: 'function_call_output', call_id: 'c1', output: '2' },
+    ])
+    expect(Object.keys(req.input[1])).toEqual(['type', 'summary', 'id', 'encrypted_content'])
+  })
+
+  it.each([
+    ['another model', tagged('rs_1', 'gpt-5')],
+    [
+      'another provider',
+      new ReasoningBlock({ providerData: { provider: 'other', modelId: 'gpt-4o', data: { id: 'rs_1' } } }),
+    ],
+    ['plain text reasoning', new ReasoningBlock({ text: 'plain', signature: 'sig' })],
+    ['redacted reasoning', new ReasoningBlock({ redactedContent: new Uint8Array([1]) })],
+  ])('drops reasoning from %s', async (_label, block) => {
+    const warn = vi.spyOn(logger, 'warn')
+    const req = await request([user('hi'), new Message({ role: 'assistant', content: [block, new TextBlock('a')] })])
+    expect(req.input.slice(1)).toEqual([{ role: 'assistant', content: 'a' }])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('reasoning from another provider or model'))
+    warn.mockRestore()
+  })
+
+  describe('when the endpoint rejects replayed reasoning', () => {
+    const history = (): Message[] => [
+      user('go'),
+      new Message({ role: 'assistant', content: [tagged('rs_1'), new TextBlock('ok')] }),
+      user('next'),
+    ]
+    const badRequest = (message: string): Error => Object.assign(new Error(message), { status: 400 })
+
+    async function run(
+      messages: Message[],
+      error: Error,
+      calls = 1,
+      params?: Record<string, unknown>
+    ): Promise<{ requests: any[]; model: OpenAIModel }> {
+      const requests: any[] = []
+      const create = vi.fn(async (req: any) => {
+        requests.push(req)
+        if (requests.length === 1) throw error
+        return (async function* () {
+          yield { type: 'response.completed', response: {} }
+        })()
+      })
+      const client = { responses: { create } } as any
+      const model = new OpenAIModel({ api: 'responses', client, modelId: 'gpt-4o', ...(params && { params }) })
+      for (let i = 0; i < calls; i++) await collectIterator(model.stream(messages)).catch(() => undefined)
+      return { requests, model }
+    }
+
+    it('retries once without the reasoning and stops replaying it', async () => {
+      const messages = history()
+      const rejection = badRequest('The encrypted content for item rs_1 could not be verified.')
+      const { requests } = await run(messages, rejection, 2)
+      expect(requests).toHaveLength(3)
+      expect(requests[0].input.some((item: any) => item.type === 'reasoning')).toBe(true)
+      expect(requests.slice(1).some((req) => req.input.some((item: any) => item.type === 'reasoning'))).toBe(false)
+      expect(messages[1]!.content[0]).toEqual(tagged('rs_1'))
+    })
+
+    it.each([
+      ['no other include', undefined, undefined],
+      ['another include', { include: ['web_search_call.results'] }, ['web_search_call.results']],
+      ['the caller including it', { include: ['reasoning.encrypted_content'] }, undefined],
+    ])(
+      'retries once without the encrypted reasoning include and stops requesting it, with %s',
+      async (_label, params, expInclude) => {
+        const rejection = badRequest('Encrypted content is not supported with this model.')
+        const { requests } = await run([user('next')], rejection, 2, params)
+        expect(requests).toHaveLength(3)
+        expect(requests[0].include).toContain('reasoning.encrypted_content')
+        expect(requests.slice(1).map((req) => req.include)).toEqual([expInclude, expInclude])
+      }
+    )
+
+    it.each([
+      ['an unrelated bad request', history(), badRequest('Invalid value for temperature.')],
+      ['a request with no replayed reasoning', [user('next')], badRequest('Invalid reasoning effort.')],
+    ])('does not retry %s', async (_label, messages, error) => {
+      expect((await run(messages, error)).requests).toHaveLength(1)
+    })
+  })
+
+  it('drops reasoning from a turn with nothing after it', async () => {
+    const req = await request([user('go'), new Message({ role: 'assistant', content: [tagged('rs_1')] }), user('next')])
+    expect(req.input.some((item: any) => item.type === 'reasoning')).toBe(false)
+  })
+
+  it('names the reasoning provider it takes back in its model info', () => {
+    const model = new OpenAIModel({ api: 'responses', client: {} as OpenAI, modelId: 'gpt-4o' })
+    expect(model.modelInfo.capabilities?.reasoningProvider).toBe('openai_responses')
+    const chat = new OpenAIModel({ api: 'chat', client: {} as OpenAI, modelId: 'gpt-4o' })
+    expect(chat.modelInfo.capabilities?.reasoningProvider).toBeUndefined()
+  })
+
+  it('keeps provider data through a JSON round trip', () => {
+    const block = tagged('rs_1')
+    expect(ReasoningBlock.fromJSON(JSON.parse(JSON.stringify(block)))).toEqual(block)
   })
 })
