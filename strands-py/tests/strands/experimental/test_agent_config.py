@@ -1,8 +1,10 @@
 """Tests for experimental config_to_agent function."""
 
+import builtins
 import json
 import os
 import tempfile
+from unittest.mock import patch
 
 import pytest
 
@@ -170,3 +172,26 @@ def test_config_to_agent_with_tool():
     config = {"model": "test-model", "tools": ["tests.fixtures.say_tool:say"]}
     agent = config_to_agent(config)
     assert "say" in agent.tool_names
+
+
+def test_config_to_agent_reads_utf8_file(tmp_path):
+    """Guarantee config files are decoded as UTF-8 regardless of default locale encoding (#7545)."""
+    config_data = {"model": "test-model", "name": "café", "prompt": "नमस्ते café"}
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config_data, ensure_ascii=False), encoding="utf-8")
+
+    real_open = builtins.open
+
+    def open_with_cp1252_default(file, mode="r", *args, **kwargs):
+        is_target = file == config_path or file == str(config_path)
+        has_encoding = kwargs.get("encoding") is not None or len(args) >= 2
+        if is_target and "b" not in mode and not has_encoding:
+            kwargs["encoding"] = "cp1252"
+        return real_open(file, mode, *args, **kwargs)
+
+    with patch("builtins.open", side_effect=open_with_cp1252_default):
+        agent = config_to_agent(str(config_path))
+
+    assert agent.model.config["model_id"] == "test-model"
+    assert agent.name == "café"
+    assert agent.system_prompt == "नमस्ते café"
