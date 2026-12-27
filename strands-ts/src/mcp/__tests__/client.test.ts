@@ -9,8 +9,9 @@ import {
   type Transport,
   type LoggingMessageNotificationParams,
 } from '@modelcontextprotocol/client'
-import { McpClient } from '../client.js'
+import { McpClient, McpStartupTimeoutError } from '../client.js'
 import { McpTool } from '../../tools/mcp-tool.js'
+import { ToolValidationError } from '../../errors.js'
 import { JsonBlock, type TextBlock, type ToolResultBlock } from '../../types/messages.js'
 import { ImageBlock } from '../../types/media.js'
 import type { LocalAgent } from '../../types/agent.js'
@@ -36,6 +37,11 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
       close: vi.fn(),
       listTools: vi.fn(),
       callTool: vi.fn(),
+      listPrompts: vi.fn(),
+      getPrompt: vi.fn(),
+      listResources: vi.fn(),
+      readResource: vi.fn(),
+      listResourceTemplates: vi.fn(),
       setRequestHandler: vi.fn(),
       setNotificationHandler: vi.fn(),
       getServerCapabilities: vi.fn(),
@@ -154,6 +160,82 @@ describe('MCP Integration', () => {
       )
     })
 
+    // Only stdio treats a probe timeout as the legacy fallback, so only a stdio-shaped
+    // transport gets a share of the startup budget; the quarter leaves the fallback's second
+    // launch and initialize handshake room inside the rest.
+    it('gives a stdio transport a quarter of the startup budget as the probe timeout', () => {
+      const stdioShapedTransport = {
+        connect: vi.fn(),
+        close: vi.fn(),
+        send: vi.fn(),
+        stderr: null,
+        pid: 1234,
+      } as unknown as Transport
+
+      new McpClient({ applicationName: 'TestApp', transport: stdioShapedTransport })
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto', probe: { timeoutMs: 7500 } } })
+      )
+
+      new McpClient({ applicationName: 'TestApp', transport: stdioShapedTransport, startupTimeout: 8000 })
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2000 } } })
+      )
+    })
+
+    it('gives a stdio transport factory the probe timeout on its first connect', async () => {
+      const stdioShapedTransport = {
+        start: vi.fn(),
+        close: vi.fn(),
+        send: vi.fn(),
+        stderr: null,
+        pid: 1234,
+      } as unknown as Transport
+      const client = new McpClient({
+        applicationName: 'TestApp',
+        transport: () => stdioShapedTransport,
+        startupTimeout: 8000,
+      })
+
+      await client.connect()
+
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2000 } } })
+      )
+      expect(vi.mocked(Client).mock.results.at(-1)!.value.connect).toHaveBeenCalledWith(stdioShapedTransport, {
+        timeout: 8000,
+      })
+    })
+
+    // On HTTP a probe timeout is a hard error and the probe absorbs the server's cold start,
+    // so a url-configured client keeps the vendor default: the full request timeout.
+    it('gives a url-configured client no probe timeout', () => {
+      new McpClient({ applicationName: 'TestApp', url: 'https://example.com/mcp', startupTimeout: 8000 })
+
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ versionNegotiation: { mode: 'auto' } })
+      )
+    })
+
+    it('passes listMaxPages to the SDK client when set', () => {
+      new McpClient({ applicationName: 'TestApp', transport: mockTransport, listMaxPages: 5 })
+
+      expect(Client).toHaveBeenLastCalledWith(
+        { name: 'TestApp', version: '0.0.1' },
+        expect.objectContaining({ listMaxPages: 5 })
+      )
+    })
+
+    it('omits listMaxPages when unset so the SDK default applies', () => {
+      new McpClient({ applicationName: 'TestApp', transport: mockTransport })
+
+      expect(vi.mocked(Client).mock.calls.at(-1)![1]).not.toHaveProperty('listMaxPages')
+    })
+
     it('injects trace context into tool arguments when active span exists', async () => {
       mockActiveSpan()
       const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
@@ -253,20 +335,203 @@ describe('MCP Integration', () => {
       expect(sdkClientMock.connect).toHaveBeenCalledTimes(2)
     })
 
+    it('stops a caller waiting on a shared connection when its signal aborts', async () => {
+      let resolveConnect!: () => void
+      sdkClientMock.connect.mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve
+        })
+      )
+      const controller = new AbortController()
+      const reason = new Error('caller left')
+
+      const first = client.connect()
+      const second = client.connect(false, { signal: controller.signal })
+      controller.abort(reason)
+      await expect(second).rejects.toBe(reason)
+
+      resolveConnect()
+      await expect(first).resolves.toBeUndefined()
+      expect(client.connectionState).toBe('connected')
+      expect(sdkClientMock.connect).toHaveBeenCalledTimes(1)
+    })
+
+    // A cancelling creator must not release the shared connection attempt (#5045).
+    it.each([false, true])(
+      'keeps the connection shared after its creator aborts (continueOnError=%s)',
+      async (continueOnError) => {
+        const abortableClient = new McpClient({ applicationName: 'TestApp', transport: mockTransport, continueOnError })
+        const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+        let resolveConnect!: () => void
+        sdkClient.connect.mockReturnValue(
+          new Promise<void>((resolve) => {
+            resolveConnect = resolve
+          })
+        )
+        const controller = new AbortController()
+        const reason = new Error('creator left')
+
+        const creator = abortableClient.connect(false, { signal: controller.signal })
+        controller.abort(reason)
+        await expect(creator).rejects.toBe(reason)
+        const follower = abortableClient.connect()
+        expect(sdkClient.connect).toHaveBeenCalledTimes(1)
+
+        resolveConnect()
+        await expect(follower).resolves.toBeUndefined()
+        await abortableClient.connect()
+        expect(abortableClient.connectionState).toBe('connected')
+        expect(sdkClient.connect).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it('releases a rejected connection after its creator aborts so an explicit retry can run', async () => {
+      let rejectConnect!: (reason: Error) => void
+      const pending = new Promise<void>((_resolve, reject) => {
+        rejectConnect = reject
+      })
+      const failure = new Error('handshake failed')
+      sdkClientMock.connect.mockReturnValueOnce(pending).mockResolvedValueOnce(undefined)
+      const controller = new AbortController()
+      const creator = client.connect(false, { signal: controller.signal })
+      controller.abort(new Error('creator left'))
+      await expect(creator).rejects.toThrow('creator left')
+
+      const follower = client.connect()
+      const rejected = expect(follower).rejects.toBe(failure)
+      rejectConnect(failure)
+      await rejected
+      expect(sdkClientMock.connect).toHaveBeenCalledTimes(1)
+      await client.connect(true)
+      expect(client.connectionState).toBe('connected')
+      expect(sdkClientMock.connect).toHaveBeenCalledTimes(2)
+    })
+
+    it('passes the startup budget as the initialize request timeout', async () => {
+      await client.connect()
+      expect(sdkClientMock.connect).toHaveBeenCalledWith(mockTransport, { timeout: McpClient.DEFAULT_STARTUP_TIMEOUT })
+    })
+
+    it('fails connect with McpStartupTimeoutError and closes the client when the budget expires', async () => {
+      const timeoutClient = new McpClient({ applicationName: 'TestApp', transport: mockTransport, startupTimeout: 20 })
+      const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      timeoutSdkClient.connect.mockReturnValue(new Promise<void>(() => {}))
+
+      await expect(timeoutClient.connect()).rejects.toThrow(
+        "MCP client 'TestApp' did not start in 20 ms (startupTimeout)"
+      )
+      expect(timeoutSdkClient.connect).toHaveBeenCalledWith(mockTransport, { timeout: 20 })
+      expect(timeoutSdkClient.close).toHaveBeenCalled()
+      expect(vi.mocked(mockTransport.close)).toHaveBeenCalled()
+      expect(timeoutClient.connectionState).toBe('disconnected')
+    })
+
+    // A missed clearTimeout would fire the expiry after the connect succeeded and surface as an
+    // unhandled rejection, which vitest turns into a failure.
+    it('clears the startup timer after a successful connect', async () => {
+      const timeoutClient = new McpClient({ applicationName: 'TestApp', transport: mockTransport, startupTimeout: 20 })
+      await timeoutClient.connect()
+
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+      expect(timeoutClient.connectionState).toBe('connected')
+    })
+
+    // Guards the retry race found on #7166: the abandoned vendor connect closes the transport
+    // again as it unwinds, so rethrowing before it settles lets that teardown kill the child a
+    // retry just spawned.
+    it('waits for the abandoned vendor connect to settle before failing', async () => {
+      const timeoutClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        startupTimeout: 20,
+      })
+      const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      let vendorConnectSettled = false
+      timeoutSdkClient.connect.mockReturnValue(
+        new Promise<void>((_, reject) =>
+          setTimeout(() => {
+            vendorConnectSettled = true
+            reject(new Error('late vendor failure'))
+          }, 60)
+        )
+      )
+
+      await expect(timeoutClient.connect()).rejects.toBeInstanceOf(McpStartupTimeoutError)
+      expect(vendorConnectSettled).toBe(true)
+    })
+
+    // Guards https://github.com/strands-agents/harness-sdk/pull/7166: a failed client close must not
+    // skip the transport close, or the hung server's child process survives the startup timeout.
+    it('still closes the transport when the client close fails after a startup timeout', async () => {
+      const timeoutClient = new McpClient({ applicationName: 'TestApp', transport: mockTransport, startupTimeout: 20 })
+      const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      timeoutSdkClient.connect.mockReturnValue(new Promise<void>(() => {}))
+      timeoutSdkClient.close.mockRejectedValue(new Error('close failed'))
+
+      await expect(timeoutClient.connect()).rejects.toBeInstanceOf(McpStartupTimeoutError)
+      expect(vi.mocked(mockTransport.close)).toHaveBeenCalled()
+    })
+
+    it('enters failed state instead of throwing on startup timeout with continueOnError', async () => {
+      const timeoutClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        startupTimeout: 20,
+        continueOnError: true,
+      })
+      const timeoutSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      timeoutSdkClient.connect.mockReturnValue(new Promise<void>(() => {}))
+
+      await timeoutClient.connect()
+      expect(timeoutClient.connectionState).toBe('failed')
+      expect(timeoutSdkClient.close).toHaveBeenCalled()
+    })
+
+    it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER])('rejects startupTimeout value %s', (startupTimeout) => {
+      expect(() => new McpClient({ applicationName: 'TestApp', transport: mockTransport, startupTimeout })).toThrow(
+        TypeError
+      )
+    })
+
+    it('rejects immediately when connect is called with an aborted signal', async () => {
+      const reason = new Error('already cancelled')
+      await expect(client.connect(false, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+      expect(sdkClientMock.connect).not.toHaveBeenCalled()
+    })
+
+    it('stops waiting for the connection when callTool is aborted without tasksConfig', async () => {
+      sdkClientMock.connect.mockReturnValue(new Promise<void>(() => {}))
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
+      const controller = new AbortController()
+      const reason = new Error('caller aborted during connect')
+
+      const pending = client.callTool(tool, {}, { signal: controller.signal })
+      const rejection = expect(pending).rejects.toBe(reason)
+      controller.abort(reason)
+
+      await rejection
+      expect(sdkClientMock.callTool).not.toHaveBeenCalled()
+    })
+
     it('converts SDK tool specs to McpTool instances', async () => {
+      const longName = 'a'.repeat(65)
       const outputSchema = {
         type: 'object' as const,
         properties: { forecast: { type: 'string' as const } },
         required: ['forecast'],
       }
       sdkClientMock.listTools.mockResolvedValue({
-        tools: [{ name: 'weather', description: 'Get weather', inputSchema: {}, outputSchema }],
+        tools: [
+          { name: 'weather', description: 'Get weather', inputSchema: {}, outputSchema },
+          { name: longName, inputSchema: {} },
+        ],
       })
+      sdkClientMock.callTool.mockResolvedValue({ content: [] })
 
       const tools = await client.listTools()
 
       expect(sdkClientMock.connect).toHaveBeenCalled()
-      expect(tools).toHaveLength(1)
+      expect(tools.map((tool) => tool.name)).toEqual(['weather', longName])
       expect(tools[0]).toBeInstanceOf(McpTool)
       expect(tools[0]!.toolSpec).toEqual({
         name: 'weather',
@@ -274,30 +539,8 @@ describe('MCP Integration', () => {
         inputSchema: {},
         outputSchema,
       })
-    })
-
-    it('paginates through all pages of tools', async () => {
-      sdkClientMock.listTools
-        .mockResolvedValueOnce({
-          tools: [{ name: 'tool_a', description: 'A', inputSchema: {} }],
-          nextCursor: 'page2',
-        })
-        .mockResolvedValueOnce({
-          tools: [{ name: 'tool_b', description: 'B', inputSchema: {} }],
-          nextCursor: 'page3',
-        })
-        .mockResolvedValueOnce({
-          tools: [{ name: 'tool_c', description: 'C', inputSchema: {} }],
-        })
-
-      const tools = await client.listTools()
-
-      expect(tools).toHaveLength(3)
-      expect(tools.map((t) => t.name)).toEqual(['tool_a', 'tool_b', 'tool_c'])
-      expect(sdkClientMock.listTools).toHaveBeenCalledTimes(3)
-      expect(sdkClientMock.listTools).toHaveBeenNthCalledWith(1, undefined)
-      expect(sdkClientMock.listTools).toHaveBeenNthCalledWith(2, { cursor: 'page2' })
-      expect(sdkClientMock.listTools).toHaveBeenNthCalledWith(3, { cursor: 'page3' })
+      await client.callTool(tools[1]!, {})
+      expect(sdkClientMock.callTool).toHaveBeenCalledWith({ name: longName, arguments: {} }, {})
     })
 
     it('matches strings and regexes against the server-side name and passes the renamed tool to callbacks', async () => {
@@ -386,7 +629,7 @@ describe('MCP Integration', () => {
       ).toEqual(['override_two'])
     })
 
-    it('filters and prefixes every page and invokes prefixed tools by the server-side name', async () => {
+    it('filters and prefixes SDK results and invokes tools by the server-side name', async () => {
       const prefixedClient = new McpClient({
         applicationName: 'TestApp',
         transport: mockTransport,
@@ -394,22 +637,65 @@ describe('MCP Integration', () => {
         toolFilters: { allowed: [/keep_/] },
       })
       const prefixedSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
-      prefixedSdkClient.listTools
-        .mockResolvedValueOnce({
-          tools: [
-            { name: 'keep_one', inputSchema: {} },
-            { name: 'drop_one', inputSchema: {} },
-          ],
-          nextCursor: 'page2',
-        })
-        .mockResolvedValueOnce({ tools: [{ name: 'keep_two', inputSchema: {} }] })
+      prefixedSdkClient.listTools.mockResolvedValue({
+        tools: [
+          { name: 'keep_one', inputSchema: {} },
+          { name: 'drop_one', inputSchema: {} },
+          { name: 'keep_two', inputSchema: {} },
+        ],
+      })
       prefixedSdkClient.callTool.mockResolvedValue({ content: [] })
 
       const tools = await prefixedClient.listTools()
       await prefixedClient.callTool(tools[1]!, { value: 1 })
 
       expect(tools.map((tool) => tool.name)).toEqual(['server_keep_one', 'server_keep_two'])
-      expect(prefixedSdkClient.callTool).toHaveBeenCalledWith({ name: 'keep_two', arguments: { value: 1 } }, undefined)
+      expect(prefixedSdkClient.callTool).toHaveBeenCalledWith({ name: 'keep_two', arguments: { value: 1 } }, {})
+    })
+
+    it('skips overlong names in listed tools and preserves the 64-character boundary', async () => {
+      // One overlong MCP name must not block the remaining tools (#4513).
+      const lenientClient = new McpClient({ transport: mockTransport, prefix: 'server', continueOnError: true })
+      const lenientSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      lenientSdkClient.getServerVersion.mockReturnValue({ name: 'test-server', version: '1.0.0' })
+      const boundaryName = 'a'.repeat(57)
+      const overlongName = 'a'.repeat(58)
+      lenientSdkClient.listTools.mockResolvedValue({
+        tools: [
+          { name: overlongName, inputSchema: {} },
+          { name: boundaryName, inputSchema: {} },
+          { name: 'short', inputSchema: {} },
+        ],
+      })
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const tools = await lenientClient.listTools()
+
+      expect(tools.map((tool) => tool.name)).toEqual([`server_${boundaryName}`, 'server_short'])
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      const warning = warnSpy.mock.calls[0]![0]
+      for (const detail of ['test-server', overlongName, `server_${overlongName}`, '65', '64', 'prefix', 'skipping']) {
+        expect(warning).toContain(detail)
+      }
+      expect(lenientClient.connectionState).toBe('connected')
+    })
+
+    it.each([undefined, false])('throws an actionable error with continueOnError=%s', async (continueOnError) => {
+      const strictClient = new McpClient({
+        transport: mockTransport,
+        prefix: 'awslabs_aws-iac-mcp-server',
+        ...(continueOnError !== undefined && { continueOnError }),
+      })
+      const strictSdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      strictSdkClient.getServerVersion.mockReturnValue({ name: 'aws-iac', version: '1.0.0' })
+      const serverName = 'get_cloudformation_pre_deploy_validation_instructions'
+      strictSdkClient.listTools.mockResolvedValue({ tools: [{ name: serverName, inputSchema: {} }] })
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+      const discovery = strictClient.listTools()
+      await expect(discovery).rejects.toThrow(ToolValidationError)
+      await expect(discovery).rejects.toThrow(/aws-iac.*get_cloudformation.*64.*prefix/)
+      expect(warnSpy).not.toHaveBeenCalled()
     })
 
     it('surfaces tool annotations in the tool spec', async () => {
@@ -475,7 +761,7 @@ describe('MCP Integration', () => {
       await client.callTool(tool, { op: 'add' })
 
       expect(sdkClientMock.connect).toHaveBeenCalled()
-      expect(sdkClientMock.callTool).toHaveBeenCalledWith({ name: 'calc', arguments: { op: 'add' } }, undefined)
+      expect(sdkClientMock.callTool).toHaveBeenCalledWith({ name: 'calc', arguments: { op: 'add' } }, {})
     })
 
     it('forwards abort signal to SDK callTool', async () => {
@@ -491,18 +777,108 @@ describe('MCP Integration', () => {
       )
     })
 
-    it('throws on callTool when tasksConfig is set', async () => {
+    it('forwards the client progressCallback to SDK callTool and delivers progress updates', async () => {
       const resultsLengthBefore = vi.mocked(Client).mock.results.length
-      const taskClient = new McpClient({
+      const progressUpdates: unknown[] = []
+      const progressClient = new McpClient({
         applicationName: 'TestApp',
         transport: mockTransport,
-        tasksConfig: { ttl: 30000, pollTimeout: 120000 },
+        progressCallback: (progress) => progressUpdates.push(progress),
       })
-      const taskSdkClientMock = vi.mocked(Client).mock.results[resultsLengthBefore]!.value
-      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client: taskClient })
+      const progressSdkClientMock = vi.mocked(Client).mock.results[resultsLengthBefore]!.value
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client: progressClient })
+      progressSdkClientMock.callTool.mockResolvedValue({ content: [] })
 
-      await expect(taskClient.callTool(tool, { op: 'add' })).rejects.toThrow(/temporarily unavailable/)
-      expect(taskSdkClientMock.callTool).not.toHaveBeenCalled()
+      await progressClient.callTool(tool, { op: 'add' })
+
+      expect(progressSdkClientMock.callTool).toHaveBeenCalledWith(
+        { name: 'calc', arguments: { op: 'add' } },
+        { onprogress: expect.any(Function) }
+      )
+      progressSdkClientMock.callTool.mock.calls[0]![1].onprogress({ progress: 5, total: 10, message: 'halfway' })
+      await vi.waitFor(() => expect(progressUpdates).toEqual([{ progress: 5, total: 10, message: 'halfway' }]))
+    })
+
+    it('per-call progressCallback takes precedence over the client callback', async () => {
+      const resultsLengthBefore = vi.mocked(Client).mock.results.length
+      const clientCallback = vi.fn()
+      const perCallCallback = vi.fn()
+      const progressClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        progressCallback: clientCallback,
+      })
+      const progressSdkClientMock = vi.mocked(Client).mock.results[resultsLengthBefore]!.value
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client: progressClient })
+      progressSdkClientMock.callTool.mockResolvedValue({ content: [] })
+
+      await progressClient.callTool(tool, { op: 'add' }, { progressCallback: perCallCallback })
+
+      progressSdkClientMock.callTool.mock.calls[0]![1].onprogress({ progress: 1 })
+      await vi.waitFor(() => expect(perCallCallback).toHaveBeenCalledWith({ progress: 1 }))
+      expect(clientCallback).not.toHaveBeenCalled()
+    })
+
+    it('delivers progress to the user callback when a call timeout is also set', async () => {
+      const resultsLengthBefore = vi.mocked(Client).mock.results.length
+      const progressUpdates: unknown[] = []
+      const progressClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        progressCallback: (progress) => progressUpdates.push(progress),
+      })
+      const progressSdkClientMock = vi.mocked(Client).mock.results[resultsLengthBefore]!.value
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client: progressClient })
+      progressSdkClientMock.callTool.mockResolvedValue({ content: [] })
+
+      await progressClient.callTool(tool, { op: 'add' }, { timeoutMs: 60_000 })
+
+      expect(progressSdkClientMock.callTool).toHaveBeenCalledWith(
+        { name: 'calc', arguments: { op: 'add' } },
+        { timeout: 60_000, maxTotalTimeout: 60_000, resetTimeoutOnProgress: true, onprogress: expect.any(Function) }
+      )
+      progressSdkClientMock.callTool.mock.calls[0]![1].onprogress({ progress: 2, total: 4 })
+      await vi.waitFor(() => expect(progressUpdates).toEqual([{ progress: 2, total: 4 }]))
+    })
+
+    it('logs a warning when the progressCallback throws', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const resultsLengthBefore = vi.mocked(Client).mock.results.length
+      const progressClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        progressCallback: () => {
+          throw new Error('boom')
+        },
+      })
+      const progressSdkClientMock = vi.mocked(Client).mock.results[resultsLengthBefore]!.value
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client: progressClient })
+      progressSdkClientMock.callTool.mockResolvedValue({ content: [] })
+
+      await progressClient.callTool(tool, { op: 'add' })
+
+      progressSdkClientMock.callTool.mock.calls[0]![1].onprogress({ progress: 1 })
+      await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('progress callback failed')))
+    })
+
+    it('logs a warning when an async progressCallback rejects', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const resultsLengthBefore = vi.mocked(Client).mock.results.length
+      const progressClient = new McpClient({
+        applicationName: 'TestApp',
+        transport: mockTransport,
+        progressCallback: async () => {
+          throw new Error('socket closed')
+        },
+      })
+      const progressSdkClientMock = vi.mocked(Client).mock.results[resultsLengthBefore]!.value
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client: progressClient })
+      progressSdkClientMock.callTool.mockResolvedValue({ content: [] })
+
+      await progressClient.callTool(tool, { op: 'add' })
+
+      progressSdkClientMock.callTool.mock.calls[0]![1].onprogress({ progress: 1 })
+      await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('progress callback failed')))
     })
 
     it('still lists tools when tasksConfig is set', async () => {
@@ -518,17 +894,6 @@ describe('MCP Integration', () => {
       const tools = await taskClient.listTools()
 
       expect(tools.map((tool) => tool.name)).toEqual(['calc'])
-    })
-
-    it('warns at construction when tasksConfig is set and only then', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-
-      new McpClient({ applicationName: 'TestApp', transport: mockTransport, tasksConfig: {} })
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('callTool will throw'))
-
-      warnSpy.mockClear()
-      new McpClient({ applicationName: 'TestApp', transport: mockTransport })
-      expect(warnSpy).not.toHaveBeenCalled()
     })
 
     it('validates tool arguments', async () => {
@@ -584,7 +949,7 @@ describe('MCP Integration', () => {
       expect(lastCall[1]).toEqual(expect.objectContaining({ capabilities: { elicitation: { form: {}, url: {} } } }))
     })
 
-    it('elicitation handler returns accepted result with content and exposes the abort signal at mcpReq.signal and signal', async () => {
+    it('elicitation handler returns accepted result with content and exposes the abort signal at mcpReq.signal', async () => {
       const callbackResult = { action: 'accept' as const, content: { username: 'alice' } }
       const callback: ElicitationCallback = vi.fn().mockResolvedValue(callbackResult)
       const { handler } = await connectAndGetElicitationHandler(callback)
@@ -600,7 +965,6 @@ describe('MCP Integration', () => {
       expect(callback).toHaveBeenCalledWith({ ...extra, signal: abortSignal }, request.params)
       const receivedContext = vi.mocked(callback).mock.calls[0]![0]
       expect(receivedContext.mcpReq.signal).toBe(abortSignal)
-      expect(receivedContext.signal).toBe(abortSignal)
       expect(result).toEqual({ action: 'accept', content: { username: 'alice' } })
     })
 
@@ -682,6 +1046,8 @@ describe('MCP Integration', () => {
     }
 
     it('calls onToolsChanged with old names and new tools when list changes', async () => {
+      client = new McpClient({ transport: mockTransport, prefix: 'server', continueOnError: true })
+      sdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
       sdkClientMock.listTools.mockResolvedValue({
         tools: [{ name: 'tool_a', description: 'A', inputSchema: {} }],
       })
@@ -689,20 +1055,38 @@ describe('MCP Integration', () => {
 
       const onToolsChanged = vi.fn()
       client.onToolsChanged = onToolsChanged
-
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const overlongTool = { name: 'a'.repeat(58), inputSchema: {} }
       sdkClientMock.listTools.mockResolvedValue({
         tools: [
           { name: 'tool_a', description: 'A', inputSchema: {} },
           { name: 'tool_b', description: 'B', inputSchema: {} },
+          overlongTool,
         ],
       })
 
       triggerToolsChanged()
-      await vi.waitFor(() => expect(onToolsChanged).toHaveBeenCalled())
+      await vi.waitFor(() => expect(onToolsChanged).toHaveBeenCalledTimes(1))
 
-      expect(onToolsChanged).toHaveBeenCalledWith(['tool_a'], expect.any(Array))
-      const newTools = onToolsChanged.mock.calls[0]![1] as McpTool[]
-      expect(newTools.map((t) => t.name)).toEqual(['tool_a', 'tool_b'])
+      sdkClientMock.listTools.mockResolvedValue({ tools: [overlongTool] })
+      triggerToolsChanged()
+      await vi.waitFor(() => expect(onToolsChanged).toHaveBeenCalledTimes(2))
+
+      sdkClientMock.listTools.mockResolvedValue({ tools: [{ name: 'tool_c', inputSchema: {} }] })
+      triggerToolsChanged()
+      await vi.waitFor(() => expect(onToolsChanged).toHaveBeenCalledTimes(3))
+
+      expect(
+        onToolsChanged.mock.calls.map(([oldTools, newTools]) => ({
+          oldTools,
+          newNames: (newTools as McpTool[]).map((tool) => tool.name),
+        }))
+      ).toEqual([
+        { oldTools: ['server_tool_a'], newNames: ['server_tool_a', 'server_tool_b'] },
+        { oldTools: ['server_tool_a', 'server_tool_b'], newNames: [] },
+        { oldTools: [], newNames: ['server_tool_c'] },
+      ])
+      expect(warnSpy).toHaveBeenCalledTimes(2)
     })
 
     it('updates registered tool names after each listTools call', async () => {
@@ -788,24 +1172,43 @@ describe('MCP Integration', () => {
       await new Promise((r) => setTimeout(r, 0))
     })
 
-    it('logs warning and preserves registry when listTools fails during refresh', async () => {
-      sdkClientMock.listTools.mockResolvedValue({
-        tools: [{ name: 'tool_a', description: 'A', inputSchema: {} }],
-      })
-      await client.listTools()
+    it.each(['request', 'name length'])(
+      'logs warning and preserves registry when listTools fails during refresh (%s)',
+      async (failure) => {
+        client = new McpClient({ transport: mockTransport, prefix: 'server' })
+        sdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+        sdkClientMock.listTools.mockResolvedValue({
+          tools: [{ name: 'tool_a', description: 'A', inputSchema: {} }],
+        })
+        await client.listTools()
 
-      const onToolsChanged = vi.fn()
-      client.onToolsChanged = onToolsChanged
+        const onToolsChanged = vi.fn()
+        client.onToolsChanged = onToolsChanged
+        if (failure === 'request') {
+          sdkClientMock.listTools.mockRejectedValueOnce(new Error('server disconnected'))
+        } else {
+          sdkClientMock.listTools.mockResolvedValueOnce({
+            tools: [
+              { name: 'ephemeral', inputSchema: {} },
+              { name: 'a'.repeat(58), inputSchema: {} },
+            ],
+          })
+        }
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
 
-      sdkClientMock.listTools.mockRejectedValue(new Error('server disconnected'))
-      const warnSpy = vi.spyOn(logger, 'warn')
+        triggerToolsChanged()
+        await vi.waitFor(() => expect(warnSpy).toHaveBeenCalled())
+        expect(onToolsChanged).not.toHaveBeenCalled()
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('failed to refresh tools'))
 
-      triggerToolsChanged()
-      await vi.waitFor(() => expect(warnSpy).toHaveBeenCalled())
+        sdkClientMock.listTools.mockResolvedValue({ tools: [{ name: 'tool_b', inputSchema: {} }] })
+        triggerToolsChanged()
+        await vi.waitFor(() => expect(onToolsChanged).toHaveBeenCalledTimes(1))
 
-      expect(onToolsChanged).not.toHaveBeenCalled()
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('failed to refresh tools'))
-    })
+        expect(onToolsChanged.mock.calls[0]![0]).toEqual(['server_tool_a'])
+        expect((onToolsChanged.mock.calls[0]![1] as McpTool[]).map((tool) => tool.name)).toEqual(['server_tool_b'])
+      }
+    )
 
     it('coalesces notifications received during an in-flight refresh into one extra refresh', async () => {
       sdkClientMock.listTools.mockResolvedValue({
@@ -848,6 +1251,12 @@ describe('MCP Integration', () => {
         throw new Error('interrupt not available in mock context')
       },
     }
+
+    it('exposes the original client without allowing reassignment', () => {
+      expect(tool.mcpClient).toBe(mockClientWrapper)
+      expect(() => Object.assign(tool, { mcpClient: {} })).toThrow(TypeError)
+      expect(tool.mcpClient).toBe(mockClientWrapper)
+    })
 
     it('forwards the tool execution cancelSignal to callTool', async () => {
       vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
@@ -1224,6 +1633,129 @@ describe('server metadata getters', () => {
   })
 })
 
+describe('prompts and resources', () => {
+  let client: McpClient
+  let sdkClientMock: {
+    connect: ReturnType<typeof vi.fn>
+    listPrompts: ReturnType<typeof vi.fn>
+    getPrompt: ReturnType<typeof vi.fn>
+    listResources: ReturnType<typeof vi.fn>
+    readResource: ReturnType<typeof vi.fn>
+    listResourceTemplates: ReturnType<typeof vi.fn>
+    setNotificationHandler: ReturnType<typeof vi.fn>
+    setRequestHandler: ReturnType<typeof vi.fn>
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    client = new McpClient({ applicationName: 'TestApp', transport: mockTransport })
+    sdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('connects lazily and lists prompts with the raw result returned', async () => {
+    const result = { prompts: [{ name: 'summarize' }] }
+    sdkClientMock.listPrompts.mockResolvedValue(result)
+
+    const prompts = await client.listPrompts()
+
+    expect(sdkClientMock.connect).toHaveBeenCalled()
+    expect(sdkClientMock.listPrompts).toHaveBeenCalledWith(undefined)
+    expect(prompts).toBe(result)
+  })
+
+  it('fetches a single prompts page when paginationToken is set', async () => {
+    const result = { prompts: [{ name: 'summarize' }], nextCursor: 'page-3' }
+    sdkClientMock.listPrompts.mockResolvedValue(result)
+
+    const prompts = await client.listPrompts({ paginationToken: 'page-2' })
+
+    expect(sdkClientMock.listPrompts).toHaveBeenCalledWith({ cursor: 'page-2' })
+    expect(prompts.nextCursor).toBe('page-3')
+  })
+
+  it('gets a prompt by name with arguments', async () => {
+    const result = { messages: [{ role: 'user', content: { type: 'text', text: 'Summarize AI' } }] }
+    sdkClientMock.getPrompt.mockResolvedValue(result)
+
+    const prompt = await client.getPrompt('summarize', { topic: 'AI' })
+
+    expect(sdkClientMock.getPrompt).toHaveBeenCalledWith({ name: 'summarize', arguments: { topic: 'AI' } })
+    expect(prompt).toBe(result)
+  })
+
+  it('gets a prompt by name without arguments', async () => {
+    sdkClientMock.getPrompt.mockResolvedValue({ messages: [] })
+
+    await client.getPrompt('summarize')
+
+    expect(sdkClientMock.getPrompt).toHaveBeenCalledWith({ name: 'summarize' })
+  })
+
+  it('lists resources with the raw result returned', async () => {
+    const result = { resources: [{ uri: 'file:///data.txt', name: 'data' }] }
+    sdkClientMock.listResources.mockResolvedValue(result)
+
+    const resources = await client.listResources()
+
+    expect(sdkClientMock.listResources).toHaveBeenCalledWith(undefined)
+    expect(resources).toBe(result)
+  })
+
+  it('fetches a single resources page when paginationToken is set', async () => {
+    sdkClientMock.listResources.mockResolvedValue({ resources: [] })
+
+    await client.listResources({ paginationToken: 'page-2' })
+
+    expect(sdkClientMock.listResources).toHaveBeenCalledWith({ cursor: 'page-2' })
+  })
+
+  it('reads a resource by string URI', async () => {
+    const result = { contents: [{ uri: 'file:///data.txt', text: 'hello' }] }
+    sdkClientMock.readResource.mockResolvedValue(result)
+
+    const resource = await client.readResource('file:///data.txt')
+
+    expect(sdkClientMock.readResource).toHaveBeenCalledWith({ uri: 'file:///data.txt' })
+    expect(resource).toBe(result)
+  })
+
+  it('reads a resource by URL instance', async () => {
+    sdkClientMock.readResource.mockResolvedValue({ contents: [] })
+
+    await client.readResource(new URL('file:///data.txt'))
+
+    expect(sdkClientMock.readResource).toHaveBeenCalledWith({ uri: 'file:///data.txt' })
+  })
+
+  it('lists resource templates with pagination', async () => {
+    const result = { resourceTemplates: [{ uriTemplate: 'file:///{name}.txt', name: 'files' }] }
+    sdkClientMock.listResourceTemplates.mockResolvedValue(result)
+
+    const templates = await client.listResourceTemplates({ paginationToken: 'page-2' })
+
+    expect(sdkClientMock.listResourceTemplates).toHaveBeenCalledWith({ cursor: 'page-2' })
+    expect(templates).toBe(result)
+  })
+
+  it('throws when the connection previously failed under continueOnError', async () => {
+    const failingClient = new McpClient({
+      applicationName: 'TestApp',
+      transport: mockTransport,
+      continueOnError: true,
+    })
+    const failingSdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    failingSdkClientMock.connect.mockRejectedValue(new Error('boom'))
+
+    await expect(failingClient.listPrompts()).rejects.toThrow(
+      'MCP server failed to connect. Call connect(true) to retry.'
+    )
+  })
+})
+
 describe('continueOnError', () => {
   let sdkClientMock: {
     connect: ReturnType<typeof vi.fn>
@@ -1319,6 +1851,664 @@ describe('continueOnError', () => {
     expect(secondTools).toEqual([])
     expect(client.connectionState).toBe('connected')
     expect(sdkClientMock.connect).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('tool provider consumers', () => {
+  type TestTransport = {
+    start: ReturnType<typeof vi.fn>
+    send: ReturnType<typeof vi.fn>
+    close: ReturnType<typeof vi.fn>
+  }
+  let transports: TestTransport[]
+
+  const sdkClient = (index: number): Record<string, ReturnType<typeof vi.fn>> =>
+    vi.mocked(Client).mock.results[index]!.value
+  const flushMicrotasks = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+  const createGate = (): { promise: Promise<void>; resolve: () => void } => {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    transports = []
+    const createSdkClient = vi.mocked(Client).getMockImplementation()!
+    vi.mocked(Client).mockImplementation(function (this: unknown, ...args: unknown[]) {
+      const instance = (createSdkClient as (...a: unknown[]) => Record<string, ReturnType<typeof vi.fn>>).apply(
+        this,
+        args
+      )
+      instance.listTools!.mockResolvedValue({
+        tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }],
+      })
+      return instance
+    } as never)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function createFactoryClient(continueOnError = false): McpClient {
+    return new McpClient({
+      applicationName: 'TestApp',
+      continueOnError,
+      transport: () => {
+        const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
+        transports.push(transport)
+        return transport as unknown as Transport
+      },
+    })
+  }
+
+  function createInstanceClient(continueOnError = false): McpClient {
+    return new McpClient({ applicationName: 'TestApp', transport: mockTransport, continueOnError })
+  }
+
+  it('loads the same tools as listTools', async () => {
+    const client = createInstanceClient()
+
+    const loaded = await client.loadTools()
+    const listed = await client.listTools()
+
+    expect(loaded.map((tool) => tool.name)).toEqual(['echo'])
+    expect(loaded.map((tool) => tool.name)).toEqual(listed.map((tool) => tool.name))
+  })
+
+  describe('transport instance deprecation', () => {
+    const deprecation = (name: string): string =>
+      `client=<${name}> | agents cannot close an mcp client built on a transport instance`
+
+    it('warns once when an agent loads an instance client nobody connected', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({ applicationName: 'InstanceUnconnected', transport: mockTransport })
+
+      await client.loadTools()
+      await client.loadTools()
+
+      const warnings = warnSpy.mock.calls.filter(([msg]) => String(msg).startsWith(deprecation('InstanceUnconnected')))
+      expect(warnings).toHaveLength(1)
+    })
+
+    it('does not warn for an instance client the caller connected', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({ applicationName: 'InstanceConnected', transport: mockTransport })
+      await client.connect()
+
+      await client.loadTools()
+
+      expect(warnSpy.mock.calls.some(([msg]) => String(msg).startsWith(deprecation('InstanceConnected')))).toBe(false)
+    })
+
+    it('does not warn for a factory client', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({
+        applicationName: 'FactoryClient',
+        transport: () => ({ start: vi.fn(), send: vi.fn(), close: vi.fn() }) as unknown as Transport,
+      })
+
+      await client.loadTools()
+
+      expect(warnSpy.mock.calls.some(([msg]) => String(msg).startsWith(deprecation('FactoryClient')))).toBe(false)
+    })
+  })
+
+  it('disconnects a connection that loadTools opened when the last consumer leaves', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    client.addConsumer('b')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClient(0).close).not.toHaveBeenCalled()
+
+    await client.removeConsumer('b')
+    expect(client.connectionState).toBe('disconnected')
+    expect(sdkClient(0).close).toHaveBeenCalledTimes(1)
+    expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('adds a repeated consumer id once and synchronously', async () => {
+    const client = createFactoryClient()
+    expect(client.addConsumer('a')).toBeUndefined()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('disconnected')
+  })
+
+  it('ignores a repeated removeConsumer call', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+    await client.removeConsumer('a')
+
+    expect(sdkClient(0).close).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a connection opened through connect() open when the last consumer leaves', async () => {
+    const client = createFactoryClient()
+    await client.connect()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClient(0).close).not.toHaveBeenCalled()
+  })
+
+  it('leaves a connection still being opened through connect() to the caller', async () => {
+    const client = createFactoryClient()
+    const connecting = client.connect()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+    await connecting
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClient(0).close).not.toHaveBeenCalled()
+  })
+
+  it('reconnects a transport factory client on a new transport for a later consumer', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    await client.loadTools()
+    await client.removeConsumer('a')
+
+    client.addConsumer('b')
+    await client.loadTools()
+
+    expect(transports).toHaveLength(2)
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1], { timeout: McpClient.DEFAULT_STARTUP_TIMEOUT })
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('reconnects a url client on a new transport for a later consumer', async () => {
+    const client = new McpClient({ applicationName: 'TestApp', url: 'http://localhost:9' })
+    client.addConsumer('a')
+    await client.loadTools()
+    await client.removeConsumer('a')
+    expect(sdkClient(0).close).toHaveBeenCalledTimes(1)
+
+    client.addConsumer('b')
+    await client.loadTools()
+
+    expect(vi.mocked(StreamableHTTPClientTransport)).toHaveBeenCalledTimes(2)
+    expect(sdkClient(1).connect).toHaveBeenCalledTimes(1)
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('resets a failed continueOnError connection when the last consumer leaves', async () => {
+    const client = createFactoryClient(true)
+    sdkClient(0).connect!.mockRejectedValueOnce(new Error('connection refused'))
+    client.addConsumer('a')
+    expect(await client.loadTools()).toEqual([])
+    expect(client.connectionState).toBe('failed')
+
+    await client.removeConsumer('a')
+    client.addConsumer('b')
+    const tools = await client.loadTools()
+
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1], { timeout: McpClient.DEFAULT_STARTUP_TIMEOUT })
+    expect(client.connectionState).toBe('connected')
+    expect(tools.map((tool) => tool.name)).toEqual(['echo'])
+  })
+
+  it('never disconnects a client given a transport instance', async () => {
+    const client = createInstanceClient()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+    client.addConsumer('b')
+    await client.loadTools()
+    await client.removeConsumer('b')
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClient(0).close).not.toHaveBeenCalled()
+    expect(sdkClient(0).connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not disconnect a failed continueOnError client given a transport instance', async () => {
+    const client = createInstanceClient(true)
+    sdkClient(0).connect!.mockRejectedValueOnce(new Error('connection refused'))
+    client.addConsumer('a')
+    await client.loadTools()
+    expect(client.connectionState).toBe('failed')
+
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('failed')
+    expect(sdkClient(0).close).not.toHaveBeenCalled()
+  })
+
+  it('connects the next consumer on a new transport only after the previous close finishes', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    await client.loadTools()
+    const closeGate = createGate()
+    transports[0]!.close.mockReturnValue(closeGate.promise)
+
+    const removal = client.removeConsumer('a')
+    client.addConsumer('b')
+    const loading = client.loadTools()
+    await flushMicrotasks()
+    expect(transports).toHaveLength(1)
+
+    closeGate.resolve()
+    const tools = await loading
+    await removal
+
+    expect(tools.map((tool) => tool.name)).toEqual(['echo'])
+    expect(client.connectionState).toBe('connected')
+    expect(transports).toHaveLength(2)
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+    expect(sdkClient(1).close).not.toHaveBeenCalled()
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1], { timeout: McpClient.DEFAULT_STARTUP_TIMEOUT })
+  })
+
+  it('does not let a pending SDK client close tear down the next connection', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    await client.loadTools()
+    const closeGate = createGate()
+    sdkClient(0).close!.mockReturnValue(closeGate.promise)
+
+    const removal = client.removeConsumer('a')
+    client.addConsumer('b')
+    const loading = client.loadTools()
+    await flushMicrotasks()
+    closeGate.resolve()
+    await Promise.all([removal, loading])
+
+    expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('makes a direct connect wait for a running disconnect', async () => {
+    const client = createInstanceClient()
+    await client.connect()
+    const closeGate = createGate()
+    sdkClient(0).close!.mockReturnValue(closeGate.promise)
+
+    const disconnecting = client.disconnect()
+    const connecting = client.connect()
+    await flushMicrotasks()
+    expect(sdkClient(0).connect).toHaveBeenCalledTimes(1)
+
+    closeGate.resolve()
+    await Promise.all([disconnecting, connecting])
+
+    expect(sdkClient(0).connect).toHaveBeenCalledTimes(2)
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('starts a new connect instead of joining one that a disconnect cancelled', async () => {
+    const client = createFactoryClient()
+    const connectGate = createGate()
+    sdkClient(0).connect!.mockReturnValueOnce(connectGate.promise)
+    const cancelled = client.connect()
+    const cancelledResult = expect(cancelled).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+
+    const disconnecting = client.disconnect()
+    const loading = client.loadTools()
+    connectGate.resolve()
+
+    await cancelledResult
+    await disconnecting
+    expect((await loading).map((tool) => tool.name)).toEqual(['echo'])
+    expect(client.connectionState).toBe('connected')
+    expect(transports).toHaveLength(2)
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1], { timeout: McpClient.DEFAULT_STARTUP_TIMEOUT })
+    expect(sdkClient(1).close).not.toHaveBeenCalled()
+  })
+
+  it('leaves a newer connection open when a cancelled attempt reaches its startup timeout', async () => {
+    const client = new McpClient({
+      applicationName: 'TestApp',
+      startupTimeout: 50,
+      transport: () => {
+        const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
+        transports.push(transport)
+        return transport as unknown as Transport
+      },
+    })
+    sdkClient(0).connect!.mockReturnValueOnce(new Promise(() => {}))
+    const cancelled = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+
+    await client.disconnect()
+    await client.loadTools()
+    expect(client.connectionState).toBe('connected')
+    await cancelled
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClient(1).close).not.toHaveBeenCalled()
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+    expect(transports[0]!.close).toHaveBeenCalled()
+  })
+
+  it('lets a caller that awaited the cancelled connect see it closed', async () => {
+    const client = createFactoryClient()
+    const connectGate = createGate()
+    sdkClient(0).connect!.mockReturnValueOnce(connectGate.promise)
+    const first = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    const second = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+
+    const disconnecting = client.disconnect()
+    connectGate.resolve()
+
+    await Promise.all([first, second, disconnecting])
+    expect(client.connectionState).toBe('disconnected')
+  })
+
+  it('closes a connection opened for an agent that left while a cancelled attempt was pending', async () => {
+    const client = createFactoryClient()
+    const connectGate = createGate()
+    sdkClient(0).connect!.mockReturnValueOnce(connectGate.promise)
+    client.addConsumer('a')
+    const loadingA = expect(client.loadTools()).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+    await client.removeConsumer('a')
+
+    client.addConsumer('b')
+    const loadingB = client.loadTools()
+    connectGate.resolve()
+    await loadingA
+    await loadingB
+
+    expect(client.connectionState).toBe('connected')
+    await client.removeConsumer('b')
+
+    expect(client.connectionState).toBe('disconnected')
+    expect(transports[1]!.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes through the public disconnect so an instance patch of it runs', async () => {
+    const client = createFactoryClient()
+    const original = client.disconnect.bind(client)
+    const patched = vi.fn(original)
+    client.disconnect = patched
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+
+    expect(patched).toHaveBeenCalledTimes(1)
+    expect(client.connectionState).toBe('disconnected')
+    expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('builds a fresh transport and vendor client after a first attempt was cancelled', async () => {
+    const client = createFactoryClient()
+    const cancelled = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    await client.disconnect()
+    await cancelled
+
+    await client.connect()
+
+    expect(transports).toHaveLength(2)
+    expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(Client)).toHaveBeenCalledTimes(2)
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1], { timeout: McpClient.DEFAULT_STARTUP_TIMEOUT })
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+    expect(client.connectionState).toBe('connected')
+  })
+
+  describe('lazy transport factory', () => {
+    it('calls the factory once per connection attempt and never in the constructor', async () => {
+      const factory = vi.fn(() => ({ start: vi.fn(), send: vi.fn(), close: vi.fn() }) as unknown as Transport)
+      const client = new McpClient({ applicationName: 'TestApp', transport: factory })
+      expect(factory).toHaveBeenCalledTimes(0)
+      expect(client.client).toBe(sdkClient(0))
+
+      await client.connect()
+      expect(factory).toHaveBeenCalledTimes(1)
+      expect(sdkClient(0).connect).toHaveBeenCalledWith(factory.mock.results[0]!.value, {
+        timeout: McpClient.DEFAULT_STARTUP_TIMEOUT,
+      })
+
+      await client.disconnect()
+      await client.connect()
+      expect(factory).toHaveBeenCalledTimes(2)
+      await client.disconnect()
+      await client.connect()
+      expect(factory).toHaveBeenCalledTimes(3)
+    })
+
+    it('disconnects a factory client that never connected', async () => {
+      const factory = vi.fn()
+      const client = new McpClient({ applicationName: 'TestApp', transport: factory })
+
+      await client.disconnect()
+
+      expect(factory).not.toHaveBeenCalled()
+      expect(client.connectionState).toBe('disconnected')
+    })
+
+    it('fails the state when the first factory call throws under continueOnError', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({
+        applicationName: 'TestApp',
+        continueOnError: true,
+        transport: () => {
+          throw new Error('spawn failed')
+        },
+      })
+
+      await client.connect()
+
+      expect(client.connectionState).toBe('failed')
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('spawn failed'))
+    })
+
+    it('rejects connect with the error of a throwing first factory call', async () => {
+      const client = new McpClient({
+        applicationName: 'TestApp',
+        transport: () => {
+          throw new Error('spawn failed')
+        },
+      })
+
+      await expect(client.connect()).rejects.toThrow('spawn failed')
+    })
+
+    it('still rejects an invalid factory configuration in the constructor', () => {
+      expect(() => new McpClient({ transport: () => ({}) as unknown as Transport, headers: { a: 'b' } })).toThrow(
+        'require "url"'
+      )
+    })
+  })
+
+  describe('a rebuild that throws', () => {
+    function createRebuildFailingClient(continueOnError: boolean): McpClient {
+      let attempts = 0
+      return new McpClient({
+        applicationName: 'TestApp',
+        continueOnError,
+        transport: () => {
+          if (++attempts > 1) throw new Error('rebuild failed')
+          return { start: vi.fn(), send: vi.fn(), close: vi.fn() } as unknown as Transport
+        },
+      })
+    }
+
+    it('fails the state under continueOnError', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = createRebuildFailingClient(true)
+      await client.connect()
+
+      await client.connect(true)
+
+      expect(client.connectionState).toBe('failed')
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('rebuild failed'))
+    })
+
+    it('rejects connect without continueOnError', async () => {
+      const client = createRebuildFailingClient(false)
+      await client.connect()
+
+      await expect(client.connect(true)).rejects.toThrow('rebuild failed')
+    })
+
+    it('fails the state of a url client under continueOnError', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({ applicationName: 'TestApp', url: 'http://localhost:9', continueOnError: true })
+      await client.connect()
+      vi.mocked(StreamableHTTPClientTransport).mockImplementationOnce(function () {
+        throw new Error('rebuild failed')
+      })
+
+      await client.connect(true)
+
+      expect(client.connectionState).toBe('failed')
+    })
+  })
+
+  it('keeps the connection of a user who reconnects after an agent opened it', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.disconnect()
+    await client.connect()
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('connected')
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+  })
+
+  it('does not reconnect for a tools refresh that fires after a disconnect', async () => {
+    const client = createFactoryClient()
+    await client.connect()
+    const onChanged = vi.mocked(Client).mock.calls[0]![1]!.listChanged!.tools!.onChanged
+    const listed = sdkClient(0).listTools!.mock.calls.length
+
+    const disconnecting = client.disconnect()
+    onChanged(null, null)
+    await disconnecting
+    onChanged(null, null)
+    await flushMicrotasks()
+
+    expect(client.connectionState).toBe('disconnected')
+    expect(sdkClient(0).connect).toHaveBeenCalledTimes(1)
+    expect(sdkClient(0).listTools).toHaveBeenCalledTimes(listed)
+    expect(transports).toHaveLength(1)
+  })
+})
+
+describe('connect retry transport rebuild', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  // Guards against #4095: a StreamableHTTP transport cannot start twice, so the
+  // continueOnError recovery path must build a fresh transport and client for the retry.
+  it('retries a url-configured client on a fresh transport and client', async () => {
+    const client = new McpClient({ applicationName: 'TestApp', url: 'http://localhost:9', continueOnError: true })
+    const firstSdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    firstSdkClientMock.connect.mockRejectedValue(new Error('connection refused'))
+
+    await client.connect()
+    expect(client.connectionState).toBe('failed')
+    expect(vi.mocked(StreamableHTTPClientTransport)).toHaveBeenCalledTimes(1)
+
+    await client.connect(true)
+
+    const secondSdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    expect(vi.mocked(StreamableHTTPClientTransport)).toHaveBeenCalledTimes(2)
+    expect(secondSdkClientMock).not.toBe(firstSdkClientMock)
+    expect(secondSdkClientMock.connect).toHaveBeenCalledTimes(1)
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('forces reconnection of a url-configured client on a fresh transport', async () => {
+    const client = new McpClient({ applicationName: 'TestApp', url: 'http://localhost:9' })
+    const firstSdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+
+    await client.connect()
+    await client.connect(true)
+
+    expect(firstSdkClientMock.close).toHaveBeenCalled()
+    expect(vi.mocked(StreamableHTTPClientTransport)).toHaveBeenCalledTimes(2)
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('connects a url-configured client on a fresh transport after disconnect', async () => {
+    const client = new McpClient({ applicationName: 'TestApp', url: 'http://localhost:9' })
+
+    await client.connect()
+    await client.disconnect()
+    await client.connect()
+
+    expect(vi.mocked(StreamableHTTPClientTransport)).toHaveBeenCalledTimes(2)
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('retries a transport factory client on a fresh transport and client', async () => {
+    const transports: unknown[] = []
+    const client = new McpClient({
+      applicationName: 'TestApp',
+      continueOnError: true,
+      transport: () => {
+        const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
+        transports.push(transport)
+        return transport as unknown as Transport
+      },
+    })
+    const firstSdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    firstSdkClientMock.connect.mockRejectedValue(new Error('connection refused'))
+
+    await client.connect()
+    expect(transports).toHaveLength(1)
+    await client.connect(true)
+
+    const secondSdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    expect(transports).toHaveLength(2)
+    expect(secondSdkClientMock).not.toBe(firstSdkClientMock)
+    expect(secondSdkClientMock.connect).toHaveBeenCalledWith(transports[1], {
+      timeout: McpClient.DEFAULT_STARTUP_TIMEOUT,
+    })
+    expect(client.connectionState).toBe('connected')
+  })
+
+  it('rejects a transport factory combined with headers', () => {
+    expect(() => new McpClient({ transport: () => mockTransport, headers: { 'x-test': '1' } })).toThrow('require "url"')
+  })
+
+  it('retries a caller-supplied transport on the same client and transport', async () => {
+    const clientCountBefore = vi.mocked(Client).mock.results.length
+    const client = new McpClient({ applicationName: 'TestApp', transport: mockTransport, continueOnError: true })
+    const sdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    sdkClientMock.connect.mockRejectedValueOnce(new Error('connection refused'))
+
+    await client.connect()
+    await client.connect(true)
+
+    expect(vi.mocked(Client).mock.results.length).toBe(clientCountBefore + 1)
+    expect(sdkClientMock.connect).toHaveBeenCalledTimes(2)
+    expect(sdkClientMock.connect).toHaveBeenLastCalledWith(mockTransport, {
+      timeout: McpClient.DEFAULT_STARTUP_TIMEOUT,
+    })
+    expect(client.connectionState).toBe('connected')
   })
 })
 
@@ -1418,6 +2608,10 @@ describe('McpClient transport resolution', () => {
     vi.clearAllMocks()
   })
 
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it('constructs StreamableHTTPClientTransport when url is provided', () => {
     new McpClient({ url: 'https://mcp.example.com' })
     expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(new URL('https://mcp.example.com'), {})
@@ -1441,6 +2635,42 @@ describe('McpClient transport resolution', () => {
       clientSecret: 'secret',
       scope: 'read write',
     })
+  })
+
+  it('passes issuer as expectedIssuer without warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    new McpClient({
+      url: 'https://mcp.example.com',
+      auth: { clientId: 'id', clientSecret: 'secret', issuer: 'https://auth.example.com' },
+    })
+    expect(ClientCredentialsProvider).toHaveBeenCalledWith({
+      clientId: 'id',
+      clientSecret: 'secret',
+      expectedIssuer: 'https://auth.example.com',
+    })
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('warns once per host when auth has no issuer', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const client = new McpClient({
+      url: 'https://user:password@no-issuer.example.com/mcp?key=value',
+      auth: { clientId: 'id', clientSecret: 'secret' },
+    })
+    await client.connect()
+    await client.connect(true)
+    expect(warnSpy.mock.calls).toStrictEqual([
+      [
+        'host=<no-issuer.example.com> | oauth client credentials have no issuer, the mcp server decides which authorization server receives them | set the auth issuer to pin the authorization server',
+      ],
+    ])
+  })
+
+  it.each(['', 'auth.example.com', 'ftp://auth.example.com'])('throws when issuer is %j', (issuer) => {
+    expect(
+      () => new McpClient({ url: 'https://mcp.example.com', auth: { clientId: 'id', clientSecret: 'secret', issuer } })
+    ).toThrow('"auth.issuer" must be an http:// or https:// URL')
+    expect(ClientCredentialsProvider).not.toHaveBeenCalled()
   })
 
   it('passes custom authProvider to transport', () => {

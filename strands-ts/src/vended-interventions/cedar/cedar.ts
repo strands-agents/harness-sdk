@@ -77,9 +77,20 @@ export interface CedarAuthorizationConfig {
     | undefined
 
   /**
-   * Error handling: `'throw'` (default), `'deny'` (fail-closed), `'proceed'` (dangerous: fail-open).
+   * What to do when `principalResolver` or `contextEnricher` throws: `'throw'` (default) rethrows,
+   * `'deny'` denies the tool call (fail-closed, recommended alternative to the default).
+   *
+   * **Warning:** `'proceed'` is fail-open. When a callback throws, the tool call runs without any
+   * Cedar authorization check. Never use it when the agent relies on Cedar to enforce access.
    */
   onError?: OnError | undefined
+}
+
+interface CedarAgent {
+  appState: {
+    get: (key: string) => unknown
+    set: (key: string, value: unknown) => void
+  }
 }
 
 /**
@@ -87,6 +98,9 @@ export interface CedarAuthorizationConfig {
  *
  * Each tool maps to: Action = tool name, Resource = unconstrained,
  * Context = `{ input: <tool args>, session: { hour_utc, call_count, ...enricher } }`.
+ *
+ * Call counts are tracked per agent and persisted to `agent.appState`, so agents that share one
+ * handler instance (such as a parent and its subagents) each have their own budget.
  *
  * @see {@link https://cedarpolicy.com | Cedar} · {@link https://github.com/cedar-policy/cedar-for-agents | cedar-for-agents}
  *
@@ -118,7 +132,9 @@ export class CedarAuthorization extends InterventionHandler {
   private readonly _actionType: string
   private readonly _resourceType: string
   private readonly _resourceId: string
-  private readonly _callCounts = new Map<string, number>()
+  private readonly _callCounts = new WeakMap<object, Map<string, number>>()
+  private readonly _trackedAgents = new Set<WeakRef<CedarAgent>>()
+  private readonly _trackedAgentSet = new WeakSet<CedarAgent>()
   private static readonly _stateKey = 'cedar-authorization'
 
   constructor(config: CedarAuthorizationConfig) {
@@ -209,10 +225,18 @@ export class CedarAuthorization extends InterventionHandler {
     return proceed()
   }
 
-  /** Clears rate-limit call counters. */
-  resetCallCounts(agent: { appState: { set: (key: string, value: unknown) => void } }): void {
-    this._callCounts.clear()
-    agent.appState.set(CedarAuthorization._stateKey, {})
+  /**
+   * Clears rate-limit call counters, including those persisted in `agent.appState`.
+   *
+   * @param agent - Clear only this agent's counts. If omitted, clears the counts of every agent
+   *   this handler tracks.
+   */
+  resetCallCounts(agent?: CedarAgent): void {
+    const agents = agent ? [agent] : this._liveTrackedAgents()
+    for (const trackedAgent of agents) {
+      this._callCounts.delete(trackedAgent)
+      trackedAgent.appState.set(CedarAuthorization._stateKey, {})
+    }
   }
 
   /** Reloads policies/entities/schema from disk. Validates before committing. */
@@ -233,33 +257,47 @@ export class CedarAuthorization extends InterventionHandler {
     this._schema = schema
   }
 
-  private _incrementCallCount(
-    agent: { appState: { get: (key: string) => unknown; set: (key: string, value: unknown) => void } },
-    toolName: string
-  ): number {
-    if (this._callCounts.size === 0) {
+  private _countsFor(agent: CedarAgent): Map<string, number> {
+    let counts = this._callCounts.get(agent)
+    if (!counts) {
       const stored = agent.appState.get(CedarAuthorization._stateKey) as Record<string, number> | undefined
-      if (stored) {
-        for (const [k, v] of Object.entries(stored)) {
-          this._callCounts.set(k, v)
+      counts = new Map(Object.entries(stored ?? {}))
+      this._callCounts.set(agent, counts)
+      if (!this._trackedAgentSet.has(agent)) {
+        this._trackedAgentSet.add(agent)
+        for (const ref of this._trackedAgents) {
+          if (!ref.deref()) this._trackedAgents.delete(ref)
         }
+        this._trackedAgents.add(new WeakRef(agent))
       }
     }
-    const current = this._callCounts.get(toolName) ?? 0
-    const next = current + 1
-    this._callCounts.set(toolName, next)
-    agent.appState.set(CedarAuthorization._stateKey, Object.fromEntries(this._callCounts))
+    return counts
+  }
+
+  private _liveTrackedAgents(): CedarAgent[] {
+    const live: CedarAgent[] = []
+    for (const ref of this._trackedAgents) {
+      const agent = ref.deref()
+      if (agent) live.push(agent)
+      else this._trackedAgents.delete(ref)
+    }
+    return live
+  }
+
+  private _incrementCallCount(agent: CedarAgent, toolName: string): number {
+    const counts = this._countsFor(agent)
+    const next = (counts.get(toolName) ?? 0) + 1
+    counts.set(toolName, next)
+    agent.appState.set(CedarAuthorization._stateKey, Object.fromEntries(counts))
     return next
   }
 
-  private _decrementCallCount(
-    agent: { appState: { set: (key: string, value: unknown) => void } },
-    toolName: string
-  ): void {
-    const current = this._callCounts.get(toolName) ?? 0
+  private _decrementCallCount(agent: CedarAgent, toolName: string): void {
+    const counts = this._countsFor(agent)
+    const current = counts.get(toolName) ?? 0
     if (current > 0) {
-      this._callCounts.set(toolName, current - 1)
-      agent.appState.set(CedarAuthorization._stateKey, Object.fromEntries(this._callCounts))
+      counts.set(toolName, current - 1)
+      agent.appState.set(CedarAuthorization._stateKey, Object.fromEntries(counts))
     }
   }
 }

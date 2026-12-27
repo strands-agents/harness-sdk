@@ -20,7 +20,7 @@ const session = new SessionManager({
 })
 const agent = new Agent({ sessionManager: session })
 experiment.round = 1
-await agent.invoke('Run the next step')
+await session.saveSnapshot({ target: agent, isLatest: true })
 ```
 
 The synchronous provider returns the complete `Record<string, JSONValue>`
@@ -38,7 +38,7 @@ rounds inside the provider: update application variables beforehand, then use
 a pure reader. Do not mutate the target, invoke it, or recursively save a
 snapshot from the provider. For static metadata, return a constant object.
 
-Metadata is validated and deep-copied synchronously before awaiting stash or
+Metadata is validated and deep-copied synchronously before awaiting archive or
 storage operations. Later changes to the returned object do not affect the
 captured copy. Each capture replaces the entire record; it does not merge with
 previous metadata. Omitting the provider preserves the target's existing
@@ -52,7 +52,7 @@ Async providers are rejected by TypeScript and at runtime.
 
 For normal saves, a provider or metadata validation error propagates before
 any snapshot is written. For an already-enabled **guardrail redaction flush**,
-the SDK still saves the captured redacted state and stash with `appData: {}`,
+the SDK still saves the captured redacted state and archive with `appData: {}`,
 then rethrows the metadata error. It does not call the provider again. If
 persistence fails too, the persistence error propagates. The existing
 `saveLatestOn: 'trigger'` policy remains in control of redaction saves.
@@ -62,4 +62,4 @@ it does not restore external application variables or call the metadata
 provider. Applications that need the saved metadata can read it through their
 configured snapshot storage and decide how to apply it. This option does not
 add a metadata restore API, a snapshot schema version, or transactional
-guarantees across SDK state, metadata, stash, and storage writes.
+guarantees across SDK state, metadata, archive, and storage writes.

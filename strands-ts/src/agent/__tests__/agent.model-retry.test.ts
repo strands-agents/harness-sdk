@@ -8,9 +8,15 @@ import { DefaultModelRetryStrategy } from '../../retry/default-model-retry-strat
 import { ModelRetryStrategy } from '../../retry/model-retry-strategy.js'
 import type { RetryDecision } from '../../retry/retry-strategy.js'
 import { ConstantBackoff } from '../../retry/backoff-strategy.js'
-import { ModelThrottledError } from '../../errors.js'
-import { AfterModelCallEvent } from '../../hooks/events.js'
+import { ModelThrottledError, ModelNetworkError, EmptyToolUseError, RetryableModelError } from '../../errors.js'
+import { AfterModelCallEvent, ModelMessageEvent } from '../../hooks/events.js'
 import { logger } from '../../logging/logger.js'
+import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
+import { TextBlock } from '../../types/messages.js'
+import { createMockTool } from '../../__fixtures__/tool-helpers.js'
+
+const emptyToolUse = { type: 'textBlock', text: 'calling a tool' } as const
+const usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 }
 
 describe('Agent retryStrategy wiring', () => {
   beforeEach(() => {
@@ -99,11 +105,49 @@ describe('Agent retryStrategy wiring', () => {
     expect(result.lastMessage.content[0]).toEqual({ type: 'textBlock', text: 'ok' })
   })
 
-  it('gives up once maxAttempts is exceeded', async () => {
+  it('retries model calls that throw ModelNetworkError with the default strategy', async () => {
     const model = new MockMessageModel()
-      .addTurn(new ModelThrottledError('throttled 1'))
-      .addTurn(new ModelThrottledError('throttled 2'))
-      .addTurn(new ModelThrottledError('throttled 3'))
+      .addTurn(new ModelNetworkError('Language model stream error: Failed to fetch'))
+      .addTurn({ type: 'textBlock', text: 'ok' })
+
+    const agent = new Agent({ model })
+    const invokePromise = agent.invoke('hi')
+    await vi.runAllTimersAsync()
+    const result = await invokePromise
+
+    expect(result.lastMessage.content[0]).toEqual({ type: 'textBlock', text: 'ok' })
+  })
+
+  it('retries an empty tool use reply at once and discards it', async () => {
+    const model = new MockMessageModel()
+      .addTurn(emptyToolUse, { stopReason: 'toolUse', usage })
+      .addTurn({ type: 'textBlock', text: 'ok' }, { usage })
+    const backoff = new ConstantBackoff({ delayMs: 10_000 })
+    const nextDelay = vi.spyOn(backoff, 'nextDelay')
+    const agent = new Agent({ model, retryStrategy: new DefaultModelRetryStrategy({ backoff }) })
+    const afterModelErrors: (Error | undefined)[] = []
+    agent.addHook(AfterModelCallEvent, (event) => {
+      afterModelErrors.push(event.error)
+    })
+
+    const streamPromise = collectGenerator(agent.stream('hi'))
+    await vi.runAllTimersAsync()
+    const { items, result } = await streamPromise
+
+    expect(result.lastMessage.content).toEqual([new TextBlock('ok')])
+    expect(nextDelay).not.toHaveBeenCalled()
+    expect(afterModelErrors).toEqual([expect.any(EmptyToolUseError), undefined])
+    expect(items.filter((event) => event instanceof ModelMessageEvent)).toHaveLength(1)
+    expect(agent.messages.map((message) => message.role)).toEqual(['user', 'assistant'])
+    expect(result.metrics?.accumulatedUsage).toEqual({ inputTokens: 20, outputTokens: 10, totalTokens: 30 })
+  })
+
+  it.each([
+    { name: 'ModelThrottledError', turn: new ModelThrottledError('throttled'), stopReason: undefined },
+    { name: 'EmptyToolUseError', turn: emptyToolUse, stopReason: 'toolUse' as const },
+  ])('gives up on $name once maxAttempts is exceeded', async ({ name, turn, stopReason }) => {
+    const model = new MockMessageModel().addTurn(turn, stopReason && { stopReason })
+    const stream = vi.spyOn(model, 'stream')
 
     const agent = new Agent({
       model,
@@ -114,20 +158,46 @@ describe('Agent retryStrategy wiring', () => {
     })
 
     const invokePromise = agent.invoke('hi')
-    const assertion = expect(invokePromise).rejects.toThrow(ModelThrottledError)
+    const assertion = expect(invokePromise).rejects.toHaveProperty('name', name)
     await vi.runAllTimersAsync()
     await assertion
+    expect(stream).toHaveBeenCalledTimes(2)
+    expect(agent.messages.map((message) => message.role)).toEqual(['user'])
   })
 
-  it('disables retries when retryStrategy is null', async () => {
-    const model = new MockMessageModel().addTurn(new ModelThrottledError('throttled'))
+  it('fails without retry when a hook strips the tool use from a reply', async () => {
+    const model = new MockMessageModel().addTurn({ type: 'toolUseBlock', name: 'noop', toolUseId: 't1', input: {} })
+    const stream = vi.spyOn(model, 'stream')
+    const agent = new Agent({ model, tools: [createMockTool('noop', () => 'ok')], printer: false })
+    agent.addHook(AfterModelCallEvent, (event) => {
+      event.stopData?.message.content.splice(0, Infinity, new TextBlock('[redacted]'))
+    })
+
+    const errorPromise = agent.invoke('hi').catch((error: unknown) => error)
+    await vi.runAllTimersAsync()
+    const error = await errorPromise
+
+    expect(error).toHaveProperty('message', 'Model indicated toolUse but no tool use blocks found in message')
+    expect(error).not.toBeInstanceOf(RetryableModelError)
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(agent.messages.map((message) => message.role)).toEqual(['user'])
+  })
+
+  it.each([
+    { name: 'ModelThrottledError', turn: new ModelThrottledError('throttled'), stopReason: undefined },
+    { name: 'EmptyToolUseError', turn: emptyToolUse, stopReason: 'toolUse' as const },
+  ])('disables retries of $name when retryStrategy is null', async ({ name, turn, stopReason }) => {
+    const model = new MockMessageModel().addTurn(turn, stopReason && { stopReason })
+    const stream = vi.spyOn(model, 'stream')
 
     const agent = new Agent({ model, retryStrategy: null })
 
     const invokePromise = agent.invoke('hi')
-    const assertion = expect(invokePromise).rejects.toThrow(ModelThrottledError)
+    const assertion = expect(invokePromise).rejects.toHaveProperty('name', name)
     await vi.runAllTimersAsync()
     await assertion
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(agent.messages.map((message) => message.role)).toEqual(['user'])
   })
 
   it('disables retries when retryStrategy is an empty array', async () => {

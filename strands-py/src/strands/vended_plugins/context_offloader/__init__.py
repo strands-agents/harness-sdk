@@ -1,5 +1,10 @@
 """Context offloader plugin for Strands Agents.
 
+.. deprecated::
+    ``ContextOffloader`` will be removed in v2.0.0. Use the Agent's ``context_manager`` parameter with
+    ``Offload.truncate`` strategies instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api).
+
 This module provides the ContextOffloader plugin which intercepts oversized
 tool results, persists each content block to a storage backend, and replaces
 the in-context result with a truncated preview and per-block references.

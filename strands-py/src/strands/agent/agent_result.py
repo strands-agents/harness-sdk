@@ -4,17 +4,20 @@ This module defines the AgentResult class which encapsulates the complete respon
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, cast
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
 
 from ..experimental.checkpoint import Checkpoint
 from ..interrupt import Interrupt
 from ..telemetry.metrics import EventLoopMetrics
-from ..types.content import Message
+from ..types.content import Message, _warn_unknown_blocks
 from ..types.session import decode_bytes_values, encode_bytes_values
 from ..types.streaming import StopReason
+
+if TYPE_CHECKING:
+    from .invocation_context import InvocationContext
 
 
 @dataclass
@@ -31,6 +34,10 @@ class AgentResult:
         checkpoint: Checkpoint captured when the agent paused for durable execution.
             Populated only when stop_reason == "checkpoint". See
             strands.experimental.checkpoint for usage.
+        invocation_context: The request this call ran in; its ``usage`` covers the whole
+            request, while ``metrics`` covers this agent only. It is live: background work the
+            request started still adds to it. Pass it as ``invocation_context`` to a later call
+            to continue on the same limits and usage.
     """
 
     stop_reason: StopReason
@@ -40,6 +47,7 @@ class AgentResult:
     interrupts: Sequence[Interrupt] | None = None
     structured_output: BaseModel | None = None
     checkpoint: Checkpoint | None = None
+    invocation_context: "InvocationContext | None" = field(default=None, repr=False, compare=False)
 
     @property
     def context_size(self) -> int | None:
@@ -108,6 +116,8 @@ class AgentResult:
             raise TypeError(f"AgentResult.from_dict: unexpected type {data.get('type')!r}")
 
         message = cast(Message, decode_bytes_values(data.get("message")))
+        if message:
+            _warn_unknown_blocks([message])
         stop_reason = cast(StopReason, data.get("stop_reason"))
         checkpoint_data = data.get("checkpoint")
         checkpoint = Checkpoint.from_dict(checkpoint_data) if checkpoint_data else None

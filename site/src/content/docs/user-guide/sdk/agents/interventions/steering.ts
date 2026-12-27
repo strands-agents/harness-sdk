@@ -168,7 +168,26 @@ async function toolLedgerConfigExample() {
   // --8<-- [end:tool_ledger_config]
 }
 
+// =====================
+// Error Handling
+// =====================
+
+function errorHandlingExample() {
+  // --8<-- [start:error_handling]
+  // Fail closed: if the steering model errors, cancel the tool call
+  class StrictEmailSteering extends LLMSteeringHandler {
+    override readonly onError = 'deny' as const
+  }
+
+  const handler = new StrictEmailSteering({
+    systemPrompt: 'Only allow emails to @example.com recipients.',
+  })
+  // --8<-- [end:error_handling]
+  return handler
+}
+
 void basicSteeringExample
 void llmSteeringExample
 void customContextProviderExample
 void toolLedgerConfigExample
+void errorHandlingExample

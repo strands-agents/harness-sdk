@@ -1,7 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { SessionManager } from '../session-manager.js'
 import type { SnapshotAppDataContext } from '../session-manager.js'
-import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { MockSnapshotStorage, createTestSnapshot } from '../../__fixtures__/mock-storage-provider.js'
 import {
   InitializedEvent,
@@ -14,7 +13,11 @@ import {
   type HookCleanup,
 } from '../../hooks/index.js'
 import { Agent } from '../../agent/agent.js'
+import { SlidingWindowConversationManager } from '../../conversation-manager/sliding-window-conversation-manager.js'
 import { Message, TextBlock } from '../../types/messages.js'
+import type { MessageData } from '../../types/messages.js'
+import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { ContextInjector } from '../../vended-plugins/context-injector/plugin.js'
 import {
   createMockAgent as createMockAgentWithHooks,
   invokeTrackedHook,
@@ -24,9 +27,10 @@ import { loadStateFromJSONSymbol, stateToJSONSymbol } from '../../types/serializ
 import { StateStore } from '../../state-store.js'
 import { logger } from '../../logging/logger.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
+import type { Storage } from '../../storage/storage.js'
 import { ContextManager } from '../../context-manager/context-manager.js'
-import { Stash } from '../../context-manager/stash.js'
-import { STASH_PREFIX } from '../../context-manager/stash.js'
+import { Archive } from '../../context-manager/archive.js'
+import { ARCHIVE_PREFIX } from '../../context-manager/archive.js'
 import {
   AfterMultiAgentInvocationEvent,
   AfterNodeCallEvent,
@@ -73,6 +77,32 @@ function createMockAgent(id = 'agent'): Agent {
     },
   } as unknown as Agent
   return agent
+}
+
+/** Stands in for a ContextManager, exposing only the per-agent archive surface SessionManager reads. */
+function createMockContextManager(archive: Archive): ContextManager {
+  return { _archiveFor: () => archive } as unknown as ContextManager
+}
+
+/** Storage without the ephemeral marker, so an archive built on it reports itself durable. */
+class DurableStorage implements Storage {
+  private readonly _inner = new InMemoryStorage()
+
+  write(key: string, data: Uint8Array): Promise<void> {
+    return this._inner.write(key, data)
+  }
+
+  read(key: string): Promise<Uint8Array | null> {
+    return this._inner.read(key)
+  }
+
+  delete(key: string): Promise<void> {
+    return this._inner.delete(key)
+  }
+
+  list(query: string): Promise<string[]> {
+    return this._inner.list(query)
+  }
 }
 
 const MOCK_MESSAGE = new Message({ role: 'user', content: [new TextBlock('test')] })
@@ -171,15 +201,15 @@ describe('SessionManager', () => {
       expect(provider).toHaveBeenCalledTimes(2)
     })
 
-    it('detaches metadata before asynchronous stash capture and preserves stash data', async () => {
+    it('detaches metadata before asynchronous archive capture and preserves archive data', async () => {
       const metadata = { nested: { round: 1 } }
-      const stash = new Stash(new InMemoryStorage(), location.sessionId, 'agent')
-      const stashData = { saved: 'value' }
-      vi.spyOn(stash, 'takeSnapshot').mockImplementation(async () => {
+      const archive = new Archive(new InMemoryStorage(), location.sessionId, 'agent')
+      const archiveData = { saved: 'value' }
+      vi.spyOn(archive, 'takeSnapshot').mockImplementation(async () => {
         metadata.nested.round = 99
-        return stashData
+        return archiveData
       })
-      Object.assign(mockAgent, { contextManager: { stash } })
+      Object.assign(mockAgent, { contextManager: createMockContextManager(archive) })
       sessionManager = new SessionManager({
         sessionId: location.sessionId,
         storage: { snapshot: storage },
@@ -187,9 +217,9 @@ describe('SessionManager', () => {
       })
       await sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })
       const snapshot = await storage.loadSnapshot({ location })
-      expect({ appData: snapshot?.appData, stash: snapshot?.data.stash }).toEqual({
+      expect({ appData: snapshot?.appData, archive: snapshot?.data.archive }).toEqual({
         appData: { nested: { round: 1 } },
-        stash: { location: 'inline', entries: stashData },
+        archive: { location: 'inline', entries: archiveData },
       })
     })
 
@@ -213,6 +243,19 @@ describe('SessionManager', () => {
         snapshotAppData: () => invalid as unknown as Record<string, JSONValue>,
       })
       await expect(sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })).rejects.toThrow()
+      expect(save).not.toHaveBeenCalled()
+    })
+
+    it('rejects async metadata without leaking an unhandled rejection', async () => {
+      const save = vi.spyOn(storage, 'saveSnapshot')
+      sessionManager = new SessionManager({
+        storage: { snapshot: storage },
+        // @ts-expect-error JavaScript callers can supply an async reader.
+        snapshotAppData: async () => {
+          throw new Error('metadata unavailable')
+        },
+      })
+      await expect(sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })).rejects.toThrow(TypeError)
       expect(save).not.toHaveBeenCalled()
     })
 
@@ -261,9 +304,9 @@ describe('SessionManager', () => {
         const provider = vi.fn(() => {
           throw failure
         })
-        const stash = new Stash(new InMemoryStorage(), location.sessionId, 'agent')
-        vi.spyOn(stash, 'takeSnapshot').mockResolvedValue({ saved: 'value' })
-        Object.assign(mockAgent, { contextManager: { stash } })
+        const archive = new Archive(new InMemoryStorage(), location.sessionId, 'agent')
+        vi.spyOn(archive, 'takeSnapshot').mockResolvedValue({ saved: 'value' })
+        Object.assign(mockAgent, { contextManager: createMockContextManager(archive) })
         mockAgent.messages.push(new Message({ role: 'user', content: [new TextBlock('[redacted]')] }))
         sessionManager = new SessionManager({
           sessionId: location.sessionId,
@@ -284,7 +327,7 @@ describe('SessionManager', () => {
           createdAt: expect.any(String),
           data: {
             ...mockAgent.takeSnapshot({ preset: 'session' }).data,
-            stash: { location: 'inline', entries: { saved: 'value' } },
+            archive: { location: 'inline', entries: { saved: 'value' } },
           },
           appData: {},
         })
@@ -639,6 +682,27 @@ describe('SessionManager', () => {
   describe('AfterInvocationEvent handling', () => {
     beforeEach(() => {
       mockAgent = createMockAgent('test-agent')
+    })
+
+    it('saves the snapshot after the sliding window trim', async () => {
+      const model = new MockMessageModel()
+      for (let turn = 0; turn < 4; turn++) model.addTurn(new TextBlock(`reply ${turn}`))
+      sessionManager = new SessionManager({ sessionId: 'trim-session', storage: { snapshot: storage } })
+      const agent = new Agent({
+        id: 'trim-agent',
+        model,
+        printer: false,
+        conversationManager: new SlidingWindowConversationManager({ windowSize: 4 }),
+        sessionManager,
+      })
+
+      for (let turn = 0; turn < 4; turn++) await agent.invoke(`question ${turn}`)
+
+      const snapshot = await storage.loadSnapshot({
+        location: { sessionId: 'trim-session', scope: 'agent', scopeId: 'trim-agent' },
+      })
+      expect(agent.messages).toHaveLength(4)
+      expect((snapshot?.data as { messages: unknown[] }).messages).toHaveLength(4)
     })
 
     it('saves snapshot_latest when saveLatestOn is invocation', async () => {
@@ -1004,27 +1068,27 @@ describe('SessionManager', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Stash integration tests
+// Archive integration tests
 // ---------------------------------------------------------------------------
 
-describe('SessionManager — stash integration', () => {
+describe('SessionManager — archive integration', () => {
   let rootStorage: InMemoryStorage
   let snapshotStorage: MockSnapshotStorage
   let sessionManager: SessionManager
 
-  function createAgentWithStash(
+  function createAgentWithArchive(
     sessionId: string,
     agentId = 'agent',
-    stashStorage?: InMemoryStorage
-  ): { agent: Agent; stash: Stash } {
-    const storage = stashStorage ?? rootStorage
-    const stash = new Stash(storage, sessionId, agentId)
-    const contextManager = { stash } as unknown as ContextManager
+    archiveStorage?: InMemoryStorage
+  ): { agent: Agent; archive: Archive } {
+    const storage = archiveStorage ?? rootStorage
+    const archive = new Archive(storage, sessionId, agentId)
+    const contextManager = createMockContextManager(archive)
     const agent = {
       ...createMockAgent(agentId),
       contextManager,
     } as unknown as Agent
-    return { agent, stash }
+    return { agent, archive }
   }
 
   beforeEach(() => {
@@ -1033,15 +1097,15 @@ describe('SessionManager — stash integration', () => {
   })
 
   describe('saveSnapshot', () => {
-    it('includes stash data in the snapshot', async () => {
+    it('includes archive data in the snapshot', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: { snapshot: snapshotStorage },
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const { agent, stash } = createAgentWithStash('test-session')
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
+      const { agent, archive } = createAgentWithArchive('test-session')
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
 
       await sessionManager.saveSnapshot({ target: agent, isLatest: true })
 
@@ -1049,15 +1113,15 @@ describe('SessionManager — stash integration', () => {
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
       })
       expect(snapshot).not.toBeNull()
-      expect(snapshot!.data.stash).toBeDefined()
-      const stashData = snapshot!.data.stash as Record<string, unknown>
-      expect(stashData).toEqual({
+      expect(snapshot!.data.archive).toBeDefined()
+      const archiveData = snapshot!.data.archive as Record<string, unknown>
+      expect(archiveData).toEqual({
         location: 'inline',
         entries: { 'tool-1_0': { text: 'hello' } },
       })
     })
 
-    it('omits stash key when agent has no context manager', async () => {
+    it('omits archive key when agent has no context manager', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: { snapshot: snapshotStorage },
@@ -1071,24 +1135,24 @@ describe('SessionManager — stash integration', () => {
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
       })
       expect(snapshot).not.toBeNull()
-      expect('stash' in snapshot!.data).toBe(false)
+      expect('archive' in snapshot!.data).toBe(false)
     })
 
-    it('omits stash key when stash is empty', async () => {
+    it('omits archive key when archive is empty', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: { snapshot: snapshotStorage },
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const { agent } = createAgentWithStash('test-session')
+      const { agent } = createAgentWithArchive('test-session')
       await sessionManager.saveSnapshot({ target: agent, isLatest: true })
 
       const snapshot = await snapshotStorage.loadSnapshot({
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
       })
       expect(snapshot).not.toBeNull()
-      expect('stash' in snapshot!.data).toBe(false)
+      expect('archive' in snapshot!.data).toBe(false)
     })
 
     it('writes external ref when storage is durable', async () => {
@@ -1098,10 +1162,10 @@ describe('SessionManager — stash integration', () => {
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const stash = new Stash(rootStorage, 'test-session', 'agent')
-      const contextManager = { stash, stashIsDurable: true } as unknown as ContextManager
+      const archive = new Archive(new DurableStorage(), 'test-session', 'agent')
+      const contextManager = createMockContextManager(archive)
       const agent = { ...createMockAgent('agent'), contextManager } as unknown as Agent
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
 
       await sessionManager.saveSnapshot({ target: agent, isLatest: true })
 
@@ -1109,38 +1173,38 @@ describe('SessionManager — stash integration', () => {
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
       })
       expect(snapshot).not.toBeNull()
-      expect(snapshot!.data.stash).toEqual({ location: 'external', storageType: 'InMemoryStorage' })
+      expect(snapshot!.data.archive).toEqual({ location: 'external', storageType: 'DurableStorage' })
     })
   })
 
   describe('restoreSnapshot', () => {
-    it('restores stash data from snapshot', async () => {
+    it('restores archive data from snapshot', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: { snapshot: snapshotStorage },
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const { agent, stash } = createAgentWithStash('test-session')
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
-      await stash.store('tool-2', 0, new TextEncoder().encode(JSON.stringify({ text: 'world' })))
+      const { agent, archive } = createAgentWithArchive('test-session')
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
+      await archive.store('tool-2', 0, new TextEncoder().encode(JSON.stringify({ text: 'world' })))
 
       await sessionManager.saveSnapshot({ target: agent, isLatest: true })
 
-      // Create a fresh stash and agent to restore into
-      const { agent: freshAgent, stash: freshStash } = createAgentWithStash('test-session')
+      // Create a fresh archive and agent to restore into
+      const { agent: freshAgent, archive: freshArchive } = createAgentWithArchive('test-session')
       const result = await sessionManager.restoreSnapshot({ target: freshAgent })
 
       expect(result).toBe(true)
-      const restored1 = await freshStash.retrieve('tool-1_0')
-      const restored2 = await freshStash.retrieve('tool-2_0')
+      const restored1 = await freshArchive.retrieve('tool-1_0')
+      const restored2 = await freshArchive.retrieve('tool-2_0')
       expect(restored1?.data).toEqual({ text: 'hello' })
       expect(restored2?.data).toEqual({ text: 'world' })
     })
 
-    it('skips stash restore when location is external', async () => {
+    it('restores inline archive data written under the pre-rename stash key', async () => {
       const snapshot = createTestSnapshot()
-      snapshot.data.stash = { location: 'external' } as JSONValue
+      snapshot.data.stash = { location: 'inline', entries: { 'tool-1_0': { text: 'hello' } } } as JSONValue
       await snapshotStorage.saveSnapshot({
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
         snapshotId: 'latest',
@@ -1154,17 +1218,19 @@ describe('SessionManager — stash integration', () => {
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const { agent, stash } = createAgentWithStash('test-session')
+      const { agent, archive } = createAgentWithArchive('test-session')
       const result = await sessionManager.restoreSnapshot({ target: agent })
 
       expect(result).toBe(true)
-      const keys = await stash.list()
-      expect(keys).toHaveLength(0)
+      // The inline entries are the only copy of content already offloaded, so a snapshot written
+      // before the rename has to keep resolving or every ref in it dangles.
+      expect((await archive.retrieve('tool-1_0'))?.data).toEqual({ text: 'hello' })
     })
 
-    it('warns when stash storage type changed since snapshot', async () => {
+    it('prefers the archive key when a snapshot carries both', async () => {
       const snapshot = createTestSnapshot()
-      snapshot.data.stash = { location: 'external', storageType: 'S3Storage' } as JSONValue
+      snapshot.data.stash = { location: 'inline', entries: { 'tool-1_0': { text: 'stale' } } } as JSONValue
+      snapshot.data.archive = { location: 'inline', entries: { 'tool-1_0': { text: 'current' } } } as JSONValue
       await snapshotStorage.saveSnapshot({
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
         snapshotId: 'latest',
@@ -1178,17 +1244,63 @@ describe('SessionManager — stash integration', () => {
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const { agent } = createAgentWithStash('test-session')
+      const { agent, archive } = createAgentWithArchive('test-session')
+      await sessionManager.restoreSnapshot({ target: agent })
+
+      expect((await archive.retrieve('tool-1_0'))?.data).toEqual({ text: 'current' })
+    })
+
+    it('skips archive restore when location is external', async () => {
+      const snapshot = createTestSnapshot()
+      snapshot.data.archive = { location: 'external' } as JSONValue
+      await snapshotStorage.saveSnapshot({
+        location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
+        snapshotId: 'latest',
+        isLatest: true,
+        snapshot,
+      })
+
+      sessionManager = new SessionManager({
+        sessionId: 'test-session',
+        storage: { snapshot: snapshotStorage },
+      })
+      sessionManager.initAgent(createMockAgentWithHooks())
+
+      const { agent, archive } = createAgentWithArchive('test-session')
+      const result = await sessionManager.restoreSnapshot({ target: agent })
+
+      expect(result).toBe(true)
+      const keys = await archive.list()
+      expect(keys).toHaveLength(0)
+    })
+
+    it('warns when archive storage type changed since snapshot', async () => {
+      const snapshot = createTestSnapshot()
+      snapshot.data.archive = { location: 'external', storageType: 'S3Storage' } as JSONValue
+      await snapshotStorage.saveSnapshot({
+        location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
+        snapshotId: 'latest',
+        isLatest: true,
+        snapshot,
+      })
+
+      sessionManager = new SessionManager({
+        sessionId: 'test-session',
+        storage: { snapshot: snapshotStorage },
+      })
+      sessionManager.initAgent(createMockAgentWithHooks())
+
+      const { agent } = createAgentWithArchive('test-session')
       const warnSpy = vi.spyOn(logger, 'warn')
       await sessionManager.restoreSnapshot({ target: agent })
 
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('stash storage type changed since snapshot was created')
+        expect.stringContaining('archive storage type changed since snapshot was created')
       )
       warnSpy.mockRestore()
     })
 
-    it('handles snapshot without stash data', async () => {
+    it('handles snapshot without archive data', async () => {
       const snapshot = createTestSnapshot()
       await snapshotStorage.saveSnapshot({
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'agent' },
@@ -1203,7 +1315,7 @@ describe('SessionManager — stash integration', () => {
       })
       sessionManager.initAgent(createMockAgentWithHooks())
 
-      const { agent } = createAgentWithStash('test-session')
+      const { agent } = createAgentWithArchive('test-session')
       const result = await sessionManager.restoreSnapshot({ target: agent })
 
       expect(result).toBe(true)
@@ -1211,82 +1323,82 @@ describe('SessionManager — stash integration', () => {
   })
 
   describe('deleteSession', () => {
-    it('deletes stash data via stash reference', async () => {
+    it('deletes archive data via archive reference', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: rootStorage,
       })
-      const stash = new Stash(rootStorage, 'test-session', 'agent')
+      const archive = new Archive(rootStorage, 'test-session', 'agent')
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { stash },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
 
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
-      await stash.store('tool-2', 0, new TextEncoder().encode(JSON.stringify('data2')))
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
+      await archive.store('tool-2', 0, new TextEncoder().encode(JSON.stringify('data2')))
 
-      const keysBefore = await stash.list()
+      const keysBefore = await archive.list()
       expect(keysBefore).toHaveLength(2)
 
       await sessionManager.deleteSession()
 
-      const keysAfter = await stash.list()
+      const keysAfter = await archive.list()
       expect(keysAfter).toHaveLength(0)
     })
 
-    it('deletes stash data from custom stash storage', async () => {
-      const customStashStorage = new InMemoryStorage()
+    it('deletes archive data from custom archive storage', async () => {
+      const customArchiveStorage = new InMemoryStorage()
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: rootStorage,
       })
-      const stash = new Stash(customStashStorage, 'test-session', 'agent')
+      const archive = new Archive(customArchiveStorage, 'test-session', 'agent')
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { stash },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
 
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
 
-      const keysBefore = await stash.list()
+      const keysBefore = await archive.list()
       expect(keysBefore).toHaveLength(1)
 
       await sessionManager.deleteSession()
 
-      const keysAfter = await stash.list()
+      const keysAfter = await archive.list()
       expect(keysAfter).toHaveLength(0)
     })
 
-    it('deletes stash data when storage is pre-namespaced', async () => {
+    it('deletes archive data when storage is pre-namespaced', async () => {
       const shared = new InMemoryStorage()
       const namespacedStorage = shared.namespace('my-prefix')
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: rootStorage,
       })
-      const stash = new Stash(namespacedStorage, 'test-session', 'agent')
+      const archive = new Archive(namespacedStorage, 'test-session', 'agent')
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { stash },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
 
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
 
-      const keysBefore = await stash.list()
+      const keysBefore = await archive.list()
       expect(keysBefore).toHaveLength(1)
 
       await sessionManager.deleteSession()
 
-      const keysAfter = await stash.list()
+      const keysAfter = await archive.list()
       expect(keysAfter).toHaveLength(0)
     })
 
@@ -1297,57 +1409,57 @@ describe('SessionManager — stash integration', () => {
         sessionId: 'test-session',
         storage: namespacedRoot,
       })
-      const stash = new Stash(namespacedRoot, 'test-session', 'agent')
+      const archive = new Archive(namespacedRoot, 'test-session', 'agent')
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: namespacedRoot,
-          contextManager: { stash },
+          contextManager: createMockContextManager(archive),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
 
-      await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
+      await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('data1')))
 
-      // Write unrelated data under the same namespace but outside the session's stash prefix
+      // Write unrelated data under the same namespace but outside the session's archive prefix
       await namespacedRoot.write('other-data/important', new TextEncoder().encode('keep-me'))
 
       await sessionManager.deleteSession()
 
-      const stashKeys = await stash.list()
-      expect(stashKeys).toHaveLength(0)
+      const archiveKeys = await archive.list()
+      expect(archiveKeys).toHaveLength(0)
 
       // Unrelated data must survive
       const preserved = await namespacedRoot.read('other-data/important')
       expect(preserved).not.toBeNull()
     })
 
-    it('clearSession cleans up stash data from other agents in the session', async () => {
+    it('clearSession cleans up archive data from other agents in the session', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: rootStorage,
       })
-      const stashA = new Stash(rootStorage, 'test-session', 'agent-a')
-      const stashB = new Stash(rootStorage, 'test-session', 'agent-b')
+      const archiveA = new Archive(rootStorage, 'test-session', 'agent-a')
+      const archiveB = new Archive(rootStorage, 'test-session', 'agent-b')
       const mockAgent = createMockAgentWithHooks({
         extra: {
           storage: rootStorage,
-          contextManager: { stash: stashA },
+          contextManager: createMockContextManager(archiveA),
         } as unknown as Partial<Agent>,
       })
       sessionManager.initAgent(mockAgent)
 
-      await stashA.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('from-a')))
-      await stashB.store('tool-2', 0, new TextEncoder().encode(JSON.stringify('from-b')))
+      await archiveA.store('tool-1', 0, new TextEncoder().encode(JSON.stringify('from-a')))
+      await archiveB.store('tool-2', 0, new TextEncoder().encode(JSON.stringify('from-b')))
 
       await sessionManager.deleteSession()
 
-      const keysA = await stashA.list()
-      const keysB = await stashB.list()
+      const keysA = await archiveA.list()
+      const keysB = await archiveB.list()
       expect(keysA).toHaveLength(0)
       expect(keysB).toHaveLength(0)
     })
 
-    it('succeeds when no stash is available', async () => {
+    it('succeeds when no archive is available', async () => {
       sessionManager = new SessionManager({
         sessionId: 'test-session',
         storage: { snapshot: snapshotStorage },
@@ -1360,10 +1472,10 @@ describe('SessionManager — stash integration', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Stash integration test — real Agent + ContextManager + SessionManager
+// Archive integration test — real Agent + ContextManager + SessionManager
 // ---------------------------------------------------------------------------
 
-describe('SessionManager — stash with real Agent wiring', () => {
+describe('SessionManager — archive with real Agent wiring', () => {
   let storage: InMemoryStorage
   let snapshotStorage: MockSnapshotStorage
 
@@ -1372,7 +1484,7 @@ describe('SessionManager — stash with real Agent wiring', () => {
     snapshotStorage = new MockSnapshotStorage()
   })
 
-  it('round-trips stash data through save and restore with real Agent', async () => {
+  it('round-trips archive data through save and restore with real Agent', async () => {
     const sessionManager = new SessionManager({
       sessionId: 'test-session',
       storage: { snapshot: snapshotStorage },
@@ -1386,9 +1498,9 @@ describe('SessionManager — stash with real Agent wiring', () => {
     })
     await agent.initialize()
 
-    const stash = agent.contextManager!.stash!
-    await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
-    await stash.store('tool-2', 0, new TextEncoder().encode(JSON.stringify({ text: 'world' })))
+    const archive = agent.contextManager!.archive!
+    await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
+    await archive.store('tool-2', 0, new TextEncoder().encode(JSON.stringify({ text: 'world' })))
 
     await sessionManager.saveSnapshot({ target: agent, isLatest: true })
 
@@ -1405,14 +1517,14 @@ describe('SessionManager — stash with real Agent wiring', () => {
     })
     await freshAgent.initialize()
 
-    const freshStash = freshAgent.contextManager!.stash!
-    const restored1 = await freshStash.retrieve('tool-1_0')
-    const restored2 = await freshStash.retrieve('tool-2_0')
+    const freshArchive = freshAgent.contextManager!.archive!
+    const restored1 = await freshArchive.retrieve('tool-1_0')
+    const restored2 = await freshArchive.retrieve('tool-2_0')
     expect(restored1?.data).toEqual({ text: 'hello' })
     expect(restored2?.data).toEqual({ text: 'world' })
   })
 
-  it('deleteSession cleans up stash data with real Agent', async () => {
+  it('deleteSession cleans up archive data with real Agent', async () => {
     const sessionManager = new SessionManager({
       sessionId: 'test-session',
       storage,
@@ -1426,16 +1538,60 @@ describe('SessionManager — stash with real Agent wiring', () => {
     })
     await agent.initialize()
 
-    const stash = agent.contextManager!.stash!
-    await stash.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
+    const archive = agent.contextManager!.archive!
+    await archive.store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'hello' })))
 
-    const keysBefore = await storage.list(`${STASH_PREFIX}/`)
+    const keysBefore = await storage.list(`${ARCHIVE_PREFIX}/`)
     expect(keysBefore.length).toBeGreaterThan(0)
 
     await sessionManager.deleteSession()
 
-    const keysAfter = await storage.list(`${STASH_PREFIX}/`)
+    const keysAfter = await storage.list(`${ARCHIVE_PREFIX}/`)
     expect(keysAfter).toHaveLength(0)
+  })
+
+  it('deleteSession keeps an archive rooted at an explicitly configured scoped view', async () => {
+    const team = storage.namespace('team')
+    const sessionManager = new SessionManager({
+      sessionId: 'test-session',
+      storage: { snapshot: snapshotStorage },
+    })
+    const agent = new Agent({
+      model: {} as any,
+      contextManager: { archive: { storage: team } },
+      sessionManager,
+      printer: false,
+    })
+    await agent.initialize()
+    await agent.contextManager!.archive!.store('tool-1', 0, new TextEncoder().encode('{}'))
+    await team.write('from-another-session_0', new TextEncoder().encode('{"text":"keep"}'))
+
+    await sessionManager.deleteSession()
+
+    expect(await team.list('')).toStrictEqual(['from-another-session_0', 'tool-1_0'])
+  })
+
+  it('deleteSession with a scoped agent storage removes only this session', async () => {
+    const tenant = storage.namespace('tenant')
+    await tenant.write('memory/prefs.json', new TextEncoder().encode('{}'))
+    const sessionManager = new SessionManager({
+      sessionId: 'test-session',
+      storage: { snapshot: snapshotStorage },
+    })
+    const agent = new Agent({
+      model: {} as any,
+      storage: tenant,
+      contextManager: {},
+      sessionManager,
+      printer: false,
+    })
+    await agent.initialize()
+    await agent.contextManager!.archive!.store('tool-1', 0, new TextEncoder().encode('{}'))
+    expect(await tenant.list(`${ARCHIVE_PREFIX}/test-session/scopes/agent/${agent.id}/`)).not.toStrictEqual([])
+
+    await sessionManager.deleteSession()
+
+    expect(await storage.list('')).toStrictEqual(['tenant/memory/prefs.json'])
   })
 })
 
@@ -1890,5 +2046,39 @@ describe('SessionManager — multi-agent', () => {
       )
       expect(secondState.steps).toBe(0)
     })
+  })
+})
+
+describe('SessionManager with text injected into an added message', () => {
+  it("saves the text under 'message' with the next added message, with no update event", async () => {
+    const snapshotStorage = new MockSnapshotStorage()
+    const saved: MessageData[][] = []
+    const save = snapshotStorage.saveSnapshot.bind(snapshotStorage)
+    vi.spyOn(snapshotStorage, 'saveSnapshot').mockImplementation(async (params) => {
+      saved.push(JSON.parse(JSON.stringify(params.snapshot.data.messages)) as MessageData[])
+      await save(params)
+    })
+    const agent = new Agent({
+      model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' }),
+      printer: false,
+      sessionManager: new SessionManager({
+        sessionId: 'test-session',
+        storage: { snapshot: snapshotStorage },
+        saveLatestOn: 'message',
+      }),
+      plugins: [new ContextInjector({ renderContent: async () => 'cwd: /repo' })],
+    })
+
+    await agent.invoke('ask')
+
+    const injected = { injected: { text: 'cwd: /repo', source: 'strands:context-injector' } }
+    // Saved once when the user message was added, before the write.
+    expect(saved[0]!.map((message) => message.content)).toStrictEqual([[{ text: 'ask' }]])
+    // Every save from the reply on holds the text.
+    const withReply = saved.filter((messages) => messages.length === 2)
+    expect(withReply.length).toBeGreaterThan(0)
+    for (const messages of withReply) {
+      expect(messages[0]!.content).toStrictEqual([{ text: 'ask' }, injected])
+    }
   })
 })

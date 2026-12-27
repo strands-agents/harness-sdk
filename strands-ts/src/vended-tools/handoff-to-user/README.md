@@ -2,9 +2,14 @@
 
 Pauses the agent and surfaces a message to the user for human-in-the-loop input.
 
-Use this when the agent cannot proceed without confirmation, approval, or information that only the user has — not to deliver a final answer or report progress. The tool takes a non-empty `message`. Calling it raises an interrupt that halts the agent and surfaces the message to the caller. When the caller resumes the agent with a response, the user's reply is returned as the tool result and the model continues.
+Use this when the agent cannot proceed without confirmation, approval, or information that only the user has — not to
+deliver a final answer or report progress. The tool takes a non-empty `message`. Calling it raises an interrupt that
+halts the agent and surfaces the message to the caller. When the caller resumes the agent with a response, the user's
+reply is returned as the tool result and the model continues.
 
-Every interrupt raised by this tool reports the stable name `HANDOFF_INTERRUPT_NAME`, regardless of the tool's own name. Callers can match on that constant to reliably identify handoff interrupts, even when the tool is renamed via `makeHandoffToUser({ name })`.
+Every interrupt raised by this tool reports the stable name `HANDOFF_INTERRUPT_NAME`, regardless of the tool's own name.
+Callers can match on that constant to reliably identify handoff interrupts, even when the tool is renamed via
+`makeHandoffToUser({ name })`.
 
 ## Usage
 
@@ -42,7 +47,8 @@ The default tool, produced by `makeHandoffToUser()`.
 
 ### `HANDOFF_INTERRUPT_NAME`
 
-The name reported on every interrupt raised by this tool. Stable across renames; match on it to identify handoff interrupts.
+The name reported on every interrupt raised by this tool. Stable across renames; match on it to identify handoff
+interrupts.
 
 ### Input
 
@@ -52,4 +58,5 @@ The name reported on every interrupt raised by this tool. Stable across renames;
 
 ### Output
 
-Raises an interrupt on invocation; the agent stops with the message surfaced on the interrupt's `reason`. On resume, returns the user's reply as the tool result.
+Raises an interrupt on invocation; the agent stops with the message surfaced on the interrupt's `reason`. On resume,
+returns the user's reply as the tool result.

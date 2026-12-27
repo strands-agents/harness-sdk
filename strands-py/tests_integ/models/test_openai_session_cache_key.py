@@ -36,8 +36,8 @@ if _openai_responses_available:
 # these tests only run if we have the openai api key
 pytestmark = providers.openai.mark
 
-# Automatic prompt caching is available on gpt-4o-mini for prefixes past ~1024 tokens.
-MODEL_ID = "gpt-4o-mini"
+# Automatic prompt caching applies past ~1024 tokens; gpt-4o-mini stopped reading the cache on Responses in 2026-12.
+MODEL_ID = "gpt-5.4-mini"
 SESSION_ID = "integ-openai-session-cache"
 DERIVED_KEY = f"strands-{SESSION_ID}"
 RESTORE_SESSION_ID = "integ-openai-session-restore"
@@ -92,7 +92,8 @@ async def test_session_backed_agent_routes_and_reuses_prompt_cache_key(
     system_prompt = f"Session {uuid.uuid4()}. {DURABLE_SYSTEM_PREFIX}"
     agent = Agent(model=model, system_prompt=system_prompt, session_manager=session_manager)
 
-    await agent.invoke_async("What is 2+2? Answer with just the number.")
+    first_result = await agent.invoke_async("What is 2+2? Answer with just the number.")
+    assert first_result.metrics.latest_agent_invocation.usage["cacheReadInputTokens"] == 0
     result = await agent.invoke_async("What is 3+3? Answer with just the number.")
 
     assert len(captured) >= 2 and all(key == DERIVED_KEY for key in captured)
