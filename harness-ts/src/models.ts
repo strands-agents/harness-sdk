@@ -381,8 +381,8 @@ async function ollama(modelId: string, _effort: string | null, _webSearch: boole
   return new OpenAIModel({
     api: 'chat',
     modelId,
-    apiKey: process.env.OLLAMA_API_KEY ?? 'ollama',
-    clientConfig: { baseURL: openAICompatibleBaseUrl(process.env.OLLAMA_HOST ?? 'http://127.0.0.1:11434') },
+    apiKey: process.env.OLLAMA_API_KEY || 'ollama',
+    clientConfig: { baseURL: openAICompatibleBaseUrl(process.env.OLLAMA_HOST || 'http://127.0.0.1:11434') },
   })
 }
 
@@ -397,9 +397,9 @@ async function litellm(
   return new OpenAIModel({
     api: 'chat',
     modelId,
-    apiKey: process.env.LITELLM_API_KEY ?? 'litellm',
+    apiKey: process.env.LITELLM_API_KEY || 'litellm',
     clientConfig: {
-      baseURL: openAICompatibleBaseUrl(process.env.LITELLM_BASE_URL ?? 'http://127.0.0.1:4000'),
+      baseURL: openAICompatibleBaseUrl(process.env.LITELLM_BASE_URL || 'http://127.0.0.1:4000'),
     },
   })
 }

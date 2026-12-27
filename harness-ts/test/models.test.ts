@@ -627,6 +627,16 @@ describe('resolveModel', () => {
     expect(model.getConfig().maxTokens).toBeUndefined()
   })
 
+  // https://github.com/strands-agents/sdk-python/issues/7316
+  it.each([
+    ['ollama/llama3', 'OLLAMA_HOST', 'OLLAMA_API_KEY', 'http://127.0.0.1:11434/v1', 'ollama'],
+    ['litellm/gpt-4o', 'LITELLM_BASE_URL', 'LITELLM_API_KEY', 'http://127.0.0.1:4000/v1', 'litellm'],
+  ])('uses default URL and API key for %s when both are empty', async (spec, urlEnv, keyEnv, baseURL, apiKey) => {
+    vi.stubEnv(urlEnv, '')
+    vi.stubEnv(keyEnv, '')
+    expect(await resolve(spec)).toMatchObject({ _client: { baseURL, apiKey } })
+  })
+
   it('builds bedrock-mantle via the OpenAI provider', async () => {
     const { OpenAIModel } = await import('@strands-agents/sdk/models/openai')
     const model = await resolve('bedrock-mantle/openai.gpt-oss-120b')

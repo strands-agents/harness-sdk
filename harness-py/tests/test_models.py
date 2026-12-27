@@ -221,6 +221,12 @@ def test_caching_supported_provider_does_not_warn(caplog):
     assert not any("prompt caching not supported" in r.message for r in caplog.records)
 
 
+# https://github.com/strands-agents/sdk-python/issues/7316
+def test_empty_ollama_host_uses_default(monkeypatch):
+    monkeypatch.setenv("OLLAMA_HOST", "")
+    assert resolve("ollama/llama3").host == "http://127.0.0.1:11434"
+
+
 def test_explicit_caching_on_litellm_builds():
     model = resolve("litellm/gpt-4o", caching=True, caching_explicit=True)
     assert model is not None
