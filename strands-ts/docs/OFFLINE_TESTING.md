@@ -26,16 +26,17 @@ effects. To test a response alone, configure a text turn with no tools.
 `Error`. Blocks may be class instances or plain objects with a `type`
 discriminator, such as `{ type: 'textBlock', text: 'Hello' }`. Serialized message
 data like `{ text: 'Hello' }` is not accepted. `options.stopReason` overrides the
-inferred `toolUse`/`endTurn`; `options.usage` adds a metadata event.
+inferred `toolUse`/`endTurn`. With `options.usage`, the stream emits a metadata
+event after the response or immediately before throwing a scripted error.
 
 - A single configured turn repeats indefinitely, including an error turn.
 - Multiple turns are consumed in order; another call after exhaustion throws.
 - An empty script throws when consumed.
 - `callCount` counts streams when consumption starts, including error and
   exhausted attempts. Merely creating an iterator does not increment it.
-- Text, tool-use, reasoning, and citation blocks generate events. Cache points
-  generate empty start/stop events. Media, JSON, tool-result, and guard-content
-  blocks are skipped. This helper does not simulate a provider's multimodal behavior.
+- Text, tool-use, server-tool, reasoning, and citation blocks generate events.
+  Cache points generate empty start/stop events. The model skips media, JSON,
+  tool-result, guard-content, injected, summary, and unknown blocks. This helper does not simulate a provider's multimodal behavior.
 - Instances are stateful; use a new instance for each independent test.
 
 For exact event sequences, use `TestModelProvider`:

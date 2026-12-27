@@ -28,6 +28,37 @@ describe('MockMessageModel', () => {
       expect(model.callCount).toBe(2)
     })
 
+    it('emits usage before a scripted failure and advances to the next turn', async () => {
+      const failure = new Error('stream interrupted')
+      const usage = { inputTokens: 4, outputTokens: 1, totalTokens: 5 }
+      const model = new MockMessageModel().addTurn(failure, { usage }).addTurn({ type: 'textBlock', text: 'retry' })
+      const stream = model.stream([])
+      expect(await stream.next()).toEqual({ done: false, value: { type: 'modelMetadataEvent', usage } })
+      await expect(stream.next()).rejects.toBe(failure)
+      expect(await collectIterator(model.stream([]))).toContainEqual({
+        type: 'modelContentBlockDeltaEvent',
+        delta: { type: 'textDelta', text: 'retry' },
+      })
+      expect(model.callCount).toBe(2)
+    })
+
+    it('preserves provider data for server tools and client tool calls', async () => {
+      const providerData = { provider: 'test', modelId: 'offline', data: { id: 'request-1' } }
+      const model = new MockMessageModel().addTurn([
+        { type: 'serverToolBlock', loadedTools: ['weather'], providerData },
+        { type: 'toolUseBlock', name: 'weather', toolUseId: 't1', input: {}, providerData },
+      ])
+      const events = await collectIterator(model.stream([]))
+      expect(events).toContainEqual({
+        type: 'modelContentBlockDeltaEvent',
+        delta: { type: 'serverToolDelta', loadedTools: ['weather'], providerData },
+      })
+      expect(events).toContainEqual({
+        type: 'modelContentBlockStartEvent',
+        start: { type: 'toolUseStart', name: 'weather', toolUseId: 't1', providerData },
+      })
+    })
+
     it('consumes error turns and counts exhausted attempts', async () => {
       const failure = new Error('scripted failure')
       const model = new MockMessageModel().addTurn(failure).addTurn([], { stopReason: 'maxTokens' })

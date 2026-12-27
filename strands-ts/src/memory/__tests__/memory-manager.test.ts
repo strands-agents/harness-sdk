@@ -596,6 +596,7 @@ describe('MemoryManager', () => {
 
       const result = await addTool(mm).invoke({ entries: ['a', 'b'] })
       expect(result).toStrictEqual({ accepted: 2 })
+      await mm.flush()
     })
 
     it('add tool with waitForWrites: false returns accepted even when a store write fails (swallows it)', async () => {
@@ -609,6 +610,63 @@ describe('MemoryManager', () => {
 
       const result = await addTool(mm).invoke({ entries: ['a', 'b'] })
       expect(result).toStrictEqual({ accepted: 2 })
+      await mm.flush()
+    })
+  })
+
+  describe('flush', () => {
+    function addTool(mm: MemoryManager): InvokableTool<{ entries: string[] }, unknown> {
+      return mm.getTools().find((t) => t.name === 'add_memory') as never
+    }
+
+    it('awaits fire-and-forget add tool writes', async () => {
+      let release!: () => void
+      const released = new Promise<void>((resolve) => (release = resolve))
+      let completed = false
+      const store = createMockStore('notes', { writable: true })
+      vi.mocked(store.add!).mockImplementation(async () => {
+        await released
+        completed = true
+      })
+      const mm = new MemoryManager({ stores: [store], addToolConfig: { waitForWrites: false } })
+
+      await addTool(mm).invoke({ entries: ['fact'] })
+
+      let flushDone = false
+      const flushed = mm.flush().then(() => (flushDone = true))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(flushDone).toBe(false)
+      expect(completed).toBe(false)
+
+      release()
+      await flushed
+      expect(completed).toBe(true)
+    })
+
+    it('awaits fire-and-forget writes started while it waits', async () => {
+      const releases: (() => void)[] = []
+      const completed: string[] = []
+      const store = createMockStore('notes', { writable: true })
+      vi.mocked(store.add!).mockImplementation(async (content: string) => {
+        await new Promise<void>((resolve) => releases.push(resolve))
+        completed.push(content)
+      })
+      const mm = new MemoryManager({ stores: [store], addToolConfig: { waitForWrites: false } })
+
+      await addTool(mm).invoke({ entries: ['first'] })
+      let flushDone = false
+      const flushed = mm.flush().then(() => (flushDone = true))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await addTool(mm).invoke({ entries: ['second'] })
+      await vi.waitFor(() => expect(releases).toHaveLength(2))
+      releases[0]!()
+      await vi.waitFor(() => expect(completed).toStrictEqual(['first']))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(flushDone).toBe(false)
+
+      releases[1]!()
+      await flushed
+      expect(completed).toStrictEqual(['first', 'second'])
     })
   })
 

@@ -1,0 +1,31 @@
+---
+import { HARNESS_LANDINGS, type HarnessProduct } from '../config/harness-landing'
+import { highlightSdkExamples } from '../util/highlight-sdk-examples'
+import InstallCommand from './InstallCommand.astro'
+import LanguageToggle from './LanguageToggle.astro'
+import ProductContent from './ProductContent.astro'
+import ProductLanding from './ProductLanding.astro'
+import ToolkitTerminal from './ToolkitTerminal.astro'
+
+interface Props {
+  project: HarnessProduct
+}
+
+const { project } = Astro.props
+const page = HARNESS_LANDINGS[project]
+const { python, typescript, rust } = page.install
+const code = await highlightSdkExamples(page.examples)
+---
+
+<ProductLanding slug={project} {page} compactDescription={project === 'harness'}>
+  <InstallCommand
+    slot="install"
+    pip={python}
+    npm={typescript}
+    cargo={rust}
+    copyAriaLabel={`Copy ${page.name} install command`}
+  />
+  <LanguageToggle slot="languages" />
+  <ToolkitTerminal slot="example" {...code} copyAriaLabel={`Copy the ${page.name} example`} />
+  <ProductContent slot="content" {project} />
+</ProductLanding>

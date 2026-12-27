@@ -19,8 +19,8 @@ import type { OpenAIModel } from '$/sdk/models/openai/index.js'
 
 import { openai, openaiResponses } from '../../__fixtures__/model-providers.js'
 
-// Automatic prompt caching is available on gpt-4o-mini for prefixes past ~1024 tokens.
-const MODEL_ID = 'gpt-4o-mini'
+// Automatic prompt caching applies past ~1024 tokens; gpt-4o-mini stopped reading the cache on Responses in 2026-12.
+const MODEL_ID = 'gpt-5.4-mini'
 const SESSION_ID = 'integ-openai-session-cache'
 const DERIVED_KEY = `strands-${SESSION_ID}`
 const RESTORE_SESSION_ID = 'integ-openai-session-restore'

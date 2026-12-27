@@ -1,13 +1,25 @@
 from unittest import mock
 
 import pytest
+from opentelemetry.processor.baggage import ALLOW_ALL_BAGGAGE_KEYS
 
 import strands.telemetry.config as telemetry_config
 from strands.telemetry import StrandsTelemetry
 
 
+@pytest.fixture(autouse=True)
+def _clear_telemetry_disabled_env(monkeypatch):
+    """Keep tests independent of ambient telemetry-disable env vars.
+
+    Tests that exercise the disabled path set one explicitly via monkeypatch; the
+    rest must see them unset so they observe the default-enabled behavior.
+    """
+    for name in telemetry_config._DISABLE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
-def mock_tracer_provider():
+def mock_tracer_provider(mock_set_tracer_provider):
     with mock.patch("strands.telemetry.config.SDKTracerProvider") as mock_provider:
         yield mock_provider
 
@@ -163,6 +175,25 @@ def test_setup_meter_with_console_and_otlp_exporter(
     mock_metrics_api.set_meter_provider.assert_called_once()
 
 
+def test_setup_meter_forwards_meter_provider_kwargs(
+    mock_resource,
+    mock_reader,
+    mock_metrics_api,
+    mock_meter_provider,
+):
+    """Test that meter_provider_kwargs are forwarded to MeterProvider."""
+    sentinel_views = [mock.MagicMock()]
+
+    telemetry = StrandsTelemetry()
+    telemetry.setup_meter(meter_provider_kwargs={"views": sentinel_views})
+
+    mock_meter_provider.assert_called_once_with(
+        resource=mock_resource.return_value,
+        metric_readers=[],
+        views=sentinel_views,
+    )
+
+
 def test_setup_console_exporter(mock_resource, mock_tracer_provider, mock_console_exporter, mock_simple_processor):
     """Test add console exporter"""
 
@@ -189,6 +220,51 @@ def test_setup_otlp_exporter(mock_resource, mock_tracer_provider, mock_otlp_expo
     mock_batch_processor.assert_called_once_with(mock_otlp_exporter.return_value)
 
     mock_tracer_provider.return_value.add_span_processor.assert_called()
+
+
+def test_setup_baggage_processor(mock_resource, mock_tracer_provider):
+    """Test add baggage span processor."""
+    with mock.patch("opentelemetry.processor.baggage.BaggageSpanProcessor") as mock_baggage_processor:
+        telemetry = StrandsTelemetry()
+        telemetry.tracer_provider = mock_tracer_provider.return_value
+        result = telemetry.setup_baggage_processor()
+
+    mock_baggage_processor.assert_called_once_with(ALLOW_ALL_BAGGAGE_KEYS)
+    mock_tracer_provider.return_value.add_span_processor.assert_called_once_with(mock_baggage_processor.return_value)
+    assert result is telemetry
+
+
+@pytest.mark.parametrize(
+    "baggage_key_predicate",
+    [
+        lambda key: key.startswith("tenant."),
+        [lambda key: key == "session.id", lambda key: key.startswith("tenant.")],
+    ],
+    ids=["single", "sequence"],
+)
+def test_setup_baggage_processor_with_predicate(mock_resource, mock_tracer_provider, baggage_key_predicate):
+    """Test baggage span processor forwards the given predicate(s) unchanged."""
+    with mock.patch("opentelemetry.processor.baggage.BaggageSpanProcessor") as mock_baggage_processor:
+        telemetry = StrandsTelemetry()
+        telemetry.tracer_provider = mock_tracer_provider.return_value
+        result = telemetry.setup_baggage_processor(baggage_key_predicate)
+
+    mock_baggage_processor.assert_called_once_with(baggage_key_predicate)
+    mock_tracer_provider.return_value.add_span_processor.assert_called_once_with(mock_baggage_processor.return_value)
+    assert result is telemetry
+
+
+def test_setup_baggage_processor_exception(mock_resource, mock_tracer_provider):
+    """Test baggage span processor with exception."""
+    with mock.patch(
+        "opentelemetry.processor.baggage.BaggageSpanProcessor", side_effect=Exception("Test exception")
+    ) as mock_baggage_processor:
+        telemetry = StrandsTelemetry()
+        telemetry.tracer_provider = mock_tracer_provider.return_value
+        # This should not raise an exception
+        telemetry.setup_baggage_processor()
+
+    mock_baggage_processor.assert_called_once()
 
 
 def test_setup_console_exporter_exception(mock_resource, mock_tracer_provider, mock_console_exporter):
@@ -231,3 +307,30 @@ def test_get_otel_resource_respects_otel_service_name(monkeypatch):
     resource = telemetry_config.get_otel_resource()
 
     assert resource.attributes.get("service.name") == "my-service"
+
+
+@pytest.mark.parametrize("var", ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"])
+@pytest.mark.parametrize(
+    "value, expected_disabled",
+    [
+        ("true", True),
+        ("True", True),
+        ("TRUE", True),
+        ("  true  ", True),
+        ("false", False),
+        ("", False),
+        ("1", False),
+        ("yes", False),
+    ],
+)
+def test_telemetry_disabled_env_parsing(monkeypatch, var, value, expected_disabled):
+    """Each disable var is parsed case-insensitively/trimmed; only 'true' disables."""
+    monkeypatch.setenv(var, value)
+    assert telemetry_config._telemetry_disabled() is expected_disabled
+
+
+def test_telemetry_disabled_absent_is_enabled(monkeypatch):
+    """With no disable var set, instrumentation defaults to enabled."""
+    for name in telemetry_config._DISABLE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    assert telemetry_config._telemetry_disabled() is False

@@ -15,8 +15,9 @@ interface Props {
   title: string
   description?: string
   ogImage?: string
+  ogImageAlt?: string
   canonicalUrl?: string
-  /** Thin archive pages (tag/author) set this to keep near-duplicate content out of the index */
+  /** Thin archive pages (tag/author) set this to keep near-duplicate content out of the search engine and site search indexes */
   noindex?: boolean
   /**
    * Additional head tags (e.g. per-post JSON-LD, article OG metas). These must
@@ -24,16 +25,22 @@ interface Props {
    * named head slot, so slotted tags would be silently dropped.
    */
   extraHead?: HeadEntry[]
+  /** Show the language toggle, which the blog hides by default (see util/language-toggle-visibility.ts). */
+  languageToggle?: boolean
 }
 
 const {
   title,
   description,
   ogImage,
+  ogImageAlt,
   canonicalUrl: canonicalOverride,
   noindex = false,
   extraHead = [],
+  languageToggle = false,
 } = Astro.props
+
+if (languageToggle) Astro.locals.languageToggle = true
 
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href
 const canonicalUrl = canonicalOverride || pageUrl
@@ -57,12 +64,20 @@ if (description) {
 if (ogImage) {
   head.push({ tag: 'meta' as const, attrs: { property: 'og:image', content: ogImage } })
   head.push({ tag: 'meta' as const, attrs: { name: 'twitter:image', content: ogImage } })
+  if (ogImageAlt) head.push({ tag: 'meta' as const, attrs: { property: 'og:image:alt', content: ogImageAlt } })
 }
 head.push(...extraHead)
 ---
 
 <StarlightPage
-  frontmatter={{ title, description, template: 'splash', pagefind: false, head, hero: { actions: [] } }}
+  frontmatter={{
+    title,
+    description,
+    template: 'splash',
+    pagefind: !noindex,
+    head,
+    hero: { actions: [] },
+  }}
   hasSidebar={false}
 >
   {/* Splash pages omit the `id="_top"` that Starlight puts on doc-page h1s,

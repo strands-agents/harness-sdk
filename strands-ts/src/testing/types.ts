@@ -6,6 +6,10 @@ import type {
   CachePointBlock,
   GuardContentBlock,
   JsonBlock,
+  InjectedBlock,
+  SummaryBlock,
+  ServerToolBlock,
+  UnknownBlock,
   StopReason,
 } from '../types/messages.js'
 import type { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../types/media.js'
@@ -26,6 +30,10 @@ export type MockMessageContentBlock =
   | Omit<VideoBlock, 'toJSON'>
   | Omit<DocumentBlock, 'toJSON'>
   | Omit<CitationsBlock, 'toJSON'>
+  | Omit<InjectedBlock, 'toJSON'>
+  | Omit<SummaryBlock, 'toJSON'>
+  | Omit<ServerToolBlock, 'toJSON'>
+  | Omit<UnknownBlock, 'toJSON'>
 
 /** One scripted model response, or the error to throw when that turn is consumed. */
 export type MockMessageTurn = MockMessageContentBlock | MockMessageContentBlock[] | Error
@@ -34,7 +42,7 @@ export type MockMessageTurn = MockMessageContentBlock | MockMessageContentBlock[
 export interface MockMessageTurnOptions {
   /** Override the inferred stop reason (`toolUse` for tool calls, otherwise `endTurn`). */
   stopReason?: StopReason
-  /** Report this usage in a metadata event following the response. */
+  /** Report usage after the response or immediately before a scripted error. */
   usage?: Usage
 }
 

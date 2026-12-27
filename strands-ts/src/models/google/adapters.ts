@@ -18,6 +18,7 @@ import type {
   ReasoningBlock,
   ToolUseBlock,
   ToolResultBlock,
+  ReasoningProviderData,
 } from '../../types/messages.js'
 import type { ModelStreamEvent } from '../streaming.js'
 import type { GoogleStreamState } from './types.js'
@@ -28,8 +29,8 @@ import { logger } from '../../logging/logger.js'
 /**
  * Mapping of Gemini finish reasons to SDK stop reasons.
  * Only MAX_TOKENS needs explicit mapping; everything else defaults to endTurn.
- * Tool use stop reason is determined by the hasToolCalls flag in GoogleStreamState,
- * since Gemini does not have a tool use finish reason.
+ * Gemini has no tool use finish reason, so a function call (the hasToolCalls flag in
+ * GoogleStreamState) turns endTurn into toolUse; a truncated turn keeps maxTokens.
  *
  * @internal
  */
@@ -40,6 +41,24 @@ export const FINISH_REASON_MAP: Partial<Record<GeminiFinishReason, StopReason>> 
 // =============================================================================
 // Strands → Gemini
 // =============================================================================
+
+/**
+ * Splits a user turn's parts into one content for the parts, or two when function responses sit alongside other parts.
+ *
+ * Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+ * turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+ */
+function splitFunctionResponses(parts: Part[], role: 'user' | 'model'): Content[] {
+  const responses = parts.filter((part) => part.functionResponse)
+  if (role !== 'user' || responses.length === 0 || responses.length === parts.length) {
+    return [{ role, parts }]
+  }
+  const others = parts.filter((part) => !part.functionResponse)
+  return [
+    { role, parts: responses },
+    { role, parts: others },
+  ]
+}
 
 /**
  * Formats an array of messages for the Gemini API.
@@ -70,10 +89,8 @@ export function formatMessages(messages: Message[]): Content[] {
     }
 
     if (parts.length > 0) {
-      contents.push({
-        role: message.role === 'assistant' ? 'model' : 'user',
-        parts,
-      })
+      const role = message.role === 'assistant' ? 'model' : 'user'
+      contents.push(...splitFunctionResponses(parts, role))
     }
   }
 
@@ -160,12 +177,12 @@ function formatImageBlock(block: ImageBlock): Part[] {
  * @internal
  */
 function formatReasoningBlock(block: ReasoningBlock): Part[] {
-  if (!block.text) {
+  if (!block.text && !block.signature) {
     return []
   }
 
   const part: Part = {
-    text: block.text,
+    text: block.text ?? '',
     thought: true,
   }
 
@@ -264,7 +281,7 @@ function formatToolUseBlock(block: ToolUseBlock): Part[] {
  */
 function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<string, string>): Part[] {
   const parts: Part[] = []
-  const output: Array<{ text?: string; json?: unknown }> = []
+  const output: Array<{ text?: string; json?: unknown; $ref?: string }> = []
 
   // Gemini enforces unique displayNames within one function_response.parts. Disambiguate
   // collisions (e.g. two same-format images, or two documents sharing a name) by suffixing.
@@ -284,6 +301,13 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
     usedDisplayNames.add(candidate)
     return candidate
   }
+  // Gemini replaces each { $ref: displayName } in the output with the part of that display name.
+  // Docs: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/function-calling#mm-fr
+  const addMedia = (data: string, mimeType: string, name: string): void => {
+    const displayName = uniqueDisplayName(name)
+    output.push({ $ref: displayName })
+    parts.push({ inlineData: { data, mimeType, displayName } })
+  }
 
   for (const c of block.content) {
     switch (c.type) {
@@ -296,13 +320,7 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
       case 'imageBlock': {
         const mimeType = toMimeType(c.format) ?? `image/${c.format}`
         if (c.source.type === 'imageSourceBytes') {
-          parts.push({
-            inlineData: {
-              data: encodeBase64(c.source.bytes),
-              mimeType,
-              displayName: uniqueDisplayName(`image.${c.format}`),
-            },
-          })
+          addMedia(encodeBase64(c.source.bytes), mimeType, `image.${c.format}`)
         } else {
           logger.warn('source_type=<%s> | only bytes sources supported in gemini tool results', c.source.type)
         }
@@ -310,22 +328,11 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
       }
       case 'documentBlock': {
         const mimeType = toMimeType(c.format) ?? `application/${c.format}`
+        const name = c.name || `document.${c.format}`
         if (c.source.type === 'documentSourceBytes') {
-          parts.push({
-            inlineData: {
-              data: encodeBase64(c.source.bytes),
-              mimeType,
-              displayName: uniqueDisplayName(c.name),
-            },
-          })
+          addMedia(encodeBase64(c.source.bytes), mimeType, name)
         } else if (c.source.type === 'documentSourceText') {
-          parts.push({
-            inlineData: {
-              data: encodeBase64(new TextEncoder().encode(c.source.text)),
-              mimeType,
-              displayName: uniqueDisplayName(c.name),
-            },
-          })
+          addMedia(encodeBase64(new TextEncoder().encode(c.source.text)), mimeType, name)
         } else {
           logger.warn('source_type=<%s> | only bytes/text sources supported in gemini tool results', c.source.type)
         }
@@ -351,6 +358,16 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
 // =============================================================================
 // Gemini → Strands
 // =============================================================================
+
+/**
+ * Signature fields for a reasoning delta, bound to the vendor so any Gemini model takes it back.
+ */
+function signedReasoning(
+  signature: string,
+  streamState: GoogleStreamState
+): { signature: string; providerData: ReasoningProviderData } {
+  return { signature, providerData: { provider: 'google', modelId: streamState.modelId, data: {} } }
+}
 
 /**
  * Maps a Gemini response chunk to SDK streaming events.
@@ -448,9 +465,8 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
       }
 
       // Handle text and reasoning parts
-      if ('text' in part && part.text) {
-        const isThought = 'thought' in part && part.thought === true
-
+      const isThought = part.thought === true
+      if (part.text) {
         if (isThought) {
           // Handle reasoning content
           // Close text block if transitioning from text to reasoning
@@ -472,7 +488,7 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
             delta: {
               type: 'reasoningContentDelta',
               text: part.text,
-              ...(signature !== undefined && { signature }),
+              ...(signature !== undefined && signedReasoning(signature, streamState)),
             },
           })
         } else {
@@ -497,6 +513,24 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
           })
         }
       }
+
+      // A signature can ride on a non-thought text part or on a part with no text at all (Gemini
+      // attaches it to a trailing empty part). Inside a text block it is held until the message
+      // ends so the answer stays one block; otherwise it gets a reasoning block of its own.
+      if (part.thoughtSignature && !(part.text && isThought)) {
+        if (streamState.textContentBlockStarted) {
+          streamState.deferredSignatures.push(part.thoughtSignature)
+          continue
+        }
+        if (!streamState.reasoningContentBlockStarted) {
+          streamState.reasoningContentBlockStarted = true
+          events.push({ type: 'modelContentBlockStartEvent' })
+        }
+        events.push({
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'reasoningContentDelta', ...signedReasoning(part.thoughtSignature, streamState) },
+        })
+      }
     }
   }
 
@@ -512,8 +546,18 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
       events.push({ type: 'modelContentBlockStopEvent' })
       streamState.reasoningContentBlockStarted = false
     }
+    for (const signature of streamState.deferredSignatures) {
+      events.push({ type: 'modelContentBlockStartEvent' })
+      events.push({
+        type: 'modelContentBlockDeltaEvent',
+        delta: { type: 'reasoningContentDelta', ...signedReasoning(signature, streamState) },
+      })
+      events.push({ type: 'modelContentBlockStopEvent' })
+    }
+    streamState.deferredSignatures = []
 
-    const stopReason = streamState.hasToolCalls ? 'toolUse' : FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const mappedStopReason = FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const stopReason = streamState.hasToolCalls && mappedStopReason === 'endTurn' ? 'toolUse' : mappedStopReason
 
     events.push({
       type: 'modelMessageStopEvent',

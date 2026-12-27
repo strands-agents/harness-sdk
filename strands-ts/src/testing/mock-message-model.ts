@@ -17,7 +17,7 @@ import type { MockMessageContentBlock, MockMessageTurn, MockMessageTurnOptions }
  */
 type Turn =
   | { type: 'content'; content: MockMessageContentBlock[]; stopReason: StopReason; usage?: Usage }
-  | { type: 'error'; error: Error }
+  | { type: 'error'; error: Error; usage?: Usage }
 
 /**
  * Test model provider that operates at the content block level.
@@ -73,6 +73,7 @@ export class MockMessageModel extends Model<BaseModelConfig> {
    *   .addTurn({ type: 'textBlock', text: 'Done' }, { stopReason: 'maxTokens' })  // Explicit stopReason
    *   .addTurn({ type: 'textBlock', text: 'Hi' }, { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
    *   .addTurn(new Error('Failed'))  // Error turn
+   *   .addTurn(new Error('Failed'), { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })  // Streams usage, then throws
    * ```
    */
   addTurn(turn: MockMessageTurn, options?: MockMessageTurnOptions): this {
@@ -133,6 +134,9 @@ export class MockMessageModel extends Model<BaseModelConfig> {
 
     // Handle error turns
     if (turn.type === 'error') {
+      if (turn.usage) {
+        yield { type: 'modelMetadataEvent', usage: turn.usage }
+      }
       throw turn.error
     }
 
@@ -172,7 +176,7 @@ export class MockMessageModel extends Model<BaseModelConfig> {
    */
   private _createTurn(turn: MockMessageTurn, explicitStopReason?: StopReason, usage?: Usage): Turn {
     if (turn instanceof Error) {
-      return { type: 'error', error: turn }
+      return { type: 'error', error: turn, ...(usage && { usage }) }
     }
 
     // Normalize to array
@@ -229,7 +233,12 @@ export class MockMessageModel extends Model<BaseModelConfig> {
       case 'toolUseBlock':
         yield {
           type: 'modelContentBlockStartEvent',
-          start: { type: 'toolUseStart', name: block.name, toolUseId: block.toolUseId },
+          start: {
+            type: 'toolUseStart',
+            name: block.name,
+            toolUseId: block.toolUseId,
+            ...(block.providerData && { providerData: block.providerData }),
+          },
         }
         yield {
           type: 'modelContentBlockDeltaEvent',
@@ -295,11 +304,26 @@ export class MockMessageModel extends Model<BaseModelConfig> {
         yield { type: 'modelContentBlockStopEvent' }
         break
 
+      case 'serverToolBlock':
+        yield { type: 'modelContentBlockStartEvent' }
+        yield {
+          type: 'modelContentBlockDeltaEvent',
+          delta: {
+            type: 'serverToolDelta',
+            loadedTools: block.loadedTools,
+            providerData: block.providerData,
+          },
+        }
+        yield { type: 'modelContentBlockStopEvent' }
+        break
       case 'imageBlock':
       case 'videoBlock':
       case 'documentBlock':
       case 'audioBlock':
       case 'jsonBlock':
+      case 'injectedBlock':
+      case 'summaryBlock':
+      case 'unknownBlock':
         // These blocks don't generate events in mock - just skip them
         break
 
