@@ -862,6 +862,166 @@ describe('Tracer', () => {
 
       expect(() => tracer.endToolCallSpan(null)).not.toThrow()
     })
+
+    // Regression test for #6429: concurrent tool calls must each end their own local trace with accurate duration.
+    it('ends each concurrent local tool trace independently in both completion orders', () => {
+      let now = 1000
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+      try {
+        // FIFO completion with distinct spans (normal OTel / NoopTracer behavior)
+        mockStartSpan.mockImplementation(() => new MockSpan())
+        const fifoTracer = new Tracer()
+        fifoTracer.startAgentSpan({ messages: [], agentName: 'agent' })
+        fifoTracer.startAgentLoopSpan({ cycleId: 'cycle-1', messages: [] })
+
+        const spanA = fifoTracer.startToolCallSpan({ tool: { name: 'slow_a', toolUseId: 't1', input: {} } })
+        now = 1010
+        const spanB = fifoTracer.startToolCallSpan({ tool: { name: 'slow_b', toolUseId: 't2', input: {} } })
+
+        now = 1050
+        fifoTracer.endToolCallSpan(spanA, {
+          toolResult: new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('a')] }),
+        })
+        now = 1110
+        fifoTracer.endToolCallSpan(spanB, {
+          toolResult: new ToolResultBlock({ toolUseId: 't2', status: 'success', content: [new TextBlock('b')] }),
+        })
+
+        expect(fifoTracer.localTraces[0]!.children).toEqual([
+          expect.objectContaining({
+            name: 'Tool: slow_a',
+            startTime: 1000,
+            endTime: 1050,
+            duration: 50,
+            metadata: { toolUseId: 't1', toolName: 'slow_a' },
+          }),
+          expect.objectContaining({
+            name: 'Tool: slow_b',
+            startTime: 1010,
+            endTime: 1110,
+            duration: 100,
+            metadata: { toolUseId: 't2', toolName: 'slow_b' },
+          }),
+        ])
+
+        // LIFO completion even when mocked OTel reuses the same span instance
+        mockStartSpan.mockReturnValue(mockSpan)
+        const lifoTracer = new Tracer()
+        now = 2000
+        lifoTracer.startAgentSpan({ messages: [], agentName: 'agent' })
+        lifoTracer.startAgentLoopSpan({ cycleId: 'cycle-1', messages: [] })
+
+        const sharedSpan1 = lifoTracer.startToolCallSpan({ tool: { name: 'slow_a', toolUseId: 't1', input: {} } })
+        now = 2010
+        const sharedSpan2 = lifoTracer.startToolCallSpan({ tool: { name: 'slow_b', toolUseId: 't2', input: {} } })
+
+        now = 2040
+        lifoTracer.endToolCallSpan(sharedSpan2, {
+          toolResult: new ToolResultBlock({ toolUseId: 't2', status: 'success', content: [new TextBlock('b')] }),
+        })
+        now = 2100
+        lifoTracer.endToolCallSpan(sharedSpan1, {
+          toolResult: new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('a')] }),
+        })
+
+        expect(lifoTracer.localTraces[0]!.children).toEqual([
+          expect.objectContaining({ name: 'Tool: slow_a', startTime: 2000, endTime: 2100, duration: 100 }),
+          expect.objectContaining({ name: 'Tool: slow_b', startTime: 2010, endTime: 2040, duration: 30 }),
+        ])
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
+
+    it('matches concurrent local tool traces by span when ended without a toolResult or with duplicate toolUseId', () => {
+      let now = 1000
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+      try {
+        mockStartSpan.mockImplementation(() => new MockSpan())
+        const tracer = new Tracer()
+        tracer.startAgentSpan({ messages: [], agentName: 'agent' })
+        tracer.startAgentLoopSpan({ cycleId: 'cycle-1', messages: [] })
+
+        // Interrupt ({}) and error-only ({ error }) endings have no toolResult.
+        const spanA = tracer.startToolCallSpan({ tool: { name: 'tool_a', toolUseId: 't1', input: {} } })
+        now = 1010
+        const spanB = tracer.startToolCallSpan({ tool: { name: 'tool_b', toolUseId: 't2', input: {} } })
+
+        now = 1060
+        tracer.endToolCallSpan(spanA, {})
+        now = 1110
+        tracer.endToolCallSpan(spanB, { error: new Error('tool failed') })
+
+        // Duplicate toolUseIds on distinct spans still resolve to each span's own trace.
+        now = 2000
+        const dupSpan1 = tracer.startToolCallSpan({ tool: { name: 'dup_a', toolUseId: 'dup', input: {} } })
+        now = 2010
+        const dupSpan2 = tracer.startToolCallSpan({ tool: { name: 'dup_b', toolUseId: 'dup', input: {} } })
+
+        now = 2050
+        tracer.endToolCallSpan(dupSpan2, {
+          toolResult: new ToolResultBlock({ toolUseId: 'dup', status: 'success', content: [new TextBlock('2')] }),
+        })
+        now = 2120
+        tracer.endToolCallSpan(dupSpan1, {
+          toolResult: new ToolResultBlock({ toolUseId: 'dup', status: 'success', content: [new TextBlock('1')] }),
+        })
+
+        expect(tracer.localTraces[0]!.children).toEqual([
+          expect.objectContaining({ name: 'Tool: tool_a', startTime: 1000, endTime: 1060, duration: 60 }),
+          expect.objectContaining({ name: 'Tool: tool_b', startTime: 1010, endTime: 1110, duration: 100 }),
+          expect.objectContaining({ name: 'Tool: dup_a', startTime: 2000, endTime: 2120, duration: 120 }),
+          expect.objectContaining({ name: 'Tool: dup_b', startTime: 2010, endTime: 2050, duration: 40 }),
+        ])
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
+
+    it('ends concurrent local tool traces by toolUseId when OTel span creation returns null', () => {
+      let now = 1000
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+      try {
+        mockStartSpan.mockImplementation(() => {
+          throw new Error('otel failure')
+        })
+        const tracer = new Tracer()
+        tracer.startAgentSpan({ messages: [], agentName: 'agent' })
+        tracer.startAgentLoopSpan({ cycleId: 'cycle-1', messages: [] })
+
+        const spanA = tracer.startToolCallSpan({ tool: { name: 'tool_a', toolUseId: 't1', input: {} } })
+        now = 1010
+        const spanB = tracer.startToolCallSpan({ tool: { name: 'tool_b', toolUseId: 't2', input: {} } })
+        expect(spanA).toBeNull()
+        expect(spanB).toBeNull()
+
+        now = 1050
+        tracer.endToolCallSpan(null, {
+          toolResult: new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('a')] }),
+        })
+        now = 1110
+        tracer.endToolCallSpan(null, {
+          toolResult: new ToolResultBlock({ toolUseId: 't2', status: 'success', content: [new TextBlock('b')] }),
+        })
+
+        // Single unspanned error-only call still ends its sole active local trace.
+        now = 2000
+        expect(tracer.startToolCallSpan({ tool: { name: 'tool_c', toolUseId: 't3', input: {} } })).toBeNull()
+        now = 2045
+        tracer.endToolCallSpan(null, { error: new Error('boom') })
+
+        expect(tracer.localTraces[0]!.children).toEqual([
+          expect.objectContaining({ name: 'Tool: tool_a', startTime: 1000, endTime: 1050, duration: 50 }),
+          expect.objectContaining({ name: 'Tool: tool_b', startTime: 1010, endTime: 1110, duration: 100 }),
+          expect.objectContaining({ name: 'Tool: tool_c', startTime: 2000, endTime: 2045, duration: 45 }),
+        ])
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
   })
 
   describe('startAgentLoopSpan', () => {

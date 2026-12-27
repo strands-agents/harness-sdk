@@ -214,8 +214,10 @@ interface AgentTraceState {
   currentCycle?: AgentTrace | undefined
   /** Current model invocation trace. */
   currentModel?: AgentTrace | undefined
-  /** Current tool call trace. */
-  currentTool?: AgentTrace | undefined
+  /** In-progress tool call traces keyed by toolUseId (FIFO per ID). */
+  activeTools: Map<string, AgentTrace[]>
+  /** In-progress tool call traces keyed by their OTel span. */
+  activeToolSpans: Map<Span, AgentTrace>
 }
 
 /**
@@ -313,7 +315,11 @@ export class Tracer {
   private readonly _useLatestInvocationTokens: boolean
 
   /** In-memory execution trace state, collected independently of OTEL. */
-  private readonly _traceState: AgentTraceState = { traces: [] }
+  private readonly _traceState: AgentTraceState = {
+    traces: [],
+    activeTools: new Map(),
+    activeToolSpans: new Map(),
+  }
 
   /**
    * Initialize the tracer with OpenTelemetry configuration.
@@ -365,7 +371,8 @@ export class Tracer {
     this._traceState.traces = []
     this._traceState.currentCycle = undefined
     this._traceState.currentModel = undefined
-    this._traceState.currentTool = undefined
+    this._traceState.activeTools.clear()
+    this._traceState.activeToolSpans.clear()
 
     try {
       const spanName = `invoke_agent ${agentName}`
@@ -422,7 +429,8 @@ export class Tracer {
     // Clear local trace state
     this._traceState.currentCycle = undefined
     this._traceState.currentModel = undefined
-    this._traceState.currentTool = undefined
+    this._traceState.activeTools.clear()
+    this._traceState.activeToolSpans.clear()
 
     if (!span) return
 
@@ -543,19 +551,21 @@ export class Tracer {
     )
     toolTrace.metadata.toolUseId = tool.toolUseId
     toolTrace.metadata.toolName = tool.name
-    this._traceState.currentTool = toolTrace
+    this._registerToolTrace(tool.toolUseId, toolTrace)
 
+    let span: Span | undefined
     try {
       const attributes = this._getCommonAttributes('execute_tool')
       attributes['gen_ai.tool.name'] = tool.name
       attributes['gen_ai.tool.call.id'] = tool.toolUseId
 
-      const span = this._startSpan({
+      span = this._startSpan({
         name: `execute_tool ${tool.name}`,
         attributes: { ...attributes, ...this._traceAttributes },
         spanKind: SpanKind.INTERNAL,
         ...(this._loopSpan && { parentSpan: this._loopSpan }),
       })
+      this._traceState.activeToolSpans.set(span, toolTrace)
 
       if (!span.isRecording()) return span
 
@@ -590,6 +600,7 @@ export class Tracer {
 
       return span
     } catch (error) {
+      if (span) this._traceState.activeToolSpans.delete(span)
       logger.warn(`error=<${error}> | failed to start tool call span`)
       return null
     }
@@ -602,11 +613,9 @@ export class Tracer {
    * @param options - Options for ending the tool call span
    */
   endToolCallSpan(span: Span | null, options: EndToolCallSpanOptions = {}): void {
-    // End local tool trace
-    if (this._traceState.currentTool) {
-      this._traceState.currentTool.end()
-      this._traceState.currentTool = undefined
-    }
+    // End the matching local tool trace
+    const toolTrace = this._takeToolTrace(span, options.toolResult?.toolUseId)
+    toolTrace?.end()
 
     if (!span) return
 
@@ -1058,6 +1067,101 @@ export class Tracer {
     } catch (err) {
       logger.warn(`error=<${err}> | failed to end agent loop cycle span`)
     }
+  }
+
+  /**
+   * Track an in-progress local tool trace by its tool use ID.
+   */
+  private _registerToolTrace(toolUseId: string, toolTrace: AgentTrace): void {
+    const queue = this._traceState.activeTools.get(toolUseId)
+    if (queue) {
+      queue.push(toolTrace)
+    } else {
+      this._traceState.activeTools.set(toolUseId, [toolTrace])
+    }
+  }
+
+  /**
+   * Remove a specific local tool trace from the active tool ID index.
+   */
+  private _removeToolTraceFromIdMap(toolTrace: AgentTrace): void {
+    const toolUseId = toolTrace.metadata.toolUseId
+    if (toolUseId === undefined) return
+    const queue = this._traceState.activeTools.get(toolUseId)
+    if (!queue) return
+    const index = queue.indexOf(toolTrace)
+    if (index !== -1) {
+      queue.splice(index, 1)
+    }
+    if (queue.length === 0) {
+      this._traceState.activeTools.delete(toolUseId)
+    }
+  }
+
+  /**
+   * Remove any active span mapping referencing the given local tool trace.
+   */
+  private _removeToolTraceFromSpanMap(toolTrace: AgentTrace): void {
+    for (const [trackedSpan, trackedTrace] of this._traceState.activeToolSpans) {
+      if (trackedTrace === toolTrace) {
+        this._traceState.activeToolSpans.delete(trackedSpan)
+      }
+    }
+  }
+
+  /**
+   * Claim and remove the in-progress local tool trace for a finishing tool call.
+   *
+   * Matches by span identity when consistent with toolUseId (supporting concurrent
+   * calls that end without a toolResult, such as interrupts or errors, as well as
+   * duplicate toolUseIds), falls back to toolUseId when the span is null or shared,
+   * and falls back to the sole unspanned active trace when neither span nor toolUseId
+   * is available.
+   */
+  private _takeToolTrace(span: Span | null, toolUseId?: string): AgentTrace | undefined {
+    const spanTrace = span ? this._traceState.activeToolSpans.get(span) : undefined
+
+    if (span && spanTrace && (toolUseId === undefined || spanTrace.metadata.toolUseId === toolUseId)) {
+      this._traceState.activeToolSpans.delete(span)
+      this._removeToolTraceFromIdMap(spanTrace)
+      return spanTrace
+    }
+
+    if (toolUseId !== undefined) {
+      const queue = this._traceState.activeTools.get(toolUseId)
+      const idTrace = queue?.shift()
+      if (idTrace) {
+        if (queue && queue.length === 0) {
+          this._traceState.activeTools.delete(toolUseId)
+        }
+        this._removeToolTraceFromSpanMap(idTrace)
+        return idTrace
+      }
+    }
+
+    if (span && spanTrace) {
+      this._traceState.activeToolSpans.delete(span)
+      this._removeToolTraceFromIdMap(spanTrace)
+      return spanTrace
+    }
+
+    if (span === null && toolUseId === undefined) {
+      const spannedTraces = new Set(this._traceState.activeToolSpans.values())
+      let soleUnspanned: AgentTrace | undefined
+      for (const queue of this._traceState.activeTools.values()) {
+        for (const candidate of queue) {
+          if (spannedTraces.has(candidate)) continue
+          if (soleUnspanned) return undefined
+          soleUnspanned = candidate
+        }
+      }
+      if (soleUnspanned) {
+        this._removeToolTraceFromIdMap(soleUnspanned)
+        return soleUnspanned
+      }
+    }
+
+    return undefined
   }
 
   /**
