@@ -12,8 +12,8 @@ message, which cannot call tools on their provider, which media types each model
 provider's model id to the entry that describes it. Each entry is a `ModelInfo`, the same type the SDK exposes, plus the
 few fields that type does not carry (`capabilities.defaultEffort` for the harness, `capabilities.chatCompletionsTools`
 for the OpenAI Chat Completions provider, `capabilities.systemPromptPlacement` for the OpenAI Responses provider, and
-`capabilities.toolUse`, which no consumer reads yet); every field is optional, and a missing field is inherited from a
-matching family (below), else unknown.
+`capabilities.toolUse`, which no consumer reads yet); every field is optional, and a field left out is unknown. An
+entry still states every value its family has (see `families`); a family fills in only for a model with no entry.
 
 Edit the file; each SDK copies it into its own package when it installs and builds, and does not commit the copy:
 
@@ -102,12 +102,12 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
   the one `claude-opus-5-5` entry. Add a separate entry only when the same model differs between providers
   (`openai.gpt-6.1-sol` on Bedrock). Fields: `limits.contextWindow` and `limits.maxOutputTokens` in tokens;
   `capabilities` as in `ModelInfo`. Every family and entry that matches is merged field by field, the more specific
-  winning; a list such as `acceptedMimeTypes` is replaced, not joined. That merge is for models with no entry of their
-  own: a provider's entry such as `openai.gpt-6.1-sol` still states every value itself rather than relying on
-  `gpt-6.1-sol`. The order, broadest first: families by their number of literal (non-`*`) characters, then entries from
-  the last id tried to the first, so `openai.gpt-6.1-sol` wins over `gpt-6.1-sol`, which wins over `gpt-6*`. Families
-  with as many literal characters keep their order in the file. A model nothing matches is unknown: the SDK uses its
-  defaults for it, so a new id needs an entry or a family.
+  winning; a list such as `acceptedMimeTypes` is replaced, not joined. The merge only changes the result for a model
+  with no entry of its own; a provider's entry such as `openai.gpt-6.1-sol` states every value itself rather than
+  relying on `gpt-6.1-sol`. The order, broadest first: families by their number of literal (non-`*`) characters, then
+  entries from the last id tried to the first, so `openai.gpt-6.1-sol` wins over `gpt-6.1-sol`, which wins over
+  `gpt-6*`. Families with as many literal characters keep their order in the file. A model nothing matches is unknown:
+  the SDK uses its defaults for it, so a new id needs an entry or a family.
 - `capabilities.defaultEffort`: the effort the vendor's own agent harness runs the model at by default (Claude Code,
   Codex, Gemini CLI), in the vendor's level names; the vendor's documented API default when it has no harness or the
   harness does not cover the model. Leave it out when neither is documented. Sources as of 2026-11:

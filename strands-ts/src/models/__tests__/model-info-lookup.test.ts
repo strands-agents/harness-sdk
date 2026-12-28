@@ -234,7 +234,9 @@ describe('model info families', () => {
     ['xai.grok-4.8', 'grok-4*'],
     ['us.amazon.nova-2-max-v1:0', 'nova-2*'],
   ])('gives the unlisted %s the whole %s record', (modelId, family) => {
-    expect(lookupModel(modelId)).toStrictEqual(modelInfoData.families[family as keyof typeof modelInfoData.families])
+    const record = modelInfoData.families[family as keyof typeof modelInfoData.families]
+    expect(record).toBeDefined()
+    expect(lookupModel(modelId)).toStrictEqual(record)
   })
 
   it.each(['gpt-6.4-astra', 'us.openai.gpt-6.9-sol-v1:0', 'openai/gpt-6.4-luna-2027-01-01'])(

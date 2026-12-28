@@ -944,7 +944,7 @@ mod tests {
             ("xai.grok-4.8", "grok-4*"),
             ("us.amazon.nova-2-max-v1:0", "nova-2*"),
         ] {
-            assert_eq!(lookup_model(id).as_ref(), DATA.families.get(family), "{id}");
+            assert_eq!(lookup_model(id).as_ref(), Some(&DATA.families[family]), "{id}");
         }
     }
 
