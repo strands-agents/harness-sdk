@@ -516,11 +516,13 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
   Summarization is the `ContextManager`'s `Offload::summarize` strategy, and a null manager is
   `ContextManagerStrategy::Disabled`
 - Wire impact: Breaking: an agent that configures no manager keeps its full history until the model rejects it, so it
-  sends more messages per turn and stores more in a session than TS. Messages are otherwise untouched: the fallback
-  marks no turn opener, so none carries `metadata.custom.turn_opener` as it would under a manager either SDK is given.
-  Two overflows it does not recover, where the sliding window did: a text message over the window on its own (never
-  removed as message 0, and nothing is removed from a history of three or fewer) and a history far enough over that
-  three passes of 20% cannot get it under. Configure an `Offload` strategy for a history bounded before the limit
+  sends more messages per turn and stores more in a session than TS. Until the model reports an overflow nothing is
+  truncated, summarized or dropped, and no message carries `metadata.custom.turn_opener` as it would under a manager
+  either SDK is given; the recovery marks the request it is working on before truncating, so a history that survived an
+  overflow carries one mark. Two overflows it does not recover, where the sliding window did: a text message over the
+  window on its own (never removed as message 0, and nothing is removed from a history of three or fewer) and a history
+  far enough over that three passes of 20% cannot get it under. Configure an `Offload` strategy for a history bounded
+  before the limit
 
 ### Token count failure during reduction
 

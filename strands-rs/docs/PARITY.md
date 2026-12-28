@@ -694,8 +694,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: none
 - Ported / total: 0 / 66
-- Gaps: `SlidingWindowConversationManager` does not exist in Rust; message-count windowing has no Rust strategy, and the
-  reduction an unconfigured agent gets is the context manager's emergency truncation
+- Gaps: `SlidingWindowConversationManager` does not exist in Rust; a message count is a condition on an `Offload`
+  strategy (`preserve_recent`) rather than a manager of its own, and the reduction an unconfigured agent gets is the
+  context manager's emergency truncation
 
 ### `src/conversation-manager/__tests__/summarizing-conversation-manager.test.ts`
 

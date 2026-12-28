@@ -280,6 +280,11 @@ ways: it runs before each model call rather than after each invocation, it never
 removes the first message, and it leaves a one-line marker in place of what it
 removed instead of removing it silently.
 
+Adding `StrategyPresetName::LargeToolOffloading` to `strategies` caps large tool
+results too, but it is a fourth difference rather than part of the window: it
+previews every tool result over 2,500 tokens as that result arrives, and with
+`archive(false)` the content it cuts is gone rather than retrievable.
+
 </Tab>
 </Tabs>
 

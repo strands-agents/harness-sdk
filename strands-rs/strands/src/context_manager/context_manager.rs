@@ -126,8 +126,9 @@ pub struct ContextManager {
     archive_storage: ArchiveStorage,
     enable_retrieval_tool: bool,
     /// Set only by [`Self::fallback`], the manager an agent that configured nothing resolves. It
-    /// registers neither the turn-opener mark nor the pre-model pass, so such an agent's messages
-    /// and token counting stay untouched until the model reports an overflow.
+    /// initializes none of its strategies and registers neither the turn-opener mark nor the
+    /// pre-model pass, so such an agent's messages and token counting stay untouched until the
+    /// model reports an overflow.
     is_fallback: bool,
     last_archive: Arc<Mutex<Option<Archive>>>,
 }
@@ -199,6 +200,11 @@ fn agentic_strategies() -> Result<Vec<Arc<dyn ContextStrategy>>> {
     preset_strategies(8_000, "100%")
 }
 
+/// The warning logged once when a count the provider cannot give leaves a turn unreduced. It
+/// carries no agent id or error text: `warn_once` keys on the whole message, so a key holding
+/// either would warn once per agent and keep a process-global entry per distinct text.
+const COUNT_FAILURE_WARNING: &str = "token count failed, not reducing ahead of the limit";
+
 /// A count the provider cannot give runs the pipeline on a zero count rather than failing the
 /// turn. An overflow pass needs no measurement, so there it changes nothing; ahead of one it means
 /// no reduction until the model refuses a request, which is worth saying but not worth repeating
@@ -208,9 +214,8 @@ fn log_count_failure(agent_id: &str, error: &Error, overflow: bool) {
         tracing::debug!("agent_id=<{agent_id}>, error=<{error}> | token count failed, reducing unmeasured");
         return;
     }
-    warn_once(&format!(
-        "agent_id=<{agent_id}>, error=<{error}> | token count failed, not reducing ahead of the limit"
-    ));
+    tracing::debug!("agent_id=<{agent_id}>, error=<{error}> | token count failed");
+    warn_once(COUNT_FAILURE_WARNING);
 }
 
 /// Runs the pipeline once; a failing strategy is logged and the next runs.
@@ -313,14 +318,13 @@ impl ContextManager {
     /// than the window, which one tool call reading a big file produces. It carries no conditions:
     /// the fallback reaches its strategies only on overflow, which is the condition.
     ///
-    /// Unlike a manager the agent was given, it registers no pre-model pass, so it neither counts
-    /// tokens before a call nor reduces a history the heuristic estimate puts over the limit — an
-    /// agent that configures nothing keeps every message it has until the model refuses one. It
-    /// marks no turn opener either, so such an agent sends and stores the messages its caller
-    /// passed; the emergency truncation reads the opener off the unmarked fallback. A session
-    /// saved under a manager that did mark therefore resumes with a mark this one will not
-    /// refresh, which costs the truncation one protected message and never the current request,
-    /// since it removes from the oldest end.
+    /// Unlike a manager the agent was given, it neither initializes its strategies nor registers a
+    /// pre-model pass, so it does not truncate a tool result as it arrives, count tokens before a
+    /// call, or reduce a history the heuristic estimate puts over the limit — an agent that
+    /// configures nothing sends and stores every message its caller passed, whole, until the model
+    /// refuses one. It marks no turn opener before an invocation either; its overflow recovery
+    /// marks instead, so the truncation keeps the request the turn is working on rather than one a
+    /// resumed session carries a mark from.
     ///
     /// Two overflows it cannot recover, both because the emergency truncation it ends in removes
     /// whole messages: a text message over the window on its own, which survives as message 0 or
@@ -447,6 +451,7 @@ async fn on_overflow(
     strategies: Arc<[Arc<dyn ContextStrategy>]>,
     archive: Option<Archive>,
     retries: Arc<AtomicU32>,
+    is_fallback: bool,
     event: &mut AfterModelCallEvent<'_>,
 ) -> Result<()> {
     if !matches!(event.error(), Some(Error::ContextWindowOverflow(_))) {
@@ -458,6 +463,12 @@ async fn on_overflow(
         tracing::warn!("agent_id=<{agent_id}> | overflow retry limit reached, giving up");
         retries.store(0, Ordering::Relaxed);
         return Ok(());
+    }
+    // The fallback marks no opener before an invocation, so a session it resumes can still carry
+    // the mark another manager left on an earlier request. Marking here, where its strategies
+    // first act, keeps the truncation on the request the turn is working on.
+    if is_fallback {
+        mark_turn_opener(event.agent_mut().messages_mut());
     }
     let invocation_context = event.invocation_context().cloned();
     let acted = run_strategies(
@@ -525,10 +536,14 @@ impl Plugin for ContextManager {
                 })
             });
         }
-        for strategy in self.strategies.iter() {
-            strategy.init(agent, archive.as_ref())?;
-        }
+        // The fallback reaches its strategies only on an overflow the model reports, so it skips
+        // everything that acts before one: `init`, which for its truncation registers the hook that
+        // previews each tool result as it arrives, the pre-model pass, and the mark, which its
+        // recovery refreshes instead.
         if !self.is_fallback {
+            for strategy in self.strategies.iter() {
+                strategy.init(agent, archive.as_ref())?;
+            }
             // Last, so a later hook that rebuilds the prompt does not drop the mark, which lets the
             // strategies keep the request the turn works on.
             agent.add_hook_with(
@@ -560,11 +575,12 @@ impl Plugin for ContextManager {
         }
         let strategies = self.strategies.clone();
         let retries = Arc::new(AtomicU32::new(0));
+        let is_fallback = self.is_fallback;
         agent.add_async_hook::<AfterModelCallEvent<'_>>(move |event| {
             let strategies = strategies.clone();
             let archive = archive.clone();
             let retries = retries.clone();
-            Box::pin(async move { on_overflow(strategies, archive, retries, event).await })
+            Box::pin(async move { on_overflow(strategies, archive, retries, is_fallback, event).await })
         });
         Ok(())
     }

@@ -9,8 +9,9 @@ use crate::context_manager::{OffloadConditions, OffloadTarget, SummarizeConfig};
 use crate::error::ContextWindowOverflowError;
 use crate::models::streaming::Usage;
 use crate::models::{BaseModelConfig, CountTokensOptions, Model, ModelInfo};
+use crate::test_support::MockTool;
 use crate::testing::{MockModel, MockTurn};
-use crate::types::{ContentBlock, Message, Role, ToolResultContent};
+use crate::types::{ContentBlock, Message, Role, ToolResultBlock, ToolResultContent};
 
 fn model() -> MockModel {
     MockModel::new().with_turn("hi")
@@ -168,6 +169,83 @@ async fn the_fallback_truncates_an_oversized_tool_result_on_an_overflow() {
     let result = tool_result_text(agent.messages(), "t1").expect("the tool result was removed, not truncated");
     assert!(result.starts_with("[Truncated:"), "{result:.80}");
     assert!(result.len() < oversized.len(), "the tool result kept its full size");
+}
+
+/// A `read_file` tool, the name the scripted turns call, whose result is always `text`.
+fn read_file(text: &str) -> MockTool {
+    let text = text.to_owned();
+    MockTool::new("read_file").with_result(move |context| {
+        ToolResultBlock::success(
+            context.tool_use().tool_use_id.clone(),
+            vec![ToolResultContent::text(&text)],
+        )
+        .into()
+    })
+}
+
+/// An assistant turn calling `read_file`.
+fn read_file_turn(tool_use_id: &str) -> MockTurn {
+    MockTurn::content(tool_use_message(tool_use_id, "read_file").content)
+}
+
+/// Nothing the fallback registers acts before the model, so however large a tool's result is the
+/// model reads it whole and the history keeps it whole
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). The result has to arrive from a
+/// tool, not through `messages`, for anything that acts on arrival to see it.
+#[tokio::test]
+async fn the_fallback_leaves_a_large_tool_result_whole_when_nothing_overflows() {
+    let text = "line of file content\n".repeat(1_000);
+    let model = MockModel::from_turns([read_file_turn("t1"), MockTurn::text("done")]);
+    let mut agent = Agent::builder()
+        .model(model.clone())
+        .tools([read_file(&text)])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    agent.invoke("read the file").await.unwrap();
+
+    assert_eq!(tool_result_text(agent.messages(), "t1").as_deref(), Some(text.as_str()));
+    let sent = model.requests().pop().expect("the model was never called").messages;
+    assert_eq!(tool_result_text(&sent, "t1").as_deref(), Some(text.as_str()));
+}
+
+/// The fallback's recovery marks the turn's opener, so the emergency truncation keeps the request
+/// the turn is working on and not an earlier one a resumed session still carries a mark from
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). The removal only reaches the
+/// current request once a tool loop has pushed it into the oldest fifth of the history.
+#[tokio::test]
+async fn the_fallback_keeps_the_current_request_when_an_earlier_one_is_still_marked() {
+    let mut turns: Vec<MockTurn> = (1..=6).map(|step| read_file_turn(&format!("t{step}"))).collect();
+    turns.push(MockTurn::error(|| ContextWindowOverflowError::new("too long").into()));
+    turns.push(MockTurn::text("hi"));
+    let mut messages = vec![
+        Message::user("the oldest message"),
+        Message::assistant("an older reply"),
+        Message::user("an earlier request"),
+        Message::assistant("an earlier answer"),
+    ];
+    // The mark the manager of the session this history was saved under left on its request.
+    mark_turn_opener(&mut messages);
+    let mut agent = Agent::builder()
+        .model(MockModel::from_turns(turns))
+        .messages(messages)
+        .tools([read_file("done")])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    agent.invoke("the current request").await.unwrap();
+
+    let texts = marked_texts(agent.messages());
+    assert!(
+        texts.contains(&"User: the current request".to_owned()),
+        "the truncation removed the request the turn is working on: {texts:#?}"
+    );
+    assert!(
+        !texts.contains(&"User: an earlier request".to_owned()),
+        "the truncation kept the stale opener and removed nothing before it: {texts:#?}"
+    );
 }
 
 /// The text of the tool result for `tool_use_id`, if one is still in `messages`.

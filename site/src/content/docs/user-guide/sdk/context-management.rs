@@ -20,7 +20,6 @@ mod sliding_window {
         Offload,
         OffloadConditions,
         OffloadTarget,
-        StrategyPresetName,
     };
 
     fn agent() -> strands::Result<Agent> {
@@ -30,10 +29,7 @@ mod sliding_window {
                 .build(),
         )?;
         let context_manager = ContextManagerConfig::builder()
-            .strategies(vec![
-                StrategyPresetName::LargeToolOffloading.into(),
-                window.into(),
-            ])
+            .strategies(vec![window.into()])
             .archive(false)
             .build();
         Agent::builder()
