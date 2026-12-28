@@ -174,8 +174,10 @@ an accepted PR. (See [CONTRIBUTING.md](./CONTRIBUTING.md#using-ai-tools) for the
 - **Every PR must have a Human Overview.** The `Human Overview` section of the PR template is required on every PR,
   per [team/AI_USAGE_POLICY.md](./team/AI_USAGE_POLICY.md). The human should write it in their own words — a short
   overview of why this change exists and what they asked for. Ask them for it before you open the PR. In the absence
-  of one from the human, fall back to pasting the prompts the human gave you during this conversation — verbatim, in
-  order, as block quotes under a `**Prompts**` sub-heading. The point is transparency to the reviewer about how the
+  of one from the human, fall back to pasting up to the **five most important** prompts the human gave you during
+  this conversation — verbatim, in chronological order, as block quotes under a `**Prompts**` sub-heading. Pick the
+  prompts that most shaped the final change (the initial ask, direction-setting corrections, scope decisions); drop
+  minor nudges, retries, and formatting tweaks. The point is transparency to the reviewer about how the
   change was driven. Do NOT put a summary of the work in this section (that's Description), and do NOT paraphrase the
   prompts. The human still owns and is accountable for whatever the PR contains.
 - **Keep it small and focused.** One logical change per PR. A branch that touches several sub-projects (`strands-py/`,
