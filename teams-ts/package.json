@@ -1,0 +1,79 @@
+{
+  "name": "@strands-agents/teams",
+  "version": "0.0.1-development",
+  "description": "Strands agent teams: a lead agent that staffs long-lived teammates, built on the Strands harness",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "module": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --project src/tsconfig.json",
+    "clean:dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "prepack": "npm run clean:dist && npm run build",
+    "clean": "rm -rf dist node_modules",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:integ": "vitest run --config vitest.integration.config.ts",
+    "lint": "eslint src test",
+    "lint:fix": "eslint src test --fix",
+    "format": "prettier --write src test",
+    "format:check": "prettier --check src test",
+    "type-check": "tsc --noEmit --project src/tsconfig.json",
+    "check": "npm run lint && npm run format:check && npm run type-check && npm run test:coverage"
+  },
+  "keywords": [
+    "agents",
+    "ai",
+    "typescript",
+    "sdk",
+    "strands",
+    "teams",
+    "multi-agent"
+  ],
+  "author": "AWS",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/strands-agents/harness-sdk.git",
+    "directory": "teams-ts"
+  },
+  "bugs": {
+    "url": "https://github.com/strands-agents/harness-sdk/issues"
+  },
+  "homepage": "https://github.com/strands-agents/harness-sdk#readme",
+  "dependencies": {
+    "zod": "^4.1.12"
+  },
+  "peerDependencies": {
+    "@strands-agents/harness": ">=0.1.0 <2.0.0",
+    "@strands-agents/sdk": ">=1.27.0 <2.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^25.9.4",
+    "@typescript-eslint/eslint-plugin": "^8.62.1",
+    "@typescript-eslint/parser": "^8.0.0",
+    "@vitest/coverage-v8": "^4.1.10",
+    "eslint": "^10.6.0",
+    "prettier": "^3.9.4",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.10"
+  }
+}

@@ -1,0 +1,244 @@
+/**
+ * The tools a team adds on top of its members' own.
+ *
+ * These are the ones that need the team: the roster tools the lead alone holds
+ * (`spawn_teammate`, `shutdown_teammate`, `await_team`, `team_status`), and the directed channel
+ * every member gets (`send_message`, plus `leave_team` for a teammate). The shared task list and
+ * the board are not here — they come from the `Todos` and `MessageBoard` plugins each member
+ * carries, which is what lets a member use them without knowing a team exists.
+ *
+ * Tools are built per member so each one carries its sender identity: `send_message` from a
+ * teammate is addressed from that teammate, with no way to forge another member's name. Only the
+ * lead gets `spawn_teammate`, which is what keeps a teammate from forming a team of its own.
+ */
+
+import { z } from 'zod'
+import { tool } from '@strands-agents/sdk'
+import { _resolveSpecs, _toSchemaProperties } from '@strands-agents/sdk/internal'
+import type { JSONSchema, Tool } from '@strands-agents/sdk'
+import type { Choice, Fixed, Inherit, Open, Preset } from '@strands-agents/sdk/multiagent'
+import type { Team } from './team.js'
+
+/** Axis policies governing what the lead may configure on a teammate it spawns. */
+export interface TeammateAxes {
+  /** Named roles the lead selects via `agent_type`. */
+  presets: Record<string, Preset>
+  /** Preset used when the lead omits `agent_type`. */
+  defaultPreset: string | undefined
+  /** Policy for the teammate's system prompt. */
+  instructions: Open | Choice | Fixed
+  /** Policy for the teammate's tools. */
+  tools: Choice | Fixed | Inherit
+  /** Policy for the teammate's model. */
+  model: Inherit | Choice | Fixed
+}
+
+const DEFAULT_AWAIT_TIMEOUT_SECONDS = 300
+
+/**
+ * Every tool name the team system owns, so a caller can tell what `createTeam` adds to a member.
+ * Keep it in step with the factories below.
+ */
+export const TEAM_TOOL_NAMES: readonly string[] = [
+  'spawn_teammate',
+  'await_team',
+  'shutdown_teammate',
+  'team_status',
+  'leave_team',
+  'send_message',
+]
+
+/**
+ * Tools only the lead gets: everything that changes the roster or blocks on it.
+ *
+ * @param team - The team these tools act on
+ * @param axes - What the lead may configure on a teammate it spawns
+ * @param awaitTimeout - Default `await_team` wait, in milliseconds
+ * @returns The lead's team tools
+ */
+export function createLeadTools(team: Team, axes: TeammateAxes, awaitTimeout: number): Tool[] {
+  return [
+    spawnTeammateTool(team, axes),
+    awaitTeamTool(team, awaitTimeout),
+    shutdownTeammateTool(team),
+    teamStatusTool(team),
+    sendMessageTool(team, team.leadName),
+  ]
+}
+
+/**
+ * Tools every teammate gets. `name` is baked in as the sender on everything it sends.
+ *
+ * @param team - The team these tools act on
+ * @param name - The teammate's name, stamped as the sender
+ * @returns That teammate's team tools
+ */
+export function createTeammateTools(team: Team, name: string): Tool[] {
+  return [leaveTeamTool(team, name), sendMessageTool(team, name)]
+}
+
+function spawnTeammateTool(team: Team, axes: TeammateAxes): Tool {
+  return tool({
+    name: 'spawn_teammate',
+    description:
+      'Start a teammate: an independent agent with its own context window that works in parallel with you ' +
+      'and keeps running between turns. Use it when parts of the work can proceed independently — separate ' +
+      'modules, competing hypotheses, review from different angles. It does not inherit your conversation, ' +
+      'so put everything it needs in `task`. It returns as soon as the teammate starts; its findings reach ' +
+      'you as messages. Give each teammate a distinct set of files to avoid conflicting edits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Short name you and other teammates address it by, e.g. "researcher".',
+        },
+        task: {
+          type: 'string',
+          description: 'Its opening assignment, including all the context it needs. It starts with no history.',
+        },
+        description: {
+          type: 'string',
+          description: 'One line on what this teammate is for, shown to the rest of the team in the roster.',
+        },
+        ..._toSchemaProperties(axes),
+      },
+      required: ['name', 'task'],
+    } as JSONSchema,
+    callback: async (input) => {
+      const raw = asRecord(input)
+      const task = typeof raw['task'] === 'string' ? raw['task'].trim() : ''
+      if (!task) {
+        return "Missing required parameter 'task': describe what the teammate should do."
+      }
+      const spec = _resolveSpecs([raw], axes, 'teammate')[0]!
+      const description = typeof raw['description'] === 'string' ? raw['description'] : undefined
+      const member = await team.spawn({ spec, task, ...(description !== undefined && { description }) })
+      return (
+        `Spawned ${member.name}; it is working now. Use await_team to wait for it to report, ` +
+        `send_message to give it more, or shutdown_teammate when its work is done.`
+      )
+    },
+  })
+}
+
+function awaitTeamTool(team: Team, awaitTimeout: number): Tool {
+  return tool({
+    name: 'await_team',
+    description:
+      'Block until a teammate sends you something or every teammate goes idle. Call this instead of doing ' +
+      "a teammate's work yourself — their messages only reach you while you are still running. Returns " +
+      'whatever has arrived, which you should then act on or synthesize.',
+    inputSchema: z.object({
+      timeoutSeconds: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(`How long to wait before giving up. Defaults to ${Math.round(awaitTimeout / 1000)}.`),
+    }),
+    callback: async (input) => {
+      if (team.teammates.length === 0) {
+        return 'No teammates to wait for. Spawn one first, or finish the work yourself.'
+      }
+      const timeout = input.timeoutSeconds !== undefined ? input.timeoutSeconds * 1000 : awaitTimeout
+      const reason = await team.waitForMail(team.leadName, timeout)
+      const mail = team.mailbox.drain(team.leadName)
+      if (mail.length > 0) {
+        return renderDelivery(mail)
+      }
+      return reason === 'timeout'
+        ? `No teammate reported within ${Math.round(timeout / 1000)}s. They are still working; wait again or message one directly.`
+        : 'Every teammate is idle and none sent anything. Check the task list, or give them more work.'
+    },
+  })
+}
+
+function shutdownTeammateTool(team: Team): Tool {
+  return tool({
+    name: 'shutdown_teammate',
+    description:
+      'Ask a teammate to end its session. It decides: it exits if its work is at a safe stopping point, or ' +
+      'replies explaining what it still needs. Shut teammates down once their work is done so the roster ' +
+      'has room.',
+    inputSchema: z.object({
+      name: z.string().describe('The teammate to ask.'),
+      reason: z.string().optional().describe('Why you are asking, passed along to the teammate.'),
+    }),
+    callback: (input) => {
+      team.requestShutdown(team.leadName, input.name, input.reason)
+      return `Asked ${input.name} to shut down. It will exit or reply with what it still needs.`
+    },
+  })
+}
+
+function teamStatusTool(team: Team): Tool {
+  return tool({
+    name: 'team_status',
+    description: 'Show who is on the team, what each teammate is doing, the task list, and what has been posted.',
+    inputSchema: z.object({}),
+    callback: async () => {
+      const [tasks, board] = await Promise.all([team.tasks.render(), team.board.render()])
+      return `Teammates:\n${team.renderRoster()}\n\nTasks:\n${tasks}\n\nBoard:\n${board}`
+    },
+  })
+}
+
+function leaveTeamTool(team: Team, name: string): Tool {
+  return tool({
+    name: 'leave_team',
+    description:
+      'End your session. Call this when your work is finished, or to accept a shutdown request. Report ' +
+      'your results in `summary` — it is the last thing the lead hears from you. You take no further turns ' +
+      'after this.',
+    inputSchema: z.object({
+      summary: z.string().describe('What you did and what the lead needs to know.'),
+    }),
+    callback: (input) => {
+      team.markStopped(name, input.summary)
+      return 'You have left the team. Stop here; do not call any more tools.'
+    },
+  })
+}
+
+function sendMessageTool(team: Team, sender: string): Tool {
+  return tool({
+    name: 'send_message',
+    description:
+      'Send a message to one teammate by name. Use it when you need that member to act: ask a question, ' +
+      'challenge a conclusion, hand work over. It reaches the recipient on its next turn, and starts a turn ' +
+      'if it is idle. One recipient per call — to tell the whole team something, post it to the board instead.',
+    inputSchema: z.object({
+      to: z.string().describe('Name of the member to send to.'),
+      message: z.string().describe('What to tell them. They have none of your context, so be self-contained.'),
+    }),
+    callback: (input) => {
+      if (input.to === sender) {
+        return 'You cannot message yourself.'
+      }
+      const roster = team.teammates.filter((member) => !member.stopped).map((member) => member.name)
+      const reachable = [team.leadName, ...roster].filter((name) => name !== sender)
+      if (!reachable.includes(input.to)) {
+        return `No member named "${input.to}" is on the team. You can message: ${reachable.join(', ') || 'no one'}.`
+      }
+      team.send({ from: sender, to: input.to, kind: 'message', text: input.message })
+      return `Sent to ${input.to}.`
+    },
+  })
+}
+
+/** Renders delivered mail for `await_team`'s result. */
+function renderDelivery(mail: { from: string; kind: string; text: string }[]): string {
+  return mail
+    .map((message) => {
+      const label = message.kind === 'message' ? 'message' : message.kind
+      return `[${label} from ${message.from}]\n${message.text}`
+    })
+    .join('\n\n')
+}
+
+function asRecord(input: unknown): Record<string, unknown> {
+  return input !== null && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
+}
+
+export { DEFAULT_AWAIT_TIMEOUT_SECONDS }
