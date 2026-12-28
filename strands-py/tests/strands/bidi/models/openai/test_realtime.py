@@ -378,7 +378,11 @@ def test_update_config_warns_on_unknown_keys(model, model_config, invalid_key):
             {"OPENAI_ORG_ID": "org", "OPENAI_PROJECT_ID": "project"},
             ("Bearer key", "org", "project", None),
         ),
-        ({"api_key": "key", "organization": "", "project": ""}, {}, ("Bearer key", None, None, None)),
+        (
+            {"api_key": "key", "organization": "", "project": ""},
+            {"OPENAI_ORG_ID": "id", "OPENAI_PROJECT_ID": "id"},
+            ("Bearer key", "", "", None),
+        ),
         (
             {"auth_headers": {"xi-api-key": "key"}},
             {"OPENAI_ORG_ID": "org", "OPENAI_PROJECT_ID": "project"},

@@ -209,8 +209,8 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         # The client requires an API key even when auth_headers omit it.
         self._client = AsyncOpenAI(
             api_key=self.api_key or "unused",
-            organization=self.organization or None,
-            project=self.project or None,
+            organization=self.organization,
+            project=self.project,
             websocket_base_url=websocket_base_url,
         )
         self._connection: AsyncRealtimeConnection | None = None
