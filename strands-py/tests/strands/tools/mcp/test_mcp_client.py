@@ -1426,6 +1426,37 @@ def test_call_tool_sync_embedded_unknown_resource_type_dropped(mock_transport, m
         assert len(result["content"]) == 0  # Unknown resource type should be dropped
 
 
+def test_call_tool_sync_resource_link_mapped_to_json(mock_transport, mock_session):
+    """A resource_link block should reach the model as json, not be dropped."""
+    resource_link = {
+        "type": "resource_link",
+        "uri": "file:///project/docs/setup.md",
+        "name": "setup.md",
+        "mimeType": "text/markdown",
+    }
+    mock_session.call_tool.return_value = MCPCallToolResult(
+        isError=False, content=[{"type": "text", "text": "Found 1 document."}, resource_link]
+    )
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="rl", name="find_docs", arguments={})
+
+        assert result["status"] == "success"
+        assert result["content"] == [{"text": "Found 1 document."}, {"json": resource_link}]
+
+
+def test_call_tool_sync_audio_mapped_to_json(mock_transport, mock_session):
+    """An audio block should reach the model as json, not be dropped."""
+    audio = {"type": "audio", "data": base64.b64encode(b"RIFF").decode(), "mimeType": "audio/wav"}
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[audio])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="audio", name="speak", arguments={})
+
+        assert result["status"] == "success"
+        assert result["content"] == [{"json": audio}]
+
+
 @pytest.mark.asyncio
 async def test_handle_session_message_non_fatal_error():
     """Test that _handle_session_message ignores non-fatal errors and logs them."""
