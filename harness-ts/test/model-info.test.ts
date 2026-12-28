@@ -66,9 +66,16 @@ describe('lookupModel', () => {
 })
 
 describe('lookupModel with families', () => {
+  it.each(['claude-opus-5-7', 'us.anthropic.claude-sonnet-5-7-v1:0'])(
+    'gives the unlisted %s its family limits',
+    (modelId) => {
+      expect(lookupModel(modelId).limits).toStrictEqual({ contextWindow: 1_000_000, maxOutputTokens: 128_000 })
+    }
+  )
+
   it.each(['gpt-6.4-astra', 'us.openai.gpt-6.9-sol-v1:0'])('gives the unlisted %s its family facts', (modelId) => {
     expect(lookupModel(modelId)).toStrictEqual({
-      limits: { contextWindow: 1_050_000 },
+      limits: { contextWindow: 1_000_000 },
       capabilities: { promptCaching: 'cachePoints', systemPromptPlacement: 'message', defaultEffort: 'low' },
     })
   })

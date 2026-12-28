@@ -97,10 +97,15 @@ def test_every_default_effort_is_a_level_the_serving_provider_accepts():
             assert level in _provider_levels(model_id), model_id
 
 
+@pytest.mark.parametrize("model_id", ["claude-opus-5-7", "us.anthropic.claude-sonnet-5-7-v1:0"])
+def test_an_unlisted_claude_model_gets_its_family_limits(model_id):
+    assert _lookup_model(model_id)["limits"] == {"contextWindow": 1_000_000, "maxOutputTokens": 128_000}
+
+
 @pytest.mark.parametrize("model_id", ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0"])
 def test_an_unlisted_model_gets_its_family_facts(model_id):
     assert _lookup_model(model_id) == {
-        "limits": {"contextWindow": 1_050_000},
+        "limits": {"contextWindow": 1_000_000},
         "capabilities": {"promptCaching": "cachePoints", "systemPromptPlacement": "message", "defaultEffort": "low"},
     }
 

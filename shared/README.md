@@ -81,12 +81,18 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
 - `defaults`: what the SDK assumes when a model's entry does not say, today `limits.contextWindow`. Defaults are the
   SDK's policy, not a fact about any model, so they live apart from `models`.
 - `families`: entries keyed by a glob pattern, where `*` matches any run of characters (no other wildcard; not a
-  regex), such as `gpt-6*`. A pattern applies when it matches the whole of any id the lookup below tries. A broad
-  pattern holds only values that are safe if wrong and were verified across the family; narrower patterns and
-  `models` entries refine them. To block an inherited value an entry states its own, such as
-  `"defaultEffort": "medium"` on `gpt-6-sol`. `gpt-6*` was measured on api.openai.com in 2026-12 on every GPT-6 id
-  except the gated `gpt-6-cyber`, which uses the same API shape and takes the family's values: a 1,050,000-token
-  window, cache hits with the system prompt as a developer message, and `low` effort accepted.
+  regex), such as `gpt-6*`. A pattern applies when it matches the whole of any id the lookup below tries. A family is a
+  stopgap for a model released before it gets an entry: without one the SDK assumes a 200,000-token window, which
+  costs the harness badly on today's 1M-token models. So there is one family per product line and major version
+  (`gpt-6*`, `claude-opus-5*`, `gemini-3*`, `grok-4*`, `nova-2*`, ...), and it holds only what every current member
+  shares: the smallest limit any member has, so a new member is underestimated rather than overflowed, and the prompt
+  caching, tool deferral and media types they all state. Flags where a wrong guess breaks a request (forced tool
+  choice, native structured output, server-side summary, temporary messages) stay on the models. A pattern can match
+  more than the line it is for (`gpt-6*` also matches a `gpt-60`); give such a model its own entry. A new major version
+  needs its own family, since more changes between majors. An entry states a value to override its family, such as
+  `"defaultEffort": "medium"` on `gpt-6-sol`. The `gpt-6*` values were measured on api.openai.com in 2026-12 on every
+  GPT-6 id except the gated `gpt-6-cyber`, which inherits them unmeasured since it uses the same API shape: cache hits
+  with the system prompt as a developer message, and `low` effort accepted.
 - `models`: one entry per model, keyed by the shortest id that names it (`claude-opus-5-5`, `gpt-5.4`,
   `amazon.nova-pro-v1:0`). A lookup tries the id as given, then without a trailing Bedrock version suffix (`-v1:0`),
   then without a trailing date (`-20260401`, `@20251001`, `-2026-03-05`), then with leading `provider/` segments removed
@@ -95,7 +101,8 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
   the one `claude-opus-5-5` entry. Add a separate entry only when the same model differs between providers
   (`openai.gpt-6.1-sol` on Bedrock). Fields: `limits.contextWindow` and `limits.maxOutputTokens` in tokens;
   `capabilities` as in `ModelInfo`. Every family and entry that matches is merged field by field, the more specific
-  winning; a list such as `acceptedMimeTypes` is replaced, not joined. The order, broadest first: families by their
+  winning; a list such as `acceptedMimeTypes` is replaced, not joined. So a provider's entry such as
+  `openai.gpt-6.1-sol` inherits from `gpt-6.1-sol` and must state every value that differs there. The order, broadest first: families by their
   number of literal (non-`*`) characters, then entries from the last id tried to the first, so `openai.gpt-6.1-sol`
   wins over `gpt-6.1-sol`, which wins over `gpt-6*`. Families with as many literal characters keep their order in the
   file. A model nothing matches is unknown: the SDK uses its defaults for

@@ -423,8 +423,26 @@ def test_lookup_model_info_gives_gemini_4_carbon_the_same_mime_types_as_argon():
 
 
 _GPT_6_FAMILY = ModelInfo(
-    capabilities=ModelCapabilities(prompt_caching="cache_points"), limits=ModelLimits(context_window=1_050_000)
+    capabilities=ModelCapabilities(prompt_caching="cache_points"), limits=ModelLimits(context_window=1_000_000)
 )
+
+
+@pytest.mark.parametrize(
+    ("model_id", "window"),
+    [
+        ("claude-opus-5-7", 1_000_000),
+        ("us.anthropic.claude-sonnet-5-7-v1:0", 1_000_000),
+        ("claude-haiku-5-6", 1_000_000),
+        ("claude-fable-5-3", 1_000_000),
+        ("claude-mythos-5-3", 1_000_000),
+        ("gemini-3.9-flash", 1_048_576),
+        ("gemini-4-xenon", 1_048_576),
+        ("xai.grok-4.8", 500_000),
+        ("us.amazon.nova-2-max-v1:0", 1_000_000),
+    ],
+)
+def test_lookup_gives_an_unlisted_model_its_family_context_window(model_id, window):
+    assert lookup_model_info(model_id).limits.context_window == window
 
 
 @pytest.mark.parametrize("model_id", ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0", "openai/gpt-6.4-luna-2027-01-01"])

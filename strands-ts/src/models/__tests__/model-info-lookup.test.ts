@@ -220,9 +220,23 @@ describe('shared model info data', () => {
   })
 })
 
-const GPT_6_FAMILY = { capabilities: { promptCaching: 'cachePoints' }, limits: { contextWindow: 1_050_000 } }
+const GPT_6_FAMILY = { capabilities: { promptCaching: 'cachePoints' }, limits: { contextWindow: 1_000_000 } }
 
 describe('model info families', () => {
+  it.each([
+    ['claude-opus-5-7', 1_000_000],
+    ['us.anthropic.claude-sonnet-5-7-v1:0', 1_000_000],
+    ['claude-haiku-5-6', 1_000_000],
+    ['claude-fable-5-3', 1_000_000],
+    ['claude-mythos-5-3', 1_000_000],
+    ['gemini-3.9-flash', 1_048_576],
+    ['gemini-4-xenon', 1_048_576],
+    ['xai.grok-4.8', 500_000],
+    ['us.amazon.nova-2-max-v1:0', 1_000_000],
+  ])('gives the unlisted %s its family context window', (modelId, window) => {
+    expect(getContextWindowLimit(modelId)).toBe(window)
+  })
+
   it.each(['gpt-6.4-astra', 'us.openai.gpt-6.9-sol-v1:0', 'openai/gpt-6.4-luna-2027-01-01'])(
     'gives the unlisted %s its family facts',
     (modelId) => {

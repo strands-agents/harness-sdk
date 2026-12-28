@@ -107,6 +107,13 @@ fn gives_an_unlisted_model_its_family_facts() {
 }
 
 #[test]
+fn gives_an_unlisted_claude_model_its_family_max_output_tokens() {
+    for model_id in ["claude-opus-5-7", "us.anthropic.claude-sonnet-5-7-v1:0"] {
+        assert_eq!(lookup_model(model_id), entry(Some(128_000), None), "{model_id}");
+    }
+}
+
+#[test]
 fn lets_entries_override_the_family() {
     assert_eq!(lookup_model("gpt-6-luna"), entry(None, Some("medium")));
     assert_eq!(lookup_model("gpt-6.2-sol"), entry(Some(128_000), Some("low")));
