@@ -142,7 +142,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             api_key: OpenAI API key. Defaults to ``OPENAI_API_KEY``.
             organization: OpenAI organization. Defaults to ``OPENAI_ORGANIZATION``, then ``OPENAI_ORG_ID``.
             project: OpenAI project. Defaults to ``OPENAI_PROJECT``, then ``OPENAI_PROJECT_ID``.
-            websocket_base_url: WebSocket base URL for ``openai.AsyncOpenAI``. Defaults to OpenAI's.
+            websocket_base_url: WebSocket base URL for ``openai.AsyncOpenAI``.
             auth_headers: Headers that authenticate the connection instead of an OpenAI API key, organization,
                 and project.
             timeout_s: Maximum connection duration in seconds. Unless ``connection.restart_after_s`` is
