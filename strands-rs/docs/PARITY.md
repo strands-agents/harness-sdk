@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4635 (4587 unit, 48 integ) |
+| Ported cases | 4641 (4592 unit, 49 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -316,15 +316,11 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/tests/agent.rs`, `strands/src/agent/event_loop/tests.rs`, `strands/src/agent/printer/tests.rs`,
   `strands/src/mcp/tests/agent.rs`, `strands/src/memory/extraction/tests.rs`
-- Ported / total: 154 / 168 (hand count, 167 call sites)
+- Ported / total: 159 / 168 (hand count, 167 call sites)
 - Not ported yet:
   - The checkpoint case (comes later, [RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope))
   - Tool refresh: "keeps the tool list a running tool batch started with", "sends the tool list the
     BeforeModelCallEvent hooks saw", "applies each client's latest pending refresh in configured order"
-  - Partial messages: "adds the recovered partial message to history and continues on the next invocation", "replaces
-    every tool use, keeps metadata, and leaves partialMessage unmodified", "does not add an empty partial message to
-    history", "does not add the partial message when a hook retries the model call", "does not add a message for
-    other model errors"
   - "throws and keeps an agent tool named like the structured output tool"
 - Won't port:
   - "prevents parallel invocations" and the unrecognized limit keys (compile errors: `&mut self` and a closed
@@ -1566,9 +1562,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `test/integ/max-tokens.test.ts`
 
-- Rust tests: none
-- Ported / total: 0 / 1
-- Not ported yet: "adds the recovered partial message to history so the agent can be invoked again"
+- Rust tests: `strands/tests/live_bedrock.rs`
+- Ported / total: 1 / 1
 
 ### `test/integ/models/classifier-strategy.test.ts`
 
