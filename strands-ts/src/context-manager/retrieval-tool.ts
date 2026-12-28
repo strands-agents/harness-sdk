@@ -171,7 +171,7 @@ async function retrieve(
 
   const fallback = input.query ? Math.min(DEFAULT_SEARCH_TOKENS * CHARS_PER_TOKEN, maxChars) : maxChars
   const budget = input.max_tokens ? Math.min(input.max_tokens * CHARS_PER_TOKEN, maxChars) : fallback
-  if (!input.query && !input.pattern && !input.line_range) return fullContent(entries, budget)
+  if (!input.query && !input.pattern && !input.line_range) return fullContent(entries, budget, budget >= maxChars)
   return searchEntries(entries, input, budget, budget >= maxChars)
 }
 
@@ -202,15 +202,25 @@ function rejectUnservableEntries(entries: ArchiveEntry[], reference: string): vo
  * content, are returned as blocks, so media reaches the model as media and only their text is cut to
  * `maxChars`; anything else is returned in its JSON form.
  */
-function fullContent(entries: ArchiveEntry[], maxChars: number): JSONValue {
+function fullContent(entries: ArchiveEntry[], maxChars: number, atCeiling: boolean): JSONValue {
   const blocks = entries.flatMap((entry) => (Array.isArray(entry) ? flattenMessagesToContent(entry) : [entry]))
   if (blocks.every(isToolResultContent)) {
-    const clipped = clipText(blocks, maxChars)
+    const clipped = clipText(blocks, maxChars, atCeiling)
     return (clipped.length === 1 ? clipped[0]! : clipped) as unknown as JSONValue
   }
   const data = entries.length === 1 ? entryToData(entries[0]!) : entries.map(entryToData)
   const serialized = JSON.stringify(data)
-  return serialized.length <= maxChars ? data : `${serialized.slice(0, maxChars)}\n\n[truncated]`
+  return serialized.length <= maxChars ? data : `${serialized.slice(0, maxChars)}\n\n${truncationNote(atCeiling)}`
+}
+
+/**
+ * How a cut whole-content result says what to do about it. Raising `max_tokens` shows more only while
+ * `max_tokens` is what cut it; at the size limit it cannot, and a note that does not say so has the model
+ * raise it, read the same cut again, and raise it once more.
+ */
+function truncationNote(atCeiling: boolean): string {
+  if (atCeiling) return '[truncated at the size limit — search it with query, pattern or line_range]'
+  return '[truncated by max_tokens — raise max_tokens, or search it with query, pattern or line_range]'
 }
 
 function isToolResultContent(entry: ArchiveEntry): entry is ToolResultContent {
@@ -227,7 +237,7 @@ function isToolResultContent(entry: ArchiveEntry): entry is ToolResultContent {
  * Cuts the items' text to `maxChars` in total, in order: the item that exhausts the budget is cut and
  * marked, later textual items are left out, and media passes through untouched.
  */
-function clipText(blocks: ToolResultContent[], maxChars: number): ToolResultContent[] {
+function clipText(blocks: ToolResultContent[], maxChars: number, atCeiling: boolean): ToolResultContent[] {
   let budget = maxChars
   const kept: ToolResultContent[] = []
   for (const block of blocks) {
@@ -238,7 +248,7 @@ function clipText(blocks: ToolResultContent[], maxChars: number): ToolResultCont
       budget -= text.length
       kept.push(block)
     } else if (budget > 0) {
-      kept.push(new TextBlock(`${text.slice(0, budget)}\n\n[truncated]`))
+      kept.push(new TextBlock(`${text.slice(0, budget)}\n\n${truncationNote(atCeiling)}`))
       budget = 0
     }
   }
@@ -389,6 +399,9 @@ const MAX_SEARCH_REFERENCES = 5
 /** Room held back per reference still to be listed, so a long first match cannot crowd the rest out. */
 const REFERENCE_TITLE_ROOM = 80
 
+/** Marks a section cut down to one reference's share of an archive-wide search. */
+const SECTION_CLIPPED = '[section clipped — pass this reference to read it]'
+
 /** A candidate of an archive-wide search: a reference id and every key its content is stored under. */
 interface ArchiveReference {
   id: string
@@ -412,6 +425,8 @@ interface MatchCollection {
   found: number
   /** Whether anything scored before the pattern filter ran, which tells an empty result apart from a filtered one. */
   scored: boolean
+  /** Whether `found` counted every reference, which a pass that stopped once its list was full cannot say. */
+  exact: boolean
 }
 
 /** The references an archive-wide search matched, capped at {@link MAX_SEARCH_REFERENCES}. */
@@ -419,6 +434,8 @@ interface ArchiveMatches {
   matches: ReferenceMatch[]
   /** How many references matched, which the list capped at {@link MAX_SEARCH_REFERENCES} does not say. */
   total: number
+  /** Whether `total` is the count of every matching reference, or only of those read before the list filled. */
+  exact: boolean
   /** What was searched for, as the result echoes it back. */
   label: string
   /** How `matches` is ordered, named for the model deciding which reference to open. */
@@ -465,15 +482,20 @@ async function searchArchive(
   const found = await archiveMatches(archive, input, contextLines, inContext)
   if (found.matches.length === 0) return found.noMatch ?? `No offloaded content matches ${found.label}.`
 
-  const header = (shown: number): string =>
-    `[references matching ${found.label}${moreNote(found.total, shown)}, ${found.order} — pass one as reference to search it alone]`
+  const header = (shown: number): string => {
+    const more = moreNote(found.total, shown, found.exact)
+    return `[references matching ${found.label}${more}, ${found.order} — pass one as reference to search it alone]`
+  }
 
   // A title line per reference is held back here. `shown` never exceeds MAX_SEARCH_REFERENCES, so
   // header(0) is already as wide as the header can get.
   let room = budget - header(0).length - 2 - found.matches.length * REFERENCE_TITLE_ROOM
   // Every listed reference is guaranteed its own best section, so one whose sections are long is still
   // shown rather than listed empty while the room an equal share denied it goes to a worse-ranked one.
-  const guaranteed = found.matches.map((match) => windowCost(match.lines, match.sections[0]!))
+  // Capped at an equal share, which is what keeps the guarantees inside the budget: a section can be
+  // wider than the whole result, and guaranteeing it whole has `render` cut the references after it.
+  const fairShare = Math.floor(Math.max(room, 0) / found.matches.length)
+  const guaranteed = found.matches.map((match) => Math.min(windowCost(match.lines, match.sections[0]!), fairShare))
   let reserved = guaranteed.reduce((total, cost) => total + cost, 0)
 
   const blocks: string[] = []
@@ -481,12 +503,12 @@ async function searchArchive(
     // Its guarantee plus an equal share of what the references still to come do not reserve, so a long
     // match cannot spend the room the others need; whatever a share leaves unspent rolls on to the next.
     const share = Math.floor(Math.max(room - reserved, 0) / (found.matches.length - index))
-    const taken = fitWindows(match.lines, match.sections, guaranteed[index]! + share)
+    const shown = fitSections(match.lines, match.sections, guaranteed[index]! + share)
     reserved -= guaranteed[index]!
-    const body = taken.length > 0 ? `\n${formatWindows(match.lines, taken)}` : ''
+    const body = shown.text ? `\n${shown.text}` : ''
     room -= body.length
     const sections = match.sections.length
-    blocks.push(`[ref: ${match.id}] showing ${taken.length} of ${sections} section${sections === 1 ? '' : 's'}${body}`)
+    blocks.push(`[ref: ${match.id}] showing ${shown.count} of ${sections} section${sections === 1 ? '' : 's'}${body}`)
   }
 
   return render(
@@ -497,9 +519,33 @@ async function searchArchive(
   )
 }
 
-/** How the header says the list is capped, when more references matched than it names. */
-function moreNote(total: number, shown: number): string {
+/**
+ * How the header says the list is capped, when more references matched than it names. A search that
+ * stopped once its list was full knows more may match but not how many, counting them being what it
+ * stopped to avoid.
+ */
+function moreNote(total: number, shown: number, exact: boolean): string {
+  if (!exact) return ` (top ${shown}, more may match)`
   return total > shown ? ` (top ${shown} of ${total})` : ''
+}
+
+/**
+ * The reference's leading sections that fit in `room`, or its best one cut down to `room` when not even
+ * that fits whole, with how many it ends up showing.
+ *
+ * Cut here rather than left to {@link render}, which cuts the result as a whole: a section can be wider
+ * than an archive-wide search's entire budget — one line of minified JSON is enough — and a result cut
+ * inside the first reference's body loses the ids after it, which are what the search is for.
+ */
+function fitSections(lines: string[], sections: MatchingSection[], room: number): { text: string; count: number } {
+  const taken = fitWindows(lines, sections, room)
+  if (taken.length > 0) return { text: formatWindows(lines, taken), count: taken.length }
+
+  const limit = room - SECTION_CLIPPED.length - 1
+  if (limit <= 0) return { text: '', count: 0 }
+  const formatted = formatWindows(lines, [sections[0]!])
+  const cut = formatted.lastIndexOf('\n', limit)
+  return { text: `${formatted.slice(0, cut > 0 ? cut : limit)}\n${SECTION_CLIPPED}`, count: 1 }
 }
 
 /**
@@ -521,6 +567,7 @@ async function queryMatches(
   return {
     matches: found.matches,
     total: found.found,
+    exact: found.exact,
     label: `query '${safeLabel(query)}'${pattern ? ` matching /${safeLabel(pattern)}/` : ''}`,
     order: 'best first',
     // A section that scored before the filter ran means the filter, not the query, is what emptied the result.
@@ -559,7 +606,7 @@ async function queryReferences(
   if (!ranked) return scan()
 
   const sectionsOf = (lines: string[]): MatchingSection[] => rankedSections(lines, query, contextLines)
-  const indexed = await collectMatches(archive, ranked, sectionsOf, filter, byStrategyScore)
+  const indexed = await collectMatches(archive, ranked, sectionsOf, filter, byStrategyScore, true)
   if (indexed.matches.length >= MAX_SEARCH_REFERENCES) return indexed
 
   const scanned = await scan(new Set(ranked.map((reference) => reference.id)))
@@ -568,6 +615,7 @@ async function queryReferences(
     matches: [...indexed.matches, ...scanned.matches].slice(0, MAX_SEARCH_REFERENCES),
     found: indexed.found + scanned.found,
     scored: indexed.scored || scanned.scored,
+    exact: indexed.exact && scanned.exact,
   }
 }
 
@@ -600,6 +648,7 @@ async function patternMatches(
   return {
     matches: found.matches,
     total: found.found,
+    exact: found.exact,
     label: `pattern /${safeLabel(pattern)}/`,
     order: 'most matches first',
   }
@@ -685,20 +734,23 @@ function byMatchCount(left: ReferenceMatch, right: ReferenceMatch): number {
  * The best {@link MAX_SEARCH_REFERENCES} of the `references` with something to show, by `rank`, with how
  * many had something to show in all.
  *
- * Every reference is read, since which ones rank highest is not known before they are. Only the
- * survivors' text is held, so scanning a whole archive does not keep every match in memory.
+ * Every reference is read, since which ones rank highest is not known before they are — unless
+ * `preRanked` says they arrive in `rank` order, where reading stops at a full list and `exact` gives up
+ * the total instead. Only the survivors' text is held, so scanning a whole archive does not keep every
+ * match in memory.
  */
 async function collectMatches(
   archive: Archive,
   references: readonly ArchiveReference[],
   sectionsOf: (lines: string[]) => MatchingSection[],
   filter: RegExp | undefined,
-  rank: (left: ReferenceMatch, right: ReferenceMatch) => number
+  rank: (left: ReferenceMatch, right: ReferenceMatch) => number,
+  preRanked = false
 ): Promise<MatchCollection> {
   const matches: ReferenceMatch[] = []
   let found = 0
   let scored = false
-  for (const reference of references) {
+  for (const [index, reference] of references.entries()) {
     const sections = await referenceSections(archive, reference, sectionsOf, filter)
     if (!sections) continue
     scored ||= sections.scored
@@ -709,8 +761,13 @@ async function collectMatches(
     matches.push({ id: reference.id, lines: sections.lines, sections: sections.kept, score: reference.score })
     matches.sort(rank)
     if (matches.length > MAX_SEARCH_REFERENCES) matches.pop()
+    // `references` already in rank order settles the list here: nothing behind this one can outrank what
+    // is in it, so reading the rest buys only an exact total, at the cost of reading the whole archive.
+    if (preRanked && matches.length === MAX_SEARCH_REFERENCES) {
+      return { matches, found, scored, exact: index === references.length - 1 }
+    }
   }
-  return { matches, found, scored }
+  return { matches, found, scored, exact: true }
 }
 
 /**

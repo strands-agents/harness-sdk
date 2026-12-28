@@ -7,6 +7,7 @@ import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/mess
 import { offloadPlaceholder } from '../placeholder.js'
 import type { JSONValue } from '../../types/json.js'
 import type { SearchStrategy } from '../../storage/search/types.js'
+import { HOST_INDEXED } from '../../storage/storage.js'
 import type { Storage, StorageSearchResult } from '../../storage/storage.js'
 import type { ToolContext } from '../../tools/tool.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
@@ -19,6 +20,10 @@ function invoke(retrievalTool: ReturnType<typeof createRetrievalTool>, input: un
 function encodeJSON(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value))
 }
+
+const CLIPPED_AT_CEILING = '[truncated at the size limit — search it with query, pattern or line_range]'
+const CLIPPED_BY_MAX_TOKENS =
+  '[truncated by max_tokens — raise max_tokens, or search it with query, pattern or line_range]'
 
 describe('retrieval tool', () => {
   function makeArchiveWithTextBlock(text: string): { archive: Archive; refPromise: Promise<string> } {
@@ -136,8 +141,20 @@ describe('retrieval tool', () => {
 
       expect(await invoke(retrievalTool, { reference: 'tool-1' })).toEqual([
         new TextBlock('a'.repeat(30)),
-        new TextBlock(`${'b'.repeat(10)}\n\n[truncated]`),
+        new TextBlock(`${'b'.repeat(10)}\n\n${CLIPPED_AT_CEILING}`),
       ])
+    })
+
+    it('says to search rather than raise max_tokens when the cut came from the size limit', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      await archive.store('tool-1', 0, encodeJSON({ text: 'a'.repeat(1000) }))
+      const retrievalTool = createRetrievalTool(archive, 200)
+
+      const atLimit = (await invoke(retrievalTool, { reference: 'tool-1' })) as TextBlock
+      const underLimit = (await invoke(retrievalTool, { reference: 'tool-1', max_tokens: 100 })) as TextBlock
+
+      expect(atLimit.text).toBe(`${'a'.repeat(800)}\n\n${CLIPPED_AT_CEILING}`)
+      expect(underLimit.text).toBe(`${'a'.repeat(400)}\n\n${CLIPPED_BY_MAX_TOKENS}`)
     })
 
     it('returns media as media and cuts only the text to the result budget', async () => {
@@ -149,7 +166,7 @@ describe('retrieval tool', () => {
       const result = (await invoke(retrievalTool, { reference: 'tool-1' })) as unknown[]
 
       expect(result[0]).toBeInstanceOf(ImageBlock)
-      expect(result[1]).toEqual(new TextBlock(`${'x'.repeat(40)}\n\n[truncated]`))
+      expect(result[1]).toEqual(new TextBlock(`${'x'.repeat(40)}\n\n${CLIPPED_AT_CEILING}`))
     })
 
     it('searches across the items text', async () => {
@@ -271,7 +288,7 @@ describe('retrieval tool', () => {
 
       expect(result[0]).toEqual(new TextBlock('\n---\n[user]'))
       expect((result[1] as ImageBlock).toJSON()).toEqual(image)
-      expect(result[2]).toEqual(new TextBlock(`${'x'.repeat(40 - '\n---\n[user]'.length)}\n\n[truncated]`))
+      expect(result[2]).toEqual(new TextBlock(`${'x'.repeat(40 - '\n---\n[user]'.length)}\n\n${CLIPPED_AT_CEILING}`))
     })
   })
 
@@ -805,6 +822,24 @@ describe('retrieval tool', () => {
         expect(result.length).toBeLessThanOrEqual(400)
       })
 
+      it('names every matching reference when the best one holds a section wider than the budget', async () => {
+        // A section can be wider than the whole result — one line of minified JSON is enough — and
+        // guaranteeing it whole has the cut fall inside it, taking the ids behind it with it.
+        const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+        await archive.storeMessage(toolResult('tool-long', `connection pool exhausted ${'x'.repeat(4000)}`))
+        await archive.storeMessage(toolResult('tool-short-1', 'connection pool on db-replica-01'))
+        await archive.storeMessage(toolResult('tool-short-2', 'connection pool on db-replica-02'))
+
+        const result = (await invoke(createRetrievalTool(archive), {
+          query: 'connection pool exhausted',
+          max_tokens: 400,
+        })) as string
+
+        expect(result.match(/\[ref: /g)).toHaveLength(3)
+        expect(result).toContain('[section clipped — pass this reference to read it]')
+        expect(result.length).toBeLessThanOrEqual(1600)
+      })
+
       it('drops the references whose ranked sections no pattern match survives', async () => {
         const archive = await archiveWith(new InMemoryStorage())
 
@@ -923,6 +958,37 @@ describe('retrieval tool', () => {
           // Asking an index is only worth it if its answer bounds the reads; a scan would read all eight.
           const ids = readSpy.mock.calls.map(([key]) => parseArchiveKey(key.split('/').at(-1)!)?.id)
           expect([...new Set(ids)].sort()).toStrictEqual(named)
+        })
+
+        it('stops reading once the strategy has named enough references to fill the list', async () => {
+          const named = Array.from({ length: 8 }, (_, index) => `tool-${index}`)
+          const storage = new InMemoryStorage(rankingStrategy(named))
+          const archive = new Archive(storage, 'test-session', 'test-agent')
+          for (const id of named) {
+            await archive.storeMessage(toolResult(id, 'db-replica-04 connection pool exhausted'))
+          }
+          using readSpy = vi.spyOn(storage, 'read')
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          // Nothing behind a full list can enter it, so the three it stops before buy only the total.
+          const ids = readSpy.mock.calls.map(([key]) => parseArchiveKey(key.split('/').at(-1)!)?.id)
+          expect([...new Set(ids)].sort()).toStrictEqual(named.slice(0, 5))
+          expect(result).toContain('(top 5, more may match)')
+        })
+
+        it('scans the archive rather than hand a host-indexed strategy a view per archive', async () => {
+          // The strategy keys its index by where the storage points, so a view per archive opens an index
+          // per (session, agent), and one bound to a single index path fails outright on the second.
+          const strategy = rankingStrategy(['tool-c', 'tool-a'])
+          const storage = new InMemoryStorage(strategy)
+          ;(storage as unknown as Record<symbol, boolean>)[HOST_INDEXED] = true
+          const archive = await archiveWith(storage)
+
+          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
+
+          expect(strategy.scoped).toStrictEqual([])
+          expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
         })
 
         it('tops up a strategy answer too short to fill the list, keeping its ranking first', async () => {

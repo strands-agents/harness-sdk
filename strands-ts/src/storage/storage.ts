@@ -18,6 +18,16 @@ export const NAMESPACED: unique symbol = Symbol.for('strands.storage.namespaced'
 export const EPHEMERAL: unique symbol = Symbol.for('strands.storage.ephemeral')
 
 /**
+ * Symbol marking storage backends whose search strategy keeps its own index, keyed by where the
+ * storage points rather than by the keys it is asked about. A consumer that would otherwise search a
+ * namespaced view of such a backend has to search its own entries instead: every view handed to the
+ * strategy opens another index, and one bound to a single index path fails outright on the second.
+ *
+ * @internal
+ */
+export const HOST_INDEXED: unique symbol = Symbol.for('strands.storage.hostIndexed')
+
+/**
  * Validates and normalizes a storage key for path-based backends: collapses
  * runs of `/`, strips leading and trailing `/`, and rejects empty keys and
  * any `..` segment.
@@ -211,6 +221,10 @@ export function namespace(storage: Storage, prefix: string): Storage {
   }
   if (EPHEMERAL in storage) {
     ;(view as unknown as Record<symbol, boolean>)[EPHEMERAL] = true
+  }
+  // The view's own search delegates to the backend, so it reaches the same host index.
+  if (HOST_INDEXED in storage) {
+    ;(view as unknown as Record<symbol, boolean>)[HOST_INDEXED] = true
   }
   if (storage.search) {
     view.search = (query: string): Promise<StorageSearchResult[]> =>

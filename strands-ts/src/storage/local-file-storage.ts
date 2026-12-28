@@ -5,7 +5,7 @@ import type { Storage, StorageSearchResult } from './storage.js'
 import { StorageError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
+import { HOST_INDEXED, NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
 import { KeywordSearchStrategy } from './search/keyword.js'
 
 /**
@@ -178,14 +178,19 @@ export class LocalFileStorage implements Storage {
       sandbox = sandboxOrConfig.sandbox
       strategy = sandboxOrConfig.searchStrategy
     }
+    // A strategy that needs the host filesystem keeps its index there, keyed by this instance's directory.
+    const hostIndexed = strategy !== undefined && !isSandboxSafe(strategy)
     // The overloads reject this at compile time; this check covers JavaScript callers and casts.
-    if (sandbox && strategy && !isSandboxSafe(strategy)) {
-      throw new Error(`${strategy.constructor.name} requires host filesystem access and cannot be used with a sandbox`)
+    if (sandbox && hostIndexed) {
+      throw new Error(`${strategy!.constructor.name} requires host filesystem access and cannot be used with a sandbox`)
     }
     this._baseDir = baseDir.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1')
     this._rootDir = this._baseDir
     this._sandbox = sandbox
     this._searchStrategy = strategy
+    if (hostIndexed) {
+      ;(this as unknown as Record<symbol, boolean>)[HOST_INDEXED] = true
+    }
   }
 
   /**

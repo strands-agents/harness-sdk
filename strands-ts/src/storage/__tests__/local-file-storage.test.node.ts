@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vite
 import { LocalFileStorage } from '../local-file-storage.js'
 import { QmdSearchStrategy } from '../search/qmd.js'
 import type { SearchStrategy } from '../search/types.js'
+import { HOST_INDEXED } from '../storage.js'
 import { NotASandboxLocalEnvironment } from '../../sandbox/not-a-sandbox-local-environment.js'
 import { SandboxPathNotFoundError } from '../../sandbox/errors.js'
 import { logger } from '../../logging/logger.js'
@@ -437,6 +438,19 @@ describe('LocalFileStorage', () => {
 
     it('marks QmdSearchStrategy as requiring host filesystem access', () => {
       expect(new QmdSearchStrategy().requiresHostFs).toBe(true)
+    })
+
+    it('marks an instance a host filesystem strategy indexes, and every view of it', () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const indexed = new LocalFileStorage(baseDir, undefined, new QmdSearchStrategy())
+
+      // A consumer handed a scoped view would otherwise open a second index under the same strategy.
+      expect(HOST_INDEXED in indexed).toBe(true)
+      expect(HOST_INDEXED in indexed.namespace('sub')).toBe(true)
+      // forSandbox drops the strategy, so its clone is indexed by nothing.
+      expect(HOST_INDEXED in indexed.forSandbox(new NotASandboxLocalEnvironment())).toBe(false)
+      expect(HOST_INDEXED in new LocalFileStorage(baseDir, undefined, sandboxSafeStrategy())).toBe(false)
+      warnSpy.mockRestore()
     })
 
     it('rejects a host filesystem strategy passed with a sandbox', () => {
