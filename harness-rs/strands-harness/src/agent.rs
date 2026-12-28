@@ -926,6 +926,9 @@ pub(crate) async fn assemble_with(
 
     let mut agent_tools = builtin_sources;
     agent_tools.extend(consumer);
+    // The rest default: the harness also builds against a published `strands`, whose `AgentConfig`
+    // still carries the `conversation_manager` field this crate no longer passes.
+    #[allow(clippy::needless_update)]
     let config = AgentConfig {
         tools: agent_tools,
         plugins,
@@ -952,6 +955,7 @@ pub(crate) async fn assemble_with(
         storage,
         session_manager,
         memory_manager,
+        ..Default::default()
     };
     Ok(Assembly {
         config,
