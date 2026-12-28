@@ -95,6 +95,8 @@ class ArchiveConfig(TypedDict, total=False):
     Attributes:
         storage: Storage backend. Defaults to InMemoryStorage when omitted.
         retrieval_tool: Whether to register the retrieve_context tool. Defaults to True.
+        max_result_tokens: Positive token budget for each retrieve_context result, estimated
+            at four characters per token. Defaults to 10,000.
 
     Example:
         ```python
@@ -115,6 +117,7 @@ class ArchiveConfig(TypedDict, total=False):
 
     storage: Storage
     retrieval_tool: bool
+    max_result_tokens: int
 
 
 class ContextManagerConfig(TypedDict, total=False):
