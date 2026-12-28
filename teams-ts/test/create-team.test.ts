@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Model, type BaseModelConfig, type Message, type ModelStreamEvent } from '@strands-agents/sdk'
-import { AgentSpec } from '@strands-agents/sdk/multiagent'
+import { Model, type Agent, type BaseModelConfig, type Message, type ModelStreamEvent } from '@strands-agents/sdk'
+import { AgentSpec, Fixed } from '@strands-agents/sdk/multiagent'
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
 import { createTeam, shutdownTeam, teamOf } from '../src/create-team.js'
 import type { TeamOptions } from '../src/create-team.js'
@@ -54,14 +54,31 @@ class ScriptedModel extends Model {
   }
 }
 
-/** A lead with no built-in tools, so a tool-surface assertion sees only what the team adds. */
+/** A lead with nothing the harness ships by default, so a tool-surface assertion sees only the team's. */
 async function lead(turns: Turn[] = [], options: TeamOptions = {}): ReturnType<typeof createTeam> {
   return createTeam({
     model: new ScriptedModel(turns),
     builtinTools: [],
+    builtinPlugins: [],
+    backgroundTasks: false,
+    contextManager: false,
+    memory: false,
+    session: false,
+    skills: false,
     printer: false,
     ...options,
   })
+}
+
+/**
+ * The agent with its plugins initialized, which is what registers their tools.
+ *
+ * An agent does this on its first invocation, so a test that reaches for a plugin's tool without
+ * running a turn has to ask for it.
+ */
+async function initialized<T extends Agent>(agent: T): Promise<T> {
+  await agent.initialize()
+  return agent
 }
 
 function toolNames(agent: { toolRegistry: { list: () => { name: string }[] } }): string[] {
@@ -91,7 +108,7 @@ describe('createTeam', () => {
 
   describe('tool surface', () => {
     it('gives the lead the coordinating tools alongside the shared list and board', async () => {
-      const agent = await lead()
+      const agent = await initialized(await lead())
 
       expect(toolNames(agent)).toEqual([
         'await_team',
@@ -111,7 +128,7 @@ describe('createTeam', () => {
       const agent = await lead()
       const member = await teamOf(agent)!.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
 
-      const names = toolNames(member.agent)
+      const names = toolNames(await initialized(member.agent))
       expect(names).not.toContain('spawn_teammate')
       expect(names).not.toContain('await_team')
       expect(names).toEqual([
@@ -147,8 +164,9 @@ describe('createTeam', () => {
       await team.board.post({ author: 'lead', subject: 'src/auth', claim: 'token is logged' })
 
       // The teammate reads through its own plugins, which point at the same keys in the same backend.
-      const teammateTasks = await invokeTool(member.agent, 'task_list')
-      const teammateBoard = await invokeTool(member.agent, 'board_read')
+      const teammate = await initialized(member.agent)
+      const teammateTasks = await invokeTool(teammate, 'task_list')
+      const teammateBoard = await invokeTool(teammate, 'board_read')
       expect(teammateTasks).toContain('Review src/auth')
       expect(teammateBoard).toContain('token is logged')
       await shutdownTeam(agent)
@@ -159,7 +177,11 @@ describe('createTeam', () => {
       const team = teamOf(agent)!
       const member = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
 
-      await invokeTool(member.agent, 'board_post', { subject: 'src/auth', claim: 'token is logged', author: 'lead' })
+      await invokeTool(await initialized(member.agent), 'board_post', {
+        subject: 'src/auth',
+        claim: 'token is logged',
+        author: 'lead',
+      })
 
       expect(await team.board.read({})).toEqual([
         { id: 'note-1', author: 'researcher', subject: 'src/auth', claim: 'token is logged' },
@@ -170,11 +192,15 @@ describe('createTeam', () => {
 
   describe('end to end', () => {
     it('spawns a teammate, waits for it, and gets its answer', async () => {
-      const agent = await lead([
-        { tool: 'spawn_teammate', input: { name: 'researcher', task: 'Find the root cause' } },
-        { tool: 'await_team', input: {} },
-        { text: 'The researcher found a stale cache.' },
-      ])
+      const agent = await lead(
+        [
+          { tool: 'spawn_teammate', input: { name: 'researcher', task: 'Find the root cause' } },
+          { tool: 'await_team', input: {} },
+          { text: 'The researcher found a stale cache.' },
+        ],
+        // Pinned so the teammate runs its own script rather than consuming the lead's.
+        { team: { model: new Fixed(new ScriptedModel([{ text: 'Stale cache in src/auth.' }])) } }
+      )
 
       const result = await agent.invoke('Investigate the bug with a teammate')
 
