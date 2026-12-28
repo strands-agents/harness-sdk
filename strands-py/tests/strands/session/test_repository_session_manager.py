@@ -1493,7 +1493,7 @@ def test_initialize_keeps_a_restored_content_block_of_an_unrecognized_type(exist
 
 
 def test_agent_resumes_a_session_holding_a_tool_result_with_string_content(existing_session_manager):
-    """A session an older version saved with a raw string as a tool result's content still takes a turn (#ISSUE)."""
+    """A session an older version saved with a raw string as a tool result's content still takes a turn (#7564)."""
     session_agent = SessionAgent(
         agent_id="existing-agent",
         state={},

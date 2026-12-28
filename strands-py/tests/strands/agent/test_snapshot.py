@@ -660,7 +660,7 @@ def test_load_snapshot_keeps_a_content_block_of_an_unrecognized_type(caplog):
 
 @pytest.mark.parametrize("content", ["<h1>Hello</h1>", {"page": 1}, [{"text": "hi"}, "there"]])
 def test_load_snapshot_restores_a_tool_result_whose_content_is_not_blocks(content, caplog):
-    """A tool result an older version saved with raw content does not stop the snapshot from loading (#ISSUE)."""
+    """A tool result an older version saved with raw content does not stop the snapshot from loading (#7564)."""
     tool_result = {"toolUseId": "tool-1", "status": "success", "content": content}
     messages = [{"role": "user", "content": [{"toolResult": tool_result}]}]
     snapshot = _make_agent(messages=messages).take_snapshot(preset="session")
