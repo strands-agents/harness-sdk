@@ -57,6 +57,8 @@ import {
   type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
+  limitCachePoints,
+  MAX_CACHE_POINTS,
   Model,
   type StreamOptions,
   resolveCacheSections,
@@ -91,7 +93,7 @@ import { ensureDefined } from '../types/validation.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { NOOP_TOOL_SPEC } from '../tools/noop-tool.js'
-import { ensureStrictJsonSchema, findUnsupportedStrictKeywords } from './strict-schema.js'
+import { ensureStrictJsonSchema, findUnsupportedStrictKeywords, isRecord } from './strict-schema.js'
 import {
   handleRejectedMechanism,
   structuredOutputMechanisms,
@@ -358,6 +360,35 @@ function stripBlankJsonKeys(value: JSONValue): JSONValue {
 }
 
 /**
+ * Drops cache point blocks over the request's limit, the earliest first. Each point is a block of its own, so a
+ * dropped point removes its block. The lists are replaced, never changed.
+ *
+ * @param request - The formatted request, modified in place.
+ * @param defaultToolsPoint - Whether the tools cache point is one the caller never configured.
+ */
+function limitBedrockCachePoints(request: ConverseStreamCommandInput, defaultToolsPoint: boolean): void {
+  type Block = Tool | SystemContentBlock | BedrockContentBlock
+  const tools = request.toolConfig?.tools ?? []
+  const system = request.system ?? []
+  const messages = request.messages ?? []
+  const limited = limitCachePoints<Block>(
+    [tools, system, ...messages.map((message) => message.content ?? [])],
+    2,
+    (block) => 'cachePoint' in block && block.cachePoint !== undefined,
+    (block) => (block as { cachePoint: BedrockCachePointBlock }).cachePoint.ttl,
+    () => undefined,
+    defaultToolsPoint
+  )
+  if (!limited) return
+  if (request.toolConfig?.tools) request.toolConfig = { ...request.toolConfig, tools: limited[0] as Tool[] }
+  if (request.system) request.system = limited[1] as SystemContentBlock[]
+  request.messages = messages.map((message, index) => ({
+    ...message,
+    content: limited[index + 2] as BedrockContentBlock[],
+  }))
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -449,6 +480,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
    * @see https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html
    */
   guardrailConfig?: BedrockGuardrailConfig
+
+  /**
+   * Key-value metadata to attach to the request for cost tracking and attribution.
+   *
+   * Appears in model invocation logs when invocation logging is enabled.
+   *
+   * @see https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
+   */
+  requestMetadata?: Record<string, string>
 
   /**
    * Whether to use the native Bedrock CountTokens API.
@@ -556,9 +596,6 @@ function stepBackToText(content: BedrockContentBlock[], idx: number): number {
   }
   return 0
 }
-
-/** Converse rejects a request with more cache points than this. */
-const MAX_CACHE_POINTS = 4
 
 /** With one point on the system prompt, that is the four Converse accepts. */
 const NOVA_CONVERSATION_CACHE_POINTS = 3
@@ -1378,6 +1415,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
     }
 
+    // Whether the tools cache point below is one the caller never configured.
+    let defaultToolsPoint = false
     if (toolSpecs.length > 0) {
       const strictTools = this._config.strictTools === true
       const tools: Tool[] = toolSpecs.map(
@@ -1397,6 +1436,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       const toolsCache = this._toolsCacheSection()
       if (toolsCache.enabled) {
+        defaultToolsPoint = this._config.cacheConfig?.toolsTTL === undefined
         const cachePoint: BedrockCachePointBlock = { type: 'default' }
         if (toolsCache.ttl) {
           // Bedrock validates TTL values server-side, so accept any string here.
@@ -1417,6 +1457,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     this._applySystemCacheTTL(request)
+    // Runs before additionalArgs, whose objects belong to the caller and are sent as written.
+    limitBedrockCachePoints(request, defaultToolsPoint)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
     const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined
@@ -1441,6 +1483,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     // Add additional response field paths
     if (this._config.additionalResponseFieldPaths) {
       request.additionalModelResponseFieldPaths = this._config.additionalResponseFieldPaths
+    }
+
+    // Add request metadata
+    if (this._config.requestMetadata && Object.keys(this._config.requestMetadata).length > 0) {
+      request.requestMetadata = this._config.requestMetadata
     }
 
     // Add additional args (spread them into the request for forward compatibility)
@@ -2001,12 +2048,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
               return [{ text: `Loaded ${content.name}.` }]
             case 'textBlock':
               return [{ text: content.text }]
-            case 'jsonBlock':
-              return [
-                this._shouldConvertJsonToText()
-                  ? { text: JSON.stringify(content.json) }
-                  : { json: stripBlankJsonKeys(content.json) },
-              ]
+            case 'jsonBlock': {
+              if (this._shouldConvertJsonToText()) {
+                return [{ text: JSON.stringify(content.json) }]
+              }
+              // Converse requires tool-result json to be an object; wrap anything else under the
+              // same "$value" key FunctionTool uses for array results.
+              const json = stripBlankJsonKeys(content.json)
+              return [{ json: isRecord(json) ? json : { $value: json } }]
+            }
             case 'imageBlock':
               return [
                 {
@@ -2135,6 +2185,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         return undefined
       case 'summaryBlock':
         throw new Error(`content_type=<${block.type}> | unsupported type`)
+      case 'serverToolBlock':
       case 'unknownBlock':
         return undefined
     }

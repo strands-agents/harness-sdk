@@ -456,14 +456,14 @@ describe('programmatic_tool_caller', () => {
   })
 
   it.skipIf(!nativeMonty)('returns at the run timeout while the code is still computing', async () => {
-    const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 300 })
+    const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 1000 })
     const previous = LIMITS.maxFeedDurationSecs
     LIMITS.maxFeedDurationSecs = 3
     try {
       const started = Date.now()
       const result = await run(agentOf(quick), "print('start')\nwhile True:\n    pass", 'quick')
       expect(Date.now() - started).toBeLessThan(2000)
-      expect(text(result)).toBe('Error: start\n\nExecution error: timed out after 0.3 seconds.')
+      expect(text(result)).toBe('Error: start\n\nExecution error: timed out after 1 seconds.')
     } finally {
       LIMITS.maxFeedDurationSecs = previous
     }
@@ -495,10 +495,10 @@ describe('programmatic_tool_caller', () => {
       inputSchema: z.object({}),
       callback: () => new Promise<string>((resolve) => globalThis.setTimeout(() => resolve('late'), 5000)),
     })
-    const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 300 })
+    const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 1000 })
     const result = await run(agentOf(quick, slow), "print('start')\nawait slow()", 'quick')
     expect(result.status).toBe('error')
-    expect(text(result)).toBe('Error: start\n\nExecution error: timed out after 0.3 seconds.')
+    expect(text(result)).toBe('Error: start\n\nExecution error: timed out after 1 seconds.')
   })
 
   it('defaults to an hour per run and half an hour per tool call', async () => {

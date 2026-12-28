@@ -282,6 +282,8 @@ _BEDROCK_REASONING_EFFORT = ("additional_request_fields", "reasoning_effort")
         ("bedrock/global.anthropic.claude-opus-5-5", _BEDROCK_CLAUDE, "medium"),
         ("bedrock/us.anthropic.claude-opus-5-5-20260401-v1:0", _BEDROCK_CLAUDE, "medium"),
         ("bedrock/global.anthropic.claude-sonnet-5-5", _BEDROCK_CLAUDE, "medium"),
+        ("bedrock/global.anthropic.claude-opus-5-6", _BEDROCK_CLAUDE, "medium"),
+        ("bedrock/global.anthropic.claude-sonnet-5-6", _BEDROCK_CLAUDE, "medium"),
         ("bedrock/global.anthropic.claude-opus-4-7", _BEDROCK_CLAUDE, "xhigh"),
         ("bedrock/global.anthropic.claude-opus-9", _BEDROCK_CLAUDE, "high"),
         ("bedrock/openai.gpt-5.6-sol", _BEDROCK_GPT, "low"),
@@ -374,9 +376,18 @@ def test_openai_on_bedrock_maps_effort_to_reasoning_effort():
 
 
 @pytest.mark.parametrize(
-    "model_id", ["openai.gpt-6-astra", "global.openai.gpt-6-astra", "us.openai.gpt-6-astra", "us.openai.gpt-6.1-sol"]
+    "model_id",
+    [
+        "openai.gpt-6-astra",
+        "global.openai.gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "us.openai.gpt-6.1-sol",
+        # Bedrock Converse rejects effort "none" for GPT-6.2 Astra and Sol (#6259).
+        "us.openai.gpt-6.2-astra",
+        "global.openai.gpt-6.2-sol",
+    ],
 )
-def test_astra_and_6_1_sol_on_bedrock_resolve_effort_without_none(model_id):
+def test_bedrock_gpt_models_without_none_resolve_effort(model_id):
     for effort, level in [("auto", "low"), ("low", "low"), ("max", "max")]:
         model = resolve(f"bedrock/{model_id}", effort=effort)
         assert model.config["additional_request_fields"] == {"reasoning": {"effort": level}}
@@ -386,7 +397,8 @@ def test_astra_and_6_1_sol_on_bedrock_resolve_effort_without_none(model_id):
 
 
 @pytest.mark.parametrize(
-    "model_id", ["gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"]
+    "model_id",
+    ["gpt-6.3-astra", "gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"],
 )
 def test_gpt6_on_openai_resolves_effort_without_none_or_minimal(model_id):
     # https://github.com/strands-agents/harness-sdk/issues/6557

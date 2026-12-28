@@ -11,6 +11,16 @@ on:
         required: false
         default: true
         type: boolean
+      test-harness:
+        description: Run the strands-harness tests too. PR CI turns this off when the SDK source is unchanged; the harness is then tested against the published `strands` only.
+        required: false
+        default: true
+        type: boolean
+      rust-checks:
+        description: Run the Rust build, test, MSRV and dependency jobs. PR CI turns this off when only TS sources changed, so only the TS fixture check runs.
+        required: false
+        default: true
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,6 +33,7 @@ env:
 jobs:
   test-lint:
     name: ${{ matrix.os == 'strands-agents_windows-latest_4-core' && 'Test and Lint (Windows)' || 'Test and Lint' }}
+    if: inputs.rust-checks
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -61,7 +72,7 @@ jobs:
         run: cargo build --workspace --examples --all-features
 
       - name: Test (all features)
-        run: cargo test --workspace --all-features --no-fail-fast
+        run: cargo test --workspace ${{ !inputs.test-harness && '--exclude strands-harness' || '' }} --all-features --no-fail-fast
 
       # Each test binary links every dependency; the Windows runner's disk can't hold both test
       # passes' binaries and the docs build. Later steps need only the .rlib/.rmeta files.
@@ -71,7 +82,7 @@ jobs:
         run: rm -rf target/debug/deps/*.exe target/debug/deps/*.pdb target/debug/examples
 
       - name: Test (no default features)
-        run: cargo test --workspace --no-default-features --no-fail-fast
+        run: cargo test --workspace ${{ !inputs.test-harness && '--exclude strands-harness' || '' }} --no-default-features --no-fail-fast
 
       - name: Free disk space (Windows)
         if: runner.os == 'Windows'
@@ -89,6 +100,7 @@ jobs:
 
   msrv:
     name: MSRV
+    if: inputs.rust-checks
     runs-on: strands-agents_ubuntu-latest_4-core
     timeout-minutes: 30
     permissions:
@@ -108,6 +120,7 @@ jobs:
 
   deny:
     name: Dependency policy
+    if: inputs.rust-checks
     runs-on: strands-agents_ubuntu-latest_4-core
     timeout-minutes: 20
     permissions:
@@ -125,6 +138,7 @@ jobs:
       - name: Check licenses, bans and sources
         run: cargo deny check licenses bans sources
 
+  # Runs even with rust-checks off: the fixtures are written by strands-ts and harness-ts source.
   conformance:
     name: Conformance fixtures
     runs-on: strands-agents_ubuntu-latest_4-core

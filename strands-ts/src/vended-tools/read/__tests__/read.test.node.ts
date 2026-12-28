@@ -61,6 +61,8 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       writeFileSync(filePath, 'alpha\nbeta\n')
       const out = await reader.invoke({ path: filePath }, ctx)
       expect(out).toBe('     1\talpha\n     2\tbeta')
+      writeFileSync(filePath, 'a\n\nb\n\n')
+      expect(await reader.invoke({ path: filePath }, ctx)).toBe('     1\ta\n     2\t\n     3\tb\n     4\t')
     })
 
     it('offset and limit page through the file', async () => {
@@ -83,6 +85,8 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       writeFileSync(filePath, 'alpha\nbeta\n')
       const out = await reader.invoke({ path: filePath, limit: 2 }, ctx)
       expect(out).toBe('     1\talpha\n     2\tbeta')
+      writeFileSync(filePath, 'x\n'.repeat(2000))
+      expect(await reader.invoke({ path: filePath }, ctx)).toMatch(/\n {2}2000\tx$/)
     })
 
     it('empty file reports empty', async () => {
@@ -248,7 +252,13 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
     it('rejects a window exceeding maxBytes', async () => {
       const filePath = join(tmpPath, 'big.txt')
       writeFileSync(filePath, 'x'.repeat(1_048_576 + 1))
-      await expect(reader.invoke({ path: filePath }, ctx)).rejects.toThrow('exceeding the 1048576-byte limit')
+      await expect(reader.invoke({ path: filePath }, ctx)).rejects.toThrow(
+        /^Line 1 of .* exceeding the 1048576-byte limit, so read cannot return/
+      )
+      writeFileSync(filePath, ('x'.repeat(600_000) + '\n').repeat(2))
+      await expect(reader.invoke({ path: filePath }, ctx)).rejects.toThrow(
+        '(2 lines), exceeding the 1048576-byte limit. Reduce `limit`'
+      )
     })
 
     it('rejects an oversize image', async () => {

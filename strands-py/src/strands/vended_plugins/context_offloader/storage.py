@@ -309,6 +309,9 @@ class FileStorage:
                 filename = self._resolve_reference(reference)
             except KeyError:
                 filename = self._resolve_from_path(reference)
+            # Sidecar keys are unvalidated, so the resolved name must be a bare filename.
+            if filename in ("", ".", "..") or "/" in filename or "\\" in filename:
+                raise KeyError(f"Reference not found: {reference}")
             full_path = self._artifact_path(filename)
             try:
                 content = await self._sandbox.read_file(full_path)

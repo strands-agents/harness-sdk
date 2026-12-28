@@ -1,4 +1,4 @@
-import type { ReasoningProviderData, Role, StopReason } from '../types/messages.js'
+import type { ProviderData, ReasoningProviderData, Role, StopReason } from '../types/messages.js'
 import type { JSONSerializable, JSONValue, Serialized } from '../types/json.js'
 import type { Citation, CitationGeneratedContent } from '../types/citations.js'
 import { encodeBase64 } from '../types/media.js'
@@ -414,15 +414,22 @@ export interface ToolUseStart {
    * Must be preserved and sent back to the model for multi-turn tool use.
    */
   reasoningSignature?: string
+
+  /**
+   * Provider-native data for the call, as `ToolUseBlock.providerData` holds it.
+   *
+   * @experimental
+   */
+  providerData?: ProviderData
 }
 
 /**
  * A delta (incremental chunk) of content within a content block.
- * Can be text, tool use input, or reasoning content.
+ * Can be text, tool use input, reasoning content, citations, or a server tool block.
  *
  * This is a discriminated union for type-safe delta handling.
  */
-export type ContentBlockDelta = TextDelta | ToolUseInputDelta | ReasoningContentDelta | CitationsDelta
+export type ContentBlockDelta = TextDelta | ToolUseInputDelta | ReasoningContentDelta | CitationsDelta | ServerToolDelta
 
 /**
  * Text delta within a content block.
@@ -506,6 +513,28 @@ export interface CitationsDelta {
    * The generated content associated with these citations.
    */
   content: CitationGeneratedContent[]
+}
+
+/**
+ * A whole server tool block: a call to a tool the provider's API runs itself, or its result.
+ *
+ * @experimental
+ */
+export interface ServerToolDelta {
+  /**
+   * Discriminator for server tool delta.
+   */
+  type: 'serverToolDelta'
+
+  /**
+   * Names of the tools the block loaded into the model's context; empty when it loaded none.
+   */
+  loadedTools: string[]
+
+  /**
+   * The provider's own content block or output item.
+   */
+  providerData: ProviderData
 }
 
 /**

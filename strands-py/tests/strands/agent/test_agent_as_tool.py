@@ -366,6 +366,31 @@ async def test_stream_resets_to_initial_state_when_preserve_context_false(fake_a
 
 
 @pytest.mark.asyncio
+async def test_stream_resets_system_prompt_when_preserve_context_false():
+    agent = Agent(
+        name="fake_agent",
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    tool = _AgentAsTool(agent, name="fake_agent", description="desc", preserve_context=False)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    agent.stream_async = lambda prompt, **kw: _mock_stream_async(
+        AgentResult(
+            stop_reason="end_turn",
+            message={"role": "assistant", "content": [{"text": "ok"}]},
+            metrics=EventLoopMetrics(),
+            state={},
+        )
+    )
+
+    async for _ in tool.stream({"toolUseId": "tool-123", "name": "fake_agent", "input": {"input": "hello"}}, {}):
+        pass
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
+
+
+@pytest.mark.asyncio
 async def test_stream_resets_on_every_invocation(fake_agent):
     """Each call should reset to the same initial snapshot, not to the previous call's state."""
     fake_agent.messages = [{"role": "user", "content": [{"text": "seed"}]}]

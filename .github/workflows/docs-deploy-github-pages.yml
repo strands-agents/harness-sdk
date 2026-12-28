@@ -3,8 +3,8 @@ name: "Docs: Deploy to GitHub Pages"
 on:
   workflow_dispatch:
     inputs:
-      skip_changelog_check:
-        description: 'Deploy even if a published release has no changelog entry yet'
+      skip_changelog_sync:
+        description: "Deploy without syncing the changelog first (for example while the GitHub API is down)"
         type: boolean
         default: false
       content_ref_overrides:
@@ -13,15 +13,33 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
+
+# One production deploy at a time; a second dispatch waits instead of racing.
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
 
 defaults:
   run:
     working-directory: site
 
 jobs:
-  deploy:
+  # Generate any missing release files and push them to the data/changelog
+  # branch, which the build below fetches. See CHANGELOG-SYNC.md.
+  changelog:
+    if: ${{ !inputs.skip_changelog_sync }}
+    uses: ./.github/workflows/changelog-sync.yml
+    permissions:
+      contents: write
+
+  build:
+    needs: changelog
+    # Runs after a successful sync, or without one when skip_changelog_sync is set.
+    if: ${{ !cancelled() && (needs.changelog.result == 'success' || needs.changelog.result == 'skipped') }}
     runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
@@ -54,27 +72,6 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install
         working-directory: .
-
-      # Releases must ship with their changelog: merge the open
-      # "docs(changelog): sync release notes" PR first (see CHANGELOG-SYNC.md).
-      - name: Check every release has a changelog entry
-        if: ${{ !inputs.skip_changelog_check }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          missing=0 unverified=0
-          for repo in strands-agents/harness-sdk strands-agents/evals strands-agents/box strands-agents/shell; do
-            code=0
-            npm run -s changelog:sync -- --check --source-repo "$repo" || code=$?
-            if [ "$code" = 1 ]; then missing=1; elif [ "$code" != 0 ]; then unverified=1; fi
-          done
-          if [ "$missing" = 1 ]; then
-            echo "::error::Merge the open changelog PR before deploying: https://github.com/strands-agents/harness-sdk/pulls?q=is%3Apr+is%3Aopen+head%3Achangelog%2Fsync"
-          fi
-          if [ "$unverified" = 1 ]; then
-            echo "::error::Could not list releases from GitHub; re-run the deploy, or check skip_changelog_check if the API is down."
-          fi
-          [ "$missing" = 0 ] && [ "$unverified" = 0 ]
 
       - name: Resolve samples revision
         id: samples_snapshot
@@ -111,6 +108,8 @@ jobs:
               return `${id}@${navigation.revision}`
             })
             revisions.push(`samples@${process.env.SAMPLES_REVISION}`)
+            const changelog = JSON.parse(fs.readFileSync(".build/changelog/.source.json", "utf8"))
+            revisions.push(`changelog@${changelog.revision}`)
             process.stdout.write(revisions.join(", "))
           ')"
           echo "snapshot=$content_snapshot" >> "$GITHUB_OUTPUT"
@@ -122,18 +121,24 @@ jobs:
           ln dist/llms.txt dist/latest/llms.txt
           ln dist/llms-full.txt dist/latest/llms-full.txt
 
-      - name: Deploy to gh-pages branch
-        working-directory: .
-        env:
-          CONTENT_SNAPSHOT: ${{ steps.content_snapshot.outputs.snapshot }}
-          SITE_REVISION: ${{ github.sha }}
-        run: |
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git fetch origin gh-pages || true
-          git worktree add gh-pages-deploy origin/gh-pages 2>/dev/null || git worktree add --orphan -b gh-pages gh-pages-deploy
-          rsync -a --delete --exclude='.git' --exclude='CNAME' site/dist/ gh-pages-deploy/
-          cd gh-pages-deploy
-          git add -A
-          git diff --cached --quiet || git commit -m "Deploy to GitHub Pages from $SITE_REVISION ($CONTENT_SNAPSHOT)"
-          git push origin HEAD:gh-pages
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+  # Kept apart from the build so build steps never hold Pages deploy credentials.
+  deploy:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: strands-agents_ubuntu-latest_4-core
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

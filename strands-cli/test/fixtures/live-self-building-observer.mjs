@@ -6,7 +6,6 @@ import { ChatController } from '../../dist/src/ui/chat/controller.js'
 const createSnapshot = ChatController.prototype._createSnapshot
 const generations = new WeakMap()
 let generation = 0
-let lastIdle = ''
 let configuration
 
 ChatController.prototype._createSnapshot = function () {
@@ -14,12 +13,9 @@ ChatController.prototype._createSnapshot = function () {
   if (!generations.has(this)) generations.set(this, ++generation)
   if (snapshot.panel?.kind === 'config') configuration = snapshot.panel.configuration
   if (snapshot.status === 'idle' && !this.busy && (!snapshot.mcpStartup || snapshot.mcpStartup.settled)) {
-    writeFileSync(process.env.STRANDS_CLI_TEST_STATE_PATH, JSON.stringify({ snapshot, configuration }))
-    const idle = `__LIVE_IDLE_${generations.get(this)}_${snapshot.completedTurns.length}__`
-    if (idle !== lastIdle) {
-      lastIdle = idle
-      process.stderr.write(idle)
-    }
+    // Report idle through the state file, because text written to stderr lands on the prompt and hides its hints.
+    const idle = `${generations.get(this)}_${snapshot.completedTurns.length}`
+    writeFileSync(process.env.STRANDS_CLI_TEST_STATE_PATH, JSON.stringify({ snapshot, configuration, idle }))
   }
   return snapshot
 }

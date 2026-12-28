@@ -29,6 +29,7 @@ import shlex
 import threading
 import weakref
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import httpx
@@ -107,8 +108,9 @@ def make_web_fetch(
             this are rejected without buffering the entire body. Defaults to
             5 MiB.
         max_content_chars: Maximum characters of extracted content delivered to
-            the model or analyst. Content exceeding this is truncated with a
-            visible marker. Defaults to 50,000.
+            the model or analyst per call. Longer content is truncated with a
+            marker that reports the total length and the ``offset`` to pass to
+            read the next window. Defaults to 50,000.
         client: Optional ``httpx.AsyncClient`` to use for requests. When
             provided, the tool uses it directly and will not close it.
             When ``None``, a new client is created per request with
@@ -153,47 +155,60 @@ def make_web_fetch(
     analyst_model = model
 
     def fetch_content(url: str, tool_context: ToolContext | None) -> Awaitable[tuple[str, bool]]:
-        return _fetch_content(
-            url, tool_context, max_bytes=max_bytes, max_content_chars=max_content_chars, client=client, sandbox=sandbox
-        )
+        return _fetch_content(url, tool_context, max_bytes=max_bytes, client=client, sandbox=sandbox)
+
+    async def page_window(url: str, tool_context: ToolContext | None, offset: int) -> str:
+        content, binary = await fetch_content(url, tool_context)
+        if binary:
+            return content
+        window = _select_window(content, offset, max_content_chars)
+        return window.append_marker(window.text, with_hint=True)
 
     @tool(name=name, description=resolved_description, context=True)
     async def web_fetch_tool_markdown(
         url: str,
         tool_context: ToolContext | None = None,
+        *,
+        offset: int = 0,
     ) -> str:
         """Fetches an HTTP(S) URL and returns clean markdown.
 
-        Raises ``WebFetchError`` if the request fails or times out.
+        Raises ``WebFetchError`` if the request fails, times out, or ``offset`` is out of range.
 
         Args:
             url: The URL to fetch. Must be ``http://`` or ``https://``.
+            offset: Character offset into the extracted content to start from.
+                Use the value given in a previous result's truncation marker to
+                read the next part of a long page. Defaults to 0.
             tool_context: Framework-injected. Not model-visible. Carries the
                 agent so the tool can read its cancel signal.
         """
-        content, _ = await fetch_content(url, tool_context)
-        return content
+        return await page_window(url, tool_context, offset)
 
     @tool(name=name, description=resolved_description, context=True)
     async def web_fetch_tool_agentic(
         url: str,
         prompt: str = "",
         tool_context: ToolContext | None = None,
+        *,
+        offset: int = 0,
     ) -> str:
         """Fetches an HTTP(S) URL and returns an analyst's answer about it, or the page content for an empty prompt.
 
-        Raises ``WebFetchError`` if the request fails or times out.
+        Raises ``WebFetchError`` if the request fails, times out, or ``offset`` is out of range.
 
         Args:
             url: The URL to fetch. Must be ``http://`` or ``https://``.
             prompt: The question or instruction about the page content. Leave empty to get
                 the page content itself instead of an answer.
+            offset: Character offset into the extracted content to start from.
+                Use the value given in a previous result's truncation marker to
+                ask about the next part of a long page. Defaults to 0.
             tool_context: Framework-injected. Not model-visible. Carries the
                 agent so the tool can read its cancel signal.
         """
         if not prompt.strip():
-            content, _ = await fetch_content(url, tool_context)
-            return content
+            return await page_window(url, tool_context, offset)
 
         # Local import to avoid circular dependency
         from ...agent.agent import Agent
@@ -210,6 +225,7 @@ def make_web_fetch(
         content, binary = await fetch_content(url, tool_context)
         if binary:
             return content
+        window = _select_window(content, offset, max_content_chars)
 
         # Fresh agent per call — no history from one fetch bleeds into the next.
         analyst = Agent(
@@ -217,7 +233,8 @@ def make_web_fetch(
             system_prompt=_ANALYST_PROMPT,
             callback_handler=None,
         )
-        invoke_prompt = f"URL: {url}\n\nRequest: {prompt}\n\n--- Content ---\n{content}"
+        analyst_content = window.append_marker(window.text, with_hint=False)
+        invoke_prompt = f"URL: {url}\n\nRequest: {prompt}\n\n--- Content ---\n{analyst_content}"
         try:
             result = await analyst.invoke_async(
                 invoke_prompt,
@@ -228,7 +245,7 @@ def make_web_fetch(
             )
         except Exception as exc:
             raise WebFetchError(f"Web fetch analyst failed for {url}: {exc}") from exc
-        return str(result)
+        return window.append_marker(str(result), with_hint=True)
 
     return web_fetch_tool_markdown if mode == "markdown" else web_fetch_tool_agentic
 
@@ -245,11 +262,10 @@ async def _fetch_content(
     tool_context: ToolContext | None,
     *,
     max_bytes: int,
-    max_content_chars: int,
     client: httpx.AsyncClient | None,
     sandbox: Sandbox | bool,
 ) -> tuple[str, bool]:
-    """Fetch ``url`` and return ``(content, binary)``: markup as markdown, cut to ``max_content_chars``.
+    """Fetch ``url`` and return ``(content, binary)``, with markup converted to markdown.
 
     For a binary body ``binary`` is ``True`` and ``content`` is a short marker instead of the body.
     """
@@ -272,10 +288,49 @@ async def _fetch_content(
     if binary_marker:
         return binary_marker, True
     is_markup = "html" in content_type.lower() or "xml" in content_type.lower()
-    content = _html_to_markdown(raw) if is_markup else raw
-    if len(content) > max_content_chars:
-        content = content[:max_content_chars] + "\n\n[content truncated]"
-    return content, False
+    return (_html_to_markdown(raw) if is_markup else raw), False
+
+
+@dataclass
+class _ContentWindow:
+    """The slice of extracted content delivered for one call, with its bounds."""
+
+    text: str
+    offset: int
+    end: int
+    total: int
+
+    def append_marker(self, text: str, *, with_hint: bool) -> str:
+        """Append a truncation marker to ``text`` unless the window is the whole content.
+
+        The marker reports the window bounds and total length. With ``with_hint``
+        it also tells the caller how to read the next window, or that this is the end.
+        """
+        if self.offset == 0 and self.end == self.total:
+            return text
+        marker = f"[content truncated: showing characters {self.offset}-{self.end} of {self.total}"
+        if with_hint:
+            hint = f"pass offset={self.end} to read the next window" if self.end < self.total else "end of content"
+            marker += f"; {hint}"
+        return f"{text}\n\n{marker}]"
+
+
+def _select_window(content: str, offset: int, max_content_chars: int) -> _ContentWindow:
+    """Return ``content[offset:offset + max_content_chars]`` with its bounds.
+
+    Raises:
+        WebFetchError: When ``offset`` is negative or past the end of the content.
+    """
+    total = len(content)
+    if offset < 0:
+        raise WebFetchError(f"offset must be non-negative, got {offset}")
+    if offset > 0 and offset >= total:
+        raise WebFetchError(
+            f"offset {offset} is past the end of the content ({total} characters); "
+            f"omit offset or pass a value below {total}"
+        )
+    end = min(offset + max_content_chars, total)
+    return _ContentWindow(text=content[offset:end], offset=offset, end=end, total=total)
 
 
 async def _fetch_once(

@@ -573,6 +573,113 @@ async def test_structured_output_unsupported_model(litellm_acompletion, model, t
     assert tru_result == exp_result
 
 
+def _response_schema_response(content):
+    choice = unittest.mock.Mock()
+    choice.message.content = content
+    return unittest.mock.Mock(choices=[choice])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(
+    litellm_acompletion, model, test_output_model_cls, alist, caplog, content, document_count
+):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    litellm_acompletion.return_value = _response_schema_response(content)
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        with caplog.at_level("WARNING", logger="strands.models.litellm"):
+            events = await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert events[-1] == {"output": test_output_model_cls(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | LiteLLM returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+        pytest.param('{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000, id="deeply-nested"),
+        pytest.param('{"name":"John","age":30}\n' + "1" * 4301, id="int-too-long"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(litellm_acompletion, model, test_output_model_cls, content):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    litellm_acompletion.return_value = _response_schema_response(content)
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model: Extra data") as raised:
+            await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_deeply_nested_document_raises(litellm_acompletion, model, test_output_model_cls):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    litellm_acompletion.return_value = _response_schema_response('[[{"name":"John","age":30}]]')
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        # the depth at which json.loads overflows depends on the platform's stack size
+        with unittest.mock.patch.object(json, "loads", side_effect=RecursionError):
+            with pytest.raises(ValueError, match="Failed to parse or load content into model") as raised:
+                await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_document_too_deep_to_compare_raises(
+    litellm_acompletion, model, test_output_model_cls
+):
+    class TooDeep(dict):
+        def __eq__(self, other):
+            raise RecursionError
+
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    litellm_acompletion.return_value = _response_schema_response('{"name":"John","age":30}\n{"name":"John","age":30}')
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        # json.loads calls raw_decode once, then the helper decodes each of the two copies
+        with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24)] * 3):
+            with pytest.raises(ValueError, match="Failed to parse or load content into model: Extra data") as raised:
+                await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(
+    litellm_acompletion, model, test_output_model_cls, caplog
+):
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+    document = '{"name":"John","age":"thirty"}'
+    litellm_acompletion.return_value = _response_schema_response(f"{document}\n{document}")
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
+        with caplog.at_level("WARNING", logger="strands.models.litellm"):
+            with pytest.raises(
+                ValueError, match="Failed to parse or load content into model: 1 validation error"
+            ) as raised:
+                await anext(model.structured_output(test_output_model_cls, messages))
+
+    with pytest.raises(pydantic.ValidationError) as expected:
+        test_output_model_cls(**json.loads(document))
+    assert raised.value.__cause__.errors() == expected.value.errors()
+    assert caplog.records == []
+
+
 def test_config_validation_warns_on_unknown_keys(litellm_acompletion, captured_warnings):
     """Test that unknown config keys emit a warning."""
     LiteLLMModel(client_args={"api_key": "test"}, model_id="test-model", invalid_param="test")
@@ -1443,11 +1550,14 @@ def read_tool_spec():
     [
         ("anthropic/claude-haiku-4-5", True, {"type": "ephemeral"}),
         ("anthropic/claude-haiku-4-5", "1h", {"type": "ephemeral", "ttl": "1h"}),
-        ("anthropic/claude-haiku-4-5", None, None),
+        ("anthropic/claude-haiku-4-5", None, {"type": "ephemeral"}),
+        ("anthropic/claude-haiku-4-5", False, None),
         ("openai/gpt-6-luna", True, None),
     ],
 )
-def test_format_request_marks_the_last_tool_when_tools_ttl_asks(model_id, tools_ttl, exp_cache_control, read_tool_spec):
+def test_format_request_marks_the_last_tool_unless_tools_ttl_is_false(
+    model_id, tools_ttl, exp_cache_control, read_tool_spec
+):
     model = LiteLLMModel(model_id=model_id, cache_config=CacheConfig(tools_ttl=tools_ttl))
 
     request = model.format_request([{"role": "user", "content": [{"text": "hi"}]}], [read_tool_spec])
@@ -1455,7 +1565,25 @@ def test_format_request_marks_the_last_tool_when_tools_ttl_asks(model_id, tools_
     assert request["tools"][-1].get("cache_control") == exp_cache_control
 
 
-def test_format_request_keeps_cache_points_within_the_limit_keeping_the_first_and_the_last():
+def test_format_request_silently_drops_the_default_tools_point_over_the_limit(read_tool_spec):
+    model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig())
+    point = {"cachePoint": {"type": "default"}}
+    system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "q"}]}],
+            [read_tool_spec],
+            system_prompt_content=system_prompt_content,
+        )
+
+    assert "cache_control" not in request["tools"][-1]
+    assert [part.get("cache_control") is not None for part in request["messages"][0]["content"]] == [True] * 3
+
+
+def test_format_request_keeps_cache_points_within_the_limit_dropping_the_earliest():
+    """The last system point caches the whole system prompt, so the earlier ones go first."""
     model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig())
     point = {"cachePoint": {"type": "default"}}
     system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
@@ -1469,15 +1597,52 @@ def test_format_request_keeps_cache_points_within_the_limit_keeping_the_first_an
         {
             "role": "system",
             "content": [
-                {"type": "text", "text": "a", **marked},
+                {"type": "text", "text": "a"},
                 {"type": "text", "text": "b", **marked},
                 {"type": "text", "text": "c", **marked},
-                {"type": "text", "text": "d"},
+                {"type": "text", "text": "d", **marked},
             ],
         },
         {"role": "user", "content": [{"text": "q", "type": "text", **marked}]},
     ]
     assert tru_messages == exp_messages
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit():
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the earliest system points go."""
+    model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
+    tool_spec = {"name": "calc", "description": "Calculator", "inputSchema": {"json": {"type": "object"}}}
+
+    request = model.format_request(
+        [{"role": "user", "content": [{"text": "q"}, point]}],
+        tool_specs=[tool_spec],
+        system_prompt_content=system_prompt_content,
+    )
+
+    assert request["tools"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert ["cache_control" in part for part in request["messages"][0]["content"]] == [False, False, True, True]
+    assert "cache_control" in request["messages"][1]["content"][-1]
+
+
+def test_limit_cache_points_does_not_count_a_null_cache_control_as_a_cache_point():
+    from strands.models.litellm import _limit_cache_points
+
+    marked = {"cache_control": {"type": "ephemeral"}}
+    request = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": str(index), **marked}]} for index in range(4)
+        ]
+    }
+    request["messages"][-1]["content"].append({"type": "text", "text": "x", "cache_control": None})
+
+    _limit_cache_points(request)
+
+    assert [part.get("cache_control") for m in request["messages"] for part in m["content"]] == [
+        *[{"type": "ephemeral"}] * 4,
+        None,
+    ]
 
 
 def test_format_request_drops_message_cache_points_for_a_backend_without_them():

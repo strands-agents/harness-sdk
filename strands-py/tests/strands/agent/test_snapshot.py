@@ -135,7 +135,9 @@ def test_snapshot_structural_invariants(messages, state_dict, system_prompt):
     assert isinstance(snapshot.app_data, dict)
     for field in ("messages", "state", "conversation_manager_state", "interrupt_state", "model_state"):
         assert field in snapshot.data
-    assert "system_prompt" not in snapshot.data
+    assert "system_prompt" not in snapshot.data, (
+        "session preset leaves out system_prompt on purpose (docs/DIVERGENCES.md)"
+    )
 
 
 _APP_DATA_CASES = [
@@ -640,3 +642,17 @@ def test_model_state_round_trip():
     fresh_agent.load_snapshot(snapshot)
 
     assert fresh_agent._model_state == {"response_id": "resp_xyz", "extra": 42}
+
+
+def test_load_snapshot_keeps_a_content_block_of_an_unrecognized_type(caplog):
+    """A newer SDK version's block loads, stays in history, and is captured again unchanged (#6052)."""
+    messages = [{"role": "user", "content": [{"text": "hi"}, {"futureBlock": {"id": "1"}}]}]
+    snapshot = _make_agent(messages=messages).take_snapshot(preset="session")
+
+    fresh_agent = _make_agent()
+    with caplog.at_level("WARNING", logger="strands.types.content"):
+        fresh_agent.load_snapshot(snapshot)
+
+    assert fresh_agent.messages == messages
+    assert fresh_agent.take_snapshot(preset="session").data["messages"] == messages
+    assert "block_keys=<futureBlock>" in caplog.text

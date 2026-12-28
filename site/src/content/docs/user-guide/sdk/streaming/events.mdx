@@ -27,7 +27,7 @@ them over the wire.
 
 - **`init_event_loop`**: True at the start of agent invocation initializing
 - **`start_event_loop`**: True when the event loop is starting
-- **`event_loop_throttled_delay`**: Delay, in seconds, that the agent loop waited before retrying a model call after a retryable failure (by default only throttling, see [Retry Strategies](../agents/retry-strategies.md))
+- **`event_loop_throttled_delay`**: Delay, in seconds, that the agent loop waited before retrying a model call after a retryable failure (by default throttling and network failures, see [Retry Strategies](../agents/retry-strategies.md))
 - **`message`**: Present when a new message is created
 - **`event`**: Raw event from the model stream
 - **`force_stop`**: True if the event loop was forced to stop

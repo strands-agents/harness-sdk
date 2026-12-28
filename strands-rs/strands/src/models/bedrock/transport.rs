@@ -109,7 +109,12 @@ impl BedrockError {
                     service_error.message().unwrap_or(&message),
                 )
             }
-            SdkError::TimeoutError(_) | SdkError::DispatchFailure(_) | SdkError::ResponseError(_) => {
+            SdkError::TimeoutError(_) | SdkError::ResponseError(_) => Self::network(message),
+            // Retries what the AWS SDK classifies as transient; a credentials failure is also a
+            // dispatch failure, and retrying it replaces the real cause with a follow-up error.
+            SdkError::DispatchFailure(failure)
+                if failure.is_io() || failure.is_timeout() || failure.as_other().is_some() =>
+            {
                 Self::network(message)
             }
             _ => Self {

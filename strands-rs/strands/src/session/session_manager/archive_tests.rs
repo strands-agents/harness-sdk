@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::Agent;
 use crate::context_manager::{ArchiveConfig, ContextManager, ContextManagerConfig, ContextManagerStrategy};
-use crate::storage::InMemoryStorage;
+use crate::storage::{InMemoryStorage, LocalFileStorage};
 use crate::test_support::record_logs;
 use crate::testing::MockModel;
 
@@ -60,15 +60,10 @@ fn agent() -> LocalAgent {
 }
 
 /// An agent whose context manager has `archive`.
-fn agent_with_archive(archive: &Archive, durable: bool) -> LocalAgent {
+fn agent_with_archive(archive: &Archive) -> LocalAgent {
     let mut agent = agent();
-    agent.set_context_manager(Some(
-        ContextManager::with_test_archive(archive.clone(), durable).unwrap(),
-    ));
-    agent.set_context_archive(Some(AgentArchive {
-        archive: archive.clone(),
-        durable,
-    }));
+    agent.set_context_manager(Some(ContextManager::with_test_archive(archive.clone()).unwrap()));
+    agent.set_context_archive(Some(archive.clone()));
     agent
 }
 
@@ -107,7 +102,7 @@ async fn includes_archive_data_in_the_snapshot() {
         .await
         .unwrap();
     manager
-        .save_snapshot(&agent_with_archive(&archive, false), true)
+        .save_snapshot(&agent_with_archive(&archive), true)
         .await
         .unwrap();
     let snapshot = snapshots.latest().await.unwrap();
@@ -130,7 +125,7 @@ async fn omits_archive_key_when_archive_is_empty() {
     let archive = archive_on(Arc::new(InMemoryStorage::new()), "agent");
     snapshots
         .manager()
-        .save_snapshot(&agent_with_archive(&archive, false), true)
+        .save_snapshot(&agent_with_archive(&archive), true)
         .await
         .unwrap();
     assert!(!snapshots.latest().await.unwrap().data.contains_key("archive"));
@@ -139,19 +134,20 @@ async fn omits_archive_key_when_archive_is_empty() {
 #[tokio::test]
 async fn writes_external_ref_when_storage_is_durable() {
     let snapshots = Snapshots::new();
-    let archive = archive_on(Arc::new(InMemoryStorage::new()), "agent");
+    let dir = tempfile::tempdir().unwrap();
+    let archive = archive_on(Arc::new(LocalFileStorage::new(dir.path())), "agent");
     archive
         .store("tool-1", 0, &bytes(&json!({"text": "hello"})))
         .await
         .unwrap();
     snapshots
         .manager()
-        .save_snapshot(&agent_with_archive(&archive, true), true)
+        .save_snapshot(&agent_with_archive(&archive), true)
         .await
         .unwrap();
     assert_eq!(
         snapshots.latest().await.unwrap().data["archive"],
-        json!({"location": "external", "storageType": "InMemoryStorage"})
+        json!({"location": "external", "storageType": "LocalFileStorage"})
     );
 }
 
@@ -173,7 +169,7 @@ async fn includes_archive_data_in_immutable_snapshots_from_the_trigger() {
         .store("tool-1", 0, &bytes(&json!({"text": "hello"})))
         .await
         .unwrap();
-    let mut target = agent_with_archive(&archive, false);
+    let mut target = agent_with_archive(&archive);
     manager.init_agent(&mut target).await.unwrap();
     let hooks = target.hooks().clone();
     let mut event = AfterInvocationEvent::new(&mut target, crate::agent::InvocationState::new());
@@ -216,12 +212,12 @@ async fn restores_archive_data_from_snapshot() {
         .await
         .unwrap();
     manager
-        .save_snapshot(&agent_with_archive(&archive, false), true)
+        .save_snapshot(&agent_with_archive(&archive), true)
         .await
         .unwrap();
 
     let fresh_archive = archive_on(Arc::new(InMemoryStorage::new()), "agent");
-    let mut fresh = agent_with_archive(&fresh_archive, false);
+    let mut fresh = agent_with_archive(&fresh_archive);
     assert!(manager.restore_snapshot(&mut fresh, None).await.unwrap());
     assert_eq!(
         fresh_archive.retrieve("tool-1_0").await.unwrap(),
@@ -240,7 +236,7 @@ async fn skips_archive_restore_when_location_is_external() {
         .store_latest(&test_snapshot(Some(json!({"location": "external"}))))
         .await;
     let archive = archive_on(Arc::new(InMemoryStorage::new()), "agent");
-    let mut target = agent_with_archive(&archive, false);
+    let mut target = agent_with_archive(&archive);
     assert!(snapshots.manager().restore_snapshot(&mut target, None).await.unwrap());
     assert!(archive.list("").await.unwrap().is_empty());
 }
@@ -255,7 +251,7 @@ async fn warns_when_archive_storage_type_changed_since_snapshot() {
         )))
         .await;
     let archive = archive_on(Arc::new(InMemoryStorage::new()), "agent");
-    let mut target = agent_with_archive(&archive, false);
+    let mut target = agent_with_archive(&archive);
     snapshots.manager().restore_snapshot(&mut target, None).await.unwrap();
     assert!(logs.text().contains(
         "session_id=<test-session>, snapshot_storage=<S3Storage>, current_storage=<InMemoryStorage> | archive storage type changed since snapshot was created, archive data may be inaccessible"
@@ -267,14 +263,14 @@ async fn handles_snapshot_without_archive_data() {
     let snapshots = Snapshots::new();
     snapshots.store_latest(&test_snapshot(None)).await;
     let archive = archive_on(Arc::new(InMemoryStorage::new()), "agent");
-    let mut target = agent_with_archive(&archive, false);
+    let mut target = agent_with_archive(&archive);
     assert!(snapshots.manager().restore_snapshot(&mut target, None).await.unwrap());
 }
 
 // --- deleteSession ------------------------------------------------------------------------------
 
 async fn attached(manager: &SessionManager, storage: Arc<dyn Storage>, archive: &Archive) {
-    let mut target = agent_with_archive(archive, false);
+    let mut target = agent_with_archive(archive);
     target.set_storage(Some(storage));
     manager.init_agent(&mut target).await.unwrap();
 }

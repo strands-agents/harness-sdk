@@ -297,7 +297,9 @@ const title = `${page.name} | Strands Agents`
     line-height: 1.55;
   }
 
-  .product-overview__copy :global(.language-toggle) {
+  /* :not([hidden]) matches LanguageToggle's own pill rule, so this wins on specificity whatever order
+     the two stylesheets load in. */
+  .product-overview__copy :global(.language-toggle:not([hidden])) {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;

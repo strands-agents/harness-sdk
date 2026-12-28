@@ -170,6 +170,7 @@ pub mod hooks;
 pub mod injection;
 pub mod interrupt;
 pub mod interventions;
+mod js;
 mod logging;
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -209,10 +210,10 @@ pub use conversation_manager::{
     SummarizingConversationManagerConfig,
 };
 pub use error::{
-    BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, Error, JsonValidationError, MaxTokensError,
-    ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError, SandboxIsADirectoryError,
-    SandboxPathNotFoundError, SandboxPermissionError, SandboxTimeoutError, SessionError, StorageError,
-    StructuredOutputError, ToolNotFoundError, ToolValidationError,
+    BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, EmptyToolUseError, Error, JsonValidationError,
+    MaxTokensError, ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError,
+    SandboxIsADirectoryError, SandboxPathNotFoundError, SandboxPermissionError, SandboxTimeoutError, SessionError,
+    StorageError, StructuredOutputError, ToolNotFoundError, ToolValidationError,
 };
 pub use hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,
@@ -267,6 +268,7 @@ pub use retry::{
     BackoffContext, BackoffStrategy, ConstantBackoff, ConstantBackoffOptions, DefaultModelRetryStrategy,
     DefaultModelRetryStrategyOptions, ExponentialBackoff, ExponentialBackoffOptions, IsRetryable, JitterKind,
     LinearBackoff, LinearBackoffOptions, ModelRetryContext, ModelRetryStrategy, RetryDecision, RetryStrategy,
+    ShouldBackoff,
 };
 pub use sandbox::{
     ExecuteOptions, ExecutionResult, ExecutionStream, ExecutionStreamItem, FileInfo, OutputFile, PosixShellSandbox,

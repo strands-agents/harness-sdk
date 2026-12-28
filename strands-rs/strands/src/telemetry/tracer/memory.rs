@@ -16,9 +16,13 @@ use crate::memory::MemoryEntry;
 use crate::telemetry::span::{Attributes, SpanError, add_event, end_span, exports, start_span};
 use crate::telemetry::types::AttributeValue;
 
+/// A span with an empty field per attribute, or a disabled span when telemetry is `$disabled`, so
+/// the caller's span stays current.
 macro_rules! memory_span {
-    ($root:expr, $name:literal $(, $field:literal)* $(,)?) => {
-        if $root {
+    ($disabled:expr, $root:expr, $name:literal $(, $field:literal)* $(,)?) => {
+        if $disabled {
+            Span::none()
+        } else if $root {
             tracing::info_span!(
                 target: TARGET, parent: None, $name,
                 "otel.status_code" = Empty, "otel.status_description" = Empty,
@@ -150,6 +154,7 @@ impl Tracer {
     /// content at the exporter or processor when that matters.
     pub(crate) fn start_memory_search_span(&self, options: StartMemorySearchSpanOptions<'_>) -> MemorySpan {
         let span = memory_span!(
+            self.settings.disabled,
             false,
             "memory.search",
             "memory.store.names",
@@ -189,6 +194,7 @@ impl Tracer {
     /// with the content as a `memory.content` event.
     pub(crate) fn start_memory_add_span(&self, options: StartMemoryAddSpanOptions<'_>) -> MemorySpan {
         let span = memory_span!(
+            self.settings.disabled,
             options.force_root,
             "memory.add",
             "memory.store.names",
@@ -215,6 +221,7 @@ impl Tracer {
     /// Starts a `memory.inject` span under the current span.
     pub(crate) fn start_memory_inject_span(&self, options: StartMemoryInjectSpanOptions) -> MemorySpan {
         let span = memory_span!(
+            self.settings.disabled,
             false,
             "memory.inject",
             "memory.max_entries",
@@ -253,6 +260,7 @@ impl Tracer {
     /// that do not show links.
     pub(crate) fn start_memory_extract_span(&self, options: StartMemoryExtractSpanOptions<'_>) -> MemorySpan {
         let span = memory_span!(
+            self.settings.disabled,
             true,
             "memory.extract",
             "memory.store.name",

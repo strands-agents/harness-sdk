@@ -20,6 +20,10 @@ const fallback = announcement?.expires ? latestPostBanner(posts) : undefined;
 const isExternal = announcement && /^https?:\/\//.test(announcement.href);
 const href = announcement && (isExternal ? announcement.href : pathWithBase(announcement.href));
 const fallbackHref = fallback && pathWithBase(fallback.href);
+// Changes when the announcement does, so a new one starts fully in view.
+const announcementKey =
+  announcement &&
+  [announcement.title, ...(announcement.links?.map((link) => link.href) ?? [announcement.href])].join(' ');
 const linkIsExternal = (target: string) => /^https?:\/\//.test(target);
 const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWithBase(target));
 ---
@@ -27,7 +31,7 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
 {
   announcement && (
     <>
-      <aside class="announcement print:hidden" aria-label="Announcement" data-expires={announcement.expires}>
+      <aside class="announcement print:hidden" aria-label="Announcement" data-expires={announcement.expires} data-key={announcementKey}>
         {announcement.links ? (
           <div class="announcement__links" role="group" aria-label={announcement.title}>
             {announcement.links.map((link, i) => (
@@ -71,6 +75,42 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
           )
         }
       </aside>
+      {/* Inline so the next page opens with the banner scrolled as far out of
+          view as it was when the reader left the last one, before first paint.
+          Without it, every link click brings the banner back and pushes the
+          header and content down. */}
+      <script is:inline>
+        {
+          const banner = document.currentScript.previousElementSibling
+          const storageKey = 'strands-announcement-scroll'
+          const key = banner.dataset.key
+          const nav = performance.getEntriesByType('navigation')[0]
+          let saved
+          try {
+            saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
+          } catch {}
+          // Back, forward and reload restore their own scroll; #anchors scroll to the anchor.
+          if (saved?.key === key && saved.hidden > 0 && nav?.type === 'navigate' && !location.hash) {
+            const hidden = Math.min(saved.hidden, banner.offsetHeight)
+            // A page shorter than the viewport could not scroll the banner away.
+            document.documentElement.style.minHeight = `calc(100vh + ${hidden}px)`
+            scrollTo(0, hidden)
+          }
+          let last
+          const save = () => {
+            const hidden = Math.round(Math.min(Math.max(-banner.getBoundingClientRect().top, 0), banner.offsetHeight))
+            if (hidden === last) return
+            last = hidden
+            // Back at the top, so a short page no longer needs the extra height.
+            if (hidden === 0) document.documentElement.style.minHeight = ''
+            try {
+              sessionStorage.setItem(storageKey, JSON.stringify({ key, hidden }))
+            } catch {}
+          }
+          save()
+          addEventListener('scroll', save, { passive: true })
+        }
+      </script>
     </>
   )
 }

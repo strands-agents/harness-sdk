@@ -72,6 +72,20 @@ def test_agent_adapter_treats_an_answer_as_success(stop_reason):
     assert AGENT_ADAPTER.classify(Mock(), Mock(stop_reason=stop_reason, __str__=lambda self: "answer")) is None
 
 
+def test_agent_adapter_restores_system_prompt():
+    child = Agent(
+        model=MockedModelProvider([]),
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    snapshot = AGENT_ADAPTER.take_snapshot(child)
+
+    child.system_prompt = [*child.system_prompt_content, {"text": "injected"}]
+    AGENT_ADAPTER.restore(child, snapshot)
+
+    assert child.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
+
+
 def test_multiagent_adapter_round_trips_orchestrator_state():
     source = Mock(id="swarm")
     source.serialize_state.return_value = {"status": "interrupted"}

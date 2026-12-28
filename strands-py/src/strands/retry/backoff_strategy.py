@@ -33,9 +33,10 @@ class BackoffContext:
     be removed or repurposed.
 
     Attributes:
-        attempt: 1-based count of the failures the retry strategy has retried, including the one that just
-            failed. Retries requested by other hooks do not advance it.
-        elapsed: Seconds elapsed since the first retryable failure in the current retry budget.
+        attempt: 1-based count of the failures the retry strategy has retried with backoff, including the one that
+            just failed. Retries requested by other hooks, and retries of exceptions whose ``should_backoff`` is
+            False, do not advance it.
+        elapsed: Seconds elapsed since the first failure retried with backoff in the current retry budget.
         last_delay: Previously computed delay in seconds. None before the first retry.
     """
 

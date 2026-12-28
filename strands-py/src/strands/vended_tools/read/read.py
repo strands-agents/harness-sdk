@@ -188,6 +188,11 @@ def make_read(
 
         window_text = "\n".join(window)
         window_bytes = len(window_text.encode("utf-8"))
+        if window_bytes > max_bytes and len(window) == 1:
+            raise ValueError(
+                f"Line {start + 1} of {path} is {window_bytes} bytes, exceeding the {max_bytes}-byte limit, so "
+                f"read cannot return it. If a shell tool is available, use it to read part of the line."
+            )
         if window_bytes > max_bytes:
             raise ValueError(
                 f"Read window from {path} is {window_bytes} bytes ({len(window)} lines), exceeding the "

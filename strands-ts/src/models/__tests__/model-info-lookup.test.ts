@@ -102,7 +102,13 @@ describe('shared model info data', () => {
       },
       limits: { contextWindow: 1_000_000, maxOutputTokens: 128_000 },
     })
-    for (const modelId of ['anthropic.claude-opus-5-5', 'global.anthropic.claude-fable-5-2', 'claude-mythos-5-2']) {
+    for (const modelId of [
+      'anthropic.claude-opus-5-5',
+      'global.anthropic.claude-fable-5-2',
+      'claude-mythos-5-2',
+      'global.anthropic.claude-opus-5-6',
+      'global.anthropic.claude-sonnet-5-6',
+    ]) {
       expect(lookupModelInfo(modelId)).toEqual({
         capabilities: {
           promptCaching: 'cachePoints',

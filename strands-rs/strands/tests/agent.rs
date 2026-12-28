@@ -16,7 +16,9 @@ use common::{MockTool, collect, text_model, tool_use_turn, types};
 use futures::StreamExt;
 use serde_json::json;
 use strands::context_manager::ContextManagerStrategy;
-use strands::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent};
+use strands::hooks::{
+    AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolCallEvent, BeforeToolsEvent, InterruptEvent,
+};
 use strands::models::{BaseModelConfig, BoxStream, CountTokensOptions, ModelRequest};
 use strands::storage::{InMemoryStorage, Storage};
 use strands::testing::{MockModel, MockTurn};
@@ -322,6 +324,107 @@ mod invoke {
     }
 
     #[tokio::test]
+    async fn rejects_a_tool_use_block_in_a_user_prompt_without_breaking_later_calls() {
+        let tool_use = json!({"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}});
+        let prompts: Vec<InvokeArgs> = vec![
+            blocks(json!([tool_use])).into(),
+            vec![message(json!({"role": "user", "content": [tool_use]}))].into(),
+        ];
+        for prompt in prompts {
+            let calls = Arc::new(Mutex::new(0));
+            let model = text_model(&["world!"]);
+            let history = vec![
+                message(json!({"role": "user", "content": [{"text": "earlier"}]})),
+                message(
+                    json!({"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]}),
+                ),
+            ];
+            let mut agent = Agent::builder()
+                .model(model.clone())
+                .tools([counting_tool("probe", &calls)])
+                .messages(history.clone())
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let error = agent.invoke(prompt).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "User messages cannot contain 'toolUse' content blocks."
+            );
+            assert_eq!(*calls.lock().unwrap(), 0);
+            assert!(model.requests().is_empty());
+            assert_eq!(agent.messages(), &history[..]);
+            assert_eq!(agent.invoke("hello").await.unwrap().to_string(), "world!");
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_run_or_repair_a_preseeded_user_tool_use() {
+        let prompts: Vec<InvokeArgs> = vec![Vec::<ContentBlock>::new().into(), "hello".into()];
+        for prompt in prompts {
+            let calls = Arc::new(Mutex::new(0));
+            let model = text_model(&["from-model"]);
+            let mut agent = Agent::builder()
+                .model(model.clone())
+                .tools([counting_tool("probe", &calls)])
+                .messages(vec![message(
+                    json!({"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}),
+                )])
+                .printer(false)
+                .build()
+                .unwrap();
+
+            let result = agent.invoke(prompt).await.unwrap();
+
+            assert_eq!(result.to_string(), "from-model");
+            assert_eq!(model.requests().len(), 1);
+            assert_eq!(*calls.lock().unwrap(), 0);
+            assert!(
+                !agent
+                    .messages()
+                    .iter()
+                    .flat_map(|message| &message.content)
+                    .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_assistant_tool_use_paired_with_a_user_tool_result_in_prompt_history() {
+        let calls = Arc::new(Mutex::new(0));
+        let model = text_model(&["continued"]);
+        let mut agent = agent_with_tools(model.clone(), [counting_tool("probe", &calls)]);
+
+        let result = agent
+            .invoke(vec![
+                message(json!({"role": "user", "content": [{"text": "earlier"}]})),
+                message(json!({"role": "assistant", "content": [{"toolUse": {"toolUseId": "h1", "name": "probe", "input": {}}}]})),
+                message(json!({"role": "user", "content": [{"toolResult": {"toolUseId": "h1", "status": "success", "content": [{"text": "1"}]}}]})),
+                message(json!({"role": "user", "content": [{"text": "now summarize"}]})),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(result.to_string(), "continued");
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(*calls.lock().unwrap(), 0);
+    }
+
+    fn counting_tool(name: &str, calls: &Arc<Mutex<u32>>) -> MockTool {
+        let calls = Arc::clone(calls);
+        MockTool::new(name, move |context| {
+            *calls.lock().unwrap() += 1;
+            ToolResultBlock::success(
+                context.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("ran")],
+            )
+            .into()
+        })
+    }
+
+    #[tokio::test]
     async fn accepts_a_prompt_with_some_non_blank_content() {
         let prompts = [
             blocks(json!([{"text": "hello"}, {"text": ""}])),
@@ -388,7 +491,8 @@ mod invoke {
         assert!(matches!(error, Error::MaxTokens(_)));
         let metrics = agent.metrics();
         assert_eq!(metrics.cycle_count, 2);
-        assert_eq!(metrics.accumulated_usage, Usage::new(100, 50, 150));
+        // The second turn fails with `Error::MaxTokens` after streaming its usage, which still counts.
+        assert_eq!(metrics.accumulated_usage, Usage::new(180, 70, 250));
         let tool = metrics.tool("testTool").unwrap();
         assert_eq!((tool.call_count, tool.success_count, tool.error_count), (1, 1, 0));
         assert_eq!(metrics.tool_metrics.len(), 1);
@@ -456,19 +560,182 @@ mod invoke {
 
     #[tokio::test]
     async fn fires_after_tools_event_when_a_mid_stream_hook_throws() {
-        // A model turn that reports tool use without tool use blocks fails inside the batch,
-        // after BeforeToolsEvent, as a throwing per-tool hook does.
-        let model = MockModel::new().with_turn(MockTurn::text("no tools").with_stop_reason(StopReason::ToolUse));
-        let mut agent = agent(model);
+        // Two per-tool hooks raising interrupts with one name fail inside the batch, after
+        // BeforeToolsEvent, as a throwing per-tool hook does.
+        let model = MockModel::new()
+            .with_turn(tool_use_turn("testTool", "tool-1", json!({})))
+            .with_turn("Done");
+        let mut agent = agent_with_tools(model, [ok_tool("testTool", "ok")]);
+        for _ in 0..2 {
+            agent.add_hook(|event: &mut BeforeToolCallEvent| {
+                let _ = event.interrupt("same");
+            });
+        }
         let fired = Arc::new(Mutex::new(0));
         let counter = fired.clone();
         agent.add_hook(move |_: &mut AfterToolsEvent<'_>| *counter.lock().unwrap() += 1);
         let error = agent.invoke("Test").await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Model indicated toolUse but no tool use blocks found in message"
-        );
+        assert_eq!(error.to_string(), "interrupt_names=<same> | duplicate interrupt names");
         assert_eq!(*fired.lock().unwrap(), 1);
+    }
+}
+
+mod max_tokens_recovery {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use strands::hooks::{AfterModelCallEvent, MessageAddedEvent};
+
+    use super::*;
+
+    fn truncated(name: &str) -> ContentBlock {
+        ContentBlock::text(format!(
+            "The selected tool {name}'s tool use was incomplete due to maximum token limits being reached."
+        ))
+    }
+
+    fn roles_and_content(agent: &Agent) -> Vec<(Role, Vec<ContentBlock>)> {
+        agent
+            .messages()
+            .iter()
+            .map(|message| (message.role, message.content.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn adds_the_recovered_partial_message_to_history_and_continues_on_the_next_invocation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let tool = MockTool::new("story_tool", move |context| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            ToolResultBlock::success(
+                context.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("unexpected")],
+            )
+            .into()
+        });
+        let model = MockModel::new()
+            .with_turn(
+                MockTurn::content([
+                    ContentBlock::text("Here is a story"),
+                    ContentBlock::ToolUse(ToolUseBlock::new("story_tool", "tool-1", json!({"story": "Once"}))),
+                ])
+                .with_stop_reason(StopReason::MaxTokens),
+            )
+            .with_turn("6");
+        let mut agent = agent_with_tools(model, [tool]);
+        let added = Arc::new(Mutex::new(Vec::new()));
+        let sink = added.clone();
+        agent.add_hook(move |event: &mut MessageAddedEvent<'_>| {
+            sink.lock().unwrap().push(event.message().clone());
+        });
+
+        let error = agent.invoke("Tell me a story!").await.unwrap_err();
+
+        assert!(matches!(error, Error::MaxTokens(_)), "{error}");
+        let recovered = vec![ContentBlock::text("Here is a story"), truncated("story_tool")];
+        assert_eq!(
+            roles_and_content(&agent),
+            [
+                (Role::User, vec![ContentBlock::text("Tell me a story!")]),
+                (Role::Assistant, recovered.clone()),
+            ]
+        );
+        assert_eq!(added.lock().unwrap().last(), Some(&agent.messages()[1]));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let result = agent.invoke("What is 3+3").await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(
+            roles_and_content(&agent),
+            [
+                (Role::User, vec![ContentBlock::text("Tell me a story!")]),
+                (Role::Assistant, recovered),
+                (Role::User, vec![ContentBlock::text("What is 3+3")]),
+                (Role::Assistant, vec![ContentBlock::text("6")]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn replaces_every_tool_use_keeps_metadata_and_leaves_partial_message_unmodified() {
+        let usage = Usage::new(10, 100, 110);
+        let tool_uses = vec![
+            ContentBlock::ToolUse(ToolUseBlock::new("story_tool", "tool-1", json!({}))),
+            ContentBlock::ToolUse(ToolUseBlock::new("", "tool-2", json!({}))),
+        ];
+        let model = MockModel::new().with_turn(
+            MockTurn::content(tool_uses.clone())
+                .with_stop_reason(StopReason::MaxTokens)
+                .with_usage(usage),
+        );
+        let mut agent = agent(model);
+
+        let error = agent.invoke("Tell me a story!").await.unwrap_err();
+
+        let Error::MaxTokens(error) = error else {
+            panic!("expected MaxTokensError, got {error}");
+        };
+        let stored = &agent.messages()[1];
+        assert_eq!(stored.role, Role::Assistant);
+        assert_eq!(stored.content, [truncated("story_tool"), truncated("<unknown>")]);
+        let expected = with_usage_metadata(Message::new(Role::Assistant, vec![]), usage).metadata;
+        assert_eq!(stored.metadata, expected);
+        assert_eq!(stored.tracking_id(), error.partial_message.tracking_id());
+        assert_eq!(error.partial_message.content, tool_uses);
+    }
+
+    #[tokio::test]
+    async fn does_not_add_an_empty_partial_message_to_history() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::content(Vec::<ContentBlock>::new()).with_stop_reason(StopReason::MaxTokens));
+        let mut agent = agent(model);
+
+        let error = agent.invoke("Test").await.unwrap_err();
+
+        assert!(matches!(error, Error::MaxTokens(_)), "{error}");
+        assert_eq!(
+            roles_and_content(&agent),
+            [(Role::User, vec![ContentBlock::text("Test")])]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_add_the_partial_message_when_a_hook_retries_the_model_call() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::text("Partial").with_stop_reason(StopReason::MaxTokens))
+            .with_turn("Complete");
+        let mut agent = agent(model);
+        agent.add_hook(|event: &mut AfterModelCallEvent<'_>| {
+            if matches!(event.error(), Some(Error::MaxTokens(_))) {
+                event.set_retry(true);
+            }
+        });
+
+        let result = agent.invoke("Test").await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(
+            roles_and_content(&agent),
+            [
+                (Role::User, vec![ContentBlock::text("Test")]),
+                (Role::Assistant, vec![ContentBlock::text("Complete")]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_add_a_message_for_other_model_errors() {
+        let model = MockModel::new().with_turn(MockTurn::error(|| Error::other("boom")));
+        let mut agent = agent(model);
+
+        let error = agent.invoke("Test").await.unwrap_err();
+
+        assert_eq!(error.to_string(), "boom");
+        assert_eq!(
+            roles_and_content(&agent),
+            [(Role::User, vec![ContentBlock::text("Test")])]
+        );
     }
 }
 
@@ -954,7 +1221,6 @@ mod multimodal_input {
     fn every_block_type() -> JsonValue {
         json!([
             {"text": "Text content"},
-            {"toolUse": {"name": "tool1", "toolUseId": "id-1", "input": {"key": "value"}}},
             {"toolResult": {"toolUseId": "id-1", "status": "success", "content": [{"text": "Result"}, {"json": {"result": 42}}]}},
             {"reasoning": {"text": "My reasoning"}},
             {"cachePoint": {"cacheType": "default"}},
@@ -969,7 +1235,7 @@ mod multimodal_input {
     #[tokio::test]
     async fn supports_all_content_block_types() {
         let content = blocks(every_block_type());
-        assert_eq!(content.len(), 10);
+        assert_eq!(content.len(), 9);
         assert!(
             content.iter().all(|block| !matches!(block, ContentBlock::Unknown(_))),
             "{content:?}"
@@ -994,11 +1260,18 @@ mod multimodal_input {
         agent.invoke(blocks(every_block_type())).await.unwrap();
         let user = &agent.messages()[0];
         assert_eq!(user.role, Role::User);
-        assert_eq!(user.content.len(), 10);
+        assert_eq!(user.content, blocks(every_block_type()));
         assert_eq!(user.content[0], ContentBlock::text("Text content"));
         assert_eq!(
             user.content[1],
-            ToolUseBlock::new("tool1", "id-1", json!({"key": "value"})).into()
+            ToolResultBlock::success(
+                "id-1",
+                vec![
+                    ToolResultContent::text("Result"),
+                    ToolResultContent::json(json!({"result": 42}))
+                ]
+            )
+            .into()
         );
     }
 

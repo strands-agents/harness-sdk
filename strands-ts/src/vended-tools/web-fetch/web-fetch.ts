@@ -46,11 +46,23 @@ const _ANALYST_PROMPT =
   'factual, and preserve concrete details (names, numbers, quotes, links) ' +
   'relevant to the request.'
 
+function offsetSchema(action: string): z.ZodOptional<z.ZodNumber> {
+  return z
+    .number()
+    .int()
+    .optional()
+    .describe(
+      'Character offset into the extracted content to start from. Use the value given in a ' +
+        `previous result's truncation marker to ${action} the next part of a long page. Defaults to 0.`
+    )
+}
+
 /**
  * Zod schema for markdown mode web fetch input validation.
  */
 const webFetchMarkdownInputSchema = z.object({
   url: z.string().describe('URL to fetch. Must be http:// or https://.'),
+  offset: offsetSchema('read'),
 })
 
 /**
@@ -64,6 +76,7 @@ const webFetchAgenticInputSchema = z.object({
     .describe(
       'Question or instruction about the page content. Leave empty to get the page content itself instead of an answer.'
     ),
+  offset: offsetSchema('ask about'),
 })
 
 /**
@@ -88,7 +101,14 @@ export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<type
         : JSON.stringify(sandbox)
     throw new Error(`sandbox must be a boolean or a Sandbox, got ${got}`)
   }
-  const limits = { maxBytes, maxContentChars, sandbox }
+  const limits = { maxBytes, sandbox }
+
+  const pageWindow = async (url: string, offset: number, context: ToolContext | undefined): Promise<string> => {
+    const [content, binary] = await fetchContent(url, limits, context)
+    if (binary) return content
+    const window = selectWindow(content, offset, maxContentChars)
+    return appendMarker(window, window.text, true)
+  }
 
   const name = options.name ?? 'web_fetch'
   const description =
@@ -98,7 +118,7 @@ export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<type
     name,
     description,
     inputSchema: webFetchMarkdownInputSchema,
-    callback: async (input, context) => (await fetchContent(input.url, limits, context))[0],
+    callback: async (input, context) => pageWindow(input.url, input.offset ?? 0, context),
   })
 
   const agenticTool = tool({
@@ -106,8 +126,8 @@ export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<type
     description,
     inputSchema: webFetchAgenticInputSchema,
     callback: async (input, context) => {
-      const { url, prompt = '' } = input
-      if (!prompt.trim()) return (await fetchContent(url, limits, context))[0]
+      const { url, prompt = '', offset = 0 } = input
+      if (!prompt.trim()) return pageWindow(url, offset, context)
 
       const effectiveModel = analystModel ?? context?.agent.auxModel
       if (!effectiveModel) {
@@ -123,16 +143,20 @@ export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<type
       }
       const [content, binary] = await fetchContent(url, limits, context)
       if (binary) return content
+      const window = selectWindow(content, offset, maxContentChars)
+      // The analyst sees the bounds only; the paging hint is for the calling agent.
+      const analystContent = appendMarker(window, window.text, false)
 
       // Fresh agent per call — no history from one fetch bleeds into the next.
       const analyst = new Agent({ model: effectiveModel, systemPrompt: _ANALYST_PROMPT, printer: false })
-      const invokePrompt = `URL: ${url}\n\nRequest: ${prompt}\n\n--- Content ---\n${content}`
+      const invokePrompt = `URL: ${url}\n\nRequest: ${prompt}\n\n--- Content ---\n${analystContent}`
       try {
         const result = await analyst.invoke(invokePrompt, invokeOptions)
-        return result.lastMessage.content
+        const answer = result.lastMessage.content
           .filter((block) => block.type === 'textBlock')
           .map((block) => block.text)
           .join('')
+        return appendMarker(window, answer, true)
       } catch (error) {
         throw new Error(
           `url=<${url}> | web fetch analyst failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -153,25 +177,62 @@ export const webFetch = makeWebFetch()
 // ---- Internals ----
 
 /**
- * Fetch `url` and return `[content, binary]`: markup as markdown, cut to `maxContentChars`. For a binary body
+ * Fetch `url` and return `[content, binary]`, with markup converted to markdown. For a binary body
  * `binary` is true and `content` is a short marker instead of the body.
  */
 async function fetchContent(
   url: string,
-  limits: { maxBytes: number; maxContentChars: number; sandbox: boolean | Sandbox },
+  limits: { maxBytes: number; sandbox: boolean | Sandbox },
   context: ToolContext | undefined
 ): Promise<[string, boolean]> {
   const sandbox = limits.sandbox === true ? agentSandbox(context) : limits.sandbox || undefined
   const [contentType, raw, marker] = await fetchOnce(url, limits.maxBytes, context?.cancelSignal ?? null, sandbox)
   if (marker) return [marker, true]
   const isMarkup = contentType.toLowerCase().includes('html') || contentType.toLowerCase().includes('xml')
-  const content = isMarkup ? await htmlToMarkdown(raw) : raw
-  return [
-    content.length > limits.maxContentChars
-      ? content.slice(0, limits.maxContentChars) + '\n\n[content truncated]'
-      : content,
-    false,
-  ]
+  return [isMarkup ? await htmlToMarkdown(raw) : raw, false]
+}
+
+/** The slice of extracted content delivered for one call, with its bounds. */
+interface ContentWindow {
+  text: string
+  offset: number
+  end: number
+  total: number
+}
+
+/**
+ * Return `content.slice(offset, offset + maxContentChars)` with its bounds.
+ * Throws when `offset` is negative or past the end of the content.
+ */
+function selectWindow(content: string, offset: number, maxContentChars: number): ContentWindow {
+  const total = content.length
+  if (offset < 0) {
+    throw new Error(`offset must be non-negative, got ${offset}`)
+  }
+  if (offset > 0 && offset >= total) {
+    throw new Error(
+      `offset ${offset} is past the end of the content (${total} characters); omit offset or pass a value below ${total}`
+    )
+  }
+  const end = Math.min(offset + maxContentChars, total)
+  return { text: content.slice(offset, end), offset, end, total }
+}
+
+/**
+ * Append a truncation marker to `text` unless the window is the whole content.
+ * The marker reports the window bounds and total length; with `withHint` it also
+ * tells the caller how to read the next window, or that this is the end.
+ */
+function appendMarker(window: ContentWindow, text: string, withHint: boolean): string {
+  if (window.offset === 0 && window.end === window.total) {
+    return text
+  }
+  let marker = `[content truncated: showing characters ${window.offset}-${window.end} of ${window.total}`
+  if (withHint) {
+    const hint = window.end < window.total ? `pass offset=${window.end} to read the next window` : 'end of content'
+    marker += `; ${hint}`
+  }
+  return `${text}\n\n${marker}]`
 }
 
 /** One HTTP GET, resolving to `[contentType, bodyText, binaryMarker]`; `binaryMarker` is set when the body is binary or undecodable. */

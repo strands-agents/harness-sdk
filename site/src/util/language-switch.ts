@@ -19,13 +19,9 @@
  *   4. Otherwise don't navigate at all.
  */
 import { normalizePathToSlug } from './links'
-import { SDK_LANGUAGES, type SdkLanguage } from '../config/languages'
+import { isSdkLanguage, type SdkLanguage } from '../config/languages'
 
 export type LanguageSlug = SdkLanguage
-
-function isLanguageSlug(segment: string): segment is LanguageSlug {
-  return (SDK_LANGUAGES as readonly string[]).includes(segment)
-}
 
 /**
  * Resolve the URL the language toggle should navigate to from the current
@@ -50,7 +46,7 @@ export function getLanguageSwitchTarget(
 
   // First language segment wins: assumes no page nests a language-named
   // segment under a tree of the other language (true of today's structure).
-  const langIndex = segments.findIndex(isLanguageSlug)
+  const langIndex = segments.findIndex(isSdkLanguage)
   if (langIndex === -1) return null
   const currentLang = segments[langIndex]
   if (currentLang === targetLang) return null

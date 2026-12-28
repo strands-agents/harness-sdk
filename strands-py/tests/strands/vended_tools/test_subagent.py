@@ -680,3 +680,30 @@ async def test_run_reports_a_child_stopped_by_a_limit_as_an_error():
 
     assert result["status"] == "error"
     assert result["content"][0]["text"] == _limit_stop_message("subagent", "limit_turns")
+
+
+@pytest.mark.asyncio
+async def test_parent_closed_mid_subagent_closes_the_child_stream(caplog):
+    """Closing the parent's stream mid subagent closes the child's stream, so the child can be invoked again."""
+    import logging
+
+    child = Agent(
+        model=MockedModelProvider([_text_message("first"), _text_message("second")]),
+        callback_handler=None,
+    )
+    parent = Agent(
+        model=MockedModelProvider([_tool_use_message("t1", "subagent", {"task": "go"}), _text_message("done")]),
+        tools=[make_subagent(builder=lambda spec: child)],
+        callback_handler=None,
+    )
+
+    with caplog.at_level(logging.ERROR, logger="opentelemetry.context"):
+        stream = parent.stream_async("hi")
+        async for event in stream:
+            if "tool_stream_event" in event:
+                break
+        await stream.aclose()
+        result = await child.invoke_async("again")
+
+    assert result.stop_reason == "end_turn"
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)

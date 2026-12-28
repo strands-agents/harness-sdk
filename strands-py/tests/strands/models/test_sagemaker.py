@@ -298,6 +298,72 @@ async def test_stream_reports_tool_use_for_tool_call_with_stop(
     assert response[-1] == {"messageStop": {"stopReason": stop_reason}}
 
 
+@pytest.mark.asyncio
+async def test_stream_usage_only_chunk_tolerates_undeclared_wire_field(sagemaker_client, model, messages, alist):
+    """A trailing usage chunk carrying completion_tokens_details still reports usage."""
+    usage = {
+        "prompt_tokens": 10,
+        "completion_tokens": 20,
+        "total_tokens": 30,
+        "completion_tokens_details": {"reasoning_tokens": 4},
+    }
+    events = [
+        {"choices": [{"delta": {"content": "answer"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": usage},
+    ]
+    payload = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+    sagemaker_client.invoke_endpoint_with_response_stream.return_value = {"Body": _payload_parts(payload)}
+
+    response = await alist(model.stream(messages))
+
+    metadata = [event["metadata"]["usage"] for event in response if "metadata" in event]
+    assert metadata == [{"inputTokens": 10, "outputTokens": 20, "totalTokens": 30}]
+    assert response[-1] == {"messageStop": {"stopReason": "end_turn"}}
+
+
+@pytest.mark.asyncio
+async def test_stream_choice_local_usage_tolerates_undeclared_wire_field(sagemaker_client, model, messages, alist):
+    """Usage nested in a choice survives an undeclared field from the endpoint."""
+    usage = {
+        "prompt_tokens": 1,
+        "completion_tokens": 2,
+        "total_tokens": 3,
+        "completion_tokens_details": {"reasoning_tokens": 0},
+    }
+    event = {"choices": [{"delta": {}, "finish_reason": "stop", "usage": usage}]}
+    sagemaker_client.invoke_endpoint_with_response_stream.return_value = {"Body": _payload_parts(json.dumps(event))}
+
+    response = await alist(model.stream(messages))
+
+    metadata = next(item["metadata"]["usage"] for item in response if "metadata" in item)
+    assert metadata == {"inputTokens": 1, "outputTokens": 2, "totalTokens": 3}
+
+
+@pytest.mark.asyncio
+async def test_stream_non_streaming_usage_tolerates_undeclared_wire_field(sagemaker_client, model, messages, alist):
+    """The non-streaming branch reports usage that carries an undeclared field."""
+    model.payload_config["stream"] = False
+    body = unittest.mock.MagicMock()
+    body.read.return_value = json.dumps(
+        {
+            "choices": [{"message": {"content": "answer", "tool_calls": None}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": 8,
+                "total_tokens": 15,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+        }
+    ).encode("utf-8")
+    sagemaker_client.invoke_endpoint.return_value = {"Body": body}
+
+    response = await alist(model.stream(messages))
+
+    metadata = next(item["metadata"]["usage"] for item in response if "metadata" in item)
+    assert metadata == {"inputTokens": 7, "outputTokens": 8, "totalTokens": 15}
+
+
 class TestSageMakerAIModel:
     """Test suite for SageMakerAIModel."""
 
@@ -940,6 +1006,27 @@ class TestDataClasses:
         assert usage.prompt_tokens == 70
         assert usage.prompt_tokens_details == 5
 
+    def test_usage_metadata_from_usage_ignores_undeclared_fields(self):
+        """from_usage drops wire fields the dataclass does not declare."""
+        usage = UsageMetadata.from_usage(
+            {
+                "total_tokens": 100,
+                "completion_tokens": 30,
+                "prompt_tokens": 70,
+                "completion_tokens_details": {"reasoning_tokens": 12},
+            }
+        )
+
+        assert usage == UsageMetadata(total_tokens=100, completion_tokens=30, prompt_tokens=70)
+
+    def test_usage_metadata_from_usage_keeps_every_declared_field(self):
+        """from_usage forwards a usage object that carries only declared fields unchanged."""
+        usage = UsageMetadata.from_usage(
+            {"total_tokens": 100, "completion_tokens": 30, "prompt_tokens": 70, "prompt_tokens_details": 5}
+        )
+
+        assert usage == UsageMetadata(total_tokens=100, completion_tokens=30, prompt_tokens=70, prompt_tokens_details=5)
+
     def test_function_call(self):
         """Test FunctionCall dataclass."""
         func = FunctionCall(name="get_weather", arguments='{"location": "Paris"}')
@@ -1427,6 +1514,114 @@ async def test_structured_output_container_non_throttling_error_raises_value_err
 
     with pytest.raises(ValueError, match="SageMaker structured output error"):
         await alist(model.structured_output(TestOutputModel, messages))
+
+
+class _Person(pydantic.BaseModel):
+    name: str
+    age: int
+
+
+def _model_returning_content(endpoint_config, content):
+    # A real client, so the provider's `except self.client.exceptions...` clause is valid
+    model = SageMakerAIModel(
+        endpoint_config=endpoint_config,
+        payload_config={"max_tokens": 10, "stream": False},
+        boto_session=boto3.Session(region_name="us-east-1"),
+    )
+    response = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+    model._invoke_endpoint = unittest.mock.Mock(return_value=response)
+    return model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(endpoint_config, messages, alist, caplog, content, document_count):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
+    with caplog.at_level("WARNING", logger="strands.models.sagemaker"):
+        model = _model_returning_content(endpoint_config, content)
+        events = await alist(model.structured_output(_Person, messages))
+
+    assert events[-1] == {"output": _Person(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | SageMaker returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+        pytest.param('{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000, id="deeply-nested"),
+        pytest.param('{"name":"John","age":30}\n' + "1" * 4301, id="int-too-long"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(endpoint_config, messages, content):
+    model = _model_returning_content(endpoint_config, content)
+
+    with pytest.raises(ValueError, match="Failed to parse structured output: Extra data") as raised:
+        await anext(model.structured_output(_Person, messages))
+
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "No content found in SageMaker response"),
+        ("", "No content found in SageMaker response"),
+        ("   ", "Failed to parse structured output: Expecting value"),
+    ],
+)
+async def test_structured_output_missing_content_raises(endpoint_config, messages, content, message):
+    model = _model_returning_content(endpoint_config, content)
+
+    with pytest.raises(ValueError, match=message):
+        await anext(model.structured_output(_Person, messages))
+
+
+@pytest.mark.asyncio
+async def test_structured_output_deeply_nested_document_raises(endpoint_config, messages):
+    content = '[[{"name":"John","age":30}]]'
+    model = _model_returning_content(endpoint_config, content)
+    loads = json.loads
+
+    def loads_overflowing_on_content(text, *args, **kwargs):
+        if text == content:
+            raise RecursionError
+        return loads(text, *args, **kwargs)
+
+    # the depth at which json.loads overflows depends on the platform's stack size
+    with unittest.mock.patch.object(json, "loads", side_effect=loads_overflowing_on_content):
+        with pytest.raises(ValueError, match="Failed to parse structured output") as raised:
+            await anext(model.structured_output(_Person, messages))
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(endpoint_config, messages, caplog):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
+    document = '{"name":"John","age":"thirty"}'
+
+    with caplog.at_level("WARNING", logger="strands.models.sagemaker"):
+        model = _model_returning_content(endpoint_config, f"{document}\n{document}")
+        with pytest.raises(ValueError, match="Failed to parse structured output: 1 validation error") as raised:
+            await anext(model.structured_output(_Person, messages))
+
+    with pytest.raises(pydantic.ValidationError) as expected:
+        _Person(**json.loads(document))
+    assert raised.value.__cause__.errors() == expected.value.errors()
+    assert caplog.records == []
 
 
 @pytest.mark.asyncio

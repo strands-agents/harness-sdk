@@ -12,6 +12,8 @@ declare global {
       // Shows (true) or hides (false) the language toggle on a non-docs page, set
       // in layout frontmatter before Navigation renders (see util/language-toggle-visibility)
       languageToggle?: boolean
+      /** `product:` keys of the blog post being rendered, set by BlogPostLayout for search facets. */
+      blogPostProducts?: string[]
     }
   }
 }
