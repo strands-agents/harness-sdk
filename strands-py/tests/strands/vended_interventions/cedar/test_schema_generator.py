@@ -72,3 +72,20 @@ class TestSchemaGeneration:
         ]
         schema = generate_cedar_schema(tools)
         assert "Agent::" not in schema
+
+    def test_namespace_wrapper_preserved_when_set(self):
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            }
+        ]
+        schema = generate_cedar_schema(tools, namespace="MyApp")
+        assert schema.lstrip().startswith("namespace MyApp {")
+        assert schema.rstrip().endswith("}")
+        assert "entity Resource" in schema
+        assert "entity User" in schema
+        assert 'action "search"' in schema or "action search" in schema
