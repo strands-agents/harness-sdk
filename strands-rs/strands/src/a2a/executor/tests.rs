@@ -329,14 +329,199 @@ async fn throws_request_malformed_when_parts_produce_no_content_blocks() {
     assert!(run.events.is_empty());
 }
 
+/// A model turn that would take an hour, so a run on it is still in its model call when canceled.
+fn hanging_turn() -> MockTurn {
+    MockTurn::text("never").with_delay(std::time::Duration::from_secs(3600))
+}
+
+/// A cancel request for a task, as the a2a-rs handler sends it: no message.
+fn cancel_context(context_id: &str, task_id: &str) -> ExecutorContext {
+    ExecutorContext {
+        message: None,
+        ..ctx_request(context_id, task_id, "")
+    }
+}
+
+/// Waits, in real time, until `done` holds.
+async fn eventually(done: impl Fn() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("condition not reached");
+}
+
+/// The run of an execution started in the background.
+async fn finished(execution: tokio::task::JoinHandle<Run>) -> Run {
+    tokio::time::timeout(std::time::Duration::from_secs(10), execution)
+        .await
+        .expect("the canceled run did not stop")
+        .unwrap()
+}
+
+/// Asserts `run` is exactly the one `canceled` status update `cancel` emits for the task.
+fn assert_canceled_status(run: &Run, task_id: &str) {
+    assert!(run.error.is_none(), "{:?}", run.error);
+    let [A2AEventData::StatusUpdate(update)] = run.events.as_slice() else {
+        panic!("{:?}", run.json())
+    };
+    assert_eq!(update.task_id, task_id);
+    assert_eq!(update.status.state, TaskState::Canceled);
+    let message = update.status.message.as_ref().unwrap();
+    assert_eq!(message.parts[0].as_text(), Some("Task cancelled by client request"));
+    assert_eq!(message.task_id.as_deref(), Some(task_id));
+}
+
+/// An executor whose agents run on `model`, with the `sleep` tool, and log `tool` when a tool
+/// starts and the stop reason of each invocation.
+fn recording_executor(model: MockModel) -> (A2AExecutor, Arc<StdMutex<Vec<String>>>) {
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let recorded = log.clone();
+    let executor = A2AExecutor::new(
+        A2AExecutorOptions::builder()
+            .agent_factory(move |_| {
+                let agent = Agent::builder()
+                    .model(model.clone())
+                    .tools([crate::vended_tools::sleep::sleep()])
+                    .printer(false)
+                    .build()?;
+                let tools = recorded.clone();
+                agent.add_hook(move |_: &mut crate::hooks::BeforeToolCallEvent| {
+                    tools.lock().unwrap().push("tool".to_owned());
+                });
+                let stops = recorded.clone();
+                agent.add_hook(move |event: &mut crate::hooks::AgentResultEvent<'_>| {
+                    stops.lock().unwrap().push(event.result().stop_reason().to_string());
+                });
+                Ok(agent)
+            })
+            .build(),
+    )
+    .unwrap();
+    (executor, log)
+}
+
+fn running_tasks(executor: &A2AExecutor) -> usize {
+    lock(&executor.inner.running).len()
+}
+
 #[tokio::test]
-async fn cancel_task_throws_unsupported_operation() {
-    let executor = executor(MockModel::from_turns([""]));
-    let run = collect(executor.cancel(request_context("Hi", "task-1"))).await;
-    let error = run.error.unwrap();
-    assert_eq!(error.code, error_code::UNSUPPORTED_OPERATION);
-    assert_eq!(error.to_string(), "Task cancellation is not supported");
-    assert!(run.events.is_empty());
+async fn cancel_stops_the_running_model_call_and_the_context_answers_its_next_message() {
+    let model = MockModel::from_turns([hanging_turn(), MockTurn::text("after")]);
+    let (executor, log) = recording_executor(model.clone());
+    let execution = tokio::spawn(collect(executor.execute(ctx_request("ctx-A", "a-1", "first"))));
+    eventually(|| model.requests().len() == 1).await;
+
+    assert_canceled_status(&collect(executor.cancel(cancel_context("ctx-A", "a-1"))).await, "a-1");
+    let canceled = finished(execution).await.unwrap();
+    assert!(
+        matches!(canceled.events.as_slice(), [A2AEventData::Task(task)] if task.status.state == TaskState::Working),
+        "the run emits nothing after its working task: {:?}",
+        canceled.json()
+    );
+    assert_eq!(*log.lock().unwrap(), ["cancelled"]);
+    assert_eq!(running_tasks(&executor), 0);
+
+    let next = run(&executor, ctx_request("ctx-A", "a-2", "second")).await.unwrap();
+    assert_eq!(final_state(&next), Some(TaskState::Completed));
+    assert_eq!(next.artifact_texts().concat(), "after");
+    let history = &model.requests()[1].messages;
+    assert_eq!(history.len(), 3, "the context kept the canceled turn");
+    assert_eq!(
+        history[1].content[0].as_text(),
+        Some("Task cancelled by client request")
+    );
+}
+
+#[tokio::test]
+async fn cancel_stops_a_running_tool() {
+    let sleep_turn = MockTurn::content([ContentBlock::from(crate::types::ToolUseBlock::new(
+        "sleep",
+        "tool-1",
+        json!({"duration": 60}),
+    ))]);
+    let model = MockModel::from_turns([sleep_turn]);
+    let (executor, log) = recording_executor(model.clone());
+    let execution = tokio::spawn(collect(executor.execute(ctx_request("ctx-A", "a-1", "nap"))));
+    eventually(|| log.lock().unwrap().as_slice() == ["tool"]).await;
+
+    assert_canceled_status(&collect(executor.cancel(cancel_context("ctx-A", "a-1"))).await, "a-1");
+    let canceled = finished(execution).await.unwrap();
+    assert_eq!(canceled.events.len(), 1, "only the working task: {:?}", canceled.json());
+    assert_eq!(*log.lock().unwrap(), ["tool", "cancelled"]);
+    assert_eq!(
+        model.requests().len(),
+        1,
+        "the canceled tool never returned to the model"
+    );
+}
+
+#[tokio::test]
+async fn cancel_leaves_another_context_running() {
+    let hanging = MockModel::from_turns([hanging_turn()]);
+    let factory_model = hanging.clone();
+    let executor = A2AExecutor::new(
+        A2AExecutorOptions::builder()
+            .agent_factory(move |context_id| {
+                if context_id == "ctx-A" {
+                    Ok(agent(factory_model.clone()))
+                } else {
+                    Ok(agent(MockModel::from_turns([
+                        MockTurn::text("B done").with_delay(std::time::Duration::from_millis(200))
+                    ])))
+                }
+            })
+            .build(),
+    )
+    .unwrap();
+    let a = tokio::spawn(collect(executor.execute(ctx_request("ctx-A", "a-1", "first"))));
+    let b = tokio::spawn(collect(executor.execute(ctx_request("ctx-B", "b-1", "other"))));
+    eventually(|| hanging.requests().len() == 1 && running_tasks(&executor) == 2).await;
+
+    collect(executor.cancel(cancel_context("ctx-A", "a-1"))).await;
+    assert_eq!(finished(a).await.unwrap().events.len(), 1);
+    let b = finished(b).await.unwrap();
+    assert_eq!(final_state(&b), Some(TaskState::Completed));
+    assert_eq!(b.artifact_texts().concat(), "B done");
+}
+
+#[tokio::test]
+async fn a_task_canceled_while_queued_behind_its_context_never_reaches_the_model() {
+    let model = MockModel::from_turns([hanging_turn(), MockTurn::text("unused")]);
+    let (executor, log) = recording_executor(model.clone());
+    let first = tokio::spawn(collect(executor.execute(ctx_request("ctx-A", "a-1", "first"))));
+    eventually(|| model.requests().len() == 1).await;
+    let queued = tokio::spawn(collect(executor.execute(ctx_request("ctx-A", "a-2", "second"))));
+    eventually(|| running_tasks(&executor) == 2).await;
+
+    assert_canceled_status(&collect(executor.cancel(cancel_context("ctx-A", "a-2"))).await, "a-2");
+    let queued = finished(queued).await.unwrap();
+    assert_eq!(queued.events.len(), 1, "{:?}", queued.json());
+    assert!(!first.is_finished(), "the running task is untouched");
+
+    collect(executor.cancel(cancel_context("ctx-A", "a-1"))).await;
+    finished(first).await.unwrap();
+    assert_eq!(model.requests().len(), 1);
+    assert_eq!(*log.lock().unwrap(), ["cancelled"]);
+    assert_eq!(running_tasks(&executor), 0);
+}
+
+#[tokio::test]
+async fn cancel_without_a_running_task_only_emits_canceled() {
+    let model = MockModel::from_turns(["done"]);
+    let (executor, log) = recording_executor(model);
+    run(&executor, ctx_request("ctx-A", "a-1", "Hi")).await.unwrap();
+    assert_eq!(running_tasks(&executor), 0);
+    for task_id in ["a-1", "a-1", "unknown"] {
+        assert_canceled_status(
+            &collect(executor.cancel(cancel_context("ctx-A", task_id))).await,
+            task_id,
+        );
+    }
+    assert_eq!(*log.lock().unwrap(), ["endTurn"]);
+    assert_eq!(running_tasks(&executor), 0);
 }
 
 #[test]

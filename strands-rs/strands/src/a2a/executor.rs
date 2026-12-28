@@ -1,6 +1,7 @@
 //! [`A2AExecutor`]: runs a Strands [`Agent`] for A2A requests and streams its output as A2A
 //! events.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,6 +17,7 @@ use super::types::{
     TaskStatusUpdateEvent,
 };
 use crate::agent::{Agent, AgentResult, InvocationState, InvokeOptions};
+use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
 use crate::error::{Error, Result};
 use crate::hooks::AgentStreamEvent;
 use crate::types::{ContentBlock, StopReason};
@@ -23,6 +25,9 @@ use crate::types::{ContentBlock, StopReason};
 /// The status message of a task whose agent stopped to ask for input.
 const INTERRUPTED_MESSAGE: &str =
     "The agent stopped to ask for input, which this server cannot take over A2A yet. Send a new message to start over.";
+
+/// The status message of a task a client canceled, and the agent's final message for its run.
+const CANCELED_MESSAGE: &str = "Task cancelled by client request";
 
 /// Default cap on the A2A contexts an executor keeps (`DEFAULT_MAX_CONTEXTS`).
 pub const DEFAULT_MAX_CONTEXTS: usize = 1000;
@@ -90,6 +95,9 @@ type SharedAgent = Arc<tokio::sync::Mutex<Agent>>;
 /// `handoff_to_user` tool) ends `failed` instead, and the context's agent is dropped, so the next
 /// message on that context starts a new conversation.
 ///
+/// `CancelTask` cancels the task's run through the agent's cancel signal and ends the task
+/// `canceled`; the context keeps its agent and history.
+///
 /// Conversation state is kept per A2A `contextId`: the agent factory builds a dedicated agent for
 /// each context, under its own lock, so contexts run concurrently while one context's requests
 /// run one after another.
@@ -119,6 +127,8 @@ struct Inner {
     factory: AgentFactory,
     contexts: Mutex<IndexMap<String, SharedAgent>>,
     max_contexts: usize,
+    /// The cancel handle of each task whose execution is under way, by task id.
+    running: Mutex<HashMap<String, CancelHandle>>,
 }
 
 impl A2AExecutor {
@@ -139,6 +149,7 @@ impl A2AExecutor {
                 factory: options.agent_factory,
                 contexts: Mutex::default(),
                 max_contexts,
+                running: Mutex::default(),
             }),
         })
     }
@@ -165,6 +176,10 @@ impl AgentExecutor for A2AExecutor {
                 user_message,
                 task: context.stored_task,
             };
+            // Registered before the task is first stored as working, so a `CancelTask` that finds
+            // it working finds this handle too.
+            let running = Running::register(&inner, &request.task_id);
+            let canceled = running.signal();
             yield Ok(working_task(&request));
             // A request queued behind a run that stopped on an interrupt would otherwise get the
             // interrupted agent, which refuses any input but interrupt responses.
@@ -176,7 +191,11 @@ impl AgentExecutor for A2AExecutor {
                         return;
                     }
                 };
-                let agent = shared.clone().lock_owned().await;
+                // A task canceled while queued behind its context's running request never starts.
+                let agent = tokio::select! {
+                    agent = shared.clone().lock_owned() => agent,
+                    () = canceled.cancelled() => return,
+                };
                 if !agent.local.interrupt_state().activated() {
                     break (shared, agent);
                 }
@@ -186,6 +205,7 @@ impl AgentExecutor for A2AExecutor {
             invocation_state.insert(request.clone());
             let options = InvokeOptions {
                 invocation_state: Some(invocation_state),
+                cancel_signal: Some(canceled.clone()),
                 ..InvokeOptions::default()
             };
             let mut publisher = ArtifactPublisher::new(&request);
@@ -211,18 +231,64 @@ impl AgentExecutor for A2AExecutor {
             if result.as_ref().is_some_and(|result| result.stop_reason() == StopReason::Interrupt) {
                 inner.forget(&request.context_id, &shared);
             }
+            // `CancelTask` emitted the task's terminal status.
+            if canceled.is_cancelled() {
+                return;
+            }
             for event in publisher.finish(result.as_ref()) {
                 yield Ok(event);
             }
         })
     }
 
-    /// Cancels a running task. Not supported (`cancelTask`): the stream fails with an
-    /// unsupported-operation [`A2AError`].
-    fn cancel(&self, _context: ExecutorContext) -> BoxStream<'static, std::result::Result<A2AEventData, A2AError>> {
-        Box::pin(futures::stream::once(async {
-            Err(A2AError::unsupported_operation("Task cancellation is not supported"))
-        }))
+    /// Cancels a task (`cancelTask`): fires the cancel signal of its run, if one is under way, and
+    /// emits the `canceled` status. The run stops at its next cancellation point, in a model call
+    /// or a tool, and emits nothing more; a task still queued behind its context never starts.
+    ///
+    /// The a2a-rs request handler calls it only for a task it has just moved to `canceled`, and
+    /// answers a task that is unknown, finished or already canceled itself.
+    fn cancel(&self, context: ExecutorContext) -> BoxStream<'static, std::result::Result<A2AEventData, A2AError>> {
+        if let Some(handle) = lock(&self.inner.running).get(&context.task_id) {
+            handle.cancel(CancelOptions::builder().message(CANCELED_MESSAGE).build());
+            tracing::debug!("task_id=<{}> | canceled the running A2A task", context.task_id);
+        }
+        let message = agent_message(&context.task_id, &context.context_id, CANCELED_MESSAGE);
+        let status = status_update(
+            &context.task_id,
+            &context.context_id,
+            TaskState::Canceled,
+            Some(message),
+        );
+        Box::pin(futures::stream::once(async { Ok(status) }))
+    }
+}
+
+/// A task's entry in [`Inner::running`], removed when the execution ends or is dropped.
+struct Running {
+    inner: Arc<Inner>,
+    task_id: String,
+    handle: CancelHandle,
+}
+
+impl Running {
+    fn register(inner: &Arc<Inner>, task_id: &str) -> Self {
+        let handle = CancelHandle::new();
+        lock(&inner.running).insert(task_id.to_owned(), handle.clone());
+        Self {
+            inner: inner.clone(),
+            task_id: task_id.to_owned(),
+            handle,
+        }
+    }
+
+    fn signal(&self) -> CancelSignal {
+        self.handle.signal()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&self.inner.running).remove(&self.task_id);
     }
 }
 
@@ -315,10 +381,10 @@ fn working_task(request: &RequestContext) -> A2AEventData {
     A2AEventData::Task(task)
 }
 
-fn status_update(request: &RequestContext, state: TaskState, message: Option<Message>) -> A2AEventData {
+fn status_update(task_id: &str, context_id: &str, state: TaskState, message: Option<Message>) -> A2AEventData {
     A2AEventData::StatusUpdate(TaskStatusUpdateEvent {
-        task_id: request.task_id.clone(),
-        context_id: request.context_id.clone(),
+        task_id: task_id.to_owned(),
+        context_id: context_id.to_owned(),
         status: TaskStatus {
             state,
             message,
@@ -326,6 +392,14 @@ fn status_update(request: &RequestContext, state: TaskState, message: Option<Mes
         },
         metadata: None,
     })
+}
+
+/// An agent message with this text, on this task.
+fn agent_message(task_id: &str, context_id: &str, text: &str) -> Message {
+    let mut message = Message::new(Role::Agent, vec![Part::text(text)]);
+    message.context_id = Some(context_id.to_owned());
+    message.task_id = Some(task_id.to_owned());
+    message
 }
 
 fn artifact(artifact_id: String, parts: Vec<Part>) -> Artifact {
@@ -395,10 +469,9 @@ impl<'a> ArtifactPublisher<'a> {
     /// an answer, so the text artifact is closed only when text was streamed.
     fn finish(self, result: Option<&AgentResult>) -> Vec<A2AEventData> {
         if result.is_some_and(|result| result.stop_reason() == StopReason::Interrupt) {
-            let mut message = Message::new(Role::Agent, vec![Part::text(INTERRUPTED_MESSAGE)]);
-            message.context_id = Some(self.request.context_id.clone());
-            message.task_id = Some(self.request.task_id.clone());
-            let status = status_update(self.request, TaskState::Failed, Some(message));
+            let request = self.request;
+            let message = agent_message(&request.task_id, &request.context_id, INTERRUPTED_MESSAGE);
+            let status = status_update(&request.task_id, &request.context_id, TaskState::Failed, Some(message));
             if self.is_first_chunk {
                 return vec![status];
             }
@@ -412,7 +485,12 @@ impl<'a> ArtifactPublisher<'a> {
         let artifact = artifact(self.artifact_id.clone(), vec![Part::text(text)]);
         vec![
             self.update(artifact, !self.is_first_chunk, Some(true)),
-            status_update(self.request, TaskState::Completed, None),
+            status_update(
+                &self.request.task_id,
+                &self.request.context_id,
+                TaskState::Completed,
+                None,
+            ),
         ]
     }
 }

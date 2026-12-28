@@ -523,3 +523,132 @@ async fn refuses_a_request_for_a_version_the_card_does_not_list() {
         .unwrap();
     assert_eq!(response["error"]["code"], -32009, "{response}");
 }
+
+/// A server whose agents run on `model`, and its URL.
+async fn serve_model(model: &MockModel) -> String {
+    let model = model.clone();
+    let server = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Test Agent")
+            .agent_factory(move |_| Ok(agent(model.clone())))
+            .build(),
+    )
+    .unwrap();
+    serve(&server).await
+}
+
+/// A model turn that would take an hour, so a run on it is still in its model call when canceled.
+fn hanging_turn() -> MockTurn {
+    MockTurn::text("never").with_delay(std::time::Duration::from_secs(3600))
+}
+
+/// The id of the task on `context_id` once its model call has started.
+async fn running_task_id(url: &str, model: &MockModel, calls: usize, context_id: &str) -> JsonValue {
+    for _ in 0..500 {
+        let listed = &call(url, "ListTasks", json!({"contextId": context_id})).await[0];
+        let id = &listed["result"]["tasks"][0]["id"];
+        if model.requests().len() == calls && id.is_string() {
+            return id.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no running task on {context_id}")
+}
+
+fn message_on(id: &str, context_id: &str, text: &str) -> JsonValue {
+    let mut message = user_message(id, text);
+    message["contextId"] = json!(context_id);
+    message
+}
+
+#[tokio::test]
+async fn cancels_a_streaming_task_for_its_caller_get_task_and_the_next_message() {
+    let model = MockModel::from_turns([hanging_turn(), "after".into()]);
+    let url = serve_model(&model).await;
+    let streaming = tokio::spawn({
+        let url = url.clone();
+        async move {
+            let message = message_on("m-1", "ctx-cancel", "Write an essay");
+            call(&url, "SendStreamingMessage", json!({"message": message})).await
+        }
+    });
+    let id = running_task_id(&url, &model, 1, "ctx-cancel").await;
+
+    let canceled = &call(&url, "CancelTask", json!({"id": id})).await[0];
+    assert_eq!(
+        canceled["result"]["status"]["state"], "TASK_STATE_CANCELED",
+        "{canceled}"
+    );
+    let streamed = tokio::time::timeout(std::time::Duration::from_secs(10), streaming)
+        .await
+        .expect("the streaming caller was left waiting")
+        .unwrap();
+    assert!(
+        streamed.iter().all(|event| event.get("error").is_none()),
+        "{streamed:?}"
+    );
+    assert_eq!(streamed[0]["result"]["task"]["status"]["state"], "TASK_STATE_WORKING");
+    assert_eq!(streamed_states(&streamed), ["TASK_STATE_CANCELED"], "{streamed:?}");
+    let status = &streamed.last().unwrap()["result"]["statusUpdate"]["status"];
+    assert_eq!(
+        status["message"]["parts"][0]["text"],
+        "Task cancelled by client request"
+    );
+
+    let stored = &call(&url, "GetTask", json!({"id": id})).await[0];
+    assert_eq!(stored["result"]["status"]["state"], "TASK_STATE_CANCELED", "{stored}");
+    assert_eq!(stored["result"]["status"]["message"], status["message"]);
+    let again = &call(&url, "CancelTask", json!({"id": id})).await[0];
+    assert_eq!(again["result"]["status"]["state"], "TASK_STATE_CANCELED", "{again}");
+    let unknown = &call(&url, "CancelTask", json!({"id": "nope"})).await[0];
+    assert_eq!(unknown["error"]["code"], -32001, "{unknown}");
+
+    let next = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call(
+            &url,
+            "SendMessage",
+            json!({"message": message_on("m-2", "ctx-cancel", "Never mind")}),
+        ),
+    )
+    .await
+    .expect("the canceled run still holds its context");
+    let next = &next[0];
+    assert_eq!(
+        next["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "{next}"
+    );
+    assert_eq!(next["result"]["task"]["artifacts"][0]["parts"][0]["text"], "after");
+    assert_eq!(
+        model.requests()[1].messages.len(),
+        3,
+        "the context kept the canceled turn"
+    );
+}
+
+#[tokio::test]
+async fn cancels_a_blocking_task_and_answers_its_caller_with_the_canceled_task() {
+    let model = MockModel::from_turns([hanging_turn()]);
+    let url = serve_model(&model).await;
+    let blocking = tokio::spawn({
+        let url = url.clone();
+        async move {
+            let message = message_on("m-1", "ctx-block", "Write an essay");
+            call(&url, "SendMessage", json!({"message": message})).await
+        }
+    });
+    let id = running_task_id(&url, &model, 1, "ctx-block").await;
+
+    let canceled = &call(&url, "CancelTask", json!({"id": id})).await[0];
+    assert_eq!(
+        canceled["result"]["status"]["state"], "TASK_STATE_CANCELED",
+        "{canceled}"
+    );
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), blocking)
+        .await
+        .expect("the blocking caller was left waiting")
+        .unwrap();
+    let task = &answered[0]["result"]["task"];
+    assert_eq!(task["status"]["state"], "TASK_STATE_CANCELED", "{answered:?}");
+    assert_eq!(task["id"], id);
+}

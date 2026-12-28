@@ -395,3 +395,179 @@ async fn live_a2a_interrupted_task_fails_and_its_context_answers_the_next_messag
     assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{second}");
     assert!(artifact_text(task).contains('4'), "{second}");
 }
+
+/// The `data` payloads of an SSE body as they arrive, sent on `events`.
+async fn forward_sse(response: reqwest::Response, events: tokio::sync::mpsc::UnboundedSender<serde_json::Value>) {
+    let mut body = response.bytes_stream();
+    let mut buffer = String::new();
+    while let Some(chunk) = body.next().await {
+        buffer.push_str(&String::from_utf8_lossy(&chunk.unwrap()));
+        while let Some(end) = buffer.find('\n') {
+            let line: String = buffer.drain(..=end).collect();
+            if let Some(data) = line.trim_end().strip_prefix("data:") {
+                let _ = events.send(serde_json::from_str(data.trim()).unwrap());
+            }
+        }
+    }
+}
+
+/// One raw A2A 1.0 JSON-RPC call.
+async fn rpc(url: &str, method: &str, params: serde_json::Value) -> serde_json::Value {
+    reqwest::Client::new()
+        .post(url)
+        .header("A2A-Version", "1.0")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// What a client sees of one streamed event: its kind and, for a task or status, its state.
+fn describe(event: &serde_json::Value) -> String {
+    if let Some(error) = event.get("error") {
+        return format!("error({})", error["code"]);
+    }
+    let result = &event["result"];
+    if let Some(task) = result.get("task") {
+        return format!("task({})", task["status"]["state"].as_str().unwrap_or_default());
+    }
+    if let Some(update) = result.get("statusUpdate") {
+        return format!(
+            "statusUpdate({})",
+            update["status"]["state"].as_str().unwrap_or_default()
+        );
+    }
+    "artifactUpdate".to_owned()
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_cancel_task_stops_the_running_agent_and_ends_the_stream_canceled() {
+    require_credentials!();
+    let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = stops.clone();
+    let http = a2a_server::serve(move |url| {
+        A2AServer::new(
+            A2AServerConfig::builder()
+                .name("Live Cancel Agent")
+                .http_url(url)
+                .agent_factory(move |context_id| {
+                    let agent = bedrock_agent("You write long, detailed answers.")?;
+                    let recorded = recorded.clone();
+                    let context_id = context_id.to_owned();
+                    agent.add_hook(move |event: &mut strands::hooks::AgentResultEvent<'_>| {
+                        recorded
+                            .lock()
+                            .unwrap()
+                            .push(format!("{context_id}:{}", event.result().stop_reason()));
+                    });
+                    Ok(agent)
+                })
+                .build(),
+        )
+        .unwrap()
+    })
+    .await;
+
+    let response = reqwest::Client::new()
+        .post(&http.url)
+        .header("A2A-Version", "1.0")
+        .json(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage", "params": {"message":
+            {"messageId": "a-1", "contextId": "ctx-cancel", "role": "ROLE_USER",
+             "parts": [{"text": "Write a 600-word story about a lighthouse keeper."}]}}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let reader = tokio::spawn(forward_sse(response, sender));
+    let other = tokio::spawn({
+        let url = http.url.clone();
+        async move {
+            send_message_in(
+                &url,
+                json!({"messageId": "b-1", "contextId": "ctx-other", "role": "ROLE_USER",
+                    "parts": [{"text": "What is 2+2? Reply with just the number."}]}),
+            )
+            .await
+        }
+    });
+
+    let mut seen = Vec::new();
+    let task_id = loop {
+        let event = events.recv().await.expect("the stream ended before any text");
+        seen.push(event.clone());
+        let text = event["result"]["artifactUpdate"]["artifact"]["parts"][0]["text"].as_str();
+        if text.is_some_and(|text| !text.is_empty()) {
+            break event["result"]["artifactUpdate"]["taskId"].clone();
+        }
+    };
+    let canceled = rpc(&http.url, "CancelTask", json!({"id": task_id})).await;
+    while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv()).await {
+        seen.push(event);
+    }
+    reader.await.unwrap();
+    let mut compact: Vec<(String, usize)> = Vec::new();
+    for step in seen.iter().map(describe) {
+        match compact.last_mut() {
+            Some((last, count)) if *last == step => *count += 1,
+            _ => compact.push((step, 1)),
+        }
+    }
+    println!("stream: {compact:?}");
+    println!("CancelTask: state={}", canceled["result"]["status"]["state"]);
+    assert_eq!(
+        canceled["result"]["status"]["state"], "TASK_STATE_CANCELED",
+        "{canceled}"
+    );
+    assert!(seen.iter().all(|event| event.get("error").is_none()), "{seen:?}");
+    let last = &seen.last().unwrap()["result"]["statusUpdate"]["status"];
+    assert_eq!(last["state"], "TASK_STATE_CANCELED", "{seen:?}");
+    assert_eq!(last["message"]["parts"][0]["text"], "Task cancelled by client request");
+
+    let stored = rpc(&http.url, "GetTask", json!({"id": task_id})).await;
+    let again = rpc(&http.url, "CancelTask", json!({"id": task_id})).await;
+    let unknown = rpc(&http.url, "CancelTask", json!({"id": "no-such-task"})).await;
+    println!(
+        "GetTask: state={} | CancelTask again: state={} | CancelTask unknown: error={}",
+        stored["result"]["status"]["state"], again["result"]["status"]["state"], unknown["error"]["code"]
+    );
+    assert_eq!(stored["result"]["status"]["state"], "TASK_STATE_CANCELED", "{stored}");
+    assert_eq!(again["result"]["status"]["state"], "TASK_STATE_CANCELED", "{again}");
+    assert_eq!(unknown["error"]["code"], -32001, "{unknown}");
+
+    let other = other.await.unwrap();
+    println!(
+        "other context: state={} text={}",
+        other["result"]["task"]["status"]["state"],
+        artifact_text(&other["result"]["task"])
+    );
+    assert_eq!(
+        other["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "{other}"
+    );
+    assert!(artifact_text(&other["result"]["task"]).contains('4'), "{other}");
+
+    let next = send_message_in(
+        &http.url,
+        json!({"messageId": "a-2", "contextId": "ctx-cancel", "role": "ROLE_USER",
+            "parts": [{"text": "Stop the story. What is 3+3? Reply with just the number."}]}),
+    )
+    .await;
+    let task = &next["result"]["task"];
+    println!(
+        "same context next: state={} text={}",
+        task["status"]["state"],
+        artifact_text(task)
+    );
+    assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{next}");
+    assert!(artifact_text(task).contains('6'), "{next}");
+    let stops = stops.lock().unwrap().clone();
+    println!("agent stop reasons: {stops:?}");
+    assert!(stops.contains(&"ctx-cancel:cancelled".to_owned()), "{stops:?}");
+    assert!(stops.contains(&"ctx-other:endTurn".to_owned()), "{stops:?}");
+}
