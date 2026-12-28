@@ -2,7 +2,10 @@
 //! limited to the endpoints you allow.
 //!
 //! The tool makes network requests with the host's network access. Allow only endpoints you
-//! trust; the allowlist is checked before any connection is made.
+//! trust; the allowlist is checked before any connection is made. An endpoint's requests, and its
+//! headers, stay on the origin of its agent card: interfaces the card lists on another origin are
+//! not used and redirects to another origin are refused. A non-A2A HTTP error reaches the model as
+//! its status, without the response body.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

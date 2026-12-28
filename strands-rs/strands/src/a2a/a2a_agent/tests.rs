@@ -503,3 +503,400 @@ async fn returns_a_json_rpc_error_streamed_by_the_server() {
     let Error::A2A(error) = error else { panic!("{error:?}") };
     assert_eq!((error.code, error.message.as_str()), (-32602, "bad params"));
 }
+
+// Rust-only: the configured headers stay on the agent card's origin, and the body of a non-A2A
+// HTTP error stays out of the result.
+
+const SENTINEL_KEY: &str = "sentinel-api-key-6758";
+const SENTINEL_BEARER: &str = "Bearer sentinel-bearer-6758";
+const BODY_SENTINEL: &str = "body-sentinel-6758";
+
+fn sentinel_agent(url: &str) -> A2AAgent {
+    A2AAgent::new(
+        A2AAgentConfig::builder()
+            .url(url)
+            .headers(
+                [
+                    ("x-api-key".to_owned(), SENTINEL_KEY.to_owned()),
+                    ("authorization".to_owned(), SENTINEL_BEARER.to_owned()),
+                ]
+                .into(),
+            )
+            .build(),
+    )
+}
+
+/// A JSON-RPC 1.0 interface at `url`.
+fn interface(url: &str) -> JsonValue {
+    json!({"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"})
+}
+
+fn card_with(interfaces: &[JsonValue]) -> JsonValue {
+    json!({"name": "x", "description": "", "version": "1", "capabilities": {},
+        "supportedInterfaces": interfaces})
+}
+
+/// A completed `SendMessage` answer.
+fn rpc_reply(request: &crate::vended_tools::test_support::RecordedRequest) -> Reply {
+    let body: JsonValue = serde_json::from_slice(&request.body).unwrap();
+    Reply::ok(
+        "application/json",
+        json!({"jsonrpc": "2.0", "id": body["id"], "result": task_response()}).to_string(),
+    )
+}
+
+/// A server whose handler gets its own base URL (no trailing `/`).
+async fn server(
+    handler: impl Fn(&str, &crate::vended_tools::test_support::RecordedRequest) -> Reply + Send + Sync + 'static,
+) -> TestServer {
+    let base = Arc::new(OnceLock::<String>::new());
+    let url = base.clone();
+    let server = TestServer::start(move |request| handler(url.get().map_or("", String::as_str), request)).await;
+    let _ = base.set(server.url.clone());
+    server
+}
+
+/// A server that answers every request, so any request it records reached it.
+async fn bystander() -> TestServer {
+    server(|base, request| {
+        if request.method == "GET" {
+            return Reply::ok(
+                "application/json",
+                card_with(&[interface(&format!("{base}/"))]).to_string(),
+            );
+        }
+        rpc_reply(request)
+    })
+    .await
+}
+
+fn redirect(status: &'static str, location: String) -> Reply {
+    Reply::Respond {
+        status,
+        headers: vec![("location", location)],
+        body: Vec::new(),
+    }
+}
+
+fn port(url: &str) -> u16 {
+    reqwest::Url::parse(url).unwrap().port().unwrap()
+}
+
+const REDIRECTS: [&str; 5] = [
+    "301 Moved Permanently",
+    "302 Found",
+    "303 See Other",
+    "307 Temporary Redirect",
+    "308 Permanent Redirect",
+];
+
+#[test]
+fn compares_origins_by_scheme_normalized_host_and_effective_port() {
+    let same = |a: &str, b: &str| same_origin(&reqwest::Url::parse(a).unwrap(), &reqwest::Url::parse(b).unwrap());
+    assert!(same(
+        "http://Agent.Example.com:80/a2a",
+        "http://agent.example.com/.well-known/x"
+    ));
+    assert!(same("https://agent.example.com:443/", "https://agent.example.com/"));
+    assert!(same("http://[0:0:0:0:0:0:0:1]:9000/", "http://[::1]:9000/"));
+    assert!(same("http://2130706433:9000/", "http://127.0.0.1:9000/"));
+    assert!(same("http://user:pass@127.0.0.1:9000/", "http://127.0.0.1:9000/"));
+    assert!(!same("https://agent.example.com/", "http://agent.example.com/"));
+    assert!(!same("http://agent.example.com/", "https://agent.example.com/"));
+    assert!(!same("http://agent.example.com:8080/", "http://agent.example.com/"));
+    assert!(!same("https://agent.example.com:80/", "http://agent.example.com:80/"));
+    assert!(!same("http://localhost:9000/", "http://127.0.0.1:9000/"));
+    assert!(!same("http://[::1]:9000/", "http://127.0.0.1:9000/"));
+    assert!(!same(
+        "http://agent.example.com.evil.test/",
+        "http://agent.example.com/"
+    ));
+    assert!(!same(
+        "http://agent.example.com@evil.test/",
+        "http://agent.example.com/"
+    ));
+    assert!(!same("ws://agent.example.com/", "ws://agent.example.com/"));
+}
+
+#[tokio::test]
+async fn sends_no_header_to_an_interface_on_another_origin() {
+    let other = bystander().await;
+    let other_url = format!("{}/", other.url);
+    let card = server(move |_, _| Reply::ok("application/json", card_with(&[interface(&other_url)]).to_string())).await;
+    let error = sentinel_agent(&card.url).invoke("Hi").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Agent Card from {}/.well-known/agent-card.json lists no interface on {}; interfaces on another origin are not used",
+            card.url, card.url
+        )
+    );
+    assert!(other.requests().is_empty(), "{:?}", other.requests());
+}
+
+#[tokio::test]
+async fn uses_a_same_origin_interface_at_another_path() {
+    let card = server(|base, request| {
+        if request.method == "GET" {
+            return Reply::ok(
+                "application/json",
+                card_with(&[interface(&format!("{base}/agents/alt/rpc"))]).to_string(),
+            );
+        }
+        rpc_reply(request)
+    })
+    .await;
+    let result = sentinel_agent(&card.url).invoke("Hi").await.unwrap();
+    assert_eq!(result.last_message().text(), "Agent response");
+    let requests = card.requests();
+    let post = requests.iter().find(|request| request.method == "POST").unwrap();
+    assert_eq!(post.path, "/agents/alt/rpc");
+    assert_eq!(post.header("x-api-key"), Some(SENTINEL_KEY));
+    assert_eq!(post.header("authorization"), Some(SENTINEL_BEARER));
+}
+
+#[tokio::test]
+async fn skips_unsafe_and_malformed_interfaces_for_a_safe_one() {
+    let other = bystander().await;
+    let other_url = format!("{}/", other.url);
+    let card = server(move |base, request| {
+        if request.method == "GET" {
+            let host = base.trim_start_matches("http://");
+            let interfaces = vec![
+                interface(&other_url),
+                interface("not a url"),
+                interface("/relative/rpc"),
+                interface(&format!("ftp://{host}/")),
+                interface(&format!("http://card-user:card-pass@{host}/userinfo")),
+                interface(&format!("{base}/rpc")),
+            ];
+            return Reply::ok("application/json", card_with(&interfaces).to_string());
+        }
+        rpc_reply(request)
+    })
+    .await;
+    let agent = sentinel_agent(&card.url);
+    agent.invoke("Hi").await.unwrap();
+    assert!(other.requests().is_empty(), "{:?}", other.requests());
+    let posts: Vec<_> = card
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .collect();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].path, "/rpc");
+    assert_eq!(posts[0].header("authorization"), Some(SENTINEL_BEARER));
+    // The caller still sees the card as served.
+    assert_eq!(agent.get_agent_card().await.unwrap().supported_interfaces.len(), 6);
+}
+
+#[tokio::test]
+async fn treats_localhost_and_ipv6_loopback_as_other_origins() {
+    let card = server(|base, request| {
+        if request.method == "GET" {
+            let port = port(base);
+            let interfaces = vec![
+                interface(&format!("http://localhost:{port}/")),
+                interface(&format!("http://[::1]:{port}/")),
+            ];
+            return Reply::ok("application/json", card_with(&interfaces).to_string());
+        }
+        rpc_reply(request)
+    })
+    .await;
+    let error = sentinel_agent(&card.url).invoke("Hi").await.unwrap_err();
+    assert!(error.to_string().contains("lists no interface on"), "{error}");
+    assert!(card.requests().iter().all(|request| request.method == "GET"));
+}
+
+#[tokio::test]
+async fn refuses_a_cross_origin_redirect_of_the_card() {
+    for status in REDIRECTS {
+        let other = bystander().await;
+        let target = format!("{}/.well-known/agent-card.json", other.url);
+        let card = server(move |_, _| redirect(status, target.clone())).await;
+        let error = sentinel_agent(&card.url).invoke("Hi").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to fetch Agent Card from {0}/.well-known/agent-card.json: error following redirect for url ({0}/.well-known/agent-card.json): redirect to another origin refused",
+                card.url
+            ),
+            "{status}"
+        );
+        assert!(other.requests().is_empty(), "{status}: {:?}", other.requests());
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_cross_origin_redirect_of_a_request() {
+    for status in REDIRECTS {
+        let other = bystander().await;
+        let target = format!("{}/", other.url);
+        let card = server(move |base, request| {
+            if request.method == "GET" {
+                return Reply::ok(
+                    "application/json",
+                    card_with(&[interface(&format!("{base}/"))]).to_string(),
+                );
+            }
+            redirect(status, target.clone())
+        })
+        .await;
+        let error = sentinel_agent(&card.url).invoke("Hi").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("HTTP request failed: error following redirect for url ({}/)", card.url),
+            "{status}"
+        );
+        assert!(other.requests().is_empty(), "{status}: {:?}", other.requests());
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_redirect_from_http_to_https_on_the_same_host() {
+    let card = server(|base, request| {
+        if request.method == "GET" {
+            return Reply::ok(
+                "application/json",
+                card_with(&[interface(&format!("{base}/"))]).to_string(),
+            );
+        }
+        redirect("308 Permanent Redirect", format!("https://127.0.0.1:{}/", port(base)))
+    })
+    .await;
+    let error = sentinel_agent(&card.url).invoke("Hi").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("HTTP request failed: error following redirect for url ({}/)", card.url)
+    );
+    assert_eq!(
+        card.requests()
+            .iter()
+            .filter(|request| request.method == "POST")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn follows_same_origin_redirects_with_the_headers() {
+    let card = server(|base, request| match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/.well-known/agent-card.json") => redirect("302 Found", "/moved-card.json".to_owned()),
+        ("GET", _) => Reply::ok(
+            "application/json",
+            card_with(&[interface(&format!("{base}/"))]).to_string(),
+        ),
+        (_, "/") => redirect("307 Temporary Redirect", format!("{base}/moved")),
+        _ => rpc_reply(request),
+    })
+    .await;
+    let result = sentinel_agent(&card.url).invoke("Hi").await.unwrap();
+    assert_eq!(result.last_message().text(), "Agent response");
+    let paths: Vec<_> = card
+        .requests()
+        .iter()
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "GET /.well-known/agent-card.json",
+            "GET /moved-card.json",
+            "POST /",
+            "POST /moved"
+        ]
+    );
+    assert!(
+        card.requests()
+            .iter()
+            .all(|request| request.header("x-api-key") == Some(SENTINEL_KEY))
+    );
+}
+
+#[tokio::test]
+async fn stops_a_redirect_loop() {
+    let card = server(|base, request| {
+        if request.method == "GET" {
+            return Reply::ok(
+                "application/json",
+                card_with(&[interface(&format!("{base}/"))]).to_string(),
+            );
+        }
+        redirect("307 Temporary Redirect", "/".to_owned())
+    })
+    .await;
+    let error = sentinel_agent(&card.url).invoke("Hi").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("HTTP request failed: error following redirect for url ({}/)", card.url)
+    );
+    assert_eq!(
+        card.requests()
+            .iter()
+            .filter(|request| request.method == "POST")
+            .count(),
+        11
+    );
+}
+
+/// A server whose card lists one interface with `binding` and `streaming`, answering every other
+/// request with a 403 whose plain-text body carries [`BODY_SENTINEL`].
+async fn forbidding(binding: &'static str, streaming: bool) -> TestServer {
+    server(move |base, request| {
+        if request.method == "GET" {
+            let mut card =
+                card_with(&[json!({"url": format!("{base}/"), "protocolBinding": binding, "protocolVersion": "1.0"})]);
+            card["capabilities"] = json!({"streaming": streaming});
+            return Reply::ok("application/json", card.to_string());
+        }
+        Reply::status(
+            "403 Forbidden",
+            "text/plain",
+            format!("INTERNAL-ONLY-BODY {BODY_SENTINEL}"),
+        )
+    })
+    .await
+}
+
+#[tokio::test]
+async fn withholds_the_body_of_a_non_a2a_http_error() {
+    for (binding, streaming) in [
+        ("JSONRPC", false),
+        ("JSONRPC", true),
+        ("HTTP+JSON", false),
+        ("HTTP+JSON", true),
+    ] {
+        let remote = forbidding(binding, streaming).await;
+        let (logs, guard) = crate::test_support::record_logs();
+        let error = sentinel_agent(&remote.url).invoke("Hi").await.unwrap_err();
+        drop(guard);
+        assert_eq!(
+            error.to_string(),
+            "HTTP 403 Forbidden (response body withheld)",
+            "{binding} streaming={streaming}"
+        );
+        // a2a-rs's own opt-in wire log (`a2a_client::wire` at DEBUG) records raw bodies.
+        let leaked: Vec<_> = logs
+            .text()
+            .lines()
+            .filter(|line| line.contains(BODY_SENTINEL) && !line.contains("A2A wire"))
+            .map(str::to_owned)
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:?}");
+    }
+}
+
+#[test]
+fn keeps_protocol_errors_and_other_messages() {
+    for message in [
+        "HTTP request failed: error sending request",
+        "bad params",
+        "HTTP 403 Forbidden",
+    ] {
+        let error = without_response_body(super::super::A2AError::internal(message));
+        assert_eq!(error.message, message);
+    }
+    let error = without_response_body(super::super::A2AError::invalid_params("HTTP 400 Bad Request: body"));
+    assert_eq!(error.message, "HTTP 400 Bad Request: body");
+}

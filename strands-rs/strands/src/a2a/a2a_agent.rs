@@ -15,8 +15,8 @@ use tokio::sync::OnceCell;
 
 use super::events::{A2AResultEvent, A2AStreamEvent, A2AStreamUpdateEvent};
 use super::types::{
-    AgentCard, Message as A2AMessage, Part, Role as A2ARole, SendMessageRequest, SendMessageResponse,
-    TRANSPORT_PROTOCOL_JSONRPC, TaskState,
+    AgentCard, AgentInterface, Message as A2AMessage, Part, Role as A2ARole, SendMessageRequest, SendMessageResponse,
+    TRANSPORT_PROTOCOL_HTTP_JSON, TRANSPORT_PROTOCOL_JSONRPC, TaskState,
 };
 use super::{A2AEventData, log_experimental_warning, text_from_parts};
 use crate::agent::{AgentResult, InvocationState, InvokeArgs, InvokeOptions};
@@ -26,6 +26,9 @@ use crate::types::{ContentBlock, Message, Role, StopReason};
 
 /// Where an agent card lives relative to the agent's base URL (`AGENT_CARD_PATH`).
 const DEFAULT_AGENT_CARD_PATH: &str = ".well-known/agent-card.json";
+
+/// Most redirects one request follows, as reqwest's default policy.
+const MAX_REDIRECTS: usize = 10;
 
 /// Configuration of an [`A2AAgent`] (`A2AAgentConfig`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
@@ -46,7 +49,8 @@ pub struct A2AAgentConfig {
     #[builder(into)]
     pub description: Option<String>,
     /// Headers sent with every request, such as `Authorization` (the role of the TS
-    /// `clientFactory`).
+    /// `clientFactory`). They reach only the agent card's origin (scheme, host and port): the
+    /// agent uses only the card's interfaces on that origin and follows no redirect off it.
     pub headers: Option<BTreeMap<String, String>>,
 }
 
@@ -71,6 +75,11 @@ impl From<String> for A2AAgentConfig {
 /// `SendStreamingMessage` (or `SendMessage` when the card does not advertise streaming) over the
 /// card's JSON-RPC or HTTP+JSON interface, and returns the answer as an [`AgentResult`] with the
 /// text of the last complete event.
+///
+/// Every request stays on the agent card's origin, so the configured headers reach no other
+/// host: interfaces on another origin, or with credentials in their URL, are skipped, and a
+/// redirect to another origin fails the request. A non-A2A HTTP error is reported by its status
+/// alone, without the response body.
 ///
 /// ```no_run
 /// use strands::a2a::A2AAgent;
@@ -139,7 +148,7 @@ impl A2AAgent {
     /// # Errors
     ///
     /// The card cannot be fetched or parsed, or it offers no A2A 1.0 JSON-RPC or HTTP+JSON
-    /// interface.
+    /// interface on its own origin.
     pub async fn get_agent_card(&self) -> Result<&AgentCard> {
         Ok(&self.connection().await?.card)
     }
@@ -238,19 +247,22 @@ impl A2AAgent {
 impl Connection {
     /// Fetches the card at `path` resolved against `base_url` and connects to its preferred
     /// interface, JSON-RPC first. Every request carries `headers`.
+    /// Every request, redirects included, stays on the card's origin.
     async fn connect(base_url: &str, path: Option<&str>, headers: HeaderMap) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .build()
-            .map_err(|error| Error::other(format!("failed to create the HTTP client: {error}")))?;
         let card_url = reqwest::Url::parse(base_url)
             .and_then(|base| base.join(path.unwrap_or(DEFAULT_AGENT_CARD_PATH)))
             .map_err(|error| Error::other(format!("Invalid agent URL '{base_url}': {error}")))?;
-        let response = http
-            .get(card_url.clone())
-            .send()
-            .await
-            .map_err(|error| Error::other(format!("Failed to fetch Agent Card from {card_url}: {error}")))?;
+        let http = reqwest::Client::builder()
+            .default_headers(headers)
+            .redirect(same_origin_redirects(card_url.clone()))
+            .build()
+            .map_err(|error| Error::other(format!("failed to create the HTTP client: {error}")))?;
+        let response = http.get(card_url.clone()).send().await.map_err(|error| {
+            Error::other(format!(
+                "Failed to fetch Agent Card from {card_url}: {}",
+                error_chain(&error)
+            ))
+        })?;
         if !response.status().is_success() {
             return Err(Error::other(format!(
                 "Failed to fetch Agent Card from {card_url}: {}",
@@ -261,14 +273,16 @@ impl Connection {
             .json()
             .await
             .map_err(|error| Error::other(format!("Failed to parse Agent Card from {card_url}: {error}")))?;
+        let reachable = same_origin_card(&card, &card_url)?;
         let client = A2AClientFactory::builder()
             .no_defaults()
             .register(Arc::new(JsonRpcTransportFactory::new(Some(http.clone()))))
             .register(Arc::new(RestTransportFactory::new(Some(http))))
             .preferred_bindings(vec![TRANSPORT_PROTOCOL_JSONRPC.to_owned()])
             .build()
-            .create_from_card(&card)
-            .await?;
+            .create_from_card(&reachable)
+            .await
+            .map_err(without_response_body)?;
         Ok(Self { card, client })
     }
 
@@ -279,9 +293,14 @@ impl Connection {
         request: &SendMessageRequest,
     ) -> Result<BoxStream<'static, std::result::Result<A2AEventData, super::A2AError>>> {
         if self.card.capabilities.streaming == Some(true) {
-            return Ok(self.client.send_streaming_message(request).await?);
+            let events = self
+                .client
+                .send_streaming_message(request)
+                .await
+                .map_err(without_response_body)?;
+            return Ok(Box::pin(events.map(|event| event.map_err(without_response_body))));
         }
-        let event = match self.client.send_message(request).await? {
+        let event = match self.client.send_message(request).await.map_err(without_response_body)? {
             SendMessageResponse::Task(task) => A2AEventData::Task(task),
             SendMessageResponse::Message(message) => A2AEventData::Message(message),
         };
@@ -297,6 +316,98 @@ impl fmt::Debug for A2AAgent {
             .field("connected", &self.client.initialized())
             .finish_non_exhaustive()
     }
+}
+
+/// Follows a redirect only to `trusted`'s origin, so the configured headers never leave it: reqwest
+/// drops `Authorization` on a cross-host redirect but keeps every other header, an API key
+/// included.
+fn same_origin_redirects(trusted: reqwest::Url) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if same_origin(attempt.url(), &trusted) {
+            attempt.follow()
+        } else {
+            tracing::warn!(
+                "origin=<{}>, trusted_origin=<{}> | refusing a redirect to another origin",
+                attempt.url().origin().ascii_serialization(),
+                trusted.origin().ascii_serialization()
+            );
+            attempt.error("redirect to another origin refused")
+        }
+    })
+}
+
+/// Whether `url` is HTTP or HTTPS on `trusted`'s origin: the same scheme, host and port, with the
+/// host normalized (case, IP forms) and a default port made explicit.
+fn same_origin(url: &reqwest::Url, trusted: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.origin() == trusted.origin()
+}
+
+/// The card without the JSON-RPC and HTTP+JSON interfaces that are off `card_url`'s origin or carry
+/// credentials in their URL, so the client cannot pick one. Other bindings stay for the client to
+/// refuse as unsupported. The card itself is returned to callers unchanged.
+fn same_origin_card(card: &AgentCard, card_url: &reqwest::Url) -> Result<AgentCard> {
+    let supported = |interface: &AgentInterface| {
+        [TRANSPORT_PROTOCOL_JSONRPC, TRANSPORT_PROTOCOL_HTTP_JSON].contains(&interface.protocol_binding.as_str())
+    };
+    let mut reachable = card.clone();
+    reachable.supported_interfaces.retain(|interface| {
+        let usable = !supported(interface)
+            || reqwest::Url::parse(&interface.url).is_ok_and(|url| {
+                same_origin(&url, card_url) && url.username().is_empty() && url.password().is_none()
+            });
+        if !usable {
+            tracing::warn!(
+                "protocol=<{}>, trusted_origin=<{}> | skipping an agent card interface that is not on the card's origin",
+                interface.protocol_binding,
+                card_url.origin().ascii_serialization()
+            );
+        }
+        usable
+    });
+    let skipped = reachable.supported_interfaces.len() < card.supported_interfaces.len();
+    if skipped && !reachable.supported_interfaces.iter().any(supported) {
+        return Err(Error::other(format!(
+            "Agent Card from {card_url} lists no interface on {}; interfaces on another origin are not used",
+            card_url.origin().ascii_serialization()
+        )));
+    }
+    Ok(reachable)
+}
+
+/// `error` with its sources, which reqwest leaves out of its message.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text = format!("{text}: {cause}");
+        source = cause.source();
+    }
+    text
+}
+
+/// `error` without the raw body of an HTTP error response that is not an A2A error, which a2a-rs
+/// reports as `HTTP <status>: <body>`: a proxy's or gateway's page is not for the model.
+fn without_response_body(mut error: super::A2AError) -> super::A2AError {
+    if error.code != ::a2a::error_code::INTERNAL_ERROR {
+        return error;
+    }
+    let status = error
+        .message
+        .strip_prefix("HTTP ")
+        .and_then(|rest| rest.split_once(": "))
+        .map(|(status, _body)| status)
+        .filter(|status| {
+            status
+                .split(' ')
+                .next()
+                .is_some_and(|code| code.len() == 3 && code.parse::<u16>().is_ok())
+        });
+    if let Some(status) = status {
+        error.message = format!("HTTP {status} (response body withheld)");
+    }
+    error
 }
 
 fn header_map(headers: Option<&BTreeMap<String, String>>) -> Result<HeaderMap> {

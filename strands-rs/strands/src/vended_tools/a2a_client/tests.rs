@@ -284,3 +284,70 @@ async fn validates_the_input() {
     assert!(text.contains("/operation: Invalid option"), "{text}");
     assert!(text.contains("/endpoint"), "{text}");
 }
+
+// Rust-only: what an allowlisted card can make the tool reach, and what reaches the model.
+
+const SENTINEL_KEY: &str = "sentinel-api-key-6758";
+const BODY_SENTINEL: &str = "body-sentinel-6758";
+
+fn sentinel_tool(url: &str) -> FunctionTool {
+    tool_for(vec![
+        A2AAgentConfig::builder()
+            .url(url)
+            .headers([("x-api-key".to_owned(), SENTINEL_KEY.to_owned())].into())
+            .build(),
+    ])
+}
+
+#[tokio::test]
+async fn keeps_the_endpoint_headers_off_an_interface_on_another_origin() {
+    let other = remote(vec![completed("from the other origin")]).await;
+    let other_url = format!("{}/", other.url);
+    let allowed = TestServer::start(move |_| Reply::ok("application/json", card(&other_url).to_string())).await;
+    let text = error_text(
+        &sentinel_tool(&allowed.url),
+        json!({"operation": "send_message", "endpoint": allowed.url, "message": "Hello"}),
+    )
+    .await;
+    assert_eq!(
+        text,
+        format!(
+            "Error: Failed to send message to '{0}': Agent Card from {0}/.well-known/agent-card.json lists no interface on {0}; interfaces on another origin are not used",
+            allowed.url
+        )
+    );
+    assert!(other.requests().is_empty(), "{:?}", other.requests());
+}
+
+#[tokio::test]
+async fn withholds_the_remote_error_body_from_the_model() {
+    let base = Arc::new(OnceLock::<String>::new());
+    let url = base.clone();
+    let server = TestServer::start(move |request| {
+        if request.method == "GET" {
+            return Reply::ok(
+                "application/json",
+                card(&format!("{}/", url.get().cloned().unwrap_or_default())).to_string(),
+            );
+        }
+        Reply::status(
+            "403 Forbidden",
+            "text/plain",
+            format!("INTERNAL-ONLY-BODY {BODY_SENTINEL}"),
+        )
+    })
+    .await;
+    let _ = base.set(server.url.clone());
+    let text = error_text(
+        &sentinel_tool(&server.url),
+        json!({"operation": "send_message", "endpoint": server.url, "message": "Hello"}),
+    )
+    .await;
+    assert_eq!(
+        text,
+        format!(
+            "Error: Failed to send message to '{}': HTTP 403 Forbidden (response body withheld)",
+            server.url
+        )
+    );
+}

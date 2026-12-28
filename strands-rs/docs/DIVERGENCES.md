@@ -502,9 +502,14 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 ### A2A client configuration
 
 - Difference: `A2AAgentConfig::headers` (and the same field on an `a2a_client` endpoint) sets headers sent with every
-  request, the card fetch included; TS takes an `@a2a-js/sdk` `ClientFactory`
-- Reason: Rust has no `@a2a-js/sdk`; headers cover bearer and API-key authentication without a dependency on a2a-rs
-- Wire impact: None
+  request, the card fetch included; TS takes an `@a2a-js/sdk` `ClientFactory`. Every request stays on the agent card's
+  origin (scheme, host and effective port): `A2AAgent` skips JSON-RPC and HTTP+JSON interfaces on another origin or
+  with credentials in their URL, and fails a request that redirects to another origin. A non-A2A HTTP error is
+  reported as `HTTP <status> (response body withheld)`. TS uses whatever interface the card lists and reports the body
+- Reason: Rust has no `@a2a-js/sdk`; headers cover bearer and API-key authentication without a dependency on a2a-rs.
+  The headers are credentials for the allowlisted endpoint, and reqwest keeps every header but `Authorization` on a
+  cross-origin redirect
+- Wire impact: A card whose only A2A interface is on another origin cannot be called from Rust
 
 ### A2A server transport
 

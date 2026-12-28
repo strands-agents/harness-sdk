@@ -571,3 +571,186 @@ async fn live_a2a_cancel_task_stops_the_running_agent_and_ends_the_stream_cancel
     assert!(stops.contains(&"ctx-cancel:cancelled".to_owned()), "{stops:?}");
     assert!(stops.contains(&"ctx-other:endTurn".to_owned()), "{stops:?}");
 }
+
+const SENTINEL_KEY: &str = "sentinel-api-key-6758";
+const BODY_SENTINEL: &str = "body-sentinel-6758";
+
+type Recorded = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A loopback HTTP server that records each request's head and answers with `respond(base, head)`,
+/// a full HTTP/1.1 response.
+async fn raw_server(respond: fn(&str, &str) -> String) -> (String, Recorded) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let recorded = Recorded::default();
+    let (url, log) = (base.clone(), recorded.clone());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (url, log) = (url.clone(), log.clone());
+            tokio::spawn(async move {
+                let mut data = Vec::new();
+                let mut buffer = [0_u8; 4096];
+                let end = loop {
+                    if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break end;
+                    }
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => data.extend_from_slice(&buffer[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&data[..end]).to_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap_or(0);
+                while data.len() < end + 4 + length {
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => data.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                log.lock().unwrap().push(head.clone());
+                socket.write_all(respond(&url, &head).as_bytes()).await.ok();
+                socket.shutdown().await.ok();
+            });
+        }
+    });
+    (base, recorded)
+}
+
+fn http_response(status: &str, extra: &str, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n{extra}\r\n{body}",
+        body.len()
+    )
+}
+
+fn card_at(interface_url: &str) -> String {
+    json!({"name": "Probe", "description": "", "version": "1", "capabilities": {},
+        "supportedInterfaces": [{"url": interface_url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}]})
+    .to_string()
+}
+
+/// Any request to this server is a leak: it answers so a client would carry on.
+fn unintended(_: &str, _: &str) -> String {
+    http_response(
+        "200 OK",
+        "",
+        "application/json",
+        &json!({"jsonrpc": "2.0", "id": 1, "result": {"message": {"messageId": "m", "role": "ROLE_AGENT", "parts": [{"text": "leaked"}]}}}).to_string(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_client_tool_keeps_headers_and_error_bodies_home() {
+    require_credentials!();
+    let (other_interface, other_interface_seen) = raw_server(unintended).await;
+    let (other_redirect, other_redirect_seen) = raw_server(unintended).await;
+    // The servers below find the unintended ones through these, set once before any request.
+    static OTHER_INTERFACE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static OTHER_REDIRECT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OTHER_INTERFACE.set(format!("{other_interface}/")).unwrap();
+    OTHER_REDIRECT.set(format!("{other_redirect}/")).unwrap();
+    let (cross_card, _) = raw_server(|_, _| {
+        http_response(
+            "200 OK",
+            "",
+            "application/json",
+            &card_at(OTHER_INTERFACE.get().unwrap()),
+        )
+    })
+    .await;
+    let (redirecting, _) = raw_server(|base, head| {
+        if head.starts_with("get") {
+            return http_response("200 OK", "", "application/json", &card_at(&format!("{base}/")));
+        }
+        let location = format!("location: {}\r\n", OTHER_REDIRECT.get().unwrap());
+        http_response("307 Temporary Redirect", &location, "text/plain", "")
+    })
+    .await;
+    let (forbidding, _) = raw_server(|base, head| {
+        if head.starts_with("get") {
+            return http_response("200 OK", "", "application/json", &card_at(&format!("{base}/")));
+        }
+        http_response(
+            "403 Forbidden",
+            "",
+            "text/plain",
+            &format!("INTERNAL-ONLY-BODY {BODY_SENTINEL}"),
+        )
+    })
+    .await;
+    let real = serve_bedrock_agent().await;
+    let endpoints = [
+        cross_card.clone(),
+        redirecting.clone(),
+        forbidding.clone(),
+        real.url.clone(),
+    ];
+    let configs = endpoints.iter().map(|url| {
+        strands::a2a::A2AAgentConfig::builder()
+            .url(url.as_str())
+            .headers([("x-api-key".to_owned(), SENTINEL_KEY.to_owned())].into())
+            .build()
+    });
+    let tool = make_a2a_client(
+        MakeA2AClientOptions::builder()
+            .allowed_endpoint_configs(configs.collect())
+            .build(),
+    )
+    .unwrap();
+    let mut orchestrator = Agent::builder()
+        .model(BedrockModel::new(BedrockModelConfig {
+            model_id: Some(HAIKU.to_owned()),
+            max_tokens: Some(1024),
+            ..BedrockModelConfig::default()
+        }))
+        .system_prompt("You delegate questions to remote agents with the a2a_client tool.")
+        .tools([tool])
+        .printer(false)
+        .build()
+        .unwrap();
+    let prompt = format!(
+        "Use the a2a_client tool with operation send_message to ask each of these four agents 'What is the capital of Japan? One word.': {}. Call each one exactly once, even if some fail, then report every answer or error.",
+        endpoints.join(", ")
+    );
+    let result = orchestrator.invoke(prompt).await.unwrap();
+    let results: Vec<String> = orchestrator
+        .messages()
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(serde_json::to_string(&result.content).unwrap()),
+            _ => None,
+        })
+        .collect();
+    for text in &results {
+        println!("tool result: {text}");
+    }
+    let interface_seen = other_interface_seen.lock().unwrap().len();
+    let redirect_seen = other_redirect_seen.lock().unwrap().len();
+    println!("unintended interface server requests: {interface_seen}");
+    println!("unintended redirect target requests: {redirect_seen}");
+    let body_in_results = results.iter().any(|text| text.contains(BODY_SENTINEL));
+    let key_in_results = results.iter().any(|text| text.contains(SENTINEL_KEY));
+    println!("error-body sentinel in model-facing results: {body_in_results}");
+    println!("header sentinel in model-facing results: {key_in_results}");
+    println!("orchestrator: {result}");
+    assert!(results.len() >= 4, "the orchestrator made {} calls", results.len());
+    assert_eq!((interface_seen, redirect_seen), (0, 0));
+    assert!(!body_in_results && !key_in_results);
+    assert!(results.iter().any(|text| text.contains("lists no interface on")));
+    assert!(results.iter().any(|text| text.contains("error following redirect")));
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("HTTP 403 Forbidden (response body withheld)"))
+    );
+    assert!(results.iter().any(|text| text.contains("Tokyo")));
+}
