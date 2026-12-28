@@ -51,7 +51,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-openai = ["strands-agents[openai]", "openai>=3.35.1,<4.0.0"]
+openai = ["strands-agents[openai]", "openai>=2.0.0,<4.0.0"]
 anthropic = ["strands-agents[anthropic]"]
 gemini = ["strands-agents[gemini]"]
 ollama = ["strands-agents[ollama]"]
@@ -62,7 +62,6 @@ dev = [
     "ruff>=0.16.0,<0.17.0",
     "tomli>=2.0.0,<3.0.0; python_version < '3.11'",
     "strands-agents[openai,anthropic,gemini,ollama,litellm]",
-    "openai>=3.35.1,<4.0.0",
     # The MCP test fixtures use mcp v1's FastMCP API; the SDK allows mcp 2.x, which renamed it.
     # Pin v1 for tests (within the SDK's supported range) until the fixtures migrate.
     "mcp>=1.23.0,<2.0.0",
