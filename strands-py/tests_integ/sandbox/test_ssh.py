@@ -104,6 +104,14 @@ async def test_round_trips_binary_files(ssh_sandbox: SshSandbox):
     assert await ssh_sandbox.read_file("binary.bin") == data
 
 
+# Guards the write limit of one command argument (#7550), about 98,200 bytes of content.
+@pytest.mark.parametrize("size", [98_000, 99_000, 5_000_000])
+async def test_round_trips_large_files(ssh_sandbox: SshSandbox, size: int):
+    data = (bytes(range(256)) * (size // 256 + 1))[:size]
+    await ssh_sandbox.write_file("large.bin", data)
+    assert await ssh_sandbox.read_file("large.bin") == data
+
+
 async def test_lists_files(ssh_sandbox: SshSandbox):
     await ssh_sandbox.write_text("a.txt", "a")
     await ssh_sandbox.write_text("b.txt", "b")
