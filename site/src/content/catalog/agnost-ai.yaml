@@ -1,0 +1,9 @@
+name: Agnost AI
+description: Agnost AI conversation analytics and evals for Strands agents, grouping the SDK's built-in OpenTelemetry traces into users and conversations.
+integrationType: observability
+maintainedBy: partner
+languages:
+  python: {}
+github: https://github.com/AgnostAI/skills
+docsUrl: https://docs.agnost.ai/strands-agents
+addedDate: 2026-12-07
