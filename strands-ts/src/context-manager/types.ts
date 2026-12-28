@@ -8,6 +8,7 @@ import type { LocalAgent } from '../types/agent.js'
 import type { Message } from '../types/messages.js'
 import type { StrategyPresetName } from './presets.js'
 import type { InvocationContext } from '../agent/invocation-context.js'
+import type { GraphConfig } from './graph/agent-graph.js'
 
 /**
  * A context reduction strategy that can offload, summarize, or otherwise
@@ -140,4 +141,13 @@ export interface ContextManagerConfig {
    * the next minor.
    */
   stash?: ArchiveConfig | boolean
+
+  /**
+   * Context graph: an index of the conversation as Cards (one per turn and per tool result) with links between them.
+   * It adds Card refs and `related` to `retrieve_context`, and is what `Offload.graph` demotes from. Omitted by
+   * default; requests are unchanged without it.
+   *
+   * @experimental
+   */
+  graph?: GraphConfig
 }

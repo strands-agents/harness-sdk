@@ -243,7 +243,7 @@ export type ContentBlock =
  *
  * @experimental
  */
-export type OffloadMethod = 'drop' | 'truncate' | 'summarize'
+export type OffloadMethod = 'drop' | 'truncate' | 'summarize' | 'graph'
 
 /**
  * Data for a text block.

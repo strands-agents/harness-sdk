@@ -28,7 +28,10 @@ import type {
 } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
 import type { Tool } from '../tools/tool.js'
-import type { Archive } from './archive.js'
+import { parseArchiveKey, type Archive } from './archive.js'
+import { formatQueryHits, rankCandidates, type QueryCandidate } from './retrieval-query.js'
+import type { AgentGraph } from './graph/agent-graph.js'
+import { cardCandidates, cardContent, relatedCards } from './graph/retrieval.js'
 import { flattenMessagesToContent } from './content-rendering.js'
 import { isOffloaded } from './placeholder.js'
 
@@ -39,9 +42,19 @@ export const RETRIEVAL_TOOL_NAME = 'retrieve_context'
 
 const DEFAULT_MAX_RESULT_TOKENS = 10_000
 const CHARS_PER_TOKEN = 4
+/** Refs the not-found error lists. */
+const MAX_LISTED_REFS = 10
+/** A message's `trackingId`, the id its archived text blocks are keyed under; a tool use id is not shaped like one. */
+const TRACKING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const retrievalInputSchema = z.object({
-  reference: z.string().describe('The <id> from the "[ref: <id>]" at the end of the offload placeholder.'),
+  reference: z.string().optional().describe('The <id> from the "[ref: <id>]" at the end of the offload placeholder.'),
+  query: z
+    .string()
+    .optional()
+    .describe(
+      'Words to search all offloaded content for, when you do not know the reference. Use instead of reference.'
+    ),
   pattern: z.string().optional().describe('Regex or keyword to grep for. Returns matching lines with context.'),
   line_range: z
     .object({
@@ -53,17 +66,86 @@ const retrievalInputSchema = z.object({
   context_lines: z.number().int().min(0).optional().describe('Lines of context around each match (default: 5).'),
 })
 
+/** With a context graph, `related` lists a Card's neighbors. Added only then, so a request without a graph is unchanged. */
+const graphRetrievalInputSchema = retrievalInputSchema.extend({
+  related: z
+    .string()
+    .optional()
+    .describe('A card id ("t-3") or ref: list the cards linked to it, as titles and refs. Use instead of reference.'),
+})
+
+type RetrievalInput = z.infer<typeof graphRetrievalInputSchema>
+
 /**
  * Creates the retrieval tool for the given archive.
  *
  * @param archive - The archive instance to retrieve from
  * @param maxResultTokens - Maximum tokens in the retrieval result
+ * @param graph - The agent's context graph, when configured: adds Card refs, Cards in `query`, and `related`
  * @returns A Tool that can retrieve archived content
  *
  * @internal
  */
-export function createRetrievalTool(archive: Archive, maxResultTokens?: number): Tool {
+export function createRetrievalTool(archive: Archive, maxResultTokens?: number, graph?: AgentGraph): Tool {
   const maxChars = (maxResultTokens ?? DEFAULT_MAX_RESULT_TOKENS) * CHARS_PER_TOKEN
+
+  const callback = async (input: RetrievalInput): Promise<JSONValue> => {
+    if (input.related !== undefined && graph) {
+      if (input.reference !== undefined || input.query !== undefined || input.pattern || input.line_range) {
+        throw new Error('pass related on its own.')
+      }
+      return relatedCards(await graph.sync(), input.related.trim())
+    }
+    if (input.query !== undefined) {
+      if (input.reference !== undefined || input.pattern !== undefined || input.line_range !== undefined) {
+        throw new Error('pass query on its own, or a reference with optional pattern/line_range — not both.')
+      }
+      const query = input.query.trim()
+      if (!query) throw new Error('query is empty. Pass the words to search for.')
+      const candidates = await archiveCandidates(archive)
+      if (graph) {
+        const synced = await graph.sync()
+        for (const candidate of candidates) {
+          const card = synced.resolve(candidate.reference)
+          if (card) candidate.label = `[card ${card.id}] ${card.title}`
+        }
+        candidates.push(...cardCandidates(synced, new Set(candidates.map((candidate) => candidate.reference))))
+      }
+      return formatQueryHits(rankCandidates(candidates, query), query)
+    }
+    if (input.reference === undefined) {
+      throw new Error('pass a reference from a placeholder\'s "[ref: <id>]", or a query to search for one.')
+    }
+    let reference = input.reference.trim()
+    let entries = await resolveReference(archive, reference)
+    if (entries.length === 0 && graph) {
+      const card = (await graph.sync()).resolve(reference)
+      if (card?.toolUseId) {
+        const archived = await resolveReference(archive, card.toolUseId)
+        if (archived.length > 0) {
+          reference = card.toolUseId
+          entries = archived
+        }
+      }
+      if (card && entries.length === 0) {
+        const text = cardContent(graph.graph, card, maxChars)
+        if (!input.pattern && !input.line_range) return text
+        return searchEntries([new TextBlock(text)], input, maxChars)
+      }
+    }
+    // Thrown, not returned: the tool factory gives a returned string success status, and a model that
+    // reads "Error" under success retries and then invents the content. A missing reference is terminal
+    // only once the id was passed as the placeholder lists it; content offloaded again never comes back.
+    if (entries.length === 0) throw await notFoundError(reference, archive, graph)
+    if (entries.some(isOffloaded)) {
+      throw new Error(`original content for reference ${reference} is no longer available — do not retry.`)
+    }
+    if (entries.some((entry) => entry instanceof AudioBlock)) {
+      throw new Error(`content for reference ${reference} is audio, which a tool result cannot carry`)
+    }
+    if (!input.pattern && !input.line_range) return fullContent(entries, maxChars)
+    return searchEntries(entries, input, maxChars)
+  }
 
   return tool({
     name: RETRIEVAL_TOOL_NAME,
@@ -72,36 +154,22 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
       'When content is offloaded (truncated, dropped, or summarized), the original is ' +
       'persisted and the placeholder left in its place ends in "[ref: <id>]". Pass that ' +
       '<id> as the reference to access the original content.\n\n' +
+      'Without a reference, pass query to search all offloaded content; each match names its reference.\n\n' +
       'Options:\n' +
       '  - pattern: regex/keyword to find matching lines with context\n' +
       '  - line_range: { start, end } to read a specific span\n' +
       '  - Without pattern/line_range: returns the full original content\n\n' +
       'Examples:\n' +
-      '  { reference: "toolu_abc", pattern: "error" }\n' +
-      '  { reference: "toolu_abc", line_range: { start: 10, end: 25 } }\n' +
-      '  { reference: "toolu_abc" }',
-    inputSchema: retrievalInputSchema,
-    callback: async (input) => {
-      const reference = input.reference.trim()
-      const entries = await resolveReference(archive, reference)
-      // Thrown, not returned: the tool factory gives a returned string success status, and a model that
-      // reads "Error" under success retries and then invents the content. A missing reference is terminal
-      // only once the id was passed as the placeholder lists it; content offloaded again never comes back.
-      if (entries.length === 0) {
-        throw new Error(
-          `reference not found: ${reference}. Pass only the <id> from the placeholder's "[ref: <id>]". ` +
-            'If that is what you passed, the content is unavailable — do not retry.'
-        )
-      }
-      if (entries.some(isOffloaded)) {
-        throw new Error(`original content for reference ${reference} is no longer available — do not retry.`)
-      }
-      if (entries.some((entry) => entry instanceof AudioBlock)) {
-        throw new Error(`content for reference ${reference} is audio, which a tool result cannot carry`)
-      }
-      if (!input.pattern && !input.line_range) return fullContent(entries, maxChars)
-      return searchEntries(entries, input, maxChars)
-    },
+      '  { reference: "<id from a placeholder>", pattern: "error" }\n' +
+      '  { reference: "<id from a placeholder>", line_range: { start: 10, end: 25 } }\n' +
+      '  { reference: "<id from a placeholder>" }\n' +
+      '  { query: "<words from the content you need>" }' +
+      (graph
+        ? '\n\nA "[card <id>]" line stands for part of the conversation shortened to fit. Pass the card id as ' +
+          'reference to read it, or as related to list the cards linked to it: { related: "t-3" }'
+        : ''),
+    inputSchema: graph ? graphRetrievalInputSchema : retrievalInputSchema,
+    callback,
   })
 }
 
@@ -156,7 +224,7 @@ function clipText(blocks: ToolResultContent[], maxChars: number): ToolResultCont
 /** The lines of the entries' text that match `pattern` or fall in `line_range`. */
 function searchEntries(
   entries: ArchiveEntry[],
-  input: z.infer<typeof retrievalInputSchema>,
+  input: RetrievalInput,
   maxChars: number
 ): ReturnType<typeof searchContent> {
   const text = joinText(entries.map(entryText))
@@ -169,6 +237,63 @@ function searchEntries(
     // A removed span joins many messages, so its last line says nothing about the whole reference.
     !entries.some((entry) => Array.isArray(entry))
   )
+}
+
+function isTrackingId(id: string): boolean {
+  return TRACKING_ID.test(id)
+}
+
+/** The error for a reference that resolves to nothing, naming refs that do resolve so the model need not guess. */
+async function notFoundError(reference: string, archive: Archive, graph?: AgentGraph): Promise<Error> {
+  const known = await knownRefs(archive, graph)
+  if (known.length === 0) {
+    return new Error(
+      `reference not found: ${reference}. Pass only the <id> from the placeholder's "[ref: <id>]". ` +
+        'If that is what you passed, the content is unavailable — do not retry.'
+    )
+  }
+  return new Error(
+    `reference not found: ${reference}. Pass an <id> from a placeholder's "[ref: <id>]", or use query. ` +
+      `Refs that exist: ${known.join(', ')}.`
+  )
+}
+
+/** Up to {@link MAX_LISTED_REFS} refs that resolve: Cards with their titles when there is a graph, archive refs otherwise. */
+async function knownRefs(archive: Archive, graph?: AgentGraph): Promise<string[]> {
+  if (graph) {
+    const cards = (await graph.sync()).cards.filter((card) => card.kind === 'artifact')
+    return cards.slice(0, MAX_LISTED_REFS).map((card) => `${card.id} (${card.title})`)
+  }
+  const ids = (await archive.list()).map((key) => parseArchiveKey(key)?.id ?? key)
+  return [...new Set(ids.filter((id) => !isTrackingId(id)))].slice(0, MAX_LISTED_REFS)
+}
+
+/**
+ * Every archived entry as a query candidate, one per reference: the entries of a tool result share its id, so they are
+ * searched as one text, as `retrieve_context({ reference })` returns them.
+ */
+async function archiveCandidates(archive: Archive): Promise<QueryCandidate[]> {
+  const ids = [...new Set((await archive.list()).map((key) => parseArchiveKey(key)?.id ?? key))]
+  const candidates: QueryCandidate[] = []
+  for (const id of ids) {
+    const entries = await resolveReference(archive, id)
+    if (entries.some(isOffloaded)) continue
+    const text = joinText(entries.map(entryText))
+    if (text) candidates.push({ reference: id, text, ...(isTrackingId(id) && { messageText: true }) })
+  }
+  return candidates
+}
+
+/**
+ * The text archived under a reference, as the retrieval tool would read it.
+ *
+ * @param archive - The agent's archive
+ * @param reference - A tool use id or other archive reference
+ * @returns The stored text, or an empty string when nothing is stored under it
+ * @internal
+ */
+export async function archivedText(archive: Archive, reference: string): Promise<string> {
+  return joinText((await resolveReference(archive, reference)).map(entryText)) ?? ''
 }
 
 /**

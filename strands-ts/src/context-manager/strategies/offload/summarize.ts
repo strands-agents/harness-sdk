@@ -117,7 +117,7 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     keep: Message | undefined
   ): Promise<{ text: string; tokens: number } | null> {
     if (run.every((message) => message.content.every(isOffloaded))) return null
-    let request = runRequest(context.messages, run)
+    let request = runRequest(context.messages, run, (prefix) => callMessagesOf(context.agent, prefix))
     // A summarizer other than the agent's model cannot take reasoning signed for the model that wrote it.
     if (model !== context.agent.model) request = withoutReasoning(request)
     const logFields = `runLength=<${run.length}>`
@@ -200,7 +200,10 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     }
     let result: SummarizeResult
     try {
-      result = await model.summarize(covered, this._summarizeOptions(context.agent, true))
+      result = await model.summarize(
+        callMessagesOf(context.agent, covered),
+        this._summarizeOptions(context.agent, true)
+      )
     } catch (error) {
       logger.warn(`messages=<${replaced}>, error=<${normalizeError(error).message}> | summarization failed`, error)
       return false
@@ -373,6 +376,11 @@ function recordSummaryUsage(invocationContext: InvocationContext | undefined, re
   if (result.usage !== undefined) unwrapInvocationContext(invocationContext)?.recordUsage(result.usage)
 }
 
+/** `messages`, a prefix of the agent's history, as the agent's model call sends them. */
+function callMessagesOf(agent: LocalAgent, messages: Message[]): Message[] {
+  return agent.contextManager?.callMessages(agent, messages, agent.model) ?? messages
+}
+
 /**
  * The conversation a run's summary sends, which holds only message 0 and the messages the run replaces.
  *
@@ -381,10 +389,10 @@ function recordSummaryUsage(invocationContext: InvocationContext | undefined, re
  * prompt cache; after the opener, that prefix also shows the summary the request the run works toward. The run keeps
  * the history's order, so comparing it with the messages after its start finds those cases.
  */
-function runRequest(messages: Message[], run: Message[]): Message[] {
+function runRequest(messages: Message[], run: Message[], asSent: (prefix: Message[]) => Message[]): Message[] {
   const opener = currentTurnOpener(messages)
   for (const start of opener === undefined ? [1] : [1, opener + 1]) {
-    if (holdsRun(messages, start, run)) return messages.slice(0, start + run.length)
+    if (holdsRun(messages, start, run)) return asSent(messages.slice(0, start + run.length))
   }
   // Merging turns that were apart would put signed reasoning in a shape its model never wrote.
   const request = withoutReasoning([messages[0]!, ...run])
