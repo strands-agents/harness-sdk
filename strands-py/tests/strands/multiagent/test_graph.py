@@ -4726,3 +4726,42 @@ async def test_graph_max_concurrency_executes_join_once_on_resume_after_failure(
     await graph2.invoke_async("go")
 
     assert agents2["c"].stream_async.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_deserialize_state_restores_graph_topology():
+    """Resuming a graph restores total_nodes, edges, and entry_points on GraphState (#7570)."""
+    import json
+
+    def build():
+        builder = GraphBuilder().set_max_node_executions(5)
+        for node_id in ("draft", "check", "finish"):
+            builder.add_node(create_mock_agent(node_id, node_id), node_id)
+        builder.add_edge("draft", "check")
+        builder.add_edge("check", "finish", condition=lambda s: any(n.node_id == "draft" for n in s.entry_points))
+        return builder.build()
+
+    saved = []
+    graph1 = build()
+    graph1.hooks.add_callback(
+        AfterNodeCallEvent,
+        lambda event: (
+            saved.append(json.loads(json.dumps(event.source.serialize_state()))) if event.node_id == "draft" else None
+        ),
+    )
+    fresh = await graph1.invoke_async("write")
+    assert fresh.status == Status.COMPLETED
+    assert sorted(fresh.results) == ["check", "draft", "finish"]
+
+    graph2 = build()
+    graph2.deserialize_state(saved[0])
+    assert graph2.state.total_nodes == 3
+    assert len(graph2.state.edges) == 2
+    assert [node.node_id for node in graph2.state.entry_points] == ["draft"]
+
+    resumed = await graph2.invoke_async("write")
+    assert resumed.status == Status.COMPLETED
+    assert sorted(resumed.results) == ["check", "draft", "finish"]
+    assert resumed.total_nodes == 3
+    assert len(resumed.edges) == 2
+    assert [node.node_id for node in resumed.entry_points] == ["draft"]
