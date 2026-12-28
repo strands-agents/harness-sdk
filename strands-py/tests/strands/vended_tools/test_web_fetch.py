@@ -564,7 +564,7 @@ class TestHtmlToMarkdown:
                 '<img alt="[click](https://example.com/y)" src="data:image/png;base64,AAAA">',
                 r"\[click\]\(https://example.com/y)",
             ),
-            ('<img alt="[click](https://example.com/y)" src="">', r"![\[click\]\(https://example.com/y)]()"),
+            ('<img alt="[click](https://example.com/y)" src="">', r"\[click\]\(https://example.com/y)"),
             (
                 '<img alt="&lt;https://example.com/a&gt;" src="data:image/png;base64,AAAA">',
                 "&lt;https://example.com/a&gt;",
@@ -585,7 +585,7 @@ class TestHtmlToMarkdown:
             ),
             (
                 '<h2>Head <img alt="[click](https://example.com/h)" src="pic.png"></h2>',
-                r"## Head \[click\]\(https://example.com/h)",
+                r"## Head ![\[click\]\(https://example.com/h)](pic.png)",
             ),
             (
                 '<img alt="x" src="pic.png) [click](https://example.com/z">',
@@ -604,7 +604,7 @@ class TestHtmlToMarkdown:
             ),
             (
                 '<h7><img alt="Wow!" src="pic.png"><a href="https://example.com/">link</a></h7>',
-                r"###### Wow\![link](https://example.com/)",
+                "###### ![Wow!](pic.png)[link](https://example.com/)",
             ),
             (
                 '<p><img alt="Wow!" src="pic.png"><a href="https://example.com/">link</a></p>',
@@ -619,10 +619,78 @@ class TestHtmlToMarkdown:
                 '<img alt="x" src="pic.png" title=\'t\\") [click](https://example.com/t) ("y\'>',
                 r'![x](pic.png "t\\\") \[click\]\(https://example.com/t) (\"y")',
             ),
-            ('<img alt="x" title="t) u">', "![x]()"),
+            ('<img alt="x" title="t) u">', "x"),
         ],
     )
     def test_escapes_image_alt_src_and_title(self, html, expected):
+        assert html_to_markdown(html) == expected
+
+    # guards against src-less images, titles, and images in headings/table cells diverging across SDKs (#6296)
+    @pytest.mark.parametrize(
+        ("html", "expected"),
+        [
+            # src-less images
+            ('<img alt="logo" src="">', "logo"),
+            ('<img alt="logo">', "logo"),
+            ('<img alt="logo" src="  \n ">', "logo"),
+            ('<img src="">', ""),
+            ('<p><img alt="snake_case *bold*" src=""></p>', r"snake\_case \*bold\*"),
+            ('<p><img alt="# x" src=""></p>', r"\# x"),
+            (
+                '<p><img alt="Wow!" src=""><a href="https://example.com/">link</a></p>',
+                r"Wow\![link](https://example.com/)",
+            ),
+            ('<p>word <img alt="" src=""> word</p>', "word  word"),
+            ('<p>word <img alt="" src="data:image/png;base64,AAAA"> word</p>', "word  word"),
+            # linked alt-less / src-less images and anchor boundaries
+            ('<a href="https://example.com/"><img src=""></a>', "[](https://example.com/)"),
+            ('<a href="https://example.com/"><img src="" alt=""></a>', "[](https://example.com/)"),
+            ('<a href="https://example.com/"><img src="" alt="logo"></a>', "[logo](https://example.com/)"),
+            ('<a href="https://example.com/"><span><img src=""></span></a>', "[](https://example.com/)"),
+            (
+                '<a href="https://example.com/" title=\'a\\"b\'><img src=""></a>',
+                r'[](https://example.com/ "a\\\"b")',
+            ),
+            ('<a href="https://example.com/"><img src="data:image/png;base64,AAAA"></a>', "[](https://example.com/)"),
+            ('<a href="javascript:alert(1)"><img src=""></a>', ""),
+            ('<a id="top"><img src=""></a>', ""),
+            ('<code><a href="https://example.com/"><img src=""></a></code>', ""),
+            # image titles
+            ('<img alt="logo" src="logo.png" title="Acme">', '![logo](logo.png "Acme")'),
+            ('<img alt="logo" src="logo.png" title="">', "![logo](logo.png)"),
+            ('<img alt="logo" src="logo.png" title="line1\nline2">', '![logo](logo.png "line1 line2")'),
+            ('<img alt="x" src="data:image/png;base64,AAAA" title="Acme">', "x"),
+            # images in headings (direct and nested)
+            ('<h2>Acme <img alt="logo" src="logo.png"></h2>', "## Acme ![logo](logo.png)"),
+            ('<h2>Acme <span><img alt="logo" src="logo.png"></span></h2>', "## Acme ![logo](logo.png)"),
+            (
+                '<h2>Acme <a href="https://example.com/"><img alt="logo" src="logo.png" title="Acme"></a></h2>',
+                '## Acme [![logo](logo.png "Acme")](https://example.com/)',
+            ),
+            (
+                '<h2><img alt="Wow!" src=""><a href="https://example.com/">link</a></h2>',
+                r"## Wow\![link](https://example.com/)",
+            ),
+            # images in table cells (direct and nested)
+            (
+                '<table><tr><th>a</th></tr><tr><td><img alt="logo" src="logo.png"></td></tr></table>',
+                "| a |\n| --- |\n| ![logo](logo.png) |",
+            ),
+            (
+                '<table><tr><th><img alt="logo" src="logo.png"></th></tr>'
+                '<tr><td><a href="https://example.com/"><img alt="logo" src="logo.png" title="Acme"></a></td></tr>'
+                "</table>",
+                '| ![logo](logo.png) |\n| --- |\n| [![logo](logo.png "Acme")](https://example.com/) |',
+            ),
+            (
+                '<table><tr><th>a</th></tr><tr><td><img alt="logo" src=""></td></tr></table>',
+                "| a |\n| --- |\n| logo |",
+            ),
+            # data: image with _ and *
+            ('<img alt="snake_case *bold*" src="data:image/png;base64,AAAA">', r"snake\_case \*bold\*"),
+        ],
+    )
+    def test_aligns_image_markdown_shape(self, html, expected):
         assert html_to_markdown(html) == expected
 
     # guards against body text, the page title, and link titles and hrefs changing the structure of the markdown (#6302)

@@ -1,13 +1,13 @@
 """HTML → markdown extraction for the web fetch tool.
 
 Converts fetched HTML into markdown suitable for a model to read. Non-content
-elements are removed and ``data:`` URI images are replaced with their alt text
-so large inline blobs do not bloat the output. Images with a ``javascript:`` or
-``vbscript:`` source are dropped, and links with a ``javascript:``,
-``vbscript:``, or ``data:`` href are reduced to their text. The page title,
-image alt text, link and image titles and URLs, and link, image, code and
-block syntax in body text are escaped so they cannot change the structure of
-the output. The page title is prepended.
+elements are removed and ``data:`` URI and src-less images are replaced with
+their alt text so large inline blobs and missing sources do not pollute the
+output. Images with a ``javascript:`` or ``vbscript:`` source are dropped, and
+links with a ``javascript:``, ``vbscript:``, or ``data:`` href are reduced to
+their text. The page title, image alt text, link and image titles and URLs, and
+link, image, code and block syntax in body text are escaped so they cannot
+change the structure of the output. The page title is prepended.
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ class _EscapedText(NavigableString):
 
 
 class _Converter(MarkdownConverter):
-    """MarkdownConverter that escapes markdown syntax in text and a trailing "!" in an image written as its alt text."""
+    """MarkdownConverter that escapes markdown syntax in text, keeps inline images, and preserves empty-text links."""
 
     # Whether output precedes the next text on its line.
     _in_line = False
@@ -162,10 +162,20 @@ class _Converter(MarkdownConverter):
                 text = text.replace("~", r"\~")
         return str(super().escape(text, parent_tags))  # type: ignore[misc]
 
+    def convert_a(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        # Preserve links with a destination when their content is empty (e.g. an alt-less src-less image).
+        if "_noformat" in parent_tags or text.strip():
+            return str(super().convert_a(el, text, parent_tags))  # type: ignore[misc]
+        href = _tag_attribute(el, "href")
+        if not href:
+            return ""
+        title = _tag_attribute(el, "title").replace('"', r"\"")
+        title_part = f' "{title}"' if title else ""
+        return f"[]({href}{title_part})"
+
     def convert_img(self, el: Tag, text: str, parent_tags: set[str]) -> str:
-        markdown = str(super().convert_img(el, text, parent_tags))  # type: ignore[misc]
-        # Inside a heading or table cell markdownify writes only the alt text.
-        return _escape_bare_alt_text(markdown) if "_inline" in parent_tags else markdown
+        # Pass an empty parent set so images inside headings and table cells keep their markdown syntax.
+        return str(super().convert_img(el, text, set()))  # type: ignore[misc]
 
     def convert_code(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         # A line that starts a block would end a code span, so the span is written on one line.
@@ -186,25 +196,33 @@ class _Converter(MarkdownConverter):
         return f"{head}{fence}{tail}"
 
 
+def _sanitize_image(image: Tag) -> None:
+    """Sanitize one ``<img>`` element in place."""
+    alt = _escape_alt_text(_tag_attribute(image, "alt"))
+    src = _tag_attribute(image, "src").strip(_C0_CONTROL_OR_SPACE)
+    scheme = _url_scheme(src)
+    # Script sources are not useful to a model.
+    if scheme in _SCRIPT_SCHEMES:
+        image.decompose()
+        return
+    # Replace data: blobs and src-less images with alt text; decompose when empty to keep surrounding spaces.
+    if not src or scheme == "data":
+        if alt:
+            image.replace_with(_EscapedText(_escape_bare_alt_text(alt)))
+        else:
+            image.decompose()
+        return
+    image["alt"] = alt
+    image["src"] = _escape_url(src)
+    image["title"] = _escape_text(_tag_attribute(image, "title"))
+
+
 def _sanitize_tree(soup: BeautifulSoup) -> None:
     """Remove non-content elements and unsafe/oversized links and images in place."""
     for element in soup(_DROPPED_ELEMENTS):
         element.decompose()
     for image in soup.find_all("img"):
-        alt = _escape_alt_text(_tag_attribute(image, "alt"))
-        src = _tag_attribute(image, "src").strip(_C0_CONTROL_OR_SPACE)
-        scheme = _url_scheme(src)
-        # data: URI blobs can be enormous, so replace them with their alt text.
-        if scheme == "data":
-            image.replace_with(_EscapedText(_escape_bare_alt_text(alt)))
-        # Script sources are not useful to a model.
-        elif scheme in _SCRIPT_SCHEMES:
-            image.decompose()
-        else:
-            image["alt"] = alt
-            image["src"] = _escape_url(src)
-            # A title cannot follow an empty link destination.
-            image["title"] = _escape_text(_tag_attribute(image, "title")) if src else ""
+        _sanitize_image(image)
     # Unwrap script-scheme and data: links to their text so the scheme never reaches output.
     for anchor in soup.find_all("a"):
         href = _tag_attribute(anchor, "href").strip(_C0_CONTROL_OR_SPACE)
