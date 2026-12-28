@@ -300,6 +300,34 @@ fn sentinel_tool(url: &str) -> FunctionTool {
 }
 
 #[tokio::test]
+async fn sends_the_endpoint_headers_while_debug_prints_only_their_count() {
+    let server = remote(vec![completed("Hello")]).await;
+    let config = A2AAgentConfig::builder()
+        .url(server.url.as_str())
+        .headers([("x-api-key".to_owned(), SENTINEL_KEY.to_owned())].into())
+        .build();
+    let options = MakeA2AClientOptions::builder().allowed_endpoints([config]).build();
+    let printed = [format!("{options:?}"), format!("{options:#?}")];
+    assert!(printed[0].contains("headers: Some(1)"), "{}", printed[0]);
+    let tool = make_a2a_client(options).unwrap();
+    ok_json(
+        &tool,
+        json!({"operation": "send_message", "endpoint": server.url, "message": "Hello"}),
+        &agent(),
+    )
+    .await;
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| request.header("x-api-key") == Some(SENTINEL_KEY))
+    );
+    for printed in printed.into_iter().chain([format!("{tool:?}"), format!("{tool:#?}")]) {
+        assert!(!printed.contains(SENTINEL_KEY), "{printed}");
+    }
+}
+
+#[tokio::test]
 async fn keeps_the_endpoint_headers_off_an_interface_on_another_origin() {
     let other = remote(vec![completed("from the other origin")]).await;
     let other_url = format!("{}/", other.url);

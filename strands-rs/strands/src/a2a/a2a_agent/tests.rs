@@ -145,6 +145,115 @@ async fn invoke_text(events: Vec<JsonValue>) -> String {
     remote.agent().invoke("Hello").await.unwrap().last_message().text()
 }
 
+// Rust-only: header values can be credentials, so no Debug surface prints them.
+
+/// Header values with unique sentinels, including Unicode and control-like characters.
+const DEBUG_SECRETS: [(&str, &str); 4] = [
+    ("Authorization", "Bearer debug-sentinel-authz-6758"),
+    ("x-api-key", "debug-sentinel-apikey-6758"),
+    ("x-unicode", "debug-sentinel-unicode-6758-\u{202e}\u{1F511}\u{00e9}"),
+    ("x-control", "debug-sentinel-control-6758\r\n\t\u{0}\u{7f}"),
+];
+
+fn secret_config() -> A2AAgentConfig {
+    A2AAgentConfig::builder()
+        .url("http://127.0.0.1:9000")
+        .agent_card_path("card.json")
+        .id("remote-id")
+        .name("remote-name")
+        .description("remote-description")
+        .headers(
+            DEBUG_SECRETS
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        )
+        .build()
+}
+
+/// Fails when `printed` holds any header value, raw, escaped or by its ASCII sentinel.
+fn assert_no_header_value(printed: &str) {
+    for (_, value) in DEBUG_SECRETS {
+        let escaped = format!("{value:?}");
+        let sentinel = value.split(['\r', '\u{202e}']).next().unwrap();
+        assert!(!printed.contains(value), "{printed}");
+        assert!(!printed.contains(escaped.trim_matches('"')), "{printed}");
+        assert!(!printed.contains(sentinel), "{printed}");
+    }
+    assert!(!printed.contains("debug-sentinel"), "{printed}");
+}
+
+#[test]
+fn config_debug_counts_the_headers_without_their_values() {
+    let config = secret_config();
+    for printed in [format!("{config:?}"), format!("{config:#?}")] {
+        assert_no_header_value(&printed);
+        for visible in [
+            "http://127.0.0.1:9000",
+            "card.json",
+            "remote-id",
+            "remote-name",
+            "remote-description",
+        ] {
+            assert!(printed.contains(visible), "{printed}");
+        }
+        let compact: String = printed.split_whitespace().collect();
+        assert!(compact.contains("headers:Some(4"), "{printed}");
+    }
+}
+
+#[test]
+fn config_debug_shows_absent_and_empty_headers() {
+    let none = A2AAgentConfig::from("http://127.0.0.1:9000");
+    assert!(format!("{none:?}").contains("headers: None"), "{none:?}");
+    let empty = A2AAgentConfig::builder()
+        .url("http://127.0.0.1:9000")
+        .headers(BTreeMap::new())
+        .build();
+    assert!(format!("{empty:?}").contains("headers: Some(0)"), "{empty:?}");
+}
+
+#[test]
+fn nested_debug_does_not_print_header_values() {
+    let config = secret_config();
+    let options = crate::vended_tools::a2a_client::MakeA2AClientOptions::builder()
+        .allowed_endpoints([config.clone(), A2AAgentConfig::from("http://127.0.0.1:9001")])
+        .build();
+    let agent = A2AAgent::new(config.clone());
+    let wrapped = (Some(Arc::new(config.clone())), vec![config]);
+    for printed in [
+        format!("{options:?}"),
+        format!("{options:#?}"),
+        format!("{agent:?}"),
+        format!("{agent:#?}"),
+        format!("{wrapped:?}"),
+        format!("{wrapped:#?}"),
+    ] {
+        assert_no_header_value(&printed);
+        assert!(printed.contains("http://127.0.0.1:9000"), "{printed}");
+    }
+    assert!(format!("{options:?}").contains("headers: Some(4)"), "{options:?}");
+}
+
+#[test]
+fn redacted_debug_keeps_clone_and_equality() {
+    let config = secret_config();
+    let copy = config.clone();
+    assert_eq!(copy, config);
+    assert_eq!(
+        copy.headers.as_ref().unwrap()["x-api-key"],
+        "debug-sentinel-apikey-6758"
+    );
+    let mut other = config.clone();
+    other
+        .headers
+        .as_mut()
+        .unwrap()
+        .insert("x-api-key".to_owned(), "changed".to_owned());
+    assert_ne!(other, config);
+    assert_eq!(format!("{other:?}"), format!("{config:?}"));
+}
+
 #[test]
 fn defaults_id_to_the_url_when_not_provided() {
     assert_eq!(A2AAgent::new("http://localhost:9000").id(), "http://localhost:9000");

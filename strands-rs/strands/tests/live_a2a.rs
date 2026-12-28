@@ -754,3 +754,124 @@ async fn live_a2a_client_tool_keeps_headers_and_error_bodies_home() {
     );
     assert!(results.iter().any(|text| text.contains("Tokyo")));
 }
+
+const DEBUG_SENTINEL: &str = "debug-sentinel-live-6758";
+
+/// Collects every formatted tracing line.
+#[derive(Clone, Default)]
+struct LogLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_client_tool_sends_the_header_that_debug_and_logs_never_print() {
+    require_credentials!();
+    let logs = LogLines::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    // The Bedrock-backed A2A server on loopback, recording the `x-api-key` of every request.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
+    let remote = format!("http://{}/", listener.local_addr().unwrap());
+    let seen = Recorded::default();
+    let record = seen.clone();
+    let router = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Live A2A Agent")
+            .description("Answers briefly")
+            .http_url(remote.as_str())
+            .agent_factory(|_| bedrock_agent("You answer in as few words as possible."))
+            .build(),
+    )
+    .unwrap()
+    .router()
+    .layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let key = request
+                .headers()
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("<none>")
+                .to_owned();
+            record.lock().unwrap().push(key);
+            next.run(request)
+        },
+    ));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let config = strands::a2a::A2AAgentConfig::builder()
+        .url(remote.as_str())
+        .headers([("x-api-key".to_owned(), DEBUG_SENTINEL.to_owned())].into())
+        .build();
+    let options = MakeA2AClientOptions::builder()
+        .allowed_endpoints([config.clone()])
+        .build();
+    let mut printed = vec![
+        format!("{config:?}"),
+        format!("{config:#?}"),
+        format!("{options:?}"),
+        format!("{options:#?}"),
+        format!("{:?}", A2AAgent::new(config)),
+    ];
+    let tool = make_a2a_client(options).unwrap();
+    printed.push(format!("{tool:#?}"));
+    let mut orchestrator = Agent::builder()
+        .model(BedrockModel::new(BedrockModelConfig {
+            model_id: Some(HAIKU.to_owned()),
+            max_tokens: Some(512),
+            ..BedrockModelConfig::default()
+        }))
+        .system_prompt("You delegate questions to remote agents with the a2a_client tool.")
+        .tools([tool])
+        .printer(false)
+        .build()
+        .unwrap();
+    let result = orchestrator
+        .invoke(format!(
+            "Use the a2a_client tool with operation send_message to ask {remote} 'What is the capital of Japan? One word.', then report its answer."
+        ))
+        .await
+        .unwrap();
+    printed.push(format!("{orchestrator:?}"));
+    server.abort();
+    let heads = seen.lock().unwrap().clone();
+    let delivered = heads.iter().filter(|key| *key == DEBUG_SENTINEL).count();
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let leaked_debug = printed.iter().filter(|text| text.contains(DEBUG_SENTINEL)).count();
+    let leaked_logs = logs.lines().filter(|line| line.contains(DEBUG_SENTINEL)).count();
+    println!("config debug: {}", printed[0]);
+    println!("options debug: {}", printed[2]);
+    println!(
+        "requests received: {}, carrying the sentinel header: {delivered}",
+        heads.len()
+    );
+    println!(
+        "debug surfaces: {}, containing the sentinel: {leaked_debug}",
+        printed.len()
+    );
+    println!(
+        "log lines: {}, containing the sentinel: {leaked_logs}",
+        logs.lines().count()
+    );
+    println!("orchestrator: {result}");
+    assert!(heads.len() >= 2 && delivered == heads.len(), "{} requests", heads.len());
+    assert_eq!((leaked_debug, leaked_logs), (0, 0));
+    assert!(printed[0].contains("headers: Some(1)"));
+    assert!(result.to_string().contains("Tokyo"));
+}

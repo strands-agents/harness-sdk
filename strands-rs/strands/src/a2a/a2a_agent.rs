@@ -30,8 +30,9 @@ const DEFAULT_AGENT_CARD_PATH: &str = ".well-known/agent-card.json";
 /// Most redirects one request follows, as reqwest's default policy.
 const MAX_REDIRECTS: usize = 10;
 
-/// Configuration of an [`A2AAgent`] (`A2AAgentConfig`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
+/// Configuration of an [`A2AAgent`] (`A2AAgentConfig`). Its `Debug` output counts the headers
+/// without printing them, since they can hold credentials.
+#[derive(Clone, Default, PartialEq, Eq, bon::Builder)]
 pub struct A2AAgentConfig {
     /// Base URL of the remote agent.
     #[builder(into)]
@@ -52,6 +53,19 @@ pub struct A2AAgentConfig {
     /// `clientFactory`). They reach only the agent card's origin (scheme, host and port): the
     /// agent uses only the card's interfaces on that origin and follows no redirect off it.
     pub headers: Option<BTreeMap<String, String>>,
+}
+
+impl fmt::Debug for A2AAgentConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("A2AAgentConfig")
+            .field("url", &self.url)
+            .field("agent_card_path", &self.agent_card_path)
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("description", &self.description)
+            .field("headers", &self.headers.as_ref().map(BTreeMap::len))
+            .finish()
+    }
 }
 
 impl From<&str> for A2AAgentConfig {
