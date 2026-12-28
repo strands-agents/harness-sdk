@@ -529,6 +529,18 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: a2a-rs keeps server error details out of stored tasks
 - Wire impact: Only the text of a failed task's status message
 
+### A2A interrupted tasks
+
+- Difference: A run that stops on an interrupt (a tool, hook or intervention, such as `handoff_to_user`) ends its task
+  `TASK_STATE_FAILED` with the status message `The agent stopped to ask for input, which this server cannot take over
+  A2A yet. ...`, and the executor drops the context's agent, so the next message on that `contextId`, including one
+  already queued behind the interrupted run, starts a new conversation. TS and Python park the task as
+  `input-required` and take the answer by `interruptId`
+- Reason: The Rust executor has no interrupt round trip yet, so `input-required` would invite an answer it cannot take.
+  `Agent` has no public way to clear a pending interrupt and keep the conversation, and the conversation ends on a tool
+  use with no result, so it is dropped
+- Wire impact: Yes: an interrupted task is `failed`, not `input-required`, and the context's history is lost
+
 ### A2A task store
 
 - Difference: A custom store implements the a2a-rs `TaskStore` trait (`create`, `update`, `get`, `list`,

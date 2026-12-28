@@ -12,12 +12,17 @@ use indexmap::IndexMap;
 use super::A2AEventData;
 use super::adapters::{content_blocks_to_parts, parts_to_content_blocks};
 use super::types::{
-    A2AError, Artifact, Message, Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus, TaskStatusUpdateEvent,
+    A2AError, Artifact, Message, Part, Role, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus,
+    TaskStatusUpdateEvent,
 };
 use crate::agent::{Agent, AgentResult, InvocationState, InvokeOptions};
 use crate::error::{Error, Result};
 use crate::hooks::AgentStreamEvent;
-use crate::types::ContentBlock;
+use crate::types::{ContentBlock, StopReason};
+
+/// The status message of a task whose agent stopped to ask for input.
+const INTERRUPTED_MESSAGE: &str =
+    "The agent stopped to ask for input, which this server cannot take over A2A yet. Send a new message to start over.";
 
 /// Default cap on the A2A contexts an executor keeps (`DEFAULT_MAX_CONTEXTS`).
 pub const DEFAULT_MAX_CONTEXTS: usize = 1000;
@@ -81,7 +86,9 @@ type SharedAgent = Arc<tokio::sync::Mutex<Agent>>;
 ///
 /// It converts the A2A message parts to content blocks, streams the agent and emits the `working`
 /// task, its text deltas as chunks of one text artifact, non-text content blocks as their own
-/// artifacts, and a final `completed` status.
+/// artifacts, and a final `completed` status. A run that stops on an interrupt (for example the
+/// `handoff_to_user` tool) ends `failed` instead, and the context's agent is dropped, so the next
+/// message on that context starts a new conversation.
 ///
 /// Conversation state is kept per A2A `contextId`: the agent factory builds a dedicated agent for
 /// each context, under its own lock, so contexts run concurrently while one context's requests
@@ -159,14 +166,22 @@ impl AgentExecutor for A2AExecutor {
                 task: context.stored_task,
             };
             yield Ok(working_task(&request));
-            let agent = match inner.context_agent(&request.context_id) {
-                Ok(agent) => agent,
-                Err(error) => {
-                    yield Err(to_a2a_error(error));
-                    return;
+            // A request queued behind a run that stopped on an interrupt would otherwise get the
+            // interrupted agent, which refuses any input but interrupt responses.
+            let (shared, mut agent) = loop {
+                let shared = match inner.context_agent(&request.context_id) {
+                    Ok(agent) => agent,
+                    Err(error) => {
+                        yield Err(to_a2a_error(error));
+                        return;
+                    }
+                };
+                let agent = shared.clone().lock_owned().await;
+                if !agent.local.interrupt_state().activated() {
+                    break (shared, agent);
                 }
+                inner.forget(&request.context_id, &shared);
             };
-            let mut agent = agent.lock_owned().await;
             let invocation_state = InvocationState::new();
             invocation_state.insert(request.clone());
             let options = InvokeOptions {
@@ -193,6 +208,9 @@ impl AgentExecutor for A2AExecutor {
                 }
             }
             let result = stream.into_result();
+            if result.as_ref().is_some_and(|result| result.stop_reason() == StopReason::Interrupt) {
+                inner.forget(&request.context_id, &shared);
+            }
             for event in publisher.finish(result.as_ref()) {
                 yield Ok(event);
             }
@@ -226,6 +244,18 @@ impl Inner {
             }
         }
         Ok(built)
+    }
+
+    /// Drops the context's agent if it is still `agent`, so the next message builds a new one.
+    fn forget(&self, context_id: &str, agent: &SharedAgent) {
+        let mut contexts = lock(&self.contexts);
+        if contexts
+            .get(context_id)
+            .is_some_and(|current| Arc::ptr_eq(current, agent))
+        {
+            contexts.shift_remove(context_id);
+            tracing::debug!("context_id=<{context_id}> | dropped interrupted A2A context");
+        }
     }
 }
 
@@ -285,13 +315,13 @@ fn working_task(request: &RequestContext) -> A2AEventData {
     A2AEventData::Task(task)
 }
 
-fn status_update(request: &RequestContext, state: TaskState) -> A2AEventData {
+fn status_update(request: &RequestContext, state: TaskState, message: Option<Message>) -> A2AEventData {
     A2AEventData::StatusUpdate(TaskStatusUpdateEvent {
         task_id: request.task_id.clone(),
         context_id: request.context_id.clone(),
         status: TaskStatus {
             state,
-            message: None,
+            message,
             timestamp: None,
         },
         metadata: None,
@@ -360,15 +390,29 @@ impl<'a> ArtifactPublisher<'a> {
 
     /// Closes the text artifact and emits the final `completed` status. Without streamed deltas
     /// the closing chunk carries the whole answer.
-    fn finish(self, result: Option<&AgentResult>) -> [A2AEventData; 2] {
+    ///
+    /// An interrupted run ends `failed` with a status message saying so; its interrupts are not
+    /// an answer, so the text artifact is closed only when text was streamed.
+    fn finish(self, result: Option<&AgentResult>) -> Vec<A2AEventData> {
+        if result.is_some_and(|result| result.stop_reason() == StopReason::Interrupt) {
+            let mut message = Message::new(Role::Agent, vec![Part::text(INTERRUPTED_MESSAGE)]);
+            message.context_id = Some(self.request.context_id.clone());
+            message.task_id = Some(self.request.task_id.clone());
+            let status = status_update(self.request, TaskState::Failed, Some(message));
+            if self.is_first_chunk {
+                return vec![status];
+            }
+            let artifact = artifact(self.artifact_id.clone(), vec![Part::text("")]);
+            return vec![self.update(artifact, true, Some(true)), status];
+        }
         let text = match result {
             Some(result) if self.is_first_chunk => result.to_string(),
             _ => String::new(),
         };
         let artifact = artifact(self.artifact_id.clone(), vec![Part::text(text)]);
-        [
+        vec![
             self.update(artifact, !self.is_first_chunk, Some(true)),
-            status_update(self.request, TaskState::Completed),
+            status_update(self.request, TaskState::Completed, None),
         ]
     }
 }

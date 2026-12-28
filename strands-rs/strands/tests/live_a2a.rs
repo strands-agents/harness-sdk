@@ -26,6 +26,7 @@ use serde_json::json;
 use strands::a2a::{A2AAgent, A2AEventData, A2AServer, A2AServerConfig, A2AStreamEvent};
 use strands::models::bedrock::{BedrockModel, BedrockModelConfig};
 use strands::vended_tools::a2a_client::{MakeA2AClientOptions, make_a2a_client};
+use strands::vended_tools::handoff_to_user::handoff_to_user;
 use strands::{Agent, ContentBlock};
 
 const HAIKU: &str = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
@@ -84,14 +85,15 @@ async fn serve_bedrock_agent() -> a2a_server::A2AHttpServer {
 
 /// A raw A2A 1.0 JSON-RPC `SendMessage` with these parts.
 async fn send_message(url: &str, parts: serde_json::Value) -> serde_json::Value {
+    send_message_in(url, json!({"messageId": "m-1", "role": "ROLE_USER", "parts": parts})).await
+}
+
+/// A raw A2A 1.0 JSON-RPC `SendMessage` with this message.
+async fn send_message_in(url: &str, message: serde_json::Value) -> serde_json::Value {
     reqwest::Client::new()
         .post(url)
         .header("A2A-Version", "1.0")
-        .json(
-            &json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {
-                "messageId": "m-1", "role": "ROLE_USER", "parts": parts
-            }}}),
-        )
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": message}}))
         .send()
         .await
         .unwrap()
@@ -276,4 +278,120 @@ async fn live_a2a_client_tool_lets_a_bedrock_agent_call_a_rust_server() {
     });
     assert!(tool_ok, "the a2a_client call failed");
     assert!(result.to_string().contains("Tokyo"), "{result}");
+}
+
+/// A raw A2A 1.0 JSON-RPC `SendStreamingMessage` with this message: the SSE `data` payloads.
+async fn stream_message_in(url: &str, message: serde_json::Value) -> Vec<serde_json::Value> {
+    reqwest::Client::new()
+        .post(url)
+        .header("A2A-Version", "1.0")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage", "params": {"message": message}}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| serde_json::from_str(data.trim()).unwrap())
+        .collect()
+}
+
+/// The text of a task's first artifact.
+fn artifact_text(task: &serde_json::Value) -> String {
+    task["artifacts"][0]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_interrupted_task_fails_and_its_context_answers_the_next_message() {
+    require_credentials!();
+    let http = a2a_server::serve(|url| {
+        A2AServer::new(
+            A2AServerConfig::builder()
+                .name("Live Handoff Agent")
+                .http_url(url)
+                .agent_factory(|_| {
+                    let mut agent = bedrock_agent(
+                        "When the user asks to book something, call the handoff_to_user tool to ask which city. \
+                         Otherwise answer in as few words as possible.",
+                    )?;
+                    agent.tool_registry_mut().add(handoff_to_user())?;
+                    Ok(agent)
+                })
+                .build(),
+        )
+        .unwrap()
+    })
+    .await;
+    let other = send_message_in(
+        &http.url,
+        json!({"messageId": "b-1", "contextId": "ctx-B", "role": "ROLE_USER",
+            "parts": [{"text": "Remember the word PINEAPPLE. Reply OK."}]}),
+    )
+    .await;
+    assert_eq!(
+        other["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "{other}"
+    );
+
+    let streamed = stream_message_in(
+        &http.url,
+        json!({"messageId": "a-1", "role": "ROLE_USER", "parts": [{"text": "Book me a hotel."}]}),
+    )
+    .await;
+    let states: Vec<_> = streamed
+        .iter()
+        .filter_map(|event| event["result"]["statusUpdate"]["status"]["state"].as_str())
+        .collect();
+    let status = &streamed.last().unwrap()["result"]["statusUpdate"]["status"];
+    println!(
+        "interrupted (streamed): states={states:?} message={}",
+        status["message"]["parts"][0]["text"]
+    );
+    assert_eq!(states, ["TASK_STATE_FAILED"], "{streamed:?}");
+    assert!(
+        status["message"]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("stopped to ask for input"),
+        "{status}"
+    );
+    let context_id = streamed[0]["result"]["task"]["contextId"].clone();
+
+    let recall = send_message_in(
+        &http.url,
+        json!({"messageId": "b-2", "contextId": "ctx-B", "role": "ROLE_USER",
+            "parts": [{"text": "Which word did I ask you to remember? Reply with just the word."}]}),
+    )
+    .await;
+    let task = &recall["result"]["task"];
+    println!(
+        "other context: state={} text={}",
+        task["status"]["state"],
+        artifact_text(task)
+    );
+    assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{recall}");
+    assert!(artifact_text(task).to_uppercase().contains("PINEAPPLE"), "{recall}");
+
+    let second = send_message_in(
+        &http.url,
+        json!({"messageId": "a-2", "contextId": context_id, "role": "ROLE_USER",
+            "parts": [{"text": "What is 2+2? Reply with just the number."}]}),
+    )
+    .await;
+    let task = &second["result"]["task"];
+    println!(
+        "next message: state={} text={}",
+        task["status"]["state"],
+        artifact_text(task)
+    );
+    assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{second}");
+    assert!(artifact_text(task).contains('4'), "{second}");
 }

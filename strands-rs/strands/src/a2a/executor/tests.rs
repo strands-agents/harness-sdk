@@ -445,3 +445,127 @@ async fn serializes_requests_within_one_context() {
     let requests = model.requests();
     assert_eq!(requests[1].messages.len(), 3);
 }
+
+/// A model turn that calls `handoff_to_user`, so the run stops on an interrupt.
+fn handoff_turn() -> MockTurn {
+    MockTurn::content([ContentBlock::from(crate::types::ToolUseBlock::new(
+        "handoff_to_user",
+        "tool-1",
+        json!({"message": "Which city?"}),
+    ))])
+}
+
+/// An agent on `model` that can hand off to the user.
+fn handoff_agent(model: MockModel) -> Result<Agent> {
+    Agent::builder()
+        .model(model)
+        .tools([crate::vended_tools::handoff_to_user::handoff_to_user()])
+        .printer(false)
+        .build()
+}
+
+fn final_state(run: &Run) -> Option<TaskState> {
+    run.events.iter().rev().find_map(|event| match event {
+        A2AEventData::StatusUpdate(update) => Some(update.status.state.clone()),
+        _ => None,
+    })
+}
+
+/// An executor where `ctx-A` runs on `model` with the handoff tool and every other context echoes;
+/// it records each context it builds an agent for.
+fn handoff_executor(model: MockModel) -> (A2AExecutor, Arc<StdMutex<Vec<String>>>) {
+    let built = Arc::new(StdMutex::new(Vec::new()));
+    let calls = built.clone();
+    let executor = A2AExecutor::new(
+        A2AExecutorOptions::builder()
+            .agent_factory(move |context_id| {
+                calls.lock().unwrap().push(context_id.to_owned());
+                if context_id == "ctx-A" {
+                    handoff_agent(model.clone())
+                } else {
+                    echo_agent()
+                }
+            })
+            .build(),
+    )
+    .unwrap();
+    (executor, built)
+}
+
+#[tokio::test]
+async fn fails_an_interrupted_run_and_gives_the_next_message_a_new_agent() {
+    let model = MockModel::from_turns([handoff_turn(), MockTurn::text("fresh")]);
+    let (executor, built) = handoff_executor(model.clone());
+    let interrupted = run(&executor, ctx_request("ctx-A", "a-1", "Book a trip"))
+        .await
+        .unwrap();
+    assert_eq!(final_state(&interrupted), Some(TaskState::Failed));
+    assert!(!interrupted.events.iter().any(
+        |event| matches!(event, A2AEventData::StatusUpdate(update) if update.status.state == TaskState::Completed)
+    ));
+
+    let next = run(&executor, ctx_request("ctx-A", "a-2", "Paris")).await.unwrap();
+    assert_eq!(final_state(&next), Some(TaskState::Completed));
+    assert_eq!(next.artifact_texts().concat(), "fresh");
+    assert_eq!(
+        model.requests()[1].messages.len(),
+        1,
+        "the new agent starts with no history"
+    );
+    assert_eq!(*built.lock().unwrap(), ["ctx-A", "ctx-A"]);
+}
+
+#[tokio::test]
+async fn an_interrupt_leaves_other_contexts_and_their_history_alone() {
+    let model = MockModel::from_turns([handoff_turn()]);
+    let (executor, built) = handoff_executor(model);
+    run(&executor, ctx_request("ctx-B", "b-1", "hello")).await.unwrap();
+    let interrupted = run(&executor, ctx_request("ctx-A", "a-1", "Book a trip"))
+        .await
+        .unwrap();
+    assert_eq!(final_state(&interrupted), Some(TaskState::Failed));
+    let after = run(&executor, ctx_request("ctx-B", "b-2", "again")).await.unwrap();
+    assert!(
+        after.artifact_texts().concat().starts_with("ECHO[3]:"),
+        "{:?}",
+        after.artifact_texts()
+    );
+    assert_eq!(*built.lock().unwrap(), ["ctx-B", "ctx-A"]);
+}
+
+#[tokio::test]
+async fn repeated_interrupts_never_reuse_an_interrupted_agent() {
+    let model = MockModel::from_turns([handoff_turn(), handoff_turn(), MockTurn::text("done")]);
+    let (executor, built) = handoff_executor(model.clone());
+    for task in ["a-1", "a-2"] {
+        let interrupted = run(&executor, ctx_request("ctx-A", task, "Book a trip")).await.unwrap();
+        assert_eq!(final_state(&interrupted), Some(TaskState::Failed), "{task}");
+    }
+    let last = run(&executor, ctx_request("ctx-A", "a-3", "Paris")).await.unwrap();
+    assert_eq!(final_state(&last), Some(TaskState::Completed));
+    assert!(model.requests().iter().all(|request| request.messages.len() == 1));
+    assert_eq!(*built.lock().unwrap(), ["ctx-A", "ctx-A", "ctx-A"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_queued_behind_an_interrupted_run_gets_a_new_agent() {
+    let model = MockModel::from_turns([
+        handoff_turn().with_delay(std::time::Duration::from_millis(30)),
+        MockTurn::text("fresh"),
+    ]);
+    let (executor, built) = handoff_executor(model.clone());
+    let (interrupted, queued) = tokio::join!(
+        run(&executor, ctx_request("ctx-A", "a-1", "Book a trip")),
+        run(&executor, ctx_request("ctx-A", "a-2", "Paris")),
+    );
+    assert_eq!(final_state(&interrupted.unwrap()), Some(TaskState::Failed));
+    let queued = queued.unwrap();
+    assert_eq!(final_state(&queued), Some(TaskState::Completed));
+    assert_eq!(queued.artifact_texts().concat(), "fresh");
+    assert_eq!(
+        model.requests()[1].messages.len(),
+        1,
+        "the queued message ran on a new agent"
+    );
+    assert_eq!(*built.lock().unwrap(), ["ctx-A", "ctx-A"]);
+}

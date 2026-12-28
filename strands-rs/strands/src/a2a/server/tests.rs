@@ -365,6 +365,104 @@ async fn reports_an_agent_failure_as_an_error_and_a_failed_task() {
     assert_eq!(stored["result"]["status"]["state"], "TASK_STATE_FAILED");
 }
 
+/// A model turn that calls `handoff_to_user`, so the run stops on an interrupt.
+fn handoff_turn() -> MockTurn {
+    MockTurn::content([ContentBlock::from(crate::types::ToolUseBlock::new(
+        "handoff_to_user",
+        "tool-1",
+        json!({"message": "Which city?"}),
+    ))])
+}
+
+/// A server whose agents run on `model` and can hand off to the user.
+fn handoff_server(model: &MockModel) -> A2AServer {
+    let model = model.clone();
+    A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Test Agent")
+            .agent_factory(move |_| {
+                Agent::builder()
+                    .model(model.clone())
+                    .tools([crate::vended_tools::handoff_to_user::handoff_to_user()])
+                    .printer(false)
+                    .build()
+            })
+            .build(),
+    )
+    .unwrap()
+}
+
+/// The states of a stream's status updates, in order.
+fn streamed_states(responses: &[JsonValue]) -> Vec<String> {
+    responses
+        .iter()
+        .filter_map(|response| response["result"]["statusUpdate"]["status"]["state"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn fails_an_interrupted_task_and_answers_the_next_message_on_its_context() {
+    let model = MockModel::from_turns([handoff_turn(), "Second answer".into()]);
+    let server = handoff_server(&model);
+    let url = serve(&server).await;
+    let first = &call(
+        &url,
+        "SendMessage",
+        json!({"message": user_message("m-1", "Book a trip")}),
+    )
+    .await[0];
+    let task = &first["result"]["task"];
+    assert_eq!(task["status"]["state"], "TASK_STATE_FAILED", "{first}");
+    let status_text = task["status"]["message"]["parts"][0]["text"].as_str().unwrap();
+    assert!(status_text.contains("stopped to ask for input"), "{status_text}");
+    assert_eq!(task["status"]["message"]["role"], "ROLE_AGENT");
+
+    let mut second_message = user_message("m-2", "Paris");
+    second_message["contextId"] = task["contextId"].clone();
+    let second = &call(&url, "SendMessage", json!({"message": second_message})).await[0];
+    let task = &second["result"]["task"];
+    assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{second}");
+    assert_eq!(task["artifacts"][0]["parts"][0]["text"], "Second answer");
+}
+
+#[tokio::test]
+async fn streams_an_interrupt_as_failed_without_touching_another_context() {
+    let model = MockModel::from_turns(["B one".into(), handoff_turn(), "B two".into(), "Fresh answer".into()]);
+    let server = handoff_server(&model);
+    let url = serve(&server).await;
+    let mut in_b = user_message("m-1", "Hello");
+    in_b["contextId"] = json!("ctx-B");
+    call(&url, "SendStreamingMessage", json!({"message": in_b})).await;
+
+    let interrupted = call(
+        &url,
+        "SendStreamingMessage",
+        json!({"message": user_message("m-2", "Book a trip")}),
+    )
+    .await;
+    assert_eq!(streamed_states(&interrupted), ["TASK_STATE_FAILED"], "{interrupted:?}");
+    let task = &interrupted[0]["result"]["task"];
+    let stored = &call(&url, "GetTask", json!({"id": task["id"]})).await[0];
+    assert_eq!(stored["result"]["status"]["state"], "TASK_STATE_FAILED");
+
+    let mut again_b = user_message("m-3", "Again");
+    again_b["contextId"] = json!("ctx-B");
+    let b = call(&url, "SendStreamingMessage", json!({"message": again_b})).await;
+    assert_eq!(streamed_states(&b), ["TASK_STATE_COMPLETED"]);
+    assert_eq!(model.requests()[2].messages.len(), 3, "ctx-B kept its history");
+
+    let mut retry = user_message("m-4", "Paris");
+    retry["contextId"] = task["contextId"].clone();
+    let retried = call(&url, "SendStreamingMessage", json!({"message": retry})).await;
+    assert_eq!(streamed_states(&retried), ["TASK_STATE_COMPLETED"], "{retried:?}");
+    assert_eq!(
+        model.requests()[3].messages.len(),
+        1,
+        "the interrupted context starts over"
+    );
+}
+
 #[tokio::test]
 async fn refuses_a_message_without_content() {
     let server = factory_server(vec!["unused".into()]);
