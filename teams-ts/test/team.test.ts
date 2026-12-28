@@ -153,6 +153,44 @@ describe('Team', () => {
     })
   })
 
+  describe('markStopped', () => {
+    it('frees the slot and the name a departing teammate held', async () => {
+      const first = stubTeammate()
+      const second = stubTeammate()
+      first.release()
+      second.release()
+      const { team } = makeTeam([first, second], 1)
+      await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
+
+      team.markStopped('researcher', 'done')
+
+      // `maxTeammates` bounds how many are on the roster at once, not how many the team may ever run.
+      const replacement = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'again' })
+      expect(replacement.name).toBe('researcher')
+      expect(team.teammates.map((member) => member.name)).toEqual(['researcher'])
+      await team.stopAll()
+    })
+  })
+
+  describe('memberOf', () => {
+    it('resolves a member from its agent identity and nothing else', async () => {
+      const stub = stubTeammate()
+      stub.release()
+      const { team } = makeTeam([stub])
+      const lead = {} as unknown as Agent
+      team.registerLead(lead)
+      const member = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
+
+      expect(team.memberOf(lead)).toBe('lead')
+      expect(team.memberOf(member.agent)).toBe('researcher')
+      // A `subagent` delegate holds a member's tools but was never on the roster.
+      expect(team.memberOf({} as unknown as Agent)).toBeUndefined()
+
+      team.markStopped('researcher', 'done')
+      expect(team.memberOf(member.agent)).toBeUndefined()
+    })
+  })
+
   describe('interrupts', () => {
     it('reports a paused turn as an unanswered ask rather than as a finished one', async () => {
       const stub = pausingTeammate([approval('ask-1', 'Approve "bash" — rm -rf build?')])

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Model, type Agent, type BaseModelConfig, type Message, type ModelStreamEvent } from '@strands-agents/sdk'
+import { Message, Model, TextBlock, type Agent, type BaseModelConfig, type ModelStreamEvent } from '@strands-agents/sdk'
 import { AgentSpec, Fixed } from '@strands-agents/sdk/multiagent'
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
 import { createTeam, shutdownTeam, teamOf } from '../src/create-team.js'
@@ -149,6 +149,54 @@ describe('createTeam', () => {
 
       expect(member.agent.systemPrompt).toContain('You are "researcher"')
       expect(member.agent.systemPrompt).toContain('led by "boss"')
+      await shutdownTeam(agent)
+    })
+  })
+
+  describe('member configuration', () => {
+    it('builds a teammate from the team configuration, not from the lead own state', async () => {
+      const agent = await lead([], {
+        id: 'lead-id',
+        messages: [new Message({ role: 'user', content: [new TextBlock('the lead private history')] })],
+      })
+      const team = teamOf(agent)!
+      const member = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
+      await team.waitForMail('lead', 1000)
+
+      // Forwarding the lead's options whole would give every teammate the lead's identity and history.
+      expect(member.agent.id).not.toBe('lead-id')
+      expect(member.agent.name).toBe('researcher')
+      expect(JSON.stringify(member.agent.messages)).toContain('look into it')
+      expect(JSON.stringify(member.agent.messages)).not.toContain('private history')
+      await shutdownTeam(agent)
+    })
+
+    it('keeps the harness built-ins the caller did not name, and drops only the colliding one', async () => {
+      const named = await initialized(await lead([], { builtinPlugins: ['environment', 'todos'] }))
+
+      // The harness's own `todos` is the one exception: its `todo_write` would collide with the
+      // per-item tools the team's list registers.
+      expect(toolNames(named)).not.toContain('todo_write')
+      expect(toolNames(named)).toContain('task_create')
+      await shutdownTeam(named)
+    })
+
+    it('leaves the harness defaults alone when the caller named no built-in plugins', async () => {
+      const agent = await createTeam({
+        model: new ScriptedModel([{ text: 'ok' }]),
+        builtinTools: [],
+        backgroundTasks: false,
+        contextManager: false,
+        memory: false,
+        session: false,
+        skills: false,
+        printer: false,
+      })
+
+      await agent.invoke('hello')
+
+      // `environment` is a harness default, so an unset option has to reach the harness unset.
+      expect(JSON.stringify(agent.messages)).toContain('<environment>')
       await shutdownTeam(agent)
     })
   })

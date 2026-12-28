@@ -13,10 +13,10 @@
  * picks work off the shared list, and keeps running until it leaves. That is the whole difference:
  * subagents report back, teammates talk to each other.
  *
- * Mail is delivered by injection, not by polling. Every member carries a context injector that
- * folds its inbox into the next model call, so a message reaches a busy teammate mid-task and
- * starts a turn on an idle one. The lead additionally gets `await_team` to block on its inbox,
- * which an SDK session needs and an interactive one gets from its own event loop.
+ * Mail is delivered, not polled for. A message to an idle teammate starts a turn; one to a busy
+ * teammate is appended to the result of the tool call it is running, so it arrives mid-task and
+ * stays in the conversation. The lead reads its own inbox with `await_team`, which an SDK session
+ * needs and an interactive one gets from its own event loop. See {@link TeamInbox}.
  *
  * Approvals are relayed, not decided. A teammate carries the lead's interventions, so a gated tool
  * call pauses its turn; `await_team` re-raises that interrupt on the lead, which puts it in front of
@@ -25,26 +25,23 @@
  */
 
 import { createHarness } from '@strands-agents/harness'
+import { MemoryManager } from '@strands-agents/sdk'
 import { Inherit, Open, Preset } from '@strands-agents/sdk/multiagent'
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
-import { ContextInjector } from '@strands-agents/sdk/vended-plugins/context-injector'
 import { MessageBoard } from '@strands-agents/sdk/vended-plugins/message-board'
 import { Todos } from '@strands-agents/sdk/vended-plugins/todos'
+import { TeamInbox } from './inbox.js'
 import { logger } from './logging.js'
-import { BOARD_KEY, renderInbox, TASK_KEY, Team } from './team.js'
+import { BOARD_KEY, TASK_KEY, Team } from './team.js'
 import { createLeadTools, createTeammateTools, DEFAULT_AWAIT_TIMEOUT_SECONDS } from './tools.js'
 import type { HarnessAgentOptions } from '@strands-agents/harness'
 import type { Agent, Plugin, Tool } from '@strands-agents/sdk'
 import type { AgentSpec, Choice, Fixed } from '@strands-agents/sdk/multiagent'
 import type { Storage } from '@strands-agents/sdk/storage'
-import type { BoardEntry } from '@strands-agents/sdk/vended-plugins/message-board'
 import type { TeammateAxes } from './tools.js'
 
 const DEFAULT_LEAD_NAME = 'lead'
 const DEFAULT_MAX_TEAMMATES = 8
-
-/** How many board entries a briefing carries before the index costs more than it tells anyone. */
-const BOARD_INDEX_LIMIT = 12
 
 /** The role a teammate gets when the lead names no `agent_type`. */
 const TEAMMATE: Preset = new Preset({
@@ -134,24 +131,31 @@ export async function createTeam(options: TeamOptions = {}): Promise<Agent> {
   }
 
   const storage = config.storage ?? new InMemoryStorage()
-  // One instance for the whole team: the list lives in the backend, not on the plugin.
+  // One instance of each for the whole team. The state lives in the backend rather than on the
+  // plugin, so what a second instance would add is a second write queue in front of the same key —
+  // which is how two members' concurrent writes lose one of them.
   const todos = new Todos({ storage, stateKey: TASK_KEY, tools: 'perItem' })
+  // No `author`: the plugin stamps a post with the posting agent's own name, which is the member's.
+  const board = new MessageBoard({ storage, stateKey: BOARD_KEY })
   const axes = resolveAxes(config)
 
   const team: Team = new Team({
     leadName,
     maxTeammates,
-    storage,
-    builder: (spec) => buildTeammate(spec, { team, config, harnessOptions, todos, storage }),
+    todos,
+    board,
+    builder: (spec) => buildTeammate(spec, { team, harnessOptions, shared }),
   })
+  // One set for the whole team. Every one of them resolves the member it is acting for from the
+  // agent it is called with, so the lead and each teammate can carry the same instances.
+  const shared: Plugin[] = [todos, board, new TeamInbox(team)]
 
   const lead = await buildMember(harnessOptions, {
     name: leadName,
-    todos,
-    storage,
-    plugins: [inbox(team, leadName, () => leadBriefing(team))],
+    plugins: shared,
     tools: createLeadTools(team, axes, awaitTimeoutSeconds * 1000),
   })
+  team.registerLead(lead)
   teams.set(lead, team)
   return lead
 }
@@ -175,13 +179,11 @@ export async function shutdownTeam(agent: Agent): Promise<void> {
   await teams.get(agent)?.stopAll()
 }
 
-/** What every member of one team is built from, shared between the lead and the teammate builder. */
+/** What every teammate of one team is built from. */
 interface TeamContext {
   team: Team
-  config: TeamConfig
   harnessOptions: HarnessAgentOptions
-  todos: Todos
-  storage: Storage
+  shared: Plugin[]
 }
 
 /** Builds a teammate from its resolved spec: a harness agent that knows its place on the team. */
@@ -193,28 +195,54 @@ async function buildTeammate(spec: AgentSpec, context: TeamContext): Promise<Age
 
   return buildMember(
     {
-      ...context.harnessOptions,
+      ...teammateOptions(context.harnessOptions),
       instructions,
-      // A teammate's turns are driven by its inbox, so its output belongs in the lead's report, not
-      // interleaved with the lead's own stream.
-      printer: false,
       ...(spec.model !== undefined && { model: spec.model }),
     },
-    {
-      name,
-      todos: context.todos,
-      storage: context.storage,
-      plugins: [inbox(context.team, name, () => teammateReminder(context.team))],
-      tools: createTeammateTools(context.team, name),
-    }
+    { name, plugins: context.shared, tools: createTeammateTools(context.team) }
   )
+}
+
+/**
+ * The lead's configuration, minus everything that belongs to one agent rather than to the team.
+ *
+ * An allow-list rather than a spread, mirroring the config the harness rebuilds its own `subagent`
+ * children from. {@link HarnessAgentOptions} carries every `AgentConfig` field, so forwarding the
+ * lead's options whole would hand each teammate the lead's `id`, `name`, `systemPrompt`, conversation
+ * and session manager — several agents writing one session, under one identity, from a history none
+ * of them had.
+ */
+function teammateOptions(options: HarnessAgentOptions): HarnessAgentOptions {
+  // An instance is bound to the agent that owns it, so a teammate gets memory from its own config
+  // or not at all. The harness withholds it from a `subagent` child for the same reason.
+  const memory = options.memory instanceof MemoryManager || options.memoryManager !== undefined ? false : options.memory
+  return {
+    // Its own conversation, so its own session: the lead's would have several writers.
+    session: false,
+    // Its turns are driven by its inbox, so its output belongs in the lead's report rather than
+    // interleaved with the lead's own stream.
+    printer: false,
+    ...(memory !== undefined && { memory }),
+    ...(options.model !== undefined && { model: options.model }),
+    ...(options.effort !== undefined && { effort: options.effort }),
+    ...(options.caching !== undefined && { caching: options.caching }),
+    ...(options.tools !== undefined && { tools: options.tools }),
+    ...(options.plugins !== undefined && { plugins: options.plugins }),
+    ...(options.mcpServers !== undefined && { mcpServers: options.mcpServers }),
+    ...(options.builtinTools !== undefined && { builtinTools: options.builtinTools }),
+    ...(options.builtinPlugins !== undefined && { builtinPlugins: options.builtinPlugins }),
+    ...(options.backgroundTasks !== undefined && { backgroundTasks: options.backgroundTasks }),
+    ...(options.contextManager !== undefined && { contextManager: options.contextManager }),
+    ...(options.skills !== undefined && { skills: options.skills }),
+    // The whole point of relaying approvals: a teammate is gated exactly as the lead is.
+    ...(options.interventions !== undefined && { interventions: options.interventions }),
+    ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
+  }
 }
 
 /** What a member adds to the harness options it is otherwise built from. */
 interface MemberParts {
   name: string
-  todos: Todos
-  storage: Storage
   plugins: Plugin[]
   tools: Tool[]
 }
@@ -225,90 +253,14 @@ async function buildMember(harnessOptions: HarnessAgentOptions, parts: MemberPar
     ...harnessOptions,
     name: parts.name,
     // The harness ships its own deprecated `todos` plugin, whose `todo_write` would collide with
-    // the per-item tools the team's list needs.
-    builtinPlugins: (harnessOptions.builtinPlugins ?? []).filter((plugin) => plugin !== 'todos'),
-    plugins: [
-      ...(harnessOptions.plugins ?? []),
-      parts.todos,
-      new MessageBoard({ storage: parts.storage, stateKey: BOARD_KEY, author: parts.name }),
-      ...parts.plugins,
-    ],
+    // the per-item tools the team's list needs. Only filtered when the caller asked for built-in
+    // plugins at all, so leaving the option unset still gets the harness's own defaults.
+    ...(harnessOptions.builtinPlugins !== undefined && {
+      builtinPlugins: harnessOptions.builtinPlugins.filter((plugin) => plugin !== 'todos'),
+    }),
+    plugins: [...(harnessOptions.plugins ?? []), ...parts.plugins],
     tools: [...(harnessOptions.tools ?? []), ...parts.tools],
   })
-}
-
-/**
- * The injector that delivers a member's mail. It runs on every model call, not just user turns, so
- * a message reaches a member that is mid-task rather than waiting for its next turn to start.
- */
-function inbox(team: Team, name: string, standing: () => Promise<string | undefined>): ContextInjector {
-  return new ContextInjector({
-    name: `strands:team:inbox:${name}`,
-    trigger: 'everyTurn',
-    renderContent: async (): Promise<string | undefined> => renderInboxReminder(team, name, standing),
-  })
-}
-
-/**
- * Drains `name`'s inbox into a reminder, alongside whatever standing context the member carries.
- *
- * Draining here is what delivers the mail, so the text is built once per message and the injector's
- * own replay rule is what keeps a retried call from losing it.
- */
-async function renderInboxReminder(
-  team: Team,
-  name: string,
-  standing: () => Promise<string | undefined>
-): Promise<string | undefined> {
-  const mail = team.mailbox.drain(name)
-  const context = await standing()
-  if (mail.length === 0 && !context) return undefined
-  if (mail.length > 0) {
-    logger.debug(`member=<${name}>, messages=<${mail.length}> | delivering team mail`)
-  }
-  const sections = [
-    ...(mail.length > 0 ? [`New messages addressed to you:\n\n${renderInbox(mail)}`] : []),
-    ...(context ? [context] : []),
-  ]
-  return `<system-reminder>\n${sections.join('\n\n')}\n</system-reminder>`
-}
-
-/** Standing context the lead sees once it has teammates: who is on the roster, and the shared work. */
-async function leadBriefing(team: Team): Promise<string | undefined> {
-  if (team.teammates.length === 0) return undefined
-  const sections = [`You lead a team. Teammates:\n${team.renderRoster()}`, ...(await sharedState(team))]
-  return (
-    `${sections.join('\n\n')}\n\n` +
-    'Teammates only reach you while you are still running, so use await_team rather than finishing ' +
-    'your turn or doing their work yourself. A teammate shown as paused is waiting on an approval ' +
-    'that only await_team can put to whoever is running you. Shut a teammate down once its work is done.'
-  )
-}
-
-/** Standing context a teammate sees: the shared work, and what peers have written down about it. */
-async function teammateReminder(team: Team): Promise<string | undefined> {
-  const sections = await sharedState(team)
-  return sections.length > 0 ? sections.join('\n\n') : undefined
-}
-
-/**
- * The shared state both briefings carry, as sections, omitting whichever channel is still empty.
- *
- * The board contributes only its index — subject, author, claim — so a reminder that rides on every
- * model call stays cheap. A member that wants the detail asks for the subject with `board_read`,
- * which is what keeps one teammate's prose off every other teammate's turn.
- */
-async function sharedState(team: Team): Promise<string[]> {
-  const [tasks, posts] = await Promise.all([team.tasks.list(), team.board.read({ limit: BOARD_INDEX_LIMIT })])
-  return [
-    ...(tasks.length > 0 ? [`Shared tasks:\n${team.tasks.renderTasks(tasks)}`] : []),
-    ...(posts.length > 0 ? [`What your teammates have posted:\n${renderBoardIndex(posts)}`] : []),
-  ]
-}
-
-/** One line per post: enough to know it exists and ask for it, not enough to cost a turn. */
-function renderBoardIndex(posts: BoardEntry[]): string {
-  return posts.map((post) => `  ${post.id} [${post.subject}] @${post.author}: ${post.claim}`).join('\n')
 }
 
 /** The teammate's place on the team, appended to whatever instructions its spec resolved to. */

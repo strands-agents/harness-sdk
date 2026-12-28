@@ -3,8 +3,8 @@
  *
  * A teammate is a full {@link Agent} with its own conversation, kept alive across turns and driven
  * by its inbox. Delivering mail to an idle teammate starts a turn; delivering to a busy one lands
- * in the same inbox, which its {@link ContextInjector} folds into the turn already running. A turn
- * that ends with the inbox empty reports the teammate's final answer to the lead and goes idle.
+ * in the same inbox, which the turn already running picks up on its next tool result. A turn that
+ * ends with the inbox empty reports the teammate's final answer to the lead and goes idle.
  *
  * A turn can also end paused: a teammate inherits the lead's interventions, so an approval gate or
  * any other human-in-the-loop interrupt stops its turn with `stopReason: 'interrupt'`. That is not
@@ -18,13 +18,15 @@
  */
 
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
-import { TaskList } from '@strands-agents/sdk/vended-plugins/todos'
-import { Board } from '@strands-agents/sdk/vended-plugins/message-board'
+import { Todos } from '@strands-agents/sdk/vended-plugins/todos'
+import { MessageBoard } from '@strands-agents/sdk/vended-plugins/message-board'
 import { errorMessage, logger } from './logging.js'
 import { Mailbox } from './mailbox.js'
-import type { Agent, Interrupt, InterruptResponseContent } from '@strands-agents/sdk'
+import type { Agent, Interrupt, InterruptResponseContent, LocalAgent } from '@strands-agents/sdk'
 import type { Storage } from '@strands-agents/sdk/storage'
 import type { AgentSpec } from '@strands-agents/sdk/multiagent'
+import type { TaskList } from '@strands-agents/sdk/vended-plugins/todos'
+import type { Board } from '@strands-agents/sdk/vended-plugins/message-board'
 import type { TeamMessage } from './mailbox.js'
 
 /** Builds a teammate's agent from its resolved spec. */
@@ -101,10 +103,6 @@ export class Team {
   readonly leadName: string
   /** Directed mail: one inbox per member, drained on delivery. */
   readonly mailbox = new Mailbox()
-  /** The task list every member shares. */
-  readonly tasks: TaskList
-  /** The board every member posts to and reads, addressed by subject rather than by recipient. */
-  readonly board: Board
 
   private readonly _members = new Map<string, TeamMember>()
   private readonly _builder: TeammateBuilder
@@ -112,15 +110,56 @@ export class Team {
   private readonly _controller = new AbortController()
   private readonly _turns = new Set<Promise<void>>()
   private readonly _parked = new Map<string, Parked>()
+  private readonly _todos: Todos
+  private readonly _board: MessageBoard
+  // Which member an agent runs. Identity, not name: it is what tells a member's own agent apart
+  // from a `subagent` delegate that inherited the member's tools.
+  private readonly _names = new WeakMap<LocalAgent, string>()
+  // Names that have left. The slot and the name are free again, but a message to one is still a
+  // mistake worth naming rather than a silent drop.
+  private readonly _departed = new Set<string>()
+  private _lead: LocalAgent | undefined
 
-  constructor(options: { leadName: string; builder: TeammateBuilder; maxTeammates: number; storage?: Storage }) {
+  constructor(options: {
+    leadName: string
+    builder: TeammateBuilder
+    maxTeammates: number
+    storage?: Storage
+    /** Plugin backing the shared task list. Defaults to one over `storage`. */
+    todos?: Todos
+    /** Plugin backing the shared board. Defaults to one over `storage`. */
+    board?: MessageBoard
+  }) {
     this.leadName = options.leadName
     this._builder = options.builder
     this._maxTeammates = options.maxTeammates
     const storage = options.storage ?? new InMemoryStorage()
-    this.tasks = new TaskList({ storage, key: TASK_KEY, shared: true })
-    this.board = new Board({ storage, key: BOARD_KEY })
+    this._todos = options.todos ?? new Todos({ storage, stateKey: TASK_KEY, tools: 'perItem' })
+    this._board = options.board ?? new MessageBoard({ storage, stateKey: BOARD_KEY })
     this.mailbox.register(this.leadName)
+  }
+
+  /**
+   * The task list every member shares.
+   *
+   * Resolved from the plugin the members carry, so the team reads and writes through the same
+   * instance they do and one write queue serializes every change to the key.
+   *
+   * @throws Error if the lead agent has not been registered yet.
+   */
+  get tasks(): TaskList {
+    return this._todos.tasks(this._requireLead())
+  }
+
+  /**
+   * The board every member posts to and reads, addressed by subject rather than by recipient.
+   *
+   * Resolved from the members' own plugin, for the same reason as {@link tasks}.
+   *
+   * @throws Error if the lead agent has not been registered yet.
+   */
+  get board(): Board {
+    return this._board.board(this._requireLead())
   }
 
   /** Teammates on the roster, excluding the lead, in spawn order. */
@@ -168,6 +207,8 @@ export class Team {
       interrupts: [],
     }
     this._members.set(name, member)
+    this._names.set(agent, name)
+    this._departed.delete(name)
     this.mailbox.register(name)
     this.mailbox.post({ from: this.leadName, to: name, kind: 'message', text: options.task })
     this._wake(member)
@@ -182,7 +223,7 @@ export class Team {
    */
   send(message: TeamMessage): void {
     const recipient = this._members.get(message.to)
-    if (recipient?.stopped) {
+    if (!recipient && this._departed.has(message.to)) {
       throw new Error(`recipient=<${message.to}> | teammate has shut down; spawn a replacement to continue its work`)
     }
     this.mailbox.post(message)
@@ -224,19 +265,55 @@ export class Team {
     parked.deliver(responses)
   }
 
-  /** Records that `name` has shut down and tells the lead. No-op for an unknown or stopped name. */
+  /**
+   * Records that `name` has shut down and tells the lead. No-op for a name not on the roster.
+   *
+   * The teammate leaves the roster rather than sitting on it as stopped, so its slot and its name
+   * are available again and `maxTeammates` bounds the team's size rather than its whole history.
+   * The turn loop holds its own reference, so a turn still running sees `stopped` and ends.
+   */
   markStopped(name: string, note: string): void {
     const member = this._members.get(name)
-    if (!member || member.stopped) return
+    if (!member) return
     member.stopped = true
+    this._members.delete(name)
+    this._parked.delete(name)
+    this._departed.add(name)
     this.mailbox.unregister(name)
     this.mailbox.post({ from: name, to: this.leadName, kind: 'shutdown', text: note })
     logger.debug(`team_lead=<${this.leadName}>, teammate=<${name}> | teammate shut down`)
   }
 
-  /** Looks up a member by name, lead included. */
+  /** Looks up a teammate by name. The lead is addressable but is not on the roster. */
   member(name: string): TeamMember | undefined {
     return this._members.get(name)
+  }
+
+  /**
+   * Records which agent runs the lead, so {@link memberOf} can recognize it.
+   *
+   * @param agent - The lead agent {@link createTeam} built
+   */
+  registerLead(agent: LocalAgent): void {
+    this._lead = agent
+    this._names.set(agent, this.leadName)
+  }
+
+  /**
+   * The member `agent` runs, or `undefined` when it is not one.
+   *
+   * The harness hands a member's tools and plugins to every `subagent` delegate that member
+   * spawns, so a team tool can be reached by an agent that was never on the roster. Matching on
+   * agent identity is what tells the two apart — a delegate resolves to `undefined` however its
+   * parent is named, and so does a teammate that has left.
+   *
+   * @param agent - The agent a tool or hook was called with
+   * @returns That agent's member name
+   */
+  memberOf(agent: LocalAgent): string | undefined {
+    const name = this._names.get(agent)
+    if (name === undefined) return undefined
+    return name === this.leadName || this._members.has(name) ? name : undefined
   }
 
   /** Renders the roster as one line per teammate, for peers deciding who to message. */
@@ -275,6 +352,13 @@ export class Team {
     this._turns.clear()
     this._parked.clear()
     this._members.clear()
+  }
+
+  private _requireLead(): LocalAgent {
+    if (!this._lead) {
+      throw new Error('team | the lead agent is not registered yet, so the shared state has no owner')
+    }
+    return this._lead
   }
 
   /** Starts the turn loop for a teammate that has mail and is not already running. */

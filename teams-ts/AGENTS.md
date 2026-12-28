@@ -29,6 +29,7 @@ teams-ts/
 │   ├── create-team.ts  # createTeam(): the one-call factory, plus teamOf()/shutdownTeam()
 │   ├── team.ts         # Team: the roster and the turn loop that drives each teammate
 │   ├── mailbox.ts      # Mailbox: per-member inboxes with wake-up support
+│   ├── inbox.ts        # TeamInbox: mail delivery and the standing view of the team's shared work
 │   ├── tools.ts        # The team-only tools (roster + directed messaging)
 │   ├── logging.ts      # Local logger copy (the SDK keeps its own internal)
 │   └── index.ts        # Public barrel
@@ -46,12 +47,23 @@ teams-ts/
   reach for anything else internal; if you need it, export it there deliberately.
 - **A teammate never gets `spawn_teammate`.** That is what keeps the lead the only coordinator, and what stops a team
   from recursively staffing itself. `createTeammateTools` is the enforcement point.
-- **Sender identity is baked in, never taken from the model.** Tools are built per member so `send_message` from a
-  teammate is addressed from that teammate. Same for a board post's author. A tool input that could set it would let one
-  member write as another.
+- **Membership is resolved per call, from `context.agent`.** One tool set and one `TeamInbox` serve the whole team;
+  which member is acting — and whether the caller is one at all — comes from `Team.memberOf(context.agent)`. This is
+  load-bearing twice over. It is how sender identity stays off the model's input, so no member can write as another.
+  And it is the only thing standing between the team and the `subagent` delegates the harness rebuilds from a member's
+  tools and plugins: a delegate holds the same tool objects but is not on the roster, so every tool refuses it and the
+  inbox gives it nothing. Never key a team decision on a name the model supplied, and never bake one member's name into
+  a tool.
+- **Mail is delivered durably; standing context is not.** A message is said once and must stay said, so it rides a tool
+  result (or the prompt of the next turn) and enters the conversation history. The roster, the task list, and the board
+  index ride a `ContextInjector`, which replaces its block on every call — right for a current view, wrong for a
+  message. Moving mail onto the injector is a regression; it would be visible for exactly one request.
 - **The board's index rides on every model call; its bodies do not.** A standing reminder carries subject, author, and
   claim only, capped at the most recent entries. Anything that would put a teammate's prose into every other teammate's
   context window is a regression.
+- **One plugin instance per team, not per member.** `Todos` and `MessageBoard` keep their state in the backend, so a
+  second instance over the same key adds only a second write queue in front of it — which is how two members' concurrent
+  writes lose one of them.
 
 ## Quality Gates
 

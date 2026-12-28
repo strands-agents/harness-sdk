@@ -7,9 +7,12 @@
  * the board are not here — they come from the `Todos` and `MessageBoard` plugins each member
  * carries, which is what lets a member use them without knowing a team exists.
  *
- * Tools are built per member so each one carries its sender identity: `send_message` from a
- * teammate is addressed from that teammate, with no way to forge another member's name. Only the
- * lead gets `spawn_teammate`, which is what keeps a teammate from forming a team of its own.
+ * Sender identity is never taken from tool input: every tool resolves its caller from the agent it
+ * was called with, so `send_message` from a teammate is addressed from that teammate and no member
+ * can write as another. The same resolution is what keeps the tools from leaking past the team —
+ * the harness hands a member's tools to every `subagent` delegate it spawns, and a delegate is not
+ * on the roster, so each tool refuses it. Only the lead gets `spawn_teammate`, and only a teammate
+ * gets `leave_team`, which is what keeps a teammate from forming a team of its own.
  */
 
 import { z } from 'zod'
@@ -49,6 +52,11 @@ export const TEAM_TOOL_NAMES: readonly string[] = [
   'send_message',
 ]
 
+/** What a tool tells an agent that holds it but is not on the roster. */
+const NOT_A_MEMBER =
+  'You are not on this team, so this tool does nothing for you. It reached you because you were ' +
+  'delegated to by a member; report back to whoever delegated to you instead.'
+
 /**
  * Tools only the lead gets: everything that changes the roster or blocks on it.
  *
@@ -63,19 +71,30 @@ export function createLeadTools(team: Team, axes: TeammateAxes, awaitTimeout: nu
     awaitTeamTool(team, awaitTimeout),
     shutdownTeammateTool(team),
     teamStatusTool(team),
-    sendMessageTool(team, team.leadName),
+    sendMessageTool(team),
   ]
 }
 
 /**
- * Tools every teammate gets. `name` is baked in as the sender on everything it sends.
+ * Tools every teammate gets. The caller is resolved per call, so one set serves the whole roster.
  *
  * @param team - The team these tools act on
- * @param name - The teammate's name, stamped as the sender
- * @returns That teammate's team tools
+ * @returns A teammate's team tools
  */
-export function createTeammateTools(team: Team, name: string): Tool[] {
-  return [leaveTeamTool(team, name), sendMessageTool(team, name)]
+export function createTeammateTools(team: Team): Tool[] {
+  return [leaveTeamTool(team), sendMessageTool(team)]
+}
+
+/** The member calling a tool, or `undefined` when the caller is not on the roster. */
+function caller(team: Team, context: ToolContext | undefined): string | undefined {
+  return context ? team.memberOf(context.agent) : undefined
+}
+
+/** Why the caller may not use a tool the lead alone holds, or `undefined` when it may. */
+function refuseNonLead(team: Team, context: ToolContext | undefined, what: string): string | undefined {
+  const name = caller(team, context)
+  if (name === undefined) return NOT_A_MEMBER
+  return name === team.leadName ? undefined : `Only ${team.leadName} can ${what}.`
 }
 
 function spawnTeammateTool(team: Team, axes: TeammateAxes): Tool {
@@ -106,7 +125,9 @@ function spawnTeammateTool(team: Team, axes: TeammateAxes): Tool {
       },
       required: ['name', 'task'],
     } as JSONSchema,
-    callback: async (input) => {
+    callback: async (input, context) => {
+      const refusal = refuseNonLead(team, context, 'spawn teammates')
+      if (refusal !== undefined) return refusal
       const raw = asRecord(input)
       const task = typeof raw['task'] === 'string' ? raw['task'].trim() : ''
       if (!task) {
@@ -140,10 +161,12 @@ function awaitTeamTool(team: Team, awaitTimeout: number): Tool {
         .describe(`How long to wait before giving up. Defaults to ${Math.round(awaitTimeout / 1000)}.`),
     }),
     callback: async (input, context) => {
+      if (!context) throw new Error('Tool context is required for await_team.')
+      const refusal = refuseNonLead(team, context, 'wait on the team')
+      if (refusal !== undefined) return refusal
       if (team.teammates.length === 0) {
         return 'No teammates to wait for. Spawn one first, or finish the work yourself.'
       }
-      if (!context) throw new Error('Tool context is required for await_team.')
       // Before the wait, never after: relaying throws to pause the lead, which would discard mail
       // this call had already drained.
       const resumed = relayInterrupts(team, context)
@@ -205,7 +228,9 @@ function shutdownTeammateTool(team: Team): Tool {
       name: z.string().describe('The teammate to ask.'),
       reason: z.string().optional().describe('Why you are asking, passed along to the teammate.'),
     }),
-    callback: (input) => {
+    callback: (input, context) => {
+      const refusal = refuseNonLead(team, context, 'shut a teammate down')
+      if (refusal !== undefined) return refusal
       team.requestShutdown(team.leadName, input.name, input.reason)
       return `Asked ${input.name} to shut down. It will exit or reply with what it still needs.`
     },
@@ -217,14 +242,16 @@ function teamStatusTool(team: Team): Tool {
     name: 'team_status',
     description: 'Show who is on the team, what each teammate is doing, the task list, and what has been posted.',
     inputSchema: z.object({}),
-    callback: async () => {
+    callback: async (_input, context) => {
+      const refusal = refuseNonLead(team, context, 'read the team status')
+      if (refusal !== undefined) return refusal
       const [tasks, board] = await Promise.all([team.tasks.render(), team.board.render()])
       return `Teammates:\n${team.renderRoster()}\n\nTasks:\n${tasks}\n\nBoard:\n${board}`
     },
   })
 }
 
-function leaveTeamTool(team: Team, name: string): Tool {
+function leaveTeamTool(team: Team): Tool {
   return tool({
     name: 'leave_team',
     description:
@@ -234,14 +261,17 @@ function leaveTeamTool(team: Team, name: string): Tool {
     inputSchema: z.object({
       summary: z.string().describe('What you did and what the lead needs to know.'),
     }),
-    callback: (input) => {
+    callback: (input, context) => {
+      const name = caller(team, context)
+      if (name === undefined) return NOT_A_MEMBER
+      if (name === team.leadName) return 'You lead this team, so there is nothing to leave.'
       team.markStopped(name, input.summary)
       return 'You have left the team. Stop here; do not call any more tools.'
     },
   })
 }
 
-function sendMessageTool(team: Team, sender: string): Tool {
+function sendMessageTool(team: Team): Tool {
   return tool({
     name: 'send_message',
     description:
@@ -252,11 +282,13 @@ function sendMessageTool(team: Team, sender: string): Tool {
       to: z.string().describe('Name of the member to send to.'),
       message: z.string().describe('What to tell them. They have none of your context, so be self-contained.'),
     }),
-    callback: (input) => {
+    callback: (input, context) => {
+      const sender = caller(team, context)
+      if (sender === undefined) return NOT_A_MEMBER
       if (input.to === sender) {
         return 'You cannot message yourself.'
       }
-      const roster = team.teammates.filter((member) => !member.stopped).map((member) => member.name)
+      const roster = team.teammates.map((member) => member.name)
       const reachable = [team.leadName, ...roster].filter((name) => name !== sender)
       if (!reachable.includes(input.to)) {
         return `No member named "${input.to}" is on the team. You can message: ${reachable.join(', ') || 'no one'}.`
