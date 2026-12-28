@@ -24,9 +24,11 @@ fn default_random() -> RandomSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackoffContext {
-    /// 1-based index of the attempt that just failed.
+    /// 1-based count of the failures the retry strategy has retried with backoff, including the one
+    /// that just failed. Retries requested by other hooks, and retries of errors whose
+    /// [`Error::should_backoff`](crate::Error::should_backoff) is false, do not advance it.
     pub attempt: NonZeroU32,
-    /// Time elapsed since the first failure of the current retry budget.
+    /// Time elapsed since the first failure retried with backoff in the current retry budget.
     pub elapsed: Duration,
     /// The previously computed delay, absent before the first retry.
     pub last_delay: Option<Duration>,

@@ -391,3 +391,52 @@ def test_prepare_keeps_a_block_whose_format_has_no_mime_type():
     sent, _ = ModelProxy(_accepting())._prepare([message])
 
     assert sent[0] is message
+
+
+def test_prepare_leaves_a_block_of_an_unrecognized_type_out_of_the_request(model):
+    messages = [user({"text": "go"}, {"futureBlock": {"id": "1"}})]
+    original = copy.deepcopy(messages)
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent == [user({"text": "go"})]
+    assert messages == original
+
+
+def test_prepare_leaves_unrecognized_tool_result_content_out_and_keeps_the_rest(model):
+    tool_result = {
+        "toolUseId": "tool-1",
+        "status": "success",
+        "content": [{"text": "done"}, {"toolReference": {"name": "calculator"}}],
+    }
+    messages = [user({"toolResult": tool_result})]
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent == [user({"toolResult": {**tool_result, "content": [{"text": "done"}]}})]
+
+
+def test_prepare_sends_a_text_for_a_tool_result_left_with_no_recognized_content(model):
+    tool_result = {"toolUseId": "tool-1", "status": "success", "content": [{"toolReference": {"name": "calculator"}}]}
+    messages = [user({"toolResult": tool_result})]
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent == [user({"toolResult": {**tool_result, "content": [{"text": "[unsupported content omitted]"}]}})]
+
+
+def test_prepare_keeps_a_turn_that_held_only_unrecognized_blocks_as_blank_text(model):
+    messages = [{"role": "assistant", "content": [{"futureBlock": {"id": "1"}}], "tracking_id": "msg-1"}]
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent == [{"role": "assistant", "content": [{"text": "[blank text]"}], "tracking_id": "msg-1"}]
+
+
+def test_prepare_passes_messages_without_an_unrecognized_block_through_as_they_are(model):
+    tool_result = {"toolUseId": "tool-1", "status": "success", "content": [{"json": {"ok": True}}]}
+    messages = [user({"cachePoint": {"type": "default"}}, {"toolResult": tool_result})]
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent is messages
